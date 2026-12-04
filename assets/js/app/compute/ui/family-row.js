@@ -85,7 +85,7 @@ import { countNoun, formatBytes, formatCompactCount, formatCount, formatCountOf,
 import { upperFirst } from '../../../utils/text-case.js';
 import {
   automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, automaticPseudotimeKey, geneAxisOfMatrix,
-  geneColumnCandidates, graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates,
+  automaticEmbedding, embeddingCandidates, geneColumnCandidates, graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates,
   resultCandidates,
 } from '../candidates.js';
 import { INPUT_KINDS, STATUS_TIP, methodTipKey } from '../methods/define-method.js';
@@ -350,29 +350,42 @@ function runRows(run) {
 const withArticle = words => `${/^[aeiou]/i.test(words) ? 'an' : 'a'} ${words}`;
 
 /**
+ * The kinds of input never made first that a form's Automatic may find
+ * none of, each with its context call (`{reads}`: what Automatic reads, or
+ * null) and how one is had instead: a pseudotime needs a root, and which
+ * layout an embedding is of is the person's choice.
+ */
+const FOUND_ONLY = Object.freeze({
+  pseudotime: Object.freeze({ choices: 'pseudotimeChoices', instead: 'compute one first (it needs a root), or name a numeric field' }),
+  embedding: Object.freeze({ choices: 'embeddingChoices', instead: 'compute one first (a UMAP), or name an obsm array of 2 or 3 columns' }),
+});
+
+/**
  * What a form needs before any price is worth asking, as its status line
  * says it and the sentence Run is off with; null when nothing. The first of:
  * an option it needs (`required`) that applies and is left unchosen ("Needs
- * a root"); a pseudotime left to Automatic where the data holds none to read
- * ("Needs a pseudotime": one is never made first, since it needs a root).
+ * a root"); an input never made first (`FOUND_ONLY`: a pseudotime, an
+ * embedding) left to Automatic where the data holds none to read ("Needs a
+ * pseudotime").
  *
  * @param {{title: string, options: Object, inputs: ReadonlyArray<{kind: string, option: string}>}} method
  * @param {Object} record
- * @param {Object} context - The form's: what its `when` reads, and `pseudotimeChoices(entry, record)` → `{reads}`
- *   (the field Automatic reads, or null)
+ * @param {Object} context - The form's: what its `when` reads, and for each kind of `FOUND_ONLY` its call
+ *   (`pseudotimeChoices(entry, record)` → `{reads}`: what Automatic reads, or null)
  * @returns {{line: string, sentence: string}|null}
  */
 export function neededOption(method, record, context) {
   const applies = entry => method.options.isVisible(entry.key, record, context);
   const entry = method.options.entries.find(each => each.required === true && record[each.key] === null && applies(each));
   if (entry !== undefined) return { line: `Needs ${withArticle(entry.label.toLowerCase())}`, sentence: `${method.options.refuse(entry.key, null, record)}.` };
-  for (const input of method.inputs.filter(each => each.kind === 'pseudotime')) {
+  for (const input of method.inputs.filter(each => Object.hasOwn(FOUND_ONLY, each.kind))) {
     const option = method.options.entry(input.option);
-    if (record[option.key] !== null || !applies(option) || context.pseudotimeChoices(option, record).reads !== null) continue;
-    const words = INPUT_KINDS.pseudotime.words;
+    const { choices, instead } = FOUND_ONLY[input.kind];
+    if (record[option.key] !== null || !applies(option) || context[choices](option, record).reads !== null) continue;
+    const words = INPUT_KINDS[input.kind].words;
     return {
       line: `Needs ${withArticle(words)}`,
-      sentence: `${upperFirst(method.title)} reads ${withArticle(words)}, and this dataset has none computed or stored: compute one first (it needs a root), or name a numeric field in ${option.label}.`,
+      sentence: `${upperFirst(method.title)} reads ${withArticle(words)}, and this dataset has none computed or stored: ${instead} in ${option.label}.`,
     };
   }
   return null;
@@ -495,9 +508,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
             choices: latentCandidates(state).map(({ key, width }) => ({ value: key, label: `${key} · ${formatCountOf(width, 'column')}` })),
           };
         }
-        const automatic = automaticGraphKey(state);
+        // A graph whose maker's options the method sets is its own, never the mapped one (`resolve.js`).
+        const maker = inputOf(entry)?.makes;
+        const own = maker?.sets !== undefined;
+        const automatic = own ? null : automaticGraphKey(state);
         return {
-          automatic: automatic === null ? 'Automatic: computes one' : `Automatic: ${automatic}`,
+          automatic: own ? `Automatic: its own ${methodOf(maker.method).title}` : automatic === null ? 'Automatic: computes one' : `Automatic: ${automatic}`,
           choices: graphCandidates(state).map(({ key, entries }) => ({ value: key, label: entries === null ? key : `${key} · ${formatCompactCount(entries)} ${countNoun(entries, 'entry', 'entries')}` })),
         };
       },
@@ -525,6 +541,14 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         return {
           automatic: automatic !== null ? `Automatic: ${automatic.key}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${INPUT_KINDS.genes.none}`,
           choices: geneColumnCandidates(state, computed.value(), at).map(({ key, result }) => ({ value: key, label: key, group: result === null ? null : COMPUTED_GROUP })),
+        };
+      },
+      embeddingChoices() {
+        const automatic = automaticEmbedding(state);
+        return {
+          automatic: `Automatic: ${automatic?.key ?? 'none'}`,
+          reads: automatic?.key ?? null,
+          choices: embeddingCandidates(state).map(({ key, width }) => ({ value: key, label: `${key} · ${width}D` })),
         };
       },
       pseudotimeChoices() {
@@ -874,6 +898,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       lastWord = null;
       lastPrice = null;
       targetRow.hidden = true;
+      // The line said the method before; until this one is priced it says nothing, unless a run of the row is under way.
+      if (!showStatus()) say('', 'muted', null, []);
       form = renderOptionsForm({
         schema: next.options,
         value: draftOf(next),

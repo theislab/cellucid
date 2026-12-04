@@ -311,6 +311,18 @@ export function child(group, key) {
 }
 
 /**
+ * The element `key` of `group` as anndata reads it: null where the group has
+ * none and where it holds anndata's null element (`encoding-type: null`, no
+ * shape), which anndata writes for an element of None: mudata writes so the
+ * `X` of a modality with no matrix. Every question whether a group holds a
+ * matrix (`X`, `raw/X`) is asked through it.
+ */
+export function storedElement(group, key) {
+  const node = child(group, key);
+  return node === null || encodingType(node) === 'null' ? null : node;
+}
+
+/**
  * The array the text of a one-dimensional element is in: the array itself,
  * or the values of a `nullable-string-array` (a loaded group of values and
  * mask), as anndata writes text of pandas' own string type (from pandas 3,

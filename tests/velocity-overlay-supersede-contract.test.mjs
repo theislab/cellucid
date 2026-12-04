@@ -8,8 +8,9 @@
  *
  * The newest operation owns the block: a field change, the switch turned off
  * or another embedding shown during a load takes the loading state over and
- * finishes it. The only field bound to the shown embedding is chosen;
- * among several none is guessed.
+ * finishes it. Among several fields none is guessed. The switch and the
+ * field are settings: showing an embedding the field is not bound to draws
+ * nothing and says why, and changes neither.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -221,15 +222,55 @@ test('another embedding shown during a load takes the load over', { timeout: 500
   assert.equal(dom.velocityFieldSelect.disabled, false);
 });
 
-test('the only field bound to the shown embedding is chosen; among several none is guessed', t => {
+test('among several fields none is guessed, whatever the view shows; the choice is a setting another embedding leaves as it is', t => {
   const { dom, shown, emit } = setup(t, { layout: 'X_tsne' });
-  assert.equal(dom.velocityFieldSelect.value, 'velocity');
-  assert.equal(dom.velocityEnabledCheckbox.disabled, false);
-  shown.layout = 'X_umap';
-  dom.velocityFieldSelect.value = '';
-  emit('view:representation-changed');
+  // Every field is offered, the one bound to another embedding too, and the select waits for the person.
+  assert.deepEqual(dom.velocityFieldSelect.options.map(option => option.value), ['', 'drift', 'velocity']);
   assert.equal(dom.velocityFieldSelect.value, '');
   assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.noneSelected);
+  dom.velocityFieldSelect.value = 'drift';
+  dom.velocityFieldSelect.fire('change');
+  // Drift is bound to UMAP only: here it cannot be turned on, and the switch says what to do.
+  assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.chosenNotShown('drift'));
+  shown.layout = 'X_umap';
+  emit('view:representation-changed');
+  assert.equal(dom.velocityFieldSelect.value, 'drift', 'another embedding shown changes no setting');
+  assert.equal(dom.velocityEnabledCheckbox.title, '');
+  shown.layout = 'X_pca';
+  emit('view:representation-changed');
+  assert.equal(dom.velocityFieldSelect.value, 'drift');
+});
+
+test('on, a field the embedding shown is not bound to draws nothing and says why; the switch and the field stay, and its embedding shown draws it again', { timeout: 5000 }, async t => {
+  const { dom, viewer, shown, emit, finishLoads } = setup(t);
+  dom.velocityFieldSelect.value = 'drift';
+  dom.velocityEnabledCheckbox.checked = true;
+  const enabling = dom.velocityEnabledCheckbox.fire('change');
+  await finishLoads();
+  await enabling;
+  assert.equal(viewer.enabled, true);
+
+  // t-SNE: drift is bound to UMAP only.
+  shown.layout = 'X_tsne';
+  await emit('view:representation-changed');
+  assert.deepEqual([dom.velocityEnabledCheckbox.checked, dom.velocityFieldSelect.value], [true, 'drift'], 'the settings as they were set');
+  assert.equal(viewer.enabled, false, 'nothing is drawn');
+  // The line says it is not drawn here, and names the field and the embedding it is bound to.
+  const here = dom.velocityInfo.textContent;
+  assert.ok(here.startsWith('Not drawn here') && here.includes('drift') && here.includes('UMAP · 2D'), here);
+  assert.equal(dom.velocityEnabledCheckbox.disabled, false, 'on, it can be turned off');
+  assert.equal(dom.velocitySettings.hidden, false);
+
+  // UMAP again: drawn again, with no setting changed.
+  shown.layout = 'X_umap';
+  const back = emit('view:representation-changed');
+  await finishLoads();
+  await back;
+  assert.deepEqual([viewer.enabled, viewer.field], [true, 'drift']);
+  assert.deepEqual([dom.velocityEnabledCheckbox.checked, dom.velocityFieldSelect.value], [true, 'drift']);
+  // Drawn: the line names the embeddings a field is bound to again, no longer that it is not drawn.
+  const again = dom.velocityInfo.textContent;
+  assert.ok(!again.startsWith('Not drawn') && again.includes('UMAP · 2D') && again.includes('t-SNE · 2D'), again);
 });
 
 test('the switch names the embeddings to show as the picker does', t => {

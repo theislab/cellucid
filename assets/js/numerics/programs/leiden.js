@@ -669,9 +669,10 @@ export const LEIDEN = defineProgram({
   work: S => {
     const entries = S.n === 0 ? 0 : (S.entriesMost * S.m) / S.n;
     return [
-      { phase: 'iterate', count: S.iterations * S.resolutions * entries },
-      { phase: 'finish', count: S.resolutions * entries },
-      { phase: 'report', count: S.resolutions * S.m },
+      { phase: 'iterate', count: S.iterations * S.resolutions * entries, calls: S.iterations },
+      { phase: 'finish', count: S.resolutions * entries, calls: 1 },
+      { phase: 'report', count: S.resolutions * S.m, calls: S.resolutions },
+
     ];
   },
 

@@ -18,8 +18,9 @@
  *   core file runs, for their time, run in `npm test` only; and a file that
  *   is the tier's time by itself is split by what its cases answer: the
  *   cases that answer first stay here, and its exhaustive sweeps run in
- *   `npm test` (`numerics-programs` compares each example under the cuts
- *   that lead, `numerics-programs-sweep` under every other). The decision
+ *   `npm test` (`numerics-programs` compares each program's first example
+ *   under the cuts that lead, `numerics-programs-sweep` every other example
+ *   and cut), so a case added to a program adds nothing here. The decision
  *   record of testing has the order and what each one cost.
  * - `npm run test:browser:smoke` runs the smoke specs: one walk from start
  *   to export (start, open each format, color, filter, select, analyze,
@@ -62,6 +63,15 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
     ],
   },
   {
+    layer: 'exports',
+    files: [
+      'history-anndata-copy', 'cell-export-reads', 'figure-export-scientific-fidelity',
+      'figure-export-viewer-layer-fidelity', 'figure-export-vector-field', 'element-names-contract',
+      'figure-export-multiview-parity', 'history-exports', 'figure-export-physical-size',
+      'figure-export-crop-raster-parity',
+    ],
+  },
+  {
     layer: 'reader and share planner',
     files: [
       'gene-sample-contract', 'compute-reads-contract', 'share-open-every-chunk-contract', 'anndata-reader-contract',
@@ -72,6 +82,14 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
       'anndata-cellucid-metadata-contract', 'categorical-integration-contract', 'subsample-auto-fit',
       'data-mapping-conformance', 'anndata-adapter-lifecycle', 'subsample-conformance',
       'connectivity-extraction-contract', 'memory-budget-contract', 'categorical-storage-contract',
+    ],
+  },
+  {
+    layer: 'session files',
+    files: [
+      'computed-travel-contract', 'session-serializer-contract', 'library-file',
+      'session-cell-order-identity-contract', 'session-adjacent-exact-contract', 'session-ui-controls-exact-contract',
+      'session-bundle-not-a-session-contract',
     ],
   },
   {
@@ -88,23 +106,6 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
     files: [
       'compute-run-contract', 'compute-pushes-contract', 'compute-validation-qc-metrics', 'compute-validation-leiden',
       'compute-registry-contract', 'compute-diagnostics-contract', 'compute-tools-budget',
-    ],
-  },
-  {
-    layer: 'exports',
-    files: [
-      'history-anndata-copy', 'cell-export-reads', 'figure-export-scientific-fidelity',
-      'figure-export-viewer-layer-fidelity', 'figure-export-vector-field', 'element-names-contract',
-      'figure-export-multiview-parity', 'history-exports', 'figure-export-physical-size',
-      'figure-export-crop-raster-parity',
-    ],
-  },
-  {
-    layer: 'session files',
-    files: [
-      'computed-travel-contract', 'session-serializer-contract', 'library-file',
-      'session-cell-order-identity-contract', 'session-adjacent-exact-contract', 'session-ui-controls-exact-contract',
-      'session-bundle-not-a-session-contract',
     ],
   },
   {

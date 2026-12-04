@@ -1280,23 +1280,25 @@ export const PCA_KRYLOV = defineProgram({
       // Each projection's parts folded over the gene groups: once after the product, twice more before the next.
       folds += (i < q ? 3 : 1) * (i + 1) * l * l * S.groups;
     }
+    // Each traversal calls its readers once a block; the moments' traversal is fused into product 0's by genes.
+    const B = S.blocks;
     /** @type {Array<import('../program.js').StatedWork>} */
     const work = S.orientation === BY_CELLS
       ? [
-        { phase: 'momentRows', count: S.entries },
-        { phase: 'rows', count: products },
-        { phase: 'gsum', count: products },
-        { phase: 'scoreRows', count: S.entries * k },
+        { phase: 'momentRows', count: S.entries, calls: B },
+        { phase: 'rows', count: products, calls: (q + 1) * B },
+        { phase: 'gsum', count: products, calls: (q + 1) * B },
+        { phase: 'scoreRows', count: S.entries * k, calls: B },
       ]
       : [
-        { phase: 'momentGenes', count: S.entries },
-        { phase: 'cells', count: products },
-        { phase: 'centre', count: (q + 1) * n * l },
-        { phase: 'genes', count: products },
-        { phase: 'scoreCells', count: S.entries * k },
+        { phase: 'momentGenes', count: S.entries, calls: B },
+        { phase: 'cells', count: products, calls: (q + 1) * B },
+        { phase: 'centre', count: (q + 1) * n * l, calls: q + 1 },
+        { phase: 'genes', count: products, calls: (q + 1) * B },
+        { phase: 'scoreCells', count: S.entries * k, calls: B },
       ];
     // Where the stream is resident each value is made once, and the readers of every later traversal read it as made.
-    if (S.made === 1) work.push({ phase: 'values', count: S.entries });
+    if (S.made === 1) work.push({ phase: 'values', count: S.entries, calls: B });
     // A log1p value a reader reads unmade, it makes: `values`' work inside its calls, an entry a traversal. Unmade are
     // every traversal's where the stream is not held, and where it is, product 0's by genes with the moments fused.
     if (S.values === LOG1P) {
@@ -1308,34 +1310,35 @@ export const PCA_KRYLOV = defineProgram({
     }
     work.push(
       // The first block: G × l signs and their QR.
-      { phase: 'start', count: G * l * l },
-      { phase: 'factors', count: S.normalised * n },
-      { phase: 'moments', count: G },
-      { phase: 'basis', count: (q + 1) * G * l },
-      { phase: 'foldMean', count: (q + 1) * S.groups * l },
-      { phase: 'foldSum', count: (q + 1) * S.grains * l },
-      { phase: 'close', count: projections },
-      { phase: 'foldP', count: folds },
-      { phase: 'orthogonalise', count: passes },
+      { phase: 'start', count: G * l * l, calls: 1 },
+      { phase: 'factors', count: S.normalised * n, calls: S.normalised },
+      { phase: 'moments', count: G, calls: 1 },
+      { phase: 'basis', count: (q + 1) * G * l, calls: q + 1 },
+      { phase: 'foldMean', count: (q + 1) * S.groups * l, calls: S.center === 1 ? q + 1 : 0 },
+      { phase: 'foldSum', count: (q + 1) * S.grains * l, calls: S.center === 1 ? q + 1 : 0 },
+      { phase: 'close', count: projections, calls: q + 1 },
+      { phase: 'foldP', count: folds, calls: q + 1 + 2 * q },
+      { phase: 'orthogonalise', count: passes, calls: 4 * q },
       // Each product but the last: two thin QRs of G × l.
-      { phase: 'firstQr', count: q * G * l * l },
-      { phase: 'secondQr', count: q * G * l * l },
-      { phase: 'eigen', count: m * m * m },
-      { phase: 'loadings', count: G * m * k },
-      { phase: 'signs', count: G * k },
-      { phase: 'flip', count: G * k },
-      { phase: 'place', count: n * k },
+      { phase: 'firstQr', count: q * G * l * l, calls: q },
+      { phase: 'secondQr', count: q * G * l * l, calls: q },
+      { phase: 'eigen', count: m * m * m, calls: 1 },
+      { phase: 'loadings', count: G * m * k, calls: 1 },
+      { phase: 'signs', count: G * k, calls: 1 },
+      { phase: 'flip', count: G * k, calls: 1 },
+      { phase: 'place', count: n * k, calls: S.orientation === BY_CELLS && S.permuted !== 1 ? 0 : 1 },
     );
     // Centred by genes in product 0: the mean's parts once the moments are known.
-    if (S.center === 1 && S.orientation !== BY_CELLS) work.push({ phase: 'centring', count: G * l });
+    if (S.center === 1 && S.orientation !== BY_CELLS) work.push({ phase: 'centring', count: G * l, calls: 1 });
     // Pearson: the census of the cells' totals; each product's cells of no entry, a distinct total at a time (at most
     // one a cell before the totals exist); and the sums of each total's rows.
     if (S.pearson === 1) {
       work.push(
-        { phase: 'groups', count: n },
-        { phase: 'residualBasis', count: 2 * (q + 1) * n * G * l },
-        { phase: S.orientation === BY_CELLS ? 'groupSum' : 'groupFold', count: (q + 1) * n * l },
+        { phase: 'groups', count: n, calls: 1 },
+        { phase: 'residualBasis', count: 2 * (q + 1) * n * G * l, calls: q + 2 },
+        { phase: S.orientation === BY_CELLS ? 'groupSum' : 'groupFold', count: (q + 1) * n * l, calls: S.orientation === BY_CELLS ? (q + 1) * B : q + 1 },
       );
+
     }
     // By genes, the rows of Ỹ of the scores reach member 0.
     if (S.orientation === BY_GENES) work.push({ exchange: 'gather', buffer: 'Y', count: 1 });

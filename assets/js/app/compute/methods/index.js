@@ -20,7 +20,9 @@ import {
   referenceOf, resolvedParams,
 } from './define-method.js';
 import { DIFFMAP } from './diffmap.js';
+import { DRAW_GRAPH } from './draw-graph.js';
 import { DPT } from './dpt.js';
+import { EMBEDDING_DENSITY_METHOD } from './embedding-density.js';
 import { GENE_TRENDS } from './gene-trends.js';
 import { HIGHLY_VARIABLE_GENES } from './highly-variable-genes.js';
 import { LEIDEN } from './leiden.js';
@@ -31,12 +33,13 @@ import { PALANTIR } from './palantir.js';
 import { PCA } from './pca.js';
 import { QC_FLAGS_METHOD } from './qc-flags.js';
 import { QC_METRICS_METHOD } from './qc-metrics.js';
+import { TSNE } from './tsne.js';
 import { UMAP } from './umap.js';
 
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -116,6 +119,19 @@ export function resultMethodOf(id) {
   return id === PUSHED_METHOD.id ? PUSHED_METHOD : methodOf(id);
 }
 
+/** The cells a maker's options set from a method's are checked at: enough for every rule of the cells to hold. */
+const SETS_CHECKED_CELLS = 10_000;
+
+/**
+ * By maker, the names its results take where another method makes them for
+ * its own use (`makes.sets` names each: t-SNE's neighbors are
+ * `tsne_neighbors`), filled below from every point of each such method's
+ * grid.
+ *
+ * @type {Map<string, Set<string>>}
+ */
+const OWN_NAMES = new Map();
+
 // What one method says of another holds: a result read is of a method there is, by roles it writes at every
 // parameter the reader takes; the method that makes an input exists, writes the output named in the slot the
 // input is read from (for a result, the element the result is named by), and has every option handed on to it.
@@ -141,7 +157,33 @@ for (const method of METHODS) {
     }
     const unknown = input.makes.pass.find(key => !maker.options.keys.includes(key));
     if (unknown !== undefined) throw new TypeError(`Method '${method.id}': its input '${input.role}' hands the option '${unknown}' on to '${maker.id}', which has none of that name.`);
+    if (input.makes.sets === undefined) continue;
+    for (const params of parameterGrid(method)) {
+      const set = input.makes.sets(params, SETS_CHECKED_CELLS);
+      const unset = Object.keys(set).find(key => !maker.options.keys.includes(key) || input.makes.pass.includes(key));
+      if (unset !== undefined) throw new TypeError(`Method '${method.id}': its input '${input.role}' sets the option '${unset}' of '${maker.id}', which ${maker.options.keys.includes(unset) ? 'it also hands on as it is' : 'has none of that name'}.`);
+      const { errors } = maker.options.validate({ ...maker.options.defaults(), ...set });
+      if (errors.length > 0) throw new TypeError(`Method '${method.id}': its input '${input.role}' sets options of '${maker.id}' it does not take: ${errors.join(' ')}`);
+      // What is made for one method's use is under a name of its own: by it, it is never taken as the dataset's.
+      if (typeof set.key_added !== 'string') throw new TypeError(`Method '${method.id}': its input '${input.role}' sets options of '${maker.id}' and no name (key_added): what a method makes for its own use is under a name of its own.`);
+      if (!OWN_NAMES.has(maker.id)) OWN_NAMES.set(maker.id, new Set());
+      OWN_NAMES.get(maker.id).add(set.key_added);
+    }
   }
+}
+
+/**
+ * Whether a result was made for one method's own use: its method made it
+ * under a name another method sets for its own input (`makes.sets`:
+ * t-SNE's `tsne_neighbors`). Such a result is never taken as the dataset's
+ * own on landing (`landing.js`): a graph of it is no mapped graph, whatever
+ * is mapped, so no Automatic graph of another method reads it.
+ *
+ * @param {{method: string, asked: {params?: Record<string, unknown>}}} result - A mounted result
+ */
+export function isOwnResult(result) {
+  const name = result.asked?.params?.key_added;
+  return typeof name === 'string' && (OWN_NAMES.get(result.method)?.has(name) ?? false);
 }
 
 /** The families that have a method, in order, each with its methods. */
@@ -151,11 +193,17 @@ export function familiesWithMethods() {
     .filter(family => family.methods.length > 0);
 }
 
-/** What a method needs first, in words: "Computes neighbors first when there is no neighbor graph.", or '' when it needs nothing. */
+/**
+ * What a method needs first, in words: "Computes neighbors first when there
+ * is no neighbor graph.", or, of a maker whose options it sets, that it
+ * computes its own; '' when it needs nothing.
+ */
 export function requiresSentence(method) {
   return method.inputs
     .filter(input => input.makes !== null)
-    .map(input => `Computes ${methodOf(input.makes.method).title} first when there is no ${INPUT_KINDS[input.kind].words}.`)
+    .map(input => (input.makes.sets === undefined
+      ? `Computes ${methodOf(input.makes.method).title} first when there is no ${INPUT_KINDS[input.kind].words}.`
+      : `Computes ${methodOf(input.makes.method).title} of its own first, and reuses them while they fit.`))
     .join(' ');
 }
 

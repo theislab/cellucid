@@ -1156,6 +1156,8 @@ async function unsSparse(node, format, label, readOptions) {
 
 /** One node of `uns` as a value (`readUns`). */
 async function unsValue(node, format, label, readOptions) {
+  // anndata's null element, as it writes `None`.
+  if (encodingType(node) === 'null') return null;
   if (isArrayNode(node)) return unsArray(node, label, readOptions);
   if (!isGroup(node)) return { $unread: 'unknown' };
   const declared = encodingType(node);
@@ -1179,7 +1181,8 @@ async function unsValue(node, format, label, readOptions) {
 /**
  * One element of `uns` with its arrays, as a computation reads what an
  * earlier one recorded (`uns['neighbors']`, `uns['pca']`, `uns['paga']`):
- * a mapping as a record of its members; a scalar as its value; a list of
+ * a mapping as a record of its members; a scalar as its value; anndata's
+ * null element as null; a list of
  * text or booleans as an array of them; a one-dimensional array of numbers
  * as a typed array; an array of more dimensions as `{$array, shape}`
  * (row-major); a sparse matrix as `{$sparse: {format, shape, indptr,

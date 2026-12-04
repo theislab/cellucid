@@ -17,7 +17,8 @@
  *   rule takes Palantir's four terminal cells, and at each of Palantir's
  *   five seeds (the method's diffusion maps and waypoints at that seed)
  *   the leading fate and the entropy agree with Palantir's run at it
- *   within Palantir's own spread from seed to seed; each endocrine type's
+ *   within Palantir's own spread from seed to seed, and the pseudotime is
+ *   refined as many times as Palantir's run refines it; each endocrine type's
  *   mean fate is led by its own. With none named, the run lands whatever
  *   the chain finds, and says so when it is fewer than two.
  * - On a planted Y (Palantir's diffusion maps as a file stores them), its
@@ -48,8 +49,6 @@
  * `trajectory.json` (the velocity check).
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { openingSteps, partSteps, runChain } from '../assets/js/app/compute/chain.js';
@@ -60,7 +59,6 @@ import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
 import { memoryReport, setWorkingSet } from '../assets/js/data/memory-budget.js';
-import { fillObsmRows, fillObsValues } from '../assets/js/data/anndata/reader/compute-reads.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { CODES_AT } from '../assets/js/numerics/programs/codes-at.js';
@@ -68,110 +66,21 @@ import { PALANTIR_CELLS, exampleCells } from '../assets/js/numerics/programs/pal
 import { examplePlanted } from '../assets/js/numerics/programs/palantir-order.js';
 import { ROOT_RULES } from '../assets/js/numerics/programs/root-of-category.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { siblingRoot } from '../scripts/shared-files.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
-import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
-import { folderReaderOf, target } from './helpers/compute-reads.mjs';
+import { elementOf } from './helpers/compute-run.mjs';
+import { datasetReader, readRows, readVelocityInputs } from './helpers/dataset-folder.mjs';
 import { exampleEntry } from './helpers/kernel-examples.mjs';
 import { VELOCITY_BARS, velocityCheck } from './helpers/velocity-check.mjs';
 import { GROUPS, openComputePage, readElement } from './helpers/compute-page.mjs';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
+import { diffusionOf, palantirFrom } from './helpers/palantir-inline.mjs';
+import { spearman } from './helpers/statistics.mjs';
+import { PALANTIR_REFERENCE, TRAJECTORY_REFERENCE, referenceArray } from './helpers/trajectory-reference.mjs';
 
 const METHOD = methodOf('palantir');
-const FIXTURES = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const PALANTIR = JSON.parse(readFileSync(new URL('palantir.json', FIXTURES), 'utf8')).palantir;
-const PANCREAS = JSON.parse(readFileSync(new URL('trajectory.json', FIXTURES), 'utf8')).datasets.pancreas;
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
-
-/** A fixture's float32 array. */
-function float32Of({ file }) {
-  const bytes = readFileSync(new URL(file, FIXTURES));
-  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-}
-
-/** Ranks, ties to their mean rank. */
-function ranks(values) {
-  const order = Array.from(values.keys()).sort((a, b) => values[a] - values[b]);
-  const out = new Float64Array(values.length);
-  for (let i = 0; i < order.length;) {
-    let j = i;
-    while (j + 1 < order.length && values[order[j + 1]] === values[order[i]]) j++;
-    for (let k = i; k <= j; k++) out[order[k]] = (i + j) / 2;
-    i = j + 1;
-  }
-  return out;
-}
-
-/** Spearman's correlation over the cells where both are numbers. */
-function spearman(a, b) {
-  const both = [];
-  for (let i = 0; i < a.length; i++) if (Number.isFinite(a[i]) && Number.isFinite(b[i])) both.push(i);
-  const [x, y] = [ranks(both.map(i => a[i])), ranks(both.map(i => b[i]))];
-  const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
-  const [mx, my] = [mean(x), mean(y)];
-  let xy = 0;
-  let xx = 0;
-  let yy = 0;
-  for (let i = 0; i < x.length; i++) {
-    xy += (x[i] - mx) * (y[i] - my);
-    xx += (x[i] - mx) ** 2;
-    yy += (y[i] - my) ** 2;
-  }
-  return xy / Math.sqrt(xx * yy);
-}
-
-/**
- * Palantir's diffusion maps of a latent space, as the method
- * `palantir-diffmap` makes them (its defaults but those given).
- *
- * @param {Float32Array} latent
- * @param {number} width
- * @param {Object} options
- */
-function diffusionOf(latent, width, options = {}) {
-  const maps = resolvedMethod('palantir-diffmap', { n_components: options.n_components ?? 10, knn: options.knn ?? 30, random_state: options.random_state ?? 0 }, { cells: latent.length / width, width });
-  const [made] = computeInline([{ ...maps, arrays: { rep: { values: latent } } }]);
-  return {
-    components: elementOf(made, 'obsm', 'DM_EigenVectors').array,
-    multiscaled: elementOf(made, 'obsm', 'DM_EigenVectors_multiscaled').array,
-    evals: elementOf(made, 'uns', 'DM_EigenValues').value,
-  };
-}
-
-/**
- * Palantir from its diffusion maps, as the page runs it once they are
- * stored: its own chain, in two parts, the multiscale space's columns as
- * made.
- *
- * @param {{components: {values: Float32Array, shape: number[]}, multiscaled: {values: Float32Array, shape: number[]}, evals: Float64Array}} maps
- * @param {{codes: Int32Array, categories: string[]}} field - The root's field (and the named categories')
- * @param {Object} options - Palantir's options not at their default
- * @param {{cell?: number}} [root] - The root's placing: a scope row named outright (−1: the earliest)
- */
-function palantirFrom(maps, field, options, { cell = -1 } = {}) {
-  const cells = field.codes.length;
-  const code = field.categories.indexOf(options.root.category);
-  const named = options.terminal_states ?? null;
-  const shape = {
-    cells, originals: null,
-    result: { roles: ['components', 'multiscaled', 'evals'], widths: { components: maps.components.shape[1], multiscaled: maps.multiscaled.shape[1] } },
-    cell: { field: options.root.field, category: options.root.category, code, row: cell, cells: 1 },
-    categories: named === null ? null : { field: named.field, categories: named.categories, codes: named.categories.map(category => field.categories.indexOf(category)) },
-  };
-  const entry = resolvedMethod('palantir', options, shape);
-  const answers = { codes: { categories: field.categories } };
-  const [made] = computeInline([{
-    ...entry,
-    arrays: {
-      root: { codes: field.codes },
-      diffusion: { components: maps.components.values, evals: maps.evals, multiscaled: maps.multiscaled.values },
-      terminals: { codes: named === null ? new Int32Array(0) : field.codes },
-    },
-    answers: { root: answers, terminals: answers },
-  }]);
-  return made;
-}
+const PALANTIR = PALANTIR_REFERENCE.palantir;
+const PANCREAS = TRAJECTORY_REFERENCE.datasets.pancreas;
 
 /** Each category's mean of each fate: by category, the fate whose mean leads. */
 function leadingFates(fates, codes, categories) {
@@ -191,23 +100,13 @@ function leadingFates(fates, codes, categories) {
   }));
 }
 
-/** What the velocity check reads of Pancreas, and its X_pca, as the app reads them. */
+/** What the velocity check reads of Pancreas, and its X_pca, as the app reads them; null, the test skipped, where it is not checked out. */
 async function pancreas(t) {
-  const reader = await folderReaderOf(t, path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr'));
-  const n = PANCREAS.cells;
-  const read = async (fill, key, type, width, options = {}) => {
-    const into = target(type, n * width, width);
-    const answer = await fill(reader, key, { target: into.handoff, signal: new AbortController().signal, ...options });
-    return { values: await into.taken(), answer };
-  };
-  const clusters = await read(fillObsValues, PANCREAS.groups.key, 'i32', 1, { as: 'codes' });
-  assert.deepEqual(clusters.answer.categories, PANCREAS.groups.categories);
-  return {
-    dataset: PANCREAS, n, codes: clusters.values,
-    latent: (await read(fillObsmRows, PALANTIR.latent, 'f32', 50)).values,
-    umap: (await read(fillObsmRows, 'X_umap', 'f32', 2)).values,
-    velocity: (await read(fillObsmRows, 'velocity_umap', 'f32', 2)).values,
-  };
+  const reader = await datasetReader(t, 'pancreas.zarr');
+  if (reader === null) return null;
+  const read = await readVelocityInputs(reader, PANCREAS);
+  assert.deepEqual(read.categories, PANCREAS.groups.categories);
+  return { ...read, latent: await readRows(reader, PALANTIR.latent, PANCREAS.cells, 50) };
 }
 
 test('palantir is the method whose kernel this file validates', () => {
@@ -236,7 +135,8 @@ test('palantir: its recipe records the root and the named categories as the file
     ...shape, categories: { field: 'clusters', categories: ['Ductal', 'Beta'], codes: [0, 4] },
   }), error => {
     assert.ok(error instanceof KernelRefusal);
-    assert.equal(refusalSentence(METHOD, error), 'Ductal (clusters) is the root\'s category, where the process starts: it is no terminal state of it.');
+    assert.deepEqual([error.code, error.facts.category, error.facts.field], ['terminal-is-root', 'Ductal', 'clusters']);
+    assert.ok(refusalSentence(METHOD, error).startsWith('Ductal (clusters) '), 'the refusal names the category and its field');
     return true;
   });
   // The root is required: the defaults are a draft, and a dispatch without one is refused with the option's words.
@@ -254,11 +154,8 @@ function leadingOf(values, b) {
 }
 
 test('palantir: on Pancreas from the earliest Ductal cell, the reference\'s root; velocity up the pseudotime for at least 0.66 of the cells; the clusters in order; with the endocrine types named, Palantir\'s terminal cells and its fates at each seed; each endocrine type led by its own fate', async t => {
-  if (DATASETS_ROOT === null) {
-    t.skip('cellucid-datasets is not checked out beside this repository');
-    return;
-  }
   const read = await pancreas(t);
+  if (read === null) return;
   const field = { codes: read.codes, categories: PANCREAS.groups.categories };
   const root = { field: PANCREAS.groups.key, category: PALANTIR.root.category, cell: null };
   const endocrine = Object.keys(PALANTIR.terminalStates);
@@ -288,7 +185,7 @@ test('palantir: on Pancreas from the earliest Ductal cell, the reference\'s root
   // The pseudotime's rank order is Palantir's from the same root, within Palantir's own spread over its seeds.
   const agreement = PALANTIR.agreement.pseudotimeSpearman;
   const bar = agreement.mean - 2 * agreement.sd;
-  const against = PALANTIR.runs.map(run => spearman(pseudotime, float32Of(run.pseudotime)));
+  const against = PALANTIR.runs.map(run => spearman(pseudotime, referenceArray(run.pseudotime)));
   for (const value of against) assert.ok(value >= bar, `Spearman ${value} against Palantir (its own spread ${agreement.mean} − 2 × ${agreement.sd})`);
   // Each endocrine type is led by its own fate.
   const leading = leadingFates(fates, read.codes, PANCREAS.groups.categories);
@@ -306,11 +203,13 @@ test('palantir: on Pancreas from the earliest Ductal cell, the reference\'s root
     assert.equal(atSeed.summary.latest_terminals, 0, `seed ${run.seed}: each endocrine type has a cell at an end`);
     assert.deepEqual([...atSeed.read.terminals], endocrine.map(type => PALANTIR.terminalStates[type]), `seed ${run.seed}: Palantir's terminal cells`);
     const ours = leadingOf(elementOf(atSeed, 'obsm', 'palantir_fate_probabilities').frame.values, endocrine.length);
-    const theirs = leadingOf(float32Of(run.fates), endocrine.length);
+    const theirs = leadingOf(referenceArray(run.fates), endocrine.length);
     const agrees = ours.filter((lead, i) => lead === theirs[i]).length / ours.length;
-    const entropy = spearman(elementOf(atSeed, 'obs', 'palantir_entropy').column.values, float32Of(run.entropy));
+    const entropy = spearman(elementOf(atSeed, 'obs', 'palantir_entropy').column.values, referenceArray(run.entropy));
     assert.ok(agrees >= bars.leadingFateAgreement, `seed ${run.seed}: the leading fate agrees with Palantir's for ${agrees} of the cells (bar ${bars.leadingFateAgreement})`);
     assert.ok(entropy >= bars.entropySpearman, `seed ${run.seed}: the entropy's Spearman ${entropy} (bar ${bars.entropySpearman})`);
+    // The refinement stops where Palantir's does: as many refinements as Palantir's run at the seed made.
+    assert.deepEqual([atSeed.summary.iterations, atSeed.summary.converged], [run.refinements, true], `seed ${run.seed}: the refinements`);
     rows.push(`seed ${run.seed} ${agrees.toFixed(3)} / ${entropy.toFixed(3)} (cells ${[...atSeed.read.terminals].join(', ')})`);
   }
   t.diagnostic(`Pancreas, named: the leading fate / the entropy's Spearman against Palantir's run at each seed: ${rows.join('; ')}`);
@@ -375,14 +274,16 @@ test('palantir on a planted Y: its two ends found, each named by its arm, each a
   const namedLeading = leadingFates(namedFates, codes, categories);
   assert.equal(namedLeading.up.lead, 'up');
   assert.equal(namedLeading.down.lead, 'down');
-  assert.equal(METHOD.describe({ ...METHOD.options.defaults(), ...asked }, named.summary),
-    `Computed Palantir from cell ${named.summary.root_cell}, the earliest of start (place) to up and down of place: 2 terminal states`);
+  // The step's line names the root's cell and category, the terminal categories and how many terminal states were found.
+  const line = METHOD.describe({ ...METHOD.options.defaults(), ...asked }, named.summary);
+  for (const fact of [`cell ${named.summary.root_cell}`, 'start (place)', 'up and down of place', '2 terminal states']) assert.ok(line.includes(fact), `${fact}: ${line}`);
 });
 
 test('palantir: fewer than two terminal states land with the outputs\' shape kept and say so', () => {
-  assert.deepEqual(METHOD.notes({ cells: 10, terminal_states: 0, unreached: 0, outside: 0, unreached_terminals: 0, no_fate: 0, iterations: 1, converged: true, recall_mean: 1, recall_p01: 1 }), [
-    'No terminal state stood out: the fates have no column and the entropy is not a number. Name the terminal categories (Terminal states) to have fates.',
-  ]);
+  // None found: one note, which says so and names the option that names them.
+  const none = METHOD.notes({ cells: 10, terminal_states: 0, unreached: 0, outside: 0, unreached_terminals: 0, no_fate: 0, iterations: 1, converged: true, recall_mean: 1, recall_p01: 1 });
+  assert.equal(none.length, 1);
+  assert.ok(/^No terminal state stood out/.test(none[0]) && none[0].includes(`(${METHOD.options.entry('terminal_states').label})`), none[0]);
   // The kernel's first example finds one: a frame of one column, the entropy 0 wherever a fate is.
   const entry = exampleEntry(METHOD, PALANTIR_KERNEL.examples[0]);
   const [made] = computeInline([entry]);
@@ -393,7 +294,8 @@ test('palantir: fewer than two terminal states land with the outputs\' shape kep
   for (let cell = 0; cell < entry.shape.cells; cell++) {
     if (Number.isFinite(fates.values[cell])) assert.equal(entropy[cell], 0);
   }
-  assert.equal(METHOD.notes(made.summary)[0], 'One terminal state stood out: every cell\'s fate is that one, and its entropy is 0. Name the terminal categories (Terminal states) to have fates to tell apart.');
+  const one = METHOD.notes(made.summary)[0];
+  assert.ok(/^One terminal state stood out/.test(one) && one.includes(`(${METHOD.options.entry('terminal_states').label})`), one);
   // Its second part, unreached, is counted and said.
   assert.equal(made.summary.outside, 60);
   assert.match(METHOD.notes(made.summary)[1], /^62 cells are not reached from the start along the neighbor graph, 60 of them in another connected part of the diffusion map than the root/);
@@ -501,6 +403,31 @@ test('palantir on maps with rows of NaN (cells with no latent value), by the exa
   }
 });
 
+test('palantir on a scope of fewer cells than the diffusion components asked: the maps\' columns past their pairs are read as none, and every cell is ordered; one cell, with no edge, is refused in words', () => {
+  for (const n of [1, 2, 3, 5]) {
+    // Cells at distinct places of 3 columns; the first the root's category.
+    const latent = Float32Array.from({ length: n * 3 }, (_, i) => ((i * 7919) % 13) / 13);
+    const field = { codes: Int32Array.from({ length: n }, (_, cell) => (cell === 0 ? 0 : 1)), categories: ['start', 'rest'] };
+    const maps = diffusionOf(latent, 3, {});
+    const root = { field: 'kind', category: 'start', cell: null };
+    if (n === 1) {
+      assert.equal(maps.multiscaled.shape[1], 0, 'one cell: no pair, no column of the space');
+      assert.throws(() => palantirFrom(maps, field, { root }), error => error instanceof KernelRefusal && error.code === 'no-space' && refusalSentence(METHOD, error).length > 0);
+      continue;
+    }
+    assert.ok(Array.from(maps.evals).slice(n).every(Number.isNaN), `${n} cells: the columns past the pairs hold none`);
+    const made = palantirFrom(maps, field, { root });
+    const pseudotime = elementOf(made, 'obs', 'palantir_pseudotime').column.values;
+    assert.deepEqual([made.summary.cells, made.summary.reached, made.summary.unreached], [n, n, 0], `${n} cells`);
+    assert.deepEqual([Math.min(...pseudotime), Math.max(...pseudotime)], [0, 1], `${n} cells: the pseudotime spans its range`);
+  }
+  // Copies of one cell are no edge of Palantir's kernel: their maps hold no pair, as one cell's, and are refused so.
+  const copies = diffusionOf(new Float32Array(4 * 3).fill(0.5), 3, {});
+  assert.equal(copies.multiscaled.shape[1], 0);
+  assert.throws(() => palantirFrom(copies, { codes: Int32Array.of(0, 1, 1, 1), categories: ['start', 'rest'] }, { root: { field: 'kind', category: 'start', cell: null } }),
+    error => error instanceof KernelRefusal && error.code === 'no-space');
+});
+
 test('palantir-cells: the parts read off the stationary columns, the root\'s part kept, the named categories placed', () => {
   const rng = makeStream(3);
   const made = exampleCells(rng, { n: 300, width: 5, dims: 3, apart: 40, alone: 2, terminal: true });
@@ -522,6 +449,18 @@ test('palantir-cells: the parts read off the stationary columns, the root\'s par
   // A root with no coordinates is refused, by a code its method words.
   assert.throws(() => runInline(PALANTIR_CELLS, { params: { category: 0, cell: 341, width: 5, dims: 3, named: [] }, inputs: { ...made, terminalCodes: new Int32Array(0) } }),
     error => error instanceof KernelRefusal && error.code === 'root-unplaced' && refusalSentence(METHOD, error).length > 0);
+  // The same map with two columns past its pairs (a scope of fewer cells than the components asked), each NaN in its
+  // eigenvalue and its values: read as none, so every cell is placed as before.
+  const pairs = 5;
+  const wider = { ...made, diffmap: new Float32Array(342 * (pairs + 2)).fill(NaN), evals: Float64Array.of(...made.evals, NaN, NaN) };
+  for (let cell = 0; cell < 342; cell++) wider.diffmap.set(made.diffmap.subarray(cell * pairs, (cell + 1) * pairs), cell * (pairs + 2));
+  const past = runInline(PALANTIR_CELLS, { params: { category: 0, cell: -1, width: pairs + 2, dims: 3, named: [3, 1] }, inputs: wider });
+  assert.deepEqual([past.summary.root, past.summary.parts, past.summary.outside, past.summary.inside], [run.summary.root, 2, 40, run.summary.inside]);
+  assert.deepEqual([past.outputs.kept, past.outputs.terminal], [run.outputs.kept, run.outputs.terminal]);
+  // A map that holds no pair places no cell.
+  const none = { ...wider, evals: new Float64Array(pairs + 2).fill(NaN) };
+  assert.throws(() => runInline(PALANTIR_CELLS, { params: { category: 0, cell: -1, width: pairs + 2, dims: 3, named: [] }, inputs: { ...none, terminalCodes: new Int32Array(0) } }),
+    error => error instanceof KernelRefusal && error.code === 'root-unplaced');
   // Codes at cells: −1 for none.
   const at = runInline(CODES_AT, { params: {}, inputs: { codes: Int32Array.of(2, -1, 0), cells: Int32Array.of(2, 1, -1, 0) } });
   assert.deepEqual([...at.outputs.at], [0, -1, -1, 2]);

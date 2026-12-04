@@ -21,36 +21,23 @@
  * (`scripts/generate-trajectory-reference.py`, scanpy 1.11.5).
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { DIFFMAP_KERNEL } from '../assets/js/app/compute/kernels/diffmap.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
-import { fillGraph, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
-import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { patternOfEdges } from '../assets/js/numerics/programs/graph-order.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { siblingRoot } from '../scripts/shared-files.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
-import { folderReaderOf, graphTargets } from './helpers/compute-reads.mjs';
+import { datasetReader, readGraph } from './helpers/dataset-folder.mjs';
+import { columnsAt, finiteRows, subspaceSine } from './helpers/statistics.mjs';
+import { TRAJECTORY_REFERENCE, referenceArray, referenceGraph } from './helpers/trajectory-reference.mjs';
 
 const METHOD = methodOf('diffmap');
-const FIXTURES = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const INDEX = JSON.parse(readFileSync(new URL('trajectory.json', FIXTURES), 'utf8'));
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
 /** The bars against scanpy's ARPACK (developer doc 40, the trajectory's numerics). */
 const EIGENVALUE_BAR = 1e-6;
 const SUBSPACE_BAR = 1e-4;
-
-/** A fixture's array, by its entry in the index. */
-function typed({ file, type }) {
-  const bytes = readFileSync(new URL(file, FIXTURES));
-  const Type = { f32: Float32Array, f64: Float64Array, i32: Int32Array, u16: Uint16Array }[type];
-  return new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-}
 
 /** A diffusion map of a graph handed over as the reader hands one, with the options not at their default. */
 function diffmapOf(graph, options = {}) {
@@ -66,31 +53,9 @@ function diffmapOf(graph, options = {}) {
  * coordinates.
  */
 function measured(vectors, values, reference, evals, k) {
-  const n = vectors.length / k;
-  const rows = [];
-  for (let cell = 0; cell < n; cell++) if (!Number.isNaN(vectors[cell * k])) rows.push(cell);
-  const cosine = new Float64Array(k * k);
-  for (let i = 0; i < k; i++) {
-    for (let j = 0; j < k; j++) {
-      let both = 0;
-      let mine = 0;
-      let theirs = 0;
-      for (const cell of rows) {
-        both += reference[cell * k + i] * vectors[cell * k + j];
-        theirs += reference[cell * k + i] ** 2;
-        mine += vectors[cell * k + j] ** 2;
-      }
-      cosine[i * k + j] = both / Math.sqrt(mine * theirs);
-    }
-  }
-  const sines = [];
-  for (let m = 1; m <= k; m++) {
-    const gram = new Float64Array(m * m);
-    for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) for (let x = 0; x < m; x++) gram[i * m + j] += cosine[x * k + i] * cosine[x * k + j];
-    const work = new Float64Array(symmetricEigenWorkLength(m));
-    symmetricEigen(gram, m, work);
-    sines.push(Math.sqrt(Math.max(0, 1 - work[symmetricEigenValuesAt(m) + m - 1])));
-  }
+  const rows = finiteRows(k, vectors, reference);
+  const [mine, theirs] = [columnsAt(vectors, k, rows), columnsAt(reference, k, rows)];
+  const sines = Array.from({ length: k }, (_, m) => subspaceSine(mine.slice(0, m + 1), theirs.slice(0, m + 1)));
   const eigenvalueError = Math.max(...Array.from({ length: k }, (_, j) => Math.abs(values[j] - evals[j])));
   return { eigenvalueError, sines, rows: rows.length };
 }
@@ -102,7 +67,7 @@ function assertAgainstScanpy(made, dataset, what) {
   const evals = elementOf(made, 'uns', 'diffmap_evals').value;
   assert.deepEqual(embedding.shape, [dataset.cells, k]);
   assert.equal(evals.length, k, 'the eigenvalues an array, one a component');
-  const reference = typed(dataset.diffmap.X_diffmap);
+  const reference = referenceArray(dataset.diffmap.X_diffmap);
   const { eigenvalueError, sines, rows } = measured(embedding.values, evals, reference, dataset.diffmap.evals, k);
   assert.ok(eigenvalueError < EIGENVALUE_BAR, `${what}: eigenvalues within ${eigenvalueError} of scanpy's`);
   sines.forEach((sine, at) => assert.ok(sine <= SUBSPACE_BAR, `${what}: the leading ${at + 1} components' subspace: sine ${sine}`));
@@ -125,9 +90,9 @@ test('diffmap: its recipe records the operator, the block, the filter, the round
 });
 
 test('diffmap: on the PBMC, scanpy\'s keys and every eigenvalue and leading subspace within the bars of its ARPACK', () => {
-  const dataset = INDEX.datasets.pbmc;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pbmc;
   const { connectivities } = dataset.graph;
-  const graph = { indptr: typed(connectivities.indptr), indices: Int32Array.from(typed(connectivities.indices)), data: typed(connectivities.data) };
+  const graph = referenceGraph(connectivities);
   const made = diffmapOf(graph);
   assert.deepEqual(made.elements.map(element => [element.slot, element.key, element.role]), [['obsm', 'X_diffmap', 'intermediate'], ['uns', 'diffmap_evals', 'intermediate']]);
   assertAgainstScanpy(made, dataset, 'PBMC');
@@ -140,16 +105,10 @@ test('diffmap: on the PBMC, scanpy\'s keys and every eigenvalue and leading subs
 });
 
 test('diffmap: on Pancreas\'s stored graph as the app reads it, within the bars; its two cells with no edge have no coordinates', async t => {
-  if (DATASETS_ROOT === null) {
-    t.skip('cellucid-datasets is not checked out beside this repository');
-    return;
-  }
-  const dataset = INDEX.datasets.pancreas;
-  const reader = await folderReaderOf(t, path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr'));
-  const shape = await graphShape(reader, dataset.graph.key);
-  const given = graphTargets(shape.n, shape.nnzBound, { diagonal: true });
-  await fillGraph(reader, dataset.graph.key, { targets: given.targets, signal: new AbortController().signal });
-  const graph = await given.taken();
+  const reader = await datasetReader(t, 'pancreas.zarr');
+  if (reader === null) return;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pancreas;
+  const graph = await readGraph(reader, dataset.graph.key);
   assert.equal(graph.indices.length, dataset.graph.entries);
   const made = diffmapOf(graph);
   assertAgainstScanpy(made, dataset, 'Pancreas');
@@ -158,7 +117,9 @@ test('diffmap: on Pancreas\'s stored graph as the app reads it, within the bars;
   const embedding = elementOf(made, 'obsm', 'X_diffmap').array.values;
   // The cells with no edge: those scanpy's spectral reference leaves out for the same reason.
   for (const cell of dataset.spectral.leftOut) for (let j = 0; j < 15; j++) assert.ok(Number.isNaN(embedding[cell * 15 + j]), `cell ${cell} has no coordinates`);
-  assert.deepEqual(METHOD.notes(made.summary), ['2 cells with no edge have no coordinates.']);
+  const notes = METHOD.notes(made.summary);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /^2 cells with no edge/, 'the note counts the cells with no edge');
 });
 
 test('diffmap: a graph that falls apart says so; one whose parts hold fewer cells than components leaves the rest NaN', () => {

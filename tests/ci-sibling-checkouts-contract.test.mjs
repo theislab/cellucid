@@ -16,6 +16,8 @@ import test from 'node:test';
 import { ACTION_REFERENCE_PAGE } from '../scripts/generate-action-reference.mjs';
 import { SHORTCUT_REFERENCE_PAGE } from '../scripts/generate-shortcut-reference.mjs';
 import { sharedPathsIn } from '../scripts/shared-files.mjs';
+import { DATASET_FOLDERS } from './helpers/dataset-folder.mjs';
+import { SAMPLES } from './browser/helpers/datasets-host.mjs';
 import { checkoutOf, readWorkflow } from './helpers/workflow.mjs';
 
 const WORKFLOW = readWorkflow('test.yml');
@@ -73,10 +75,12 @@ test('the Node job checks out every file the contracts read of cellucid-r', () =
   ].sort());
 });
 
-test('the Node job checks out the published session presets of cellucid-datasets, and their reader', () => {
+test('the Node job checks out the published session presets of cellucid-datasets, their reader, and every dataset folder a test reads', () => {
   assert.deepEqual(sparseList('cellucid-datasets'), [
     'anndata/datasets.json',
     'anndata/*.cellucid-session',
+    // The validation tests read each folder as the app reads it (`datasetReader()`), and read no other.
+    ...DATASET_FOLDERS.map(name => `anndata/${name}/`),
     // `state-record-added-keys.test.mjs` reads the starting views as they are
     // published (`readStartingView()`); the module imports its store reader.
     'scripts/publish_session_preset.mjs',
@@ -97,6 +101,16 @@ test('the viewers job checks out cellucid-python for its package and the golden 
   const rPackage = checkoutOf(WORKFLOW.jobs.viewers, 'cellucid-r');
   assert.ok(rPackage, 'the viewers job checks out cellucid-r');
   assert.equal(rPackage['sparse-checkout'], undefined);
+});
+
+test('the viewers job checks out every sample the browser specs open, each with its preset, and requires them', () => {
+  // A folder (a `.zarr`) is checked out whole, a file by its name.
+  assert.deepEqual(sparseList('cellucid-datasets', 'viewers'), [
+    'anndata/datasets.json',
+    ...Object.entries(SAMPLES).flatMap(([id, sample]) => [`anndata/${id}.cellucid-session`, `anndata/${sample}${sample.endsWith('.zarr') ? '/' : ''}`]),
+  ]);
+  assert.equal(WORKFLOW.jobs.viewers.env.CELLUCID_DATASETS_ROOT, '${{ github.workspace }}/siblings/cellucid-datasets');
+  assert.equal(WORKFLOW.jobs.viewers.env.CELLUCID_REQUIRE_SIBLINGS, '1', 'a sample missing there is a failure (`skipWithoutSample`)');
 });
 
 test('the Node job checks out the contract corpus of cellucid-annotation, and asks for every sibling', () => {

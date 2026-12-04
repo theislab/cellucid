@@ -59,7 +59,8 @@ export const CODES_AT = defineProgram({
     return { summary: { cells: S.cells, none } };
   },
 
-  work: S => [{ phase: 'pick', count: S.cells }],
+  work: S => [{ phase: 'pick', count: S.cells, calls: S.cells === 0 ? 0 : 1 }],
+
 
   // One worker's nanoseconds a cell, for a price before this machine has run it: a few reads (developer doc 40).
   rates: {

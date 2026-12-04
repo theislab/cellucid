@@ -988,22 +988,25 @@ export function createAutosave({
     if (lastHeader === null) return;
     if (entryId === null) await startEntry();
     const mode = claiming ? 'claim' : (dirtyAll ? 'whole' : 'update');
-    // The values it reads across awaits stay readable while it reads them (`value-pool.js` hold).
-    const unhold = history.pool.hold();
-    let prepared;
+    const app = await stamp();
+    let batch;
     try {
-      prepared = await prepare(mode !== 'update');
-    } finally {
-      unhold();
-    }
-    const { listing, batch } = prepared;
-    // Counted before the write: one that fails is followed by a whole write, which counts again.
-    const bytes = ledger.apply(batch, mode !== 'update');
-    const entry = entryRecord(listing, entryId, { kind: 'autosave', name: null, createdAt: entryCreatedAt, bytes, app: await stamp() });
-    try {
+      // The values it reads across awaits stay readable while it reads them (`value-pool.js` hold).
+      const unhold = history.pool.hold();
+      let prepared;
+      try {
+        prepared = await prepare(mode !== 'update');
+      } finally {
+        unhold();
+      }
+      batch = prepared.batch;
+      // Counted before the write: one that fails is followed by a whole write, which counts again.
+      const bytes = ledger.apply(batch, mode !== 'update');
+      const entry = entryRecord(prepared.listing, entryId, { kind: 'autosave', name: null, createdAt: entryCreatedAt, bytes, app });
       await store.write({ entry, owner, mode, ...storeBatch(batch) });
     } catch (error) {
-      // What was taken is written again next time, whole.
+      // What was taken is written again next time, whole: the changes are taken before their records are
+      // read, so a read that fails (a value the history does not hold) loses none of them.
       markAll();
       if (error instanceof SavedStateRecordsGone) {
         // Something it left out as held was collected meanwhile: written whole, nothing assumed held.

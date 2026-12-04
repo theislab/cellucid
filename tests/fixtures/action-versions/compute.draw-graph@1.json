@@ -1,0 +1,158 @@
+{
+  "examples": [
+    {
+      "cells": "all",
+      "graph": null,
+      "gravity": 1,
+      "if_exists": "replace",
+      "init_paga": null,
+      "init_pos": "pca",
+      "key_added": null,
+      "maxiter": 500,
+      "n_components": 2,
+      "random_state": 0,
+      "scaling_ratio": 2,
+      "show": false,
+      "theta": 0.7
+    },
+    {
+      "cells": {
+        "categories": [
+          "T cells"
+        ],
+        "field": "x"
+      },
+      "graph": null,
+      "gravity": 1,
+      "if_exists": "replace",
+      "init_paga": null,
+      "init_pos": "pca",
+      "key_added": null,
+      "maxiter": 500,
+      "n_components": 2,
+      "random_state": 0,
+      "scaling_ratio": 2,
+      "show": false,
+      "theta": 0.7
+    }
+  ],
+  "params": {
+    "additionalProperties": false,
+    "properties": {
+      "cells": {
+        "default": "all",
+        "oneOf": [
+          {
+            "pattern": "^(all|visible|page:.+)$",
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "categories": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array",
+                "uniqueItems": true
+              },
+              "field": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "field",
+              "categories"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "graph": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "gravity": {
+        "default": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "if_exists": {
+        "default": "replace",
+        "enum": [
+          "replace",
+          "keep"
+        ],
+        "type": "string"
+      },
+      "init_paga": {
+        "default": null,
+        "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "init_pos": {
+        "default": "pca",
+        "enum": [
+          "pca",
+          "spectral",
+          "paga"
+        ],
+        "type": "string"
+      },
+      "key_added": {
+        "default": null,
+        "minLength": 1,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "maxiter": {
+        "default": 500,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "n_components": {
+        "default": 2,
+        "enum": [
+          2,
+          3
+        ],
+        "type": "integer"
+      },
+      "random_state": {
+        "default": 0,
+        "maximum": 4294967295,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "scaling_ratio": {
+        "default": 2,
+        "exclusiveMinimum": 0,
+        "type": "number"
+      },
+      "show": {
+        "default": false,
+        "type": "boolean"
+      },
+      "theta": {
+        "default": 0.7,
+        "minimum": 0,
+        "type": "number"
+      }
+    },
+    "type": "object"
+  },
+  "type": "compute.draw-graph",
+  "version": 1
+}

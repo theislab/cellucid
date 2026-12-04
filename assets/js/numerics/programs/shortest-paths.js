@@ -263,9 +263,10 @@ export const SHORTEST_PATHS = defineProgram({
   // In entries and vertices visited: the lengths read once, and each source's search over its component and its row
   // written.
   work: S => [
-    { phase: 'weights', count: S.entriesMost },
-    { phase: 'paths', count: S.sources * (S.n + S.entriesMost) },
-    { phase: 'summary', count: S.sources },
+    { phase: 'weights', count: S.entriesMost, calls: 1 },
+    { phase: 'paths', count: S.sources * (S.n + S.entriesMost), calls: S.blocks },
+    { phase: 'summary', count: S.sources, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs, for

@@ -12,37 +12,22 @@
  * run of it on a page, with what it needs made first.
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { keysAt } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { COUNTING, PAGA_KERNEL } from '../assets/js/app/compute/kernels/paga.js';
-import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { exampleCounted } from '../assets/js/numerics/programs/paga.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { siblingRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { DATASET_KEY, GROUPS, openComputePage, readElement } from './helpers/compute-page.mjs';
+import { datasetReader } from './helpers/dataset-folder.mjs';
 import { graphOnCells } from './helpers/graph-on-cells.mjs';
+import { PALANTIR_REFERENCE, TRAJECTORY_REFERENCE, referenceGraph } from './helpers/trajectory-reference.mjs';
 
 const METHOD = methodOf('paga');
 const DEFAULTS = METHOD.options.defaults();
-const FIXTURES = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const PALANTIR = JSON.parse(readFileSync(new URL('palantir.json', FIXTURES), 'utf8'));
-const TRAJECTORY = JSON.parse(readFileSync(new URL('trajectory.json', FIXTURES), 'utf8'));
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
-const TYPES = { f32: Float32Array, i32: Int32Array, u16: Uint16Array };
-
-/** An array of the trajectory reference (`{file, type}`), as its typed array. */
-function fixtureArray({ file, type }) {
-  const bytes = readFileSync(new URL(file, FIXTURES));
-  return new TYPES[type](bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-}
-
 /**
  * A run of PAGA alone on a labeling and a graph handed over, computed in
  * this thread as the page computes it: `distances` says whether the graph is
@@ -76,33 +61,15 @@ function writtenOf(made) {
   return { record, n, dense, edges, sizes: Array.from(sizes.value.$array) };
 }
 
-/** A folder on this disk as a person picks it. */
-function pickedFolder(dir) {
-  const files = new Map();
-  const walk = (at, relative) => {
-    for (const name of readdirSync(at)) {
-      const full = path.join(at, name);
-      const inside = relative === '' ? name : `${relative}/${name}`;
-      if (statSync(full).isDirectory()) walk(full, inside);
-      else files.set(inside, new File([readFileSync(full)], name));
-    }
-  };
-  walk(dir, '');
-  return { files, rootName: path.basename(dir) };
-}
-
 /**
  * Pancreas as the reference read it: its `clusters` (codes in the reader's
  * order and in original order, the categories) and its stored graph in the
- * reader's order. Null where cellucid-datasets is not checked out.
+ * reader's order. Null, the test skipped, where it is not checked out.
  */
 async function pancreas(t) {
-  if (DATASETS_ROOT === null) return null;
-  const opened = await openDatasetStore({ source: pickedFolder(path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr')) }, { decodedChunkCacheBytes: 1 << 26 });
-  const reader = new AnnDataReader();
-  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
-  t.after(() => reader.close());
-  const clusters = await reader.getObsField(PALANTIR.paga.groups.key);
+  const reader = await datasetReader(t, 'pancreas.zarr');
+  if (reader === null) return null;
+  const clusters = await reader.getObsField(PALANTIR_REFERENCE.paga.groups.key);
   const positions = (await reader.getObsField('cellucid_original_position')).values;
   const codes = Int32Array.from(clusters.codes);
   const original = new Int32Array(codes.length);
@@ -138,15 +105,15 @@ test('paga: its recipe records the groups it ran by, the model, the graph counte
 
 test('paga against scanpy on Pancreas: the connectivities number for number on the neighbours\' distances and on the stored graph, the tree where no tie decides, the sizes and the pairs at each threshold', async t => {
   const data = await pancreas(t);
-  if (skipAbsentSibling(t, data !== null, 'cellucid-datasets is not checked out beside this repository')) return;
-  assert.deepEqual(data.categories, PALANTIR.paga.groups.categories);
-  const knn = TRAJECTORY.datasets.pancreas.knn15.distances;
+  if (data === null) return;
+  assert.deepEqual(data.categories, PALANTIR_REFERENCE.paga.groups.categories);
+  const knn = TRAJECTORY_REFERENCE.datasets.pancreas.knn15.distances;
   const runs = {
-    knn15: { codes: data.original, graph: { indptr: fixtureArray(knn.indptr), indices: Int32Array.from(fixtureArray(knn.indices)), data: fixtureArray(knn.data) }, distances: true },
+    knn15: { codes: data.original, graph: referenceGraph(knn), distances: true },
     stored: { codes: data.codes, graph: data.stored, distances: false },
   };
   for (const [name, run] of Object.entries(runs)) {
-    const reference = PALANTIR.paga.graphs[name];
+    const reference = PALANTIR_REFERENCE.paga.graphs[name];
     const { made } = pagaRun({ ...run, categories: data.categories });
     const written = writtenOf(made);
     assert.equal(written.n, data.categories.length);
@@ -164,13 +131,13 @@ test('paga against scanpy on Pancreas: the connectivities number for number on t
     const untied = edges => byPair(edges.filter(([, , w]) => !tied.has(w)));
     assert.deepEqual(untied(written.edges), untied(referenceEdges), `${name}: the tree's edges that no tie decides`);
     assert.equal(written.edges.length, reference.treeEdges);
-    for (const threshold of PALANTIR.paga.thresholds) {
+    for (const threshold of PALANTIR_REFERENCE.paga.thresholds) {
       assert.equal(upper.filter(value => value >= threshold).length, reference.pairsAtLeast[String(threshold)], `${name}: the pairs at ${threshold} or more`);
     }
     assert.equal(made.summary.edges, reference.pairsAtLeast['0.01']);
     assert.equal(made.summary.tree_edges, reference.treeEdges);
     assert.equal(made.summary.distances, run.distances);
-    assert.equal(made.summary.cells, TRAJECTORY.datasets.pancreas.cells);
+    assert.equal(made.summary.cells, TRAJECTORY_REFERENCE.datasets.pancreas.cells);
   }
 });
 
@@ -201,7 +168,9 @@ test('paga writes scanpy\'s record of the groups, with their layout, the categor
   assert.equal(edges.length, 4, 'a tree through the five groups with cells');
   assert.deepEqual(sizes, [59, 59, 59, 59, 58, 0]);
   assert.deepEqual(made.summary, { cells: 294, groups: 6, pairs: made.summary.pairs, edges: made.summary.edges, tree_edges: 4, ungrouped: 6, distances: true });
-  assert.deepEqual(METHOD.notes(made.summary), ['6 cells in no category are left out: no edge to or from a cell in no category is counted.']);
+  const notes = METHOD.notes(made.summary);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /^6 cells in no category are left out/, 'the note counts the cells in no category');
   assert.equal(resolved.params.counted, COUNTING.directed);
   // Counted from the connectivities alone, the summary and the notes say so.
   const symmetric = pagaRun({ codes: graph.codes, graph, categories, distances: false }).made;

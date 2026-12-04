@@ -33,7 +33,7 @@ import { openZarr } from '../assets/js/formats/zarr/index.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { createMulberry32 } from '../assets/js/app/utils/random-utils.js';
-import { orderByKey, orderByKeyCarried, sortByKeyWithValues, sortUint32 } from '../assets/js/utils/radix-order.js';
+import { orderByKey, orderByKeyCarried, sortByKeyWithValues, sortRangeCarried, sortUint32 } from '../assets/js/utils/radix-order.js';
 import { fileOrderedAccess, restrictedAccess } from '../assets/js/data/anndata/prefix-column-index.js';
 import { runsOfPositions } from '../assets/js/data/anndata/views/cell-subset.js';
 import { until } from './helpers/until.mjs';
@@ -446,7 +446,7 @@ test('a gene\'s entries put in a blocks order are placed run by run: the same en
   assert.equal(looked, 1, 'the lookup is made for the gene with fewer entries than runs only');
 });
 
-test('ordering keys walks a few digit counts a key, never 65,536 a pass, and gives the stable order', () => {
+test('ordering keys walks a few digit counts a key, never 65,536 a pass, and gives the stable order, of a whole array or a range', () => {
   const random = createMulberry32(5);
   const fill = Uint32Array.prototype.fill;
   for (const n of [2, 3, 150, 1000, 70_000]) {
@@ -455,10 +455,18 @@ test('ordering keys walks a few digit counts a key, never 65,536 a pass, and giv
       for (let i = 0; i < n; i++) keys[i] = Math.floor(random() * (largest + 1));
       let counted = 0;
       let passes = 0;
+      // A range of larger arrays, between values no sort may touch, with the spare halves of its passes elsewhere.
+      const before = 5;
+      const rangeKeys = new Uint32Array(before + n + 3).fill(0xdeadbeef);
+      rangeKeys.set(keys, before);
+      const rangeOrder = new Int32Array(before + n + 3).fill(-9);
+      for (let i = 0; i < n; i++) rangeOrder[before + i] = i;
+      const spareKeys = new Uint32Array(n + 7);
+      const spareOrder = new Int32Array(n + 2);
       Uint32Array.prototype.fill = function countedFill(...args) {
-        // The digit counts are cleared once a pass.
-        if (args[0] === 0 && args.length === 1) {
-          counted += this.length;
+        // The digit counts are cleared once a pass, as far as the pass's digits.
+        if (args[0] === 0 && args[1] === 0 && args.length === 3) {
+          counted += args[2];
           passes++;
         }
         return fill.apply(this, args);
@@ -472,6 +480,7 @@ test('ordering keys walks a few digit counts a key, never 65,536 a pass, and giv
         carried = orderByKeyCarried(keys.slice());
         sorted = sortUint32(keys.slice());
         pairs = sortByKeyWithValues(keys.slice(), Float32Array.from(keys, (_, i) => i));
+        sortRangeCarried(rangeKeys, rangeOrder, before, before + n, spareKeys, 7, spareOrder, 2);
       } finally {
         Uint32Array.prototype.fill = fill;
       }
@@ -484,6 +493,11 @@ test('ordering keys walks a few digit counts a key, never 65,536 a pass, and giv
       assert.deepEqual(Array.from(sorted), Array.from(keys).sort((a, b) => a - b), `${n} keys below ${largest}: sorted`);
       assert.deepEqual(Array.from(pairs.keys), expected.map(i => keys[i]), `${n} keys below ${largest}: pairs' keys sorted`);
       assert.deepEqual(Array.from(pairs.values), expected, `${n} keys below ${largest}: each value moved with its key, equal keys in order`);
+      assert.deepEqual(Array.from(rangeOrder.subarray(before, before + n)), expected, `${n} keys below ${largest}: a range's order, each key carried`);
+      assert.deepEqual(Array.from(rangeKeys.subarray(before, before + n)), expected.map(i => keys[i]), `${n} keys below ${largest}: a range's keys sorted`);
+      for (const [array, value] of [[rangeKeys, 0xdeadbeef], [rangeOrder, -9]]) {
+        assert.ok(array.subarray(0, before).every(v => v === value) && array.subarray(before + n).every(v => v === value), `${n} keys below ${largest}: nothing outside the range changed`);
+      }
     }
   }
 });

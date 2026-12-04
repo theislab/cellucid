@@ -49,6 +49,7 @@ import { arraysNamed } from '../assets/js/app/actions/param-names.js';
 import { createComputedRefs } from '../assets/js/app/compute/refs.js';
 import { createViewCarry } from '../assets/js/app/session/view-carry.js';
 import { leavingOf, mappingWithout } from '../assets/js/app/compute/computed-data.js';
+import { canonicalEmbeddingId } from '../assets/js/data/data-mapping.js';
 import {
   EMPTY_COMPUTED, computedHolds, computedPart, computedPartMade, computedPartRead, dependantsOf, describeComputed, elementKey, mountRequestsOf, unionOf,
   withResult, withoutResults,
@@ -314,6 +315,24 @@ test('a view carried over a reading of other cells settles what it put back: the
   failing.provide('views', { capture: () => null, restore: () => {}, settle: () => { settled.push('views'); } });
   assert.deepEqual(await createViewCarry({ domains: failing }).restore({ computed: null, views: null }), ['The reader is gone.']);
   assert.deepEqual(settled, ['views']);
+});
+
+test('a landing says its result is shown, unasked, when the view in focus shows an embedding the result wrote', async t => {
+  const page = await openComputedPage(t);
+  const { computed, state, n } = page;
+  const umap = await page.result(page.recipe('umap'), [embedding(n, 'X_new')]);
+  const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
+  let shows = () => null;
+  state.getViewLayoutKey = () => shows();
+  const shown = async result => (await computed.land({ result })).shown;
+  assert.equal(await shown(umap), false, 'the view shows no embedding');
+  shows = () => canonicalEmbeddingId('X_new', [0, 1], { width: 2 });
+  assert.equal(await shown(umap), true);
+  assert.equal(await shown(leiden), false, 'a result that wrote no embedding the view shows');
+  shows = () => { throw new RangeError('Layout state is not published for view "live".'); };
+  assert.equal(await shown(umap), false, 'a view with no layout published shows nothing');
+  shows = () => { throw new Error('Published layout state is invalid.'); };
+  await assert.rejects(computed.land({ result: umap }), /invalid/);
 });
 
 test('a key another result is under: the move to each state shows that state\'s column, and the column is another field', async t => {

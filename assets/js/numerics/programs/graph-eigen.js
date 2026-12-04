@@ -1019,33 +1019,41 @@ export const GRAPH_EIGEN = defineProgram({
     const products = productsMost(params.rounds, params.degree);
     // An orthonormalisation: two deflations, two SVQB rotations and a third where a column died.
     const orthonormal = params.rounds + 1;
+    // Each segment iterated makes its own calls: as many as its segments of more rows than the small limit can be,
+    // or one where the starts are not known yet (a chain links graph-order's whole n + 1 starts), as a graph read whole
+    // has. An orthonormalisation calls each deflation's projection, fold and deflation twice, and SVQB's gram, fold,
+    // solve and rotation twice; where a column died, its start, the deflations and one SVQB once more.
+    const segments = S.starts - 1;
+    const large = segments === n ? Math.min(1, n) : Math.min(segments, Math.floor(n / (S.smallLimit + 1)));
+    const eachLarge = calls => large * calls;
     return [
-      { phase: 'count', count: n + 1 },
-      { phase: 'strength', count: entriesMost + n },
+      { phase: 'count', count: n + 1, calls: 1 },
+      { phase: 'strength', count: entriesMost + n, calls: 1 },
       ...orderedGraphWork(S),
-      { phase: 'scales', count: entriesMost + n },
-      { phase: 'segment', count: 1 },
-      { phase: 'trivialNorm', count: n },
-      { phase: 'trivialScale', count: n },
-      { phase: 'fold', count: groups * (1 + steps * 2 * l * l + orthonormal * (2 * l + 3 * l * l) + S.right * k) },
-      { phase: 'start', count: n * l * 2 },
-      { phase: 'project', count: orthonormal * 2 * n * l },
-      { phase: 'deflate', count: orthonormal * 2 * n * l },
-      { phase: 'gram', count: (steps + 1 + orthonormal * 3) * n * l * l },
-      { phase: 'ritz', count: steps * l * l * l },
-      { phase: 'svqb', count: orthonormal * 3 * l * l * l },
-      { phase: 'rotate', count: (steps * 2 + orthonormal * 3) * n * l * l },
-      { phase: 'product', count: products * (entriesMost + n) * l },
-      { phase: 'combine', count: params.rounds * n * l },
-      { phase: 'largest', count: n * l },
-      { phase: 'pairs', count: l },
-      { phase: 'keep', count: n * k },
-      { phase: 'smallCuts', count: SMALL_UNITS },
-      { phase: 'small', count: n * S.smallLimit },
-      { phase: 'choose', count: n + k },
-      ...(S.right === 1 ? [{ phase: 'rightNorm', count: n * k }] : []),
-      { phase: 'place', count: n * k },
+      { phase: 'scales', count: entriesMost + n, calls: 1 },
+      { phase: 'segment', count: 1, calls: eachLarge(1) },
+      { phase: 'trivialNorm', count: n, calls: eachLarge(1) },
+      { phase: 'trivialScale', count: n, calls: eachLarge(1) },
+      { phase: 'fold', count: groups * (1 + steps * 2 * l * l + orthonormal * (2 * l + 3 * l * l) + S.right * k), calls: eachLarge(1 + steps + 7 * orthonormal) + S.right },
+      { phase: 'start', count: n * l * 2, calls: eachLarge(1 + orthonormal) },
+      { phase: 'project', count: orthonormal * 2 * n * l, calls: eachLarge(4 * orthonormal) },
+      { phase: 'deflate', count: orthonormal * 2 * n * l, calls: eachLarge(4 * orthonormal) },
+      { phase: 'gram', count: (steps + 1 + orthonormal * 3) * n * l * l, calls: eachLarge(steps + 3 * orthonormal) },
+      { phase: 'ritz', count: steps * l * l * l, calls: eachLarge(steps) },
+      { phase: 'svqb', count: orthonormal * 3 * l * l * l, calls: eachLarge(3 * orthonormal) },
+      { phase: 'rotate', count: (steps * 2 + orthonormal * 3) * n * l * l, calls: eachLarge(steps + 3 * orthonormal) },
+      { phase: 'product', count: products * (entriesMost + n) * l, calls: eachLarge(products) },
+      { phase: 'combine', count: params.rounds * n * l, calls: eachLarge(params.rounds) },
+      { phase: 'largest', count: n * l, calls: eachLarge(1) },
+      { phase: 'pairs', count: l, calls: eachLarge(1) },
+      { phase: 'keep', count: n * k, calls: eachLarge(1) },
+      { phase: 'smallCuts', count: SMALL_UNITS, calls: 1 },
+      { phase: 'small', count: n * S.smallLimit, calls: 1 },
+      { phase: 'choose', count: n + k, calls: 1 },
+      ...(S.right === 1 ? [{ phase: 'rightNorm', count: n * k, calls: 1 }] : []),
+      { phase: 'place', count: n * k, calls: 1 },
     ];
+
   },
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of eight (a phase of one unit: one

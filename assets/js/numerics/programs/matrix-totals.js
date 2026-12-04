@@ -235,11 +235,12 @@ export const MATRIX_TOTALS = defineProgram({
     return { summary: { cells: S.n, entries: counts + nonFinite + negative + nonInteger, nonFinite, negative, nonInteger, total } };
   },
   work: S => [
-    { phase: S.orientation === BY_GENES ? 'cells' : 'rows', count: S.entries },
+    { phase: S.orientation === BY_GENES ? 'cells' : 'rows', count: S.entries, calls: S.blocks },
     // The genes whose sums are asked for: marked, then summed beside the cells' totals.
-    { phase: 'want', count: S.K },
-    { phase: S.orientation === BY_GENES ? 'genes' : 'gsum', count: S.K > 0 ? S.entries : 0 },
-    { phase: 'place', count: S.n + S.K },
+    { phase: 'want', count: S.K, calls: S.K > 0 ? 1 : 0 },
+    { phase: S.orientation === BY_GENES ? 'genes' : 'gsum', count: S.K > 0 ? S.entries : 0, calls: S.K > 0 ? S.blocks : 0 },
+    { phase: 'place', count: S.n + S.K, calls: 1 },
+
     { exchange: 'gather', buffer: 'cellTotal', count: 1 },
     { exchange: 'gather', buffer: 'cellNonzero', count: 1 },
   ],

@@ -206,10 +206,10 @@ export function requireUnsValue(value, label) {
     requireFrame(value.$frame, label);
     return;
   }
-  if (typeof value === 'number') return;
-  if (value === null || value === undefined) {
-    throw new TypeError(`${label} is ${value}; only a key of uns or uns['cellucid'] itself is removed with null.`);
-  }
+  // Null is anndata's null element (`element-writer.js` `nullElement`), as anndata writes `None`; a key the copy removes is
+  // left out before it is checked.
+  if (typeof value === 'number' || value === null) return;
+  if (value === undefined) throw new TypeError(`${label} is undefined, which uns cannot hold: null is anndata's null element.`);
   if (typeof value === 'bigint') throw new TypeError(`${label} is a BigInt, which uns holds only in a typed array (a BigInt64Array).`);
   if (ArrayBuffer.isView(value)) {
     if (!isOneOf(value, NUMBER_ARRAYS)) throw new TypeError(`${label} is a ${value.constructor.name}, not an array of numbers.`);

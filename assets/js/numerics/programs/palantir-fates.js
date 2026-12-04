@@ -876,15 +876,16 @@ export const PALANTIR_FATES = defineProgram({
   // the terminal states' ranks and groups, the elimination at its most (`(W + b)³/3`), the projection every entry of D
   // and a fate of it, the fates one a fate of a cell.
   work: S => [
-    { phase: 'latest', count: S.named > 0 ? S.n : 0 },
-    { phase: 'states', count: S.waypoints * (1 + S.named) },
-    { phase: 'neighbors', count: S.statesMost * S.statesMost * (S.dims + 1) },
-    { phase: 'chain', count: S.statesMost * S.neighbors },
-    { phase: 'stationary', count: S.named > 0 ? 0 : STATIONARY_STEPS * S.statesMost * (S.neighbors + 2) },
-    { phase: 'terminal', count: S.named > 0 ? 0 : S.statesMost * (S.neighbors + 4 * S.dims) },
-    { phase: 'absorb', count: luWorkOf(S.statesMost, 0, S.statesMost) },
-    { phase: 'project', count: S.waypoints * S.n * (1 + S.fatesMost) },
-    { phase: 'fates', count: S.n * S.fatesMost },
+    { phase: 'latest', count: S.named > 0 ? S.n : 0, calls: S.named > 0 ? 1 : 0 },
+    { phase: 'states', count: S.waypoints * (1 + S.named), calls: 1 },
+    { phase: 'neighbors', count: S.statesMost * S.statesMost * (S.dims + 1), calls: 1 },
+    { phase: 'chain', count: S.statesMost * S.neighbors, calls: 1 },
+    { phase: 'stationary', count: S.named > 0 ? 0 : STATIONARY_STEPS * S.statesMost * (S.neighbors + 2), calls: S.named > 0 ? 0 : 1 },
+    { phase: 'terminal', count: S.named > 0 ? 0 : S.statesMost * (S.neighbors + 4 * S.dims), calls: S.named > 0 ? 0 : 1 },
+    { phase: 'absorb', count: luWorkOf(S.statesMost, 0, S.statesMost), calls: 1 },
+    { phase: 'project', count: S.waypoints * S.n * (1 + S.fatesMost), calls: S.blocks },
+    { phase: 'fates', count: S.n * S.fatesMost, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of the pool, for a price before this

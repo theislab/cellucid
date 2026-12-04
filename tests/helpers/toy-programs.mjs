@@ -144,7 +144,7 @@ export const TOY_ROUNDS = defineProgram({
     yield ['finish', snapshot];
     return { summary: { rounds, moved } };
   },
-  work: S => [{ phase: 'step', count: S.n * S.rounds }],
+  work: S => [{ phase: 'step', count: S.n * S.rounds, calls: S.rounds }],
   examples: [
     {
       name: 'a ring that stops by its tolerance',
@@ -258,7 +258,7 @@ export const TOY_RANKS = defineProgram({
     const [present] = yield ['keys'];
     return { summary: { sum, present }, lengths: { present } };
   },
-  work: S => [{ phase: 'count', count: S.n }, { phase: 'place', count: S.n }],
+  work: S => [{ phase: 'count', count: S.n, calls: 1 }, { phase: 'place', count: S.n, calls: 1 }],
   examples: [
     {
       name: 'many cells of few keys',
@@ -349,7 +349,7 @@ export const TOY_CHUNKS = defineProgram({
     yield ['emit'];
     return { summary: { passes: S.passes, low } };
   },
-  work: S => [{ phase: 'mix', count: S.n * S.passes }],
+  work: S => [{ phase: 'mix', count: S.n * S.passes, calls: S.passes }],
   examples: [
     {
       name: 'three passes in steps',
@@ -441,7 +441,7 @@ export const TOY_KERNELS = defineProgram({
     for (let round = 0; round < S.rounds; round++) seen = (yield ['bump', round])[0];
     return { summary: { seen } };
   },
-  work: S => [{ phase: 'bump', count: S.n * S.rounds }],
+  work: S => [{ phase: 'bump', count: S.n * S.rounds, calls: S.rounds }],
   examples: [
     {
       name: 'four rounds through the kernel',
@@ -859,7 +859,7 @@ export const TOY_PASS = defineProgram({
     return { summary: { entries, negatives, refused: 0, total } };
   },
   work: S => [
-    ...(S.orientation === 0 ? [{ phase: 'rows', count: 2 * S.n }] : [{ phase: 'genes', count: S.n }, { phase: 'geneFold', count: S.n }]),
+    ...(S.orientation === 0 ? [{ phase: 'rows', count: 2 * S.n, calls: 2 * S.blocks }] : [{ phase: 'genes', count: S.n, calls: S.blocks }, { phase: 'geneFold', count: S.n, calls: S.blocks }]),
     { exchange: 'gather', buffer: 'total', count: 1 },
     { exchange: 'gather', buffer: 'weighted', count: 1 },
   ],
@@ -941,7 +941,7 @@ export const TOY_OWNED_LATE = defineProgram({
     yield ['read'];
     return { summary: {} };
   },
-  work: S => [{ phase: 'fill', count: S.units }, { exchange: 'gather', buffer: 'acc', count: 1 }],
+  work: S => [{ phase: 'fill', count: S.units, calls: 2 }, { exchange: 'gather', buffer: 'acc', count: 1 }],
   examples: [{ name: 'six parts', params: {}, inputs: rng => ({ seed: Float64Array.from({ length: 24 }, () => rng.below(100)) }) }],
 });
 
@@ -1040,7 +1040,7 @@ export const TOY_FOLD = defineProgram({
     yield ['emit'];
     return { summary: {} };
   },
-  work: S => [{ phase: 'make', count: S.rows * S.columns }, { phase: 'slice', count: S.rows * S.columns * Math.min(1, S.slices) }, { phase: 'sum', count: S.sums * S.rows * S.columns }],
+  work: S => [{ phase: 'make', count: S.rows * S.columns, calls: 1 }, { phase: 'slice', count: S.rows * S.columns * Math.min(1, S.slices), calls: S.slices }, { phase: 'sum', count: S.sums * S.rows * S.columns, calls: S.sums }],
   examples: [
     {
       name: 'rows of very different sizes, more tiles than columns',
@@ -1106,7 +1106,7 @@ export const TOY_KEEPS_ANSWER = defineProgram({
     yield ['emit', first[0]];
     return { summary: {} };
   },
-  work: S => [{ phase: 'count', count: 2 * S.n }],
+  work: S => [{ phase: 'count', count: 2 * S.n, calls: 2 }],
   examples: [{ name: 'five', params: {}, inputs: () => ({ seed: Float64Array.of(1, 2, 3, 4, 5) }) }],
 });
 
@@ -1324,7 +1324,7 @@ export const TOY_ROWS_OUT = defineProgram({
     yield ['total'];
     return { summary: { elements } };
   },
-  work: S => [{ phase: 'rows', count: S.rows * S.n }, { phase: 'total', count: S.rows }],
+  work: S => [{ phase: 'rows', count: S.rows * S.n, calls: S.blocks }, { phase: 'total', count: S.rows, calls: 1 }],
   rates: { shared: { rows: 2, total: 1 }, handed: { rows: 2, total: 1 } },
   examples: [
     { name: 'seven rows of five', params: { rows: 7 }, inputs: rng => ({ x: Float32Array.from({ length: 5 }, () => rng.unit() * 4 - 2), D: outputRows(TOY_ROWS_OUT, 'D', { rows: 7 }, { x: 5 }, 3) }) },
@@ -1387,7 +1387,7 @@ export const TOY_ROWS_IN = defineProgram({
     yield ['finish'];
     return { summary: { rows } };
   },
-  work: (S, params) => [{ phase: 'add', count: params.traversals * S.rows * S.n }, { phase: 'finish', count: S.n }],
+  work: (S, params) => [{ phase: 'add', count: params.traversals * S.rows * S.n, calls: params.traversals * S.blocks }, { phase: 'finish', count: S.n, calls: 1 }],
   rates: { shared: { add: 2, finish: 1 }, handed: { add: 2, finish: 1 } },
   examples: [
     {
@@ -1414,6 +1414,38 @@ function advanceClock(ms) {
   if (typeof advance !== 'function') throw new Error('This toy runs on a thread whose clock is virtual (node-gang-virtual-clock-worker.mjs).');
   advance(ms);
 }
+
+/**
+ * `calls` calls of one phase, each of `perCall` counts, on a thread whose
+ * clock moves only by its steps: the run's first call takes `runUs`
+ * microseconds besides, every call `callUs`, every count `countUs` (a
+ * phase's part a run, a part a call and a part a count). One unit a call.
+ * Its rate is its clock's at a microsecond a count.
+ */
+export const TOY_CALLS = defineProgram({
+  id: 'toy-calls',
+  wasm: false,
+  shape: params => ({ calls: params.calls, perCall: params.perCall, runUs: params.runUs, callUs: params.callUs, countUs: params.countUs }),
+  buffers: () => ({ done: { type: 'f64', length: 1, role: 'output' } }),
+  phases: {
+    tick: {
+      units: () => 1,
+      scratch: [],
+      sends: (S, b) => b.done,
+      writes: (S, a, u, P, into) => into.write('done', 0, 1),
+      run(c, u, a) {
+        advanceClock(((a[0] === 0 ? c.S.runUs : 0) + c.S.callUs + c.S.perCall * c.S.countUs) / 1000);
+        c.v.done[0] = a[0] + 1;
+      },
+    },
+  },
+  *plan(S) {
+    for (let call = 0; call < S.calls; call++) yield ['tick', call];
+    return { summary: {} };
+  },
+  work: S => [{ phase: 'tick', count: S.calls * S.perCall, calls: S.calls }],
+  rates: { shared: { tick: 1000 }, handed: { tick: 1000 } },
+});
 
 /**
  * Each unit runs `steps` steps of `stepMs` each and writes how many times
@@ -1455,7 +1487,7 @@ export const TOY_LENDS = defineProgram({
     yield ['steps'];
     return { summary: {} };
   },
-  work: S => [{ phase: 'steps', count: S.units * S.steps }],
+  work: S => [{ phase: 'steps', count: S.units * S.steps, calls: 1 }],
 });
 
 /**
@@ -1465,12 +1497,14 @@ export const TOY_LENDS = defineProgram({
  * and `sum` reads them made; without, `sum` makes each value it reads,
  * `make`'s work inside its calls (`by` in its work), as a reader of a stream
  * does where its values are not made once (PCA's log1p readers). One unit a
- * call.
+ * call, each phase called once a run; a call of `make` or `sum` takes
+ * `fixedUs` besides (a phase's part a run and a call), and `place` no time.
+ * Its rates are its clock's at 250 µs a value made and 500 a value summed.
  */
 export const TOY_MADE = defineProgram({
   id: 'toy-made',
   wasm: false,
-  shape: (params, lengths) => ({ n: lengths.data, made: params.made ? 1 : 0, madeUs: params.madeUs, sumUs: params.sumUs }),
+  shape: (params, lengths) => ({ n: lengths.data, made: params.made ? 1 : 0, madeUs: params.madeUs, sumUs: params.sumUs, fixedUs: params.fixedUs }),
   buffers: S => ({
     data: { type: 'f64', length: S.n, role: 'input' },
     values: { type: 'f64', length: S.n, role: 'state' },
@@ -1483,6 +1517,7 @@ export const TOY_MADE = defineProgram({
       sends: (S, b) => b.values,
       writes: (S, a, u, P, into) => into.write('values', 0, S.n),
       run(c) {
+        advanceClock(c.S.fixedUs / 1000);
         for (let i = 0; i < c.S.n; i++) {
           c.v.values[i] = 2 * c.v.data[i];
           advanceClock(c.S.madeUs / 1000);
@@ -1496,6 +1531,7 @@ export const TOY_MADE = defineProgram({
       partial: 1,
       writes: () => {},
       run(c) {
+        advanceClock(c.S.fixedUs / 1000);
         for (let i = 0; i < c.S.n; i++) {
           if (c.S.made === 0) advanceClock(c.S.madeUs / 1000);
           c.part[0] += c.S.made === 1 ? c.v.values[i] : 2 * c.v.data[i];
@@ -1520,11 +1556,12 @@ export const TOY_MADE = defineProgram({
     return { summary: {} };
   },
   work: S => [
-    { phase: 'sum', count: S.n },
-    S.made === 1 ? { phase: 'make', count: S.n } : { phase: 'make', count: S.n, by: 'sum' },
-    { phase: 'place', count: 1 },
+    { phase: 'sum', count: S.n, calls: 1 },
+    S.made === 1 ? { phase: 'make', count: S.n, calls: 1 } : { phase: 'make', count: S.n, by: 'sum' },
+    // Placing the total is a call of no count.
+    { phase: 'place', count: 0, calls: 1 },
   ],
-  rates: { shared: { make: 1, sum: 1, place: 1 }, handed: { make: 1, sum: 1, place: 1 } },
+  rates: { shared: { make: 250_000, sum: 500_000, place: 1 }, handed: { make: 250_000, sum: 500_000, place: 1 } },
 });
 
 /**
@@ -1575,7 +1612,7 @@ export const TOY_PEERS_FIRST = defineProgram({
     yield ['emit'];
     return { summary: { parts } };
   },
-  work: S => [{ phase: 'mark', count: S.units }],
+  work: S => [{ phase: 'mark', count: S.units, calls: 1 }],
 });
 
 /**
@@ -1635,7 +1672,7 @@ export const TOY_FOLD_LENDS = defineProgram({
     yield ['emit'];
     return { summary: {} };
   },
-  work: S => [{ phase: 'lend', count: S.units * S.tiles }],
+  work: S => [{ phase: 'lend', count: S.units * S.tiles, calls: 1 }],
 });
 
 /**
@@ -1691,7 +1728,7 @@ export const TOY_WIDTHS = defineProgram({
     yield ['sum'];
     return { summary: {} };
   },
-  work: S => [{ phase: 'wide', count: S.units * S.width }, { phase: 'narrow', count: S.units * S.narrow }],
+  work: S => [{ phase: 'wide', count: S.units * S.width, calls: 1 }, { phase: 'narrow', count: S.units * S.narrow, calls: S.narrow }],
   // A unit's row and its writes are 1.6 MB, and the cells' values 1.1 MB: longer than one piece the page passes on.
   examples: [{
     name: 'three units of 200,000, 140,000 cells, twelve narrow calls',
@@ -1738,7 +1775,7 @@ export const TOY_TWO_CALLS = defineProgram({
     for (let call = 0; call < S.calls; call++) yield ['write', call];
     return { summary: {} };
   },
-  work: S => [{ phase: 'write', count: S.n * S.calls }],
+  work: S => [{ phase: 'write', count: S.n * S.calls, calls: S.calls }],
   // Each call's writes are 1.6 MB of state and as much of output: more than one piece the page passes on.
   examples: [{ name: 'three calls of 200,000 elements', params: { calls: 3 }, inputs: rng => ({ seed: Float64Array.from({ length: 200_000 }, () => rng.below(1000)) }) }],
 });
@@ -1789,7 +1826,7 @@ export const TOY_UNITS = defineProgram({
     yield ['copy'];
     return { summary: {} };
   },
-  work: S => [{ phase: 'tick', count: S.units * S.width * S.calls }, { phase: 'copy', count: S.units * S.width }],
+  work: S => [{ phase: 'tick', count: S.units * S.width * S.calls, calls: S.calls }, { phase: 'copy', count: S.units * S.width, calls: 1 }],
   examples: [{ name: 'calls whose units each write one element of 24 groups: a member gathers more ranges than its list holds', params: { units: 40, width: 24, calls: 3 }, inputs: () => ({}) }],
 });
 
@@ -1834,7 +1871,7 @@ export const TOY_SHORT_SENDS = defineProgram({
   examples: [{ name: 'one call over all of the state', params: {}, inputs: () => ({}) }],
 });
 
-export const TOYS = Object.freeze([TOY_ROWS_OUT, TOY_ROWS_IN, TOY_UNITS, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_BARE, TOY_PASS, TOY_OWNED_LATE, TOY_FLOAT_COUNTER, TOY_TRAVERSALS, TOY_LENDS, TOY_FOLD_LENDS, TOY_PEERS_FIRST, TOY_MADE, TOY_WIDTHS, TOY_READS, TOY_TWO_CALLS, TOY_DOUBLING, TOY_SHORT_SENDS]);
+export const TOYS = Object.freeze([TOY_ROWS_OUT, TOY_ROWS_IN, TOY_UNITS, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_BARE, TOY_PASS, TOY_OWNED_LATE, TOY_FLOAT_COUNTER, TOY_TRAVERSALS, TOY_LENDS, TOY_FOLD_LENDS, TOY_PEERS_FIRST, TOY_MADE, TOY_CALLS, TOY_WIDTHS, TOY_READS, TOY_TWO_CALLS, TOY_DOUBLING, TOY_SHORT_SENDS]);
 
 /** The toys the comparison walks: each with examples, each right. */
 export const COMPARED_TOYS = Object.freeze([TOY_ROUNDS, TOY_RANKS, TOY_CHUNKS, TOY_KERNELS, TOY_PASS, TOY_FOLD, TOY_UNITS, TOY_ROWS_OUT, TOY_ROWS_IN]);

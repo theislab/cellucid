@@ -2,7 +2,9 @@
  * A method that uses every part of a method's vocabulary (`defineMethod`),
  * for the contracts that hold the registry to what it promises before any
  * method of the app uses a part: every option kind a value of the data
- * names (a matrix, a labeling, a gene column, a result), a select with an
+ * names (a matrix, a labeling, a gene column, a result, a root that is
+ * needed before it runs, terminal states found by the method unless named,
+ * a pseudotime: any numeric field), a select with an
  * Automatic choice and a choice the data rules out, flags an output is
  * written for each value of, outputs written only for some options (one
  * for each value of a list its recipe resolves, one under a key derived
@@ -70,6 +72,21 @@ export const EXAMPLE_SPEC = Object.freeze({
       key: 'with_extra', kind: 'boolean', label: 'With the extra record', default: false, scanpy: null,
       help: 'Whether it also writes the extra record of what it read, for a reader that asks for it beside the columns.',
     },
+    {
+      key: 'root', kind: 'cell', required: true, label: 'Root', default: null, scanpy: null, defaultText: 'Not chosen: a root is needed',
+      means: 'The start, as {field, category} (that category\'s earliest cell) with cell (an original position) for one cell.',
+      help: 'The cell the order starts from: a category of a field, whose earliest cell is taken, or one cell of it picked on the plot.',
+    },
+    {
+      key: 'terminal_states', kind: 'categories', label: 'Terminal states', default: null, scanpy: 'terminal_states', defaultText: 'Found by the method',
+      means: 'The ends, as {field, categories} (null: found by the method).',
+      help: 'The categories the order ends in, each a fate. Left to Automatic, the method finds the ends by itself from the cells\' order.',
+    },
+    {
+      key: 'pseudotime', kind: 'pseudotime', label: 'Pseudotime', default: null, scanpy: null, defaultText: 'The newest computed pseudotime, else one the file stores',
+      means: 'A numeric obs key (null: the newest computed pseudotime, else one the file stores by its name).',
+      help: 'The order of the cells it reads, a numeric field stored or computed. Left to Automatic, the newest pseudotime computed, else one the file stores.',
+    },
   ],
   inputs: [
     { role: 'matrix', kind: 'expression', option: 'matrix' },
@@ -77,6 +94,9 @@ export const EXAMPLE_SPEC = Object.freeze({
     { role: 'genes', kind: 'genes', option: 'mask', orAll: true },
     { role: 'families', kind: 'families', option: 'qc_vars' },
     { role: 'metrics', kind: 'result', option: 'metrics', of: 'leiden', reads: () => ({ required: ['labels'], optional: [] }), makes: { method: 'leiden', output: 'labels', pass: ['cells'] } },
+    { role: 'root', kind: 'cell', option: 'root' },
+    { role: 'states', kind: 'categories', option: 'terminal_states' },
+    { role: 'time', kind: 'pseudotime', option: 'pseudotime' },
   ],
   outputs: [
     { role: 'pct', structure: 'obs.labels', final: true, each: 'percent_top' },
@@ -124,41 +144,4 @@ export const EXAMPLE_SPEC = Object.freeze({
     : `# R (Bioconductor scry)\nscry::exampleSelection(sce, flavor = "${params.flavor}", percent_top = c(${params.percent_top.join(', ')}))`),
   cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
   differsFromScanpy: ['It is an example.'],
-});
-
-/**
- * The example with the inputs a trajectory method reads: a root (one cell,
- * needed before it runs), terminal states (some categories, or found by
- * the method), a pseudotime (any numeric field), and its labeling made as
- * clusters when the dataset has none. Kept apart from `EXAMPLE_SPEC`, which
- * the run's plan and the form are walked with, while neither reads these
- * kinds yet; the definition and the checks over every recipe hold them here.
- */
-export const EXAMPLE_TRAJECTORY_SPEC = Object.freeze({
-  ...EXAMPLE_SPEC,
-  options: [
-    ...EXAMPLE_SPEC.options,
-    {
-      key: 'root', kind: 'cell', required: true, label: 'Root', default: null, scanpy: null, defaultText: 'Not chosen: a root is needed',
-      means: 'The start, as {field, category} (that category\'s earliest cell) with cell (an original position) for one cell.',
-      help: 'The cell the order starts from: a category of a field, whose earliest cell is taken, or one cell of it picked on the plot.',
-    },
-    {
-      key: 'terminal_states', kind: 'categories', label: 'Terminal states', default: null, scanpy: 'terminal_states', defaultText: 'Found by the method',
-      means: 'The ends, as {field, categories} (null: found by the method).',
-      help: 'The categories the order ends in, each a fate. Left to Automatic, the method finds the ends by itself from the cells\' order.',
-    },
-    {
-      key: 'pseudotime', kind: 'pseudotime', label: 'Pseudotime', default: null, scanpy: null, defaultText: 'The newest computed pseudotime, else one the file stores',
-      means: 'A numeric obs key (null: the newest computed pseudotime, else one the file stores by its name).',
-      help: 'The order of the cells it reads, a numeric field stored or computed. Left to Automatic, the newest pseudotime computed, else one the file stores.',
-    },
-  ],
-  inputs: [
-    ...EXAMPLE_SPEC.inputs.filter(input => input.role !== 'groups'),
-    { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'] } },
-    { role: 'root', kind: 'cell', option: 'root' },
-    { role: 'states', kind: 'categories', option: 'terminal_states' },
-    { role: 'time', kind: 'pseudotime', option: 'pseudotime' },
-  ],
 });

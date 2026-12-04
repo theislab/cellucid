@@ -51,7 +51,7 @@
  *   the second reads over at the length it was made (`partSteps`). A price
  *   plans the two as one chain, at the lengths the outputs are declared:
  *   the most they can hold. A method in two parts is the last of the chain
- *   it runs on (`run.js` `chainSplit`).
+ *   it runs on (`price.js` `chainSplit`).
  * - An output a method gives or reads is read by the run before the first
  *   step the engine no longer holds it for starts (`outputsLeaving`): the
  *   engine holds an output up to its last reader in the chain, and no

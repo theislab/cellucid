@@ -17,6 +17,7 @@ import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels
 import { chooseFiles } from './helpers/file-input.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
+import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -82,6 +83,12 @@ async function apply(page) {
   await page.locator('#data-mapping-apply').click();
   await expect(page.locator('.data-mapping-status')).not.toHaveText('Loading…');
 }
+
+/** The step the history of the dataset shown is at. */
+const headStep = page => page.evaluate(() => window._cellucidHistories.current().active.headId);
+
+/** Move the history to `step` (undo or redo to it), as the History panel does. */
+const jumpTo = (page, step) => page.evaluate(id => window._cellucidHistories.current().jump(id), step);
 
 async function findCellPoint(page) {
   const point = await page.evaluate(() => {
@@ -527,17 +534,43 @@ for (const [format, input, file] of [
         () => window._cellucidViewer.hasVectorFieldForLayout('velocity', 'X_pca[2,3]')
       )).toBe(true);
 
-      // Unbinding every field hides the overlay and drops its GPU data.
+      // A field still bound keeps the overlay's settings; it is drawn where its embedding is shown.
       await box('X_pca[2,3]', 'velocity_pca').uncheck();
+      await expect(page.locator('.data-mapping-status')).toHaveText('Apply rebinds vector fields; the overlay draws one only where its embedding is shown.');
+      // Unbinding every field hides the overlay, turns it off and drops its GPU data.
       await box('X_tsne', 'velocity_tsne').uncheck();
       await box('X_umap', 'velocity_umap').uncheck();
-      await expect(page.locator('.data-mapping-status')).toHaveText('Apply rebinds vector fields; the overlay turns off.');
-      const downloadPromise = page.waitForEvent('download');
+      await expect(page.locator('.data-mapping-status')).toHaveText('Apply removes the vector fields; the overlay turns off.');
+      await waitForHistory(page);
+      const bound = await headStep(page);
       await apply(page);
+      await expect.poll(() => headStep(page)).not.toBe(bound);
+      const unbound = await headStep(page);
       await expect(page.locator('#velocity-overlay-controls')).toBeHidden();
+      await expect(page.locator('#velocity-overlay-enabled')).not.toBeChecked();
       expect(await page.evaluate(
         () => window._cellucidViewer.hasVectorFieldForLayout('velocity', 'X_pca[2,3]')
       )).toBe(false);
+      // The overlay's settings changed in the mapping's own step: the next step of the settings finds nothing changed
+      // outside the history, and Undo puts the overlay back on, drawing its field.
+      await page.evaluate(async () => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        await getActions().dispatch('setting.set', { setting: 'point-size', value: 7 });
+      });
+      expect(await outsideSteps(page)).toEqual([]);
+      const head = await headStep(page);
+      await jumpTo(page, bound);
+      await expect(page.locator('#velocity-overlay-enabled')).toBeChecked();
+      await expect(page.locator('#velocity-field')).toHaveValue('velocity');
+      await expect.poll(() => page.evaluate(
+        () => window._cellucidViewer.hasVectorFieldForLayout('velocity', 'X_pca[2,3]')
+      )).toBe(true);
+      await jumpTo(page, unbound);
+      await expect(page.locator('#velocity-overlay-controls')).toBeHidden();
+      await expect(page.locator('#velocity-overlay-enabled')).not.toBeChecked();
+      await jumpTo(page, head);
+      expect(await outsideSteps(page)).toEqual([]);
+      const downloadPromise = page.waitForEvent('download');
       await clickSaveSession(page);
       sessionPath = testInfo.outputPath('vectors.cellucid-session');
       await (await downloadPromise).saveAs(sessionPath);

@@ -177,7 +177,8 @@ test('a row of the approximate search holds true distances of other cells, neare
 });
 
 test('the parameters the rule gives reach the recall bar on clustered cells of 24 and 50 dimensions', () => {
-  for (const [d, k] of [[24, 15], [50, 15], [24, 30]]) {
+  // t-SNE's 90 neighbours among them, where a round joins fewer columns than it searches.
+  for (const [d, k] of [[24, 15], [50, 15], [24, 30], [24, 60], [24, 90], [50, 90]]) {
     // The smallest latent the approximate search is given.
     const cells = EXACT_BELOW_CELLS;
     const latent = exampleLatent(makeStream(d + k), cells, d);
@@ -263,6 +264,23 @@ test('the modules are what the pinned zig builds from the sources (where the bui
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 });
 
+test('the columns a round joins grow with k with no step, and their candidates as the columns searched do', () => {
+  for (const [cells, dimensions] of [[561_947, 24], [561_947, 50], [4_000_000, 50]]) {
+    const floor = neighborSearchParams({ cells, dimensions, k: 1 }).kappa;
+    let before = null;
+    for (let k = 1; k <= 400; k++) {
+      const { kappa, join } = neighborSearchParams({ cells, dimensions, k });
+      if (before !== null) {
+        // One more column searched adds at most one column joined.
+        assert.ok(join >= before.join && join - before.join <= 1, `k = ${k}: ${before.join} then ${join} columns joined`);
+      }
+      // The pairs a round compares a cell with, (2 · join)², against the floor's, as the columns searched against it.
+      assert.ok(Math.abs((join * join) / (floor * floor) - kappa / floor) <= (2 * join + 1) / (floor * floor), `k = ${k}: ${join} columns joined of ${kappa}`);
+      before = { join };
+    }
+  }
+});
+
 test('the rule asks no more of a smaller latent than of a larger one, and the exact search takes the small ones', () => {
   for (const dimensions of [2, 10, 24, 50, 100]) {
     for (const k of [5, 14, 15, 29, 30, 100]) {
@@ -273,9 +291,15 @@ test('the rule asks no more of a smaller latent than of a larger one, and the ex
         assert.equal(params.d, dimensions, what);
         assert.equal(params.k, k, what);
         assert.ok(params.kappa >= k, `${what}: at least k columns are searched`);
+        assert.ok(params.join >= 1 && params.join <= params.kappa, `${what}: a round joins at most the columns searched`);
+        // Where k is within the rule's own columns, every column is joined.
+        const floor = neighborSearchParams({ cells, dimensions, k: 1 }).kappa;
+        if (k <= floor) assert.equal(params.join, params.kappa, `${what}: every column joined`);
+        else assert.ok(params.join > floor && params.join < params.kappa, `${what}: more columns joined than the floor's, fewer than searched`);
         if (before !== null) {
           assert.ok(params.trees >= before.trees, `${what}: no fewer trees than half the cells get`);
           assert.ok(params.kappa >= before.kappa, `${what}: no fewer columns searched than half the cells get`);
+          assert.ok(params.join >= before.join, `${what}: no fewer columns joined than half the cells get`);
         }
         before = params;
       }

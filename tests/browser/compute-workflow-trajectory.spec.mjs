@@ -53,21 +53,19 @@
  * With `CELLUCID_WALK_DIR` set, each state `look` holds is also a picture
  * there (`helpers/walk.mjs`): the walk a first-time user takes.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
-import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
 import { expectWithinPrice, idle, loadNow, openRow, resultsOf, runFromRow, saveSession, valuesByCell } from './helpers/compute-workflow.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
+import { skipWithoutSample } from './helpers/datasets-host.mjs';
+import { PANCREAS_STORE, openPancreas } from './helpers/pancreas-sample.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
@@ -81,8 +79,6 @@ const REFERENCES = path.join(HERE, '..', 'fixtures', 'compute', 'trajectory-refe
 const TRAJECTORY = JSON.parse(readFileSync(path.join(REFERENCES, 'trajectory.json'), 'utf8'));
 const PANCREAS = TRAJECTORY.datasets.pancreas;
 const { paga: PAGA, palantir: PALANTIR } = JSON.parse(readFileSync(path.join(REFERENCES, 'palantir.json'), 'utf8'));
-const PANCREAS_STORE = path.join(DATASETS, 'pancreas.zarr');
-const NAME = 'Pancreatic endocrinogenesis (scVelo)';
 const RSCRIPT = viewerInterpreter('CELLUCID_RSCRIPT');
 
 /** The clusters, the root's category, the developmental order and the four ends, as the references name them. */
@@ -117,22 +113,6 @@ const STEP = {
     params: { pseudotime: null, use_mask: false },
   },
 };
-
-/** Pancreas from the datasets' catalog, served from this machine's memory, at rest with its panels open. */
-async function openPancreas(page) {
-  const server = await serveDatasets({ held: [path.basename(PANCREAS_STORE)] });
-  await openSessionSectionsOnLoad(page);
-  const catalog = `http://127.0.0.1:${server.address().port}/`;
-  await page.goto(`/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=pancreas&acceptance=compute-workflow-trajectory`, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
-  await expect(page.locator('#dataset-name')).toHaveText(NAME, { timeout: 120_000 });
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 120_000 }).toBe(PANCREAS.cells);
-  await waitForHistory(page);
-  await whenActionsDone(page);
-  await waitForPageAtRest(page);
-  await openCollapsedPanels(page);
-  return { close: () => new Promise(resolve => server.close(resolve)) };
-}
 
 /** What the view in focus shows: the embedding and its columns, and the field it is colored by. */
 const shown = page => page.evaluate(() => {
@@ -273,11 +253,11 @@ function figureGraph(svg) {
 }
 
 test.describe('workflow 2 on Pancreas', () => {
-  test.skip(!existsSync(PANCREAS_STORE), `the datasets checkout has no Pancreas at ${PANCREAS_STORE}`);
+  skipWithoutSample(test, 'pancreas');
 
   test('a trajectory from a named root and the same root clicked, Palantir\'s fates named and found, PAGA drawn and exported, gene trends along each, checked against the velocity, saved, read by scanpy and applied by the packages', async ({ page, browserName }, testInfo) => {
     test.setTimeout(25 * 60_000);
-    const opened = await openPancreas(page);
+    const opened = await openPancreas(page, 'compute-workflow-trajectory', PANCREAS.cells);
     /** What the walk measured against the references, said in the run's log and its annotations. */
     const measured = {};
     try {
@@ -550,7 +530,7 @@ test.describe('workflow 2 on Pancreas', () => {
 
   test('stored in priority order, each diagnostic draws a group of its own cells: QC flags per cluster, DPT\'s pseudotime by group, Palantir\'s fates by group', async ({ page }, testInfo) => {
     test.setTimeout(10 * 60_000);
-    const opened = await openPancreas(page);
+    const opened = await openPancreas(page, 'compute-workflow-trajectory', PANCREAS.cells);
     try {
       // The sample is a Cellucid-ready file: its rows are stored in priority order, not by the cells' positions, and
       // its cells' values are read here by original position.
@@ -605,7 +585,7 @@ test.describe('workflow 2 on Pancreas', () => {
 
   test('an agent walks the same trajectory through its tools, reads each result as numbers and sees it in a picture', async ({ page, browserName }) => {
     test.setTimeout(15 * 60_000);
-    const opened = await openPancreas(page);
+    const opened = await openPancreas(page, 'compute-workflow-trajectory', PANCREAS.cells);
     try {
       await toTwoDimensions(page);
       const walked = await page.evaluate(async ({ root, ends, groups, threshold }) => {
@@ -680,7 +660,7 @@ test.describe('workflow 2 on Pancreas', () => {
     test('each computed step of workflow 2 lands within twice its price, timed from Run', { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {
       test.setTimeout(20 * 60_000);
       const loadBefore = loadNow();
-      const opened = await openPancreas(page);
+      const opened = await openPancreas(page, 'compute-workflow-trajectory', PANCREAS.cells);
       try {
         await toTwoDimensions(page);
         const rootFill = async region => {

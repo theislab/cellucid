@@ -32,7 +32,7 @@ import { arraysNamed, namesMapped } from '../assets/js/app/actions/param-names.j
 import { mapParams } from '../assets/js/app/history/replay.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
-import { EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
 import { DE_OPTIONS } from '../assets/js/app/analysis/options/de-options.js';
 import { SIGNATURE_OPTIONS } from '../assets/js/app/analysis/options/signature-options.js';
@@ -216,8 +216,8 @@ test('an option that names a column of the cells, an embedding or a graph says s
   const owners = [
     ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => ({ of: `the ${mode.title} analysis`, options: mode.options })),
     ...METHODS.map(method => ({ of: `the ${method.title} method`, options: method.options })),
-    // The kinds of a trajectory method (a root, terminal states, a pseudotime), whichever method first has them.
-    { of: 'the example trajectory method', options: defineMethod(EXAMPLE_TRAJECTORY_SPEC).options },
+    // Every kind a method's option can be (a root, terminal states, a pseudotime too), whichever method first has it.
+    { of: 'the example method', options: defineMethod(EXAMPLE_SPEC).options },
   ];
   let named = 0;
   for (const { of, options } of owners) {

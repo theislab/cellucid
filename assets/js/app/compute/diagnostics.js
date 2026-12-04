@@ -232,24 +232,31 @@ function inputOfKind(diagnostic, method, kind) {
   return roles[0];
 }
 
+/** The kinds of input a by-group diagnostic takes its groups from: a labeling, or the field a root is a category of. */
+const GROUPING_KINDS = Object.freeze(['labeling', 'cell']);
+
 /**
- * The groups a diagnostic draws by: the cells of each category of the field
- * its recipe's root names (the input of kind `cell`), as the dataset holds
- * that field now, with the root's category; one group of every cell where
- * the field is gone (said in `notes`).
+ * The groups a diagnostic draws by: the cells of each category of the one
+ * field it reads (its input of a kind in `GROUPING_KINDS`), as the dataset
+ * holds that field now, with the root's category where the input is a root
+ * (kind `cell`); one group of every cell where the recipe read no field (a
+ * density over every cell) or the field is gone (said in `notes`).
  *
  * @returns {Promise<{names: string[], slotOf: (cell: number) => number, root: string|null, none: number|null, notes: string[]}>} -
  *   `slotOf`: a cell's group, its index in `names`; a cell in no category is in the last group, `(no group)`, whose
  *   index is `none` (null where every cell is drawn together)
  */
-async function rootGroups(result, diagnostic, use) {
-  const role = inputOfKind(diagnostic, use.method, 'cell');
-  const option = use.method.inputs.find(input => input.role === role).option;
-  const root = result.recipe.params[option] ?? null;
+async function fieldGroups(result, diagnostic, use) {
+  const roles = diagnostic.reads.inputs.filter(role => GROUPING_KINDS.includes(use.method.inputs.find(input => input.role === role)?.kind));
+  if (roles.length !== 1) throw new TypeError(`The diagnostic '${diagnostic.id}' of ${use.method.id} reads one input of kind ${GROUPING_KINDS.join(' or ')}, not ${roles.length}.`);
+  const [role] = roles;
+  const input = use.method.inputs.find(each => each.role === role);
+  const root = input.kind === 'cell' ? result.recipe.params[input.option] ?? null : null;
   const groups = await use.input(role);
   if (groups === null || groups?.gone === true) {
-    // Read where the root's field is no longer in the dataset (a caller that reads no inputs answers null).
-    const notes = groups === null ? [] : [`The root's field ${root.field} is no longer in the dataset: every cell is drawn together.`];
+    // Read where the field is no longer in the dataset (a caller that reads no inputs, and a recipe of no field, answer null).
+    const field = result.recipe.inputs.find(each => each.role === role)?.key ?? null;
+    const notes = groups === null ? [] : [`The groups' field ${field} is no longer in the dataset: every cell is drawn together.`];
     return { names: [EVERY_CELL], slotOf: () => 0, root: null, none: null, notes };
   }
   const names = [...groups.categories.map(String), NO_GROUP];
@@ -259,7 +266,7 @@ async function rootGroups(result, diagnostic, use) {
 }
 
 /**
- * The groups of `rootGroups` that hold a cell, in the order a by-group
+ * The groups of `fieldGroups` that hold a cell, in the order a by-group
  * diagnostic draws them: the root's first, then by `key` (a group with no
  * value of it after those with one), the cells in no category last; ties in
  * the field's order.
@@ -612,19 +619,54 @@ async function eigenvalues(result, diagnostic, use) {
   };
 }
 
+/** Whether every value is above 0 and the largest is more than ten times the least: a list a log scale reads. */
+function spansDecades(values) {
+  if (values.length === 0 || !values.every(value => value > 0)) return false;
+  return Math.max(...values) > 10 * Math.min(...values);
+}
+
 /**
- * A pseudotime by group: the values of each category of the root's field
- * (`rootGroups`), the root's category first and outlined, the others by
- * their median. Where the result writes several numbers a cell (a
+ * A number of a layout by iteration (its summary's list, `reads.summary`'s
+ * first; its second, where declared, the iterations each was made at, else
+ * one an iteration from the first): one bar an iteration, the question
+ * being whether the last iterations still moved it. The bars are named by
+ * the method's label of the list; the table is each iteration with it. A
+ * list of positive numbers that spans more than a power of ten (a layout's
+ * movement, which falls from about its size to a thousandth of it) is
+ * drawn on a log scale, where its last iterations can be read.
+ */
+async function byIteration(result, diagnostic, use) {
+  const [key, at] = diagnostic.reads.summary;
+  const values = Array.from(use.summary(key), Number);
+  const iterations = at === undefined ? values.map((_, index) => index + 1) : Array.from(use.summary(at), Number);
+  const label = use.method.summary.find(entry => entry.key === key).label;
+  return {
+    plot: {
+      plotType: 'barplot',
+      pageData: [{ pageName: 'Iterations', categories: iterations.map(String), heights: values, heightsLabel: label, variableInfo: { name: label } }],
+      options: { sortBy: 'none', showLegend: false, logScale: spansDecades(values) },
+    },
+    table: { columns: ['iteration', key], rows: values.map((value, index) => [iterations[index], tableNumber(value)]) },
+    picks: [],
+    notes: [],
+  };
+}
+
+/**
+ * A number of each cell by group: the values of each category of the field
+ * the result read (`fieldGroups`: a pseudotime by its root's field, a
+ * density by its groups), a root's category first and outlined, the others
+ * by their median. Where the result writes several numbers a cell (a
  * pseudotime and its entropy), one is drawn, chosen above the plot, and the
- * table gives the mean of each other. The first is the pseudotime: a cell
- * with none of it is not reached from the root.
+ * table gives the mean of each other. The table counts each group's cells
+ * without a value of the first (a pseudotime's cells the root does not
+ * reach, a density's cells of no density).
  */
 async function byGroup(result, diagnostic, use) {
   const roles = rolesOfStructure(diagnostic, use.method, 'obs.numbers');
   const [columns, groups] = await Promise.all([
     Promise.all(roles.map(async role => ({ key: keyOf(result, role), values: columnValues(await use.element(role)) }))),
-    rootGroups(result, diagnostic, use),
+    fieldGroups(result, diagnostic, use),
   ]);
   const drawn = columns.find(column => column.key === use.choice.values) ?? columns[0];
   const groupCount = groups.names.length;
@@ -650,7 +692,7 @@ async function byGroup(result, diagnostic, use) {
       valueLabel: drawn.key,
     },
     table: {
-      columns: ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'unreached', ...columns.slice(1).map(column => `${column.key}_mean`)],
+      columns: ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_value', ...columns.slice(1).map(column => `${column.key}_mean`)],
       rows,
     },
     picks: columns.length === 1 ? [] : [{ key: 'values', label: 'Values', options: columns.map(column => ({ value: column.key, label: column.key })), value: drawn.key }],
@@ -748,7 +790,7 @@ async function fatesByGroup(result, diagnostic, use) {
   const [fatesRead, pseudotimeRead, groups] = await Promise.all([
     use.element(roleOfStructure(diagnostic, method, 'obsm.table')),
     use.element(roleOfStructure(diagnostic, method, 'obs.numbers')),
-    rootGroups(result, diagnostic, use),
+    fieldGroups(result, diagnostic, use),
   ]);
   const { values: probabilities, shape: [cells, fates], columns: states } = fatesRead.frame;
   const pseudotime = columnValues(pseudotimeRead);
@@ -871,6 +913,7 @@ export const DIAGNOSTIC_BUILDERS = Object.freeze({
   deviance: genePlot,
   variance,
   eigenvalues,
+  'by-iteration': byIteration,
   'by-group': byGroup,
   connectivity,
   fates: fatesByGroup,

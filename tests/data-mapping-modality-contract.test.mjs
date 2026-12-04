@@ -4,8 +4,11 @@
  * types) opens with its default modality, its catalog lists every modality's
  * expression side, its mapping names the modality, and the gene routes of
  * another modality (`var/mod-{j}:X/index`) read that modality's genes, NaN
- * where it measured no cell. A file of one feature space has no modality
- * anywhere (no existing session, preset or fixture changes).
+ * where it measured no cell. A modality with no matrix (anndata's null
+ * element in place of its `X`) has none: moving to it takes no expression,
+ * and a file that opens with it has no expression matrix. A file of one
+ * feature space has no modality anywhere (no existing session, preset or
+ * fixture changes).
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -27,6 +30,7 @@ import {
   parseMappingGenesPath,
 } from '../assets/js/data/data-mapping-candidates.js';
 import { resolveAnnDataMapping } from '../assets/js/data/dataset-mapping.js';
+import { DataStateMappingGroupMethods } from '../assets/js/app/state/managers/mapping-groups.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
@@ -90,6 +94,28 @@ test('a CITE-seq MuData opens with RNA; its proteins are a modality read through
     assert.ok(!candidates.obsm.some(item => item.key === 'rna' || item.key === 'prot'), 'the measured-cell masks are no embeddings');
   } finally {
     adapter.close?.();
+  }
+});
+
+test('a modality with no matrix has none: moving to it takes no expression, and a file that opens with it has no expression matrix', async () => {
+  // mudata writes the X of a modality with none as anndata's null element; rna is the modality a MuData opens with.
+  for (const [bare, other] of [['atac', 'rna'], ['rna', 'atac']]) {
+    for (const stored of ['h5mu', 'zarr.zip']) {
+      const fixture = `${bare}-without-matrix.${stored}`;
+      const { adapter, reader } = await openAdapter(await corpusEntry('mudata', 'mudata-0.4.1', fixture));
+      try {
+        const candidates = adapter.getMappingCandidates();
+        const state = Object.assign(Object.create(DataStateMappingGroupMethods.prototype), { getMappingCandidates: () => candidates });
+        assert.equal(modalityScope(candidates, bare).scope.X, null, `${fixture}: ${bare} has no matrix`);
+        assert.equal(state.defaultModalityGroups(bare).expression, null, `${fixture}: moving to ${bare} takes no expression`);
+        assert.equal(state.defaultModalityGroups(other).expression, 'X', `${fixture}: moving to ${other} takes its X`);
+        assert.equal(candidates.defaults.modality, 'rna');
+        assert.equal(candidates.defaults.expression, bare === 'rna' ? null : 'X', `${fixture}: the expression it opens with`);
+        assert.equal(reader.hasExpressionMatrix, bare !== 'rna', `${fixture}: an expression matrix at the root`);
+      } finally {
+        adapter.close?.();
+      }
+    }
   }
 });
 

@@ -16,10 +16,13 @@
  *   gene with no entry, values that are not finite or not counts.
  * - **Pancreas** (cellucid-datasets, read by the app's reader): along
  *   Palantir's pseudotime with its four fates (the black box's run,
- *   `tests/fixtures/compute/trajectory-reference/palantir.*`), Neurog3
- *   peaks before Ins2 in the Beta lineage and before Gcg in the Alpha
- *   lineage, and each endocrine lineage's own hormone is highest at its
- *   end; along scanpy's DPT in one lineage, Neurog3 peaks before Ins2. The overlap of
+ *   `tests/fixtures/compute/trajectory-reference/palantir.*`), and along
+ *   Cellucid's own Palantir run on the same cells (its diffusion maps of the
+ *   stored principal components, from the earliest Ductal cell, the
+ *   endocrine types named), Neurog3 peaks before Ins2 in the Beta lineage
+ *   and before Gcg in the Alpha lineage, and each endocrine lineage's own
+ *   hormone is highest at its end; along scanpy's DPT in one lineage,
+ *   Neurog3 peaks before Ins2. The overlap of
  *   each lineage's 20 strongest genes with Palantir's is said, not held
  *   (Palantir smooths MAGIC's values by a Gaussian process).
  * - **The method on a page**: a dataset storing counts, its highly variable
@@ -32,19 +35,13 @@
  * (`numerics-programs.test.mjs`, the program's examples).
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { keysAt, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
-import { GENE_TRENDS_KERNEL } from '../assets/js/app/compute/kernels/gene-trends.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
-import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
-import { fillPassOrder, matrixPassMajors, streamFree, streamMatrix } from '../assets/js/data/anndata/reader/matrix-pass.js';
-import { readHandoff } from '../assets/js/numerics/engine/handoff.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { cellFactor, transformValue } from '../assets/js/numerics/expression-values.js';
 import { loessFit, loessWindowOf, loessWorkLengthOf } from '../assets/js/numerics/loess.js';
@@ -55,12 +52,15 @@ import { totalsOf } from '../assets/js/numerics/programs/hvg-pass.js';
 import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { pythonFloatText } from '../assets/js/utils/format-units.js';
-import { siblingRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { array, categorical, mapping, minimalAnnData, sparse, stringFrame } from './helpers/anndata-store.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { loadFieldsOf, openComputePage, readElement, stepsOf } from './helpers/compute-page.mjs';
-import { cutOf, streamReader, wireOf } from './helpers/matrix-pass.mjs';
+import { openReader, releaseTargets } from './helpers/compute-reads.mjs';
+import { elementOf } from './helpers/compute-run.mjs';
+import { datasetSource, readCodes, readPass, readRows, skipAbsentDataset } from './helpers/dataset-folder.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
+import { diffusionOf, palantirFrom } from './helpers/palantir-inline.mjs';
+import { PALANTIR_REFERENCE, TRAJECTORY_REFERENCE, referenceArray } from './helpers/trajectory-reference.mjs';
 
 const GENE_TRENDS = methodOf('gene-trends');
 const bitsOf = values => Buffer.from(values.buffer, values.byteOffset, values.byteLength);
@@ -451,58 +451,35 @@ test('the method: log-normalised counts of the selected genes, each lineage\'s f
 // Pancreas
 // ---------------------------------------------------------------------------
 
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
-const TRAJECTORY = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const PALANTIR = JSON.parse(readFileSync(new URL('palantir.json', TRAJECTORY), 'utf8'));
+const PALANTIR = PALANTIR_REFERENCE.palantir;
+const PANCREAS = TRAJECTORY_REFERENCE.datasets.pancreas;
 const PCA_GENES = JSON.parse(readFileSync(new URL('./fixtures/compute/pca-reference/index.json', import.meta.url), 'utf8')).datasets.pancreas.genes;
-const typed = (file, Type) => {
-  const bytes = readFileSync(new URL(file, TRAJECTORY));
-  return new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-};
+/** The lineages of the endocrine types, in Palantir's order: each one's hormone. */
+const HORMONES = Object.freeze({ Alpha: 'Gcg', Beta: 'Ins2', Delta: 'Sst', Epsilon: 'Ghrl' });
 
-/** A folder on this disk as a person picks it. */
-function pickedDisk(dir) {
-  const files = new Map();
-  const walk = (at, relative) => {
-    for (const name of readdirSync(at)) {
-      const full = path.join(at, name);
-      const inside = relative === '' ? name : `${relative}/${name}`;
-      if (statSync(full).isDirectory()) walk(full, inside);
-      else files.set(inside, new File([readFileSync(full)], name));
-    }
-  };
-  walk(dir, '');
-  return { files, rootName: path.basename(dir) };
-}
-
-/** One traversal of Pancreas' X over `genes` (null: every gene) as the reader delivers it, with its pass order. */
-async function passOf(reader, genes) {
-  const majors = await matrixPassMajors(reader, 'X', { genes });
-  const cut = cutOf(majors, 2 ** 21);
-  const wire = wireOf(cut, 1);
-  const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
-  await streamMatrix(reader, 'X', { genes, plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
-  const { port1, port2 } = new MessageChannel();
-  const shape = { type: 'u32', length: majors.rows, row: 1 };
-  const [order] = await Promise.all([readHandoff({ ...shape, port: port2 }), fillPassOrder(reader, 'X', { target: { ...shape, port: port1 }, signal: new AbortController().signal })]);
-  return { source: { stream: true, integers: cut.integers, plan: cut.plan, block: j => read.blocks[j] }, scopeRow: majors.permuted ? order : new Uint32Array(0) };
-}
-
-/** Pancreas read once: its genes' names, each cell's total over every gene, the pass over the PCA reference's 2,000 genes. */
+/**
+ * Pancreas read once: its genes' names, each cell's total over every gene, the pass over the PCA reference's 2,000
+ * genes, its clusters and its stored principal components (Palantir's latent). Null where it is not checked out.
+ */
 let pancreasRead = null;
 function pancreas() {
   pancreasRead ??= (async () => {
-    if (DATASETS_ROOT === null) return null;
-    const opened = await openDatasetStore({ source: pickedDisk(path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr')) }, { decodedChunkCacheBytes: 1 << 26 });
-    const reader = new AnnDataReader();
-    await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
+    const source = datasetSource('pancreas.zarr');
+    if (source === null) return null;
+    const reader = await openReader(source);
     try {
       const names = (await reader.readVarNames('X', null)).index;
-      const every = await passOf(reader, null);
+      const every = await readPass(reader, null);
       const totals = runInline(MATRIX_TOTALS, { params: {}, inputs: { X: every.source, scopeRow: every.scopeRow, genes: new Int32Array(0) } }).outputs.total;
       const genes = Int32Array.from(PCA_GENES);
-      return { names, totals, genes, pass: await passOf(reader, Array.from(genes)) };
+      const clusters = await readCodes(reader, PANCREAS.groups.key, PANCREAS.cells);
+      assert.deepEqual(clusters.categories, PANCREAS.groups.categories);
+      return {
+        names, totals, genes, pass: await readPass(reader, Array.from(genes)),
+        codes: clusters.codes, latent: await readRows(reader, PALANTIR.latent, PANCREAS.cells, 50),
+      };
     } finally {
+      releaseTargets();
       reader.close();
     }
   })();
@@ -512,47 +489,69 @@ function pancreas() {
 /** The trends of Pancreas' selected genes along `pseudotime`, in the lineages `weights` holds (none: one). */
 function pancreasTrends(read, pseudotime, weights, lineages) {
   return runInline(GENE_TRENDS_PASS, {
-    params: { values: 'lognorm', targetSum: PALANTIR.palantir.geneTrends.targetSum, bins: GENE_TRENDS.options.defaults().n_bins, span: GENE_TRENDS.options.defaults().span, lineages, axis: read.names.length },
+    params: { values: 'lognorm', targetSum: PALANTIR.geneTrends.targetSum, bins: GENE_TRENDS.options.defaults().n_bins, span: GENE_TRENDS.options.defaults().span, lineages, axis: read.names.length },
     inputs: { X: read.pass.source, scopeRow: read.pass.scopeRow, totals: read.totals, pseudotime, weights, genes: read.genes },
   });
 }
 
-test('Pancreas along Palantir\'s pseudotime and fates: Neurog3 peaks before Ins2 in the Beta lineage and before Gcg in the Alpha lineage, and each lineage ends on its own hormone', async t => {
-  const read = await pancreas();
-  if (skipAbsentSibling(t, read !== null, 'cellucid-datasets is not checked out beside this repository')) return;
-  const [run0] = PALANTIR.palantir.runs;
-  const lineages = Object.keys(PALANTIR.palantir.geneTrends.lineages);
-  assert.deepEqual(run0.fates.shape, [read.totals.length, lineages.length]);
-  const { outputs, summary } = pancreasTrends(read, Float64Array.from(typed(run0.pseudotime.file, Float32Array)), typed(run0.fates.file, Float32Array), lineages.length);
-  assert.equal(summary.binned, read.totals.length);
+/**
+ * Pancreas' trends along a pseudotime and its fates of the endocrine lineages (`lineages`, Palantir's order),
+ * held to what a pancreas development is known to do: each lineage ends where its own cells do, its own hormone
+ * leading there; Neurog3 peaks before Ins2 in the Beta lineage and before Gcg in the Alpha lineage. Each
+ * lineage's 20 strongest genes beside Palantir's 20 widest trends are said, not held (developer doc 40, gene
+ * trends).
+ */
+function assertEndocrineTrends(t, read, pseudotime, fates, lineages, what) {
+  assert.deepEqual(lineages, Object.keys(HORMONES), `${what}: the lineages`);
+  const { outputs, summary } = pancreasTrends(read, Float64Array.from(pseudotime), fates, lineages.length);
+  assert.equal(summary.binned, read.totals.length, `${what}: every cell is binned`);
   const A = read.names.length;
+  const B = GENE_TRENDS.options.defaults().n_bins;
   const at = gene => read.names.indexOf(gene);
   const peakOf = (lineage, gene) => outputs.peak[lineages.indexOf(lineage) * A + at(gene)];
-  t.diagnostic(`peaks (Neurog3, Ins2, Gcg): ${lineages.map(lineage => `${lineage} ${['Neurog3', 'Ins2', 'Gcg'].map(gene => peakOf(lineage, gene).toFixed(3)).join('/')}`).join('; ')}`);
-  // Each lineage ends where its own cells do, and there its own hormone leads: the lineages are told apart.
-  const B = GENE_TRENDS.options.defaults().n_bins;
   const endOf = (lineage, gene) => outputs.trends[(lineages.indexOf(lineage) * A + at(gene)) * B + B - 1];
-  for (const [lineage, hormone] of [['Alpha', 'Gcg'], ['Beta', 'Ins2'], ['Delta', 'Sst'], ['Epsilon', 'Ghrl']]) {
+  t.diagnostic(`${what}: peaks (Neurog3, Ins2, Gcg): ${lineages.map(lineage => `${lineage} ${['Neurog3', 'Ins2', 'Gcg'].map(gene => peakOf(lineage, gene).toFixed(3)).join('/')}`).join('; ')}`);
+  for (const [lineage, hormone] of Object.entries(HORMONES)) {
     const ends = lineages.map(other => endOf(other, hormone));
-    t.diagnostic(`${hormone} at each lineage's end: ${lineages.map((other, l) => `${other} ${ends[l].toFixed(2)}`).join(', ')}; its peak in ${lineage} ${peakOf(lineage, hormone).toFixed(3)} (Palantir's ${PALANTIR.palantir.geneTrends.lineages[lineage].peak[hormone].toFixed(3)})`);
-    assert.equal(Math.max(...ends), endOf(lineage, hormone), `${hormone} leads at the ${lineage} lineage's end`);
+    t.diagnostic(`${what}: ${hormone} at each lineage's end: ${lineages.map((other, l) => `${other} ${ends[l].toFixed(2)}`).join(', ')}; its peak in ${lineage} ${peakOf(lineage, hormone).toFixed(3)} (Palantir's ${PALANTIR.geneTrends.lineages[lineage].peak[hormone].toFixed(3)})`);
+    assert.equal(Math.max(...ends), endOf(lineage, hormone), `${what}: ${hormone} leads at the ${lineage} lineage's end`);
   }
-  assert.ok(peakOf('Beta', 'Neurog3') < peakOf('Beta', 'Ins2'), 'Beta: Neurog3 before Ins2');
-  assert.ok(peakOf('Alpha', 'Neurog3') < peakOf('Alpha', 'Gcg'), 'Alpha: Neurog3 before Gcg');
-  // Each lineage's 20 strongest genes beside Palantir's 20 widest trends: said, not held (developer doc 40, gene trends).
+  assert.ok(peakOf('Beta', 'Neurog3') < peakOf('Beta', 'Ins2'), `${what}, Beta: Neurog3 before Ins2`);
+  assert.ok(peakOf('Alpha', 'Neurog3') < peakOf('Alpha', 'Gcg'), `${what}, Alpha: Neurog3 before Gcg`);
   for (const lineage of lineages) {
     const l = lineages.indexOf(lineage);
     const ranked = Array.from(read.genes).sort((a, b) => outputs.strength[l * A + b] - outputs.strength[l * A + a] || a - b).slice(0, 20).map(gene => read.names[gene]);
-    const theirs = PALANTIR.palantir.geneTrends.lineages[lineage].top;
-    t.diagnostic(`${lineage}: ${ranked.filter(gene => theirs.includes(gene)).length} of Palantir's 20 among the 20 strongest (${ranked.slice(0, 8).join(', ')}, …)`);
+    const theirs = PALANTIR.geneTrends.lineages[lineage].top;
+    t.diagnostic(`${what}, ${lineage}: ${ranked.filter(gene => theirs.includes(gene)).length} of Palantir's 20 among the 20 strongest (${ranked.slice(0, 8).join(', ')}, …)`);
   }
+}
+
+test('Pancreas along Palantir\'s pseudotime and fates: Neurog3 peaks before Ins2 in the Beta lineage and before Gcg in the Alpha lineage, and each lineage ends on its own hormone', async t => {
+  if (skipAbsentDataset(t, 'pancreas.zarr')) return;
+  const read = await pancreas();
+  const [run0] = PALANTIR.runs;
+  const lineages = Object.keys(PALANTIR.geneTrends.lineages);
+  assert.deepEqual(run0.fates.shape, [read.totals.length, lineages.length]);
+  assertEndocrineTrends(t, read, referenceArray(run0.pseudotime), referenceArray(run0.fates), lineages, 'Palantir\'s run');
+});
+
+test('Pancreas along Cellucid\'s own Palantir from the earliest Ductal cell, the endocrine types named: the same order of the peaks and the same hormone at each lineage\'s end', async t => {
+  if (skipAbsentDataset(t, 'pancreas.zarr')) return;
+  const read = await pancreas();
+  const field = { codes: read.codes, categories: PANCREAS.groups.categories };
+  const root = { field: PANCREAS.groups.key, category: PALANTIR.root.category, cell: null };
+  const endocrine = Object.keys(PALANTIR.terminalStates);
+  const made = palantirFrom(diffusionOf(read.latent, 50), field, { root, terminal_states: { field: PANCREAS.groups.key, categories: endocrine } });
+  assert.equal(made.summary.root_cell, PALANTIR.root.cell);
+  const fates = elementOf(made, 'obsm', 'palantir_fate_probabilities').frame;
+  assert.deepEqual(fates.columns, endocrine, 'a fate a named category, in its order');
+  assertEndocrineTrends(t, read, elementOf(made, 'obs', 'palantir_pseudotime').column.values, fates.values, fates.columns, 'Cellucid\'s Palantir');
 });
 
 test('Pancreas along scanpy\'s DPT, one lineage of every cell: Neurog3 peaks before Ins2', async t => {
+  if (skipAbsentDataset(t, 'pancreas.zarr')) return;
   const read = await pancreas();
-  if (skipAbsentSibling(t, read !== null, 'cellucid-datasets is not checked out beside this repository')) return;
-  const dpt = Float64Array.from(typed('pancreas.dpt.f32', Float32Array));
-  const { outputs } = pancreasTrends(read, dpt, new Float32Array(0), 1);
+  const { outputs } = pancreasTrends(read, Float64Array.from(referenceArray(PANCREAS.dpt.pseudotime)), new Float32Array(0), 1);
   const peak = gene => outputs.peak[read.names.indexOf(gene)];
   t.diagnostic(`peaks: Neurog3 ${peak('Neurog3').toFixed(3)}, Ins2 ${peak('Ins2').toFixed(3)}, Gcg ${peak('Gcg').toFixed(3)}`);
   assert.ok(peak('Neurog3') < peak('Ins2'));

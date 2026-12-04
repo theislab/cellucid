@@ -32,31 +32,17 @@ import { MULTISCALE_SPACE } from '../../../numerics/programs/multiscale-space.js
 import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../../../numerics/programs/neighbor-search.js';
 import { NEIGHBOR_WEIGHTS } from '../../../numerics/programs/neighbor-weights.js';
+import { DIFFUSION_EIGEN, SMALL_SEGMENT } from './eigen-recipe.js';
 import { searchOf, searchRecipe } from './neighbors.js';
+import { PALANTIR_METRIC, listedOf } from './palantir-knn.js';
 
-/** The distance cells are compared by, the weights and the operator's vectors: Palantir's, the one choice of each. */
-const METRIC = 'euclidean';
+/** The weights and the operator's vectors: Palantir's, the one choice of each. */
 const KERNEL = 'adaptive';
 const NORMALISE = 'symmetric';
 const VECTORS = 'right';
 
 /** The neighbor whose distance is a cell's scale, of `knn` (Palantir's `⌊knn/3⌋`). */
 const scaleNeighborOf = knn => Math.floor(knn / 3);
-
-/**
- * The eigen iteration's block beyond the components asked for, its filter's
- * degree, its rounds, and the rows of a connected part solved whole: the
- * diffusion map's (`./diffmap.js`), which reach Palantir's eigenvalues and
- * vectors within its own seed-to-seed spread on the same recipe (developer
- * doc 40, the trajectory's numerics).
- */
-const OVERSAMPLING = 9;
-const DEGREE = 20;
-const ROUNDS = 8;
-const SMALL_SEGMENT = 160;
-
-/** The other cells a list holds: `knn` counts the cell itself, as Palantir's scanpy neighbors do. */
-const listedOf = params => params.knn - 1;
 
 /** The eigen program's own parameters from a recipe's. */
 function eigenOf(params, seed) {
@@ -79,12 +65,13 @@ export const PALANTIR_DIFFMAP_KERNEL = Object.freeze({
    */
   resolve(params, shape) {
     const { n_components, knn, n_eigs, random_state } = params;
-    const search = searchRecipe({ cells: shape.cells, dimensions: shape.width, k: knn - 1 });
+    const search = searchRecipe({ cells: shape.cells, dimensions: shape.width, k: listedOf(params) });
+    const { oversampling, degree, rounds } = DIFFUSION_EIGEN;
     const resolved = {
       params: {
-        n_components, knn, n_eigs, dimensions: shape.width, metric: METRIC, ...search,
+        n_components, knn, n_eigs, dimensions: shape.width, metric: PALANTIR_METRIC, ...search,
         kernel: KERNEL, scale_neighbor: scaleNeighborOf(knn),
-        normalise: NORMALISE, vectors: VECTORS, block: n_components + OVERSAMPLING, degree: DEGREE, eigen_rounds: ROUNDS, small_segment: SMALL_SEGMENT,
+        normalise: NORMALISE, vectors: VECTORS, block: n_components + oversampling, degree, eigen_rounds: rounds, small_segment: SMALL_SEGMENT,
       },
       // The seed draws the eigen iteration's start, and the approximate search's trees where it runs.
       seed: random_state,

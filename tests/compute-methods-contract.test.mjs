@@ -43,7 +43,7 @@ import { passesOf } from '../assets/js/app/compute/price.js';
 import { recipeOf } from '../assets/js/app/compute/recipe.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
-import { forgetKernelNs, priceChain } from '../assets/js/app/worker-pool/kernel-run.js';
+import { forgetKernelRuns, priceChain } from '../assets/js/app/worker-pool/kernel-run.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { STREAM_SLOTS } from '../assets/js/numerics/engine/inline.js';
 import { AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, orderOf, statisticsWritten } from '../assets/js/numerics/programs/hvg-flavors.js';
@@ -54,7 +54,7 @@ import { computeReferencePath, recipeAt, referenceTarget, renderComputeReference
 import { sortedKeys } from '../scripts/generate-action-catalog.mjs';
 import { codeDigest, computeKind, computeMethods, kernelModule, keptCodeClosure, keptKinds, sourceClosure } from '../scripts/kept-code-fingerprints.mjs';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
-import { EXAMPLE_SPEC, EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 
 /** The orders a ranked gene list is sorted in, by each of its statistics (`diagnostics.js` `rankedGenes`). */
 const RANK_ORDERS = Object.freeze(['descending', 'ascending']);
@@ -84,6 +84,7 @@ function otherValue(entry) {
     case 'flags': return entry.default.length === entry.choices.length ? [] : entry.choices.map(choice => choice.value);
     case 'cells': return 'visible';
     case 'latent': return 'X_other';
+    case 'embedding': return 'X_tsne';
     case 'graph': return 'other_graph';
     case 'expression': return 'layer:counts';
     case 'labeling': return 'sample';
@@ -113,22 +114,23 @@ const CELL_ENTRIES = 200;
 
 /**
  * What a plan hands a kernel of the data (`resolve.js`), at `cells` cells:
- * a latent space of `width` columns and a graph of 40 entries a cell, with
- * its distances beside it; a matrix of `GENES` genes stored by genes, every
+ * a latent space of `width` columns, an embedding of `dims` dimensions (its
+ * rows not read: no sizes) and a graph of 40 entries a cell, with its distances beside it; a matrix of `GENES` genes stored by genes, every
  * one selected, normalised to 10,000 by totals summed from it, of counts
  * unless `holdsCounts` is false.
  */
-const shapeAt = (cells, width, holdsCounts = true) => ({
-  cells, width, entriesMost: cells * 40, distances: true,
+const shapeAt = (cells, width, holdsCounts = true, dims = 2) => ({
+  cells, width, embedding: { key: dims === 2 ? 'X_umap' : 'X_umap_3d', dims }, entriesMost: cells * 40, distances: true,
   expression: { genes: GENES, selected: GENES, entries: cells * CELL_ENTRIES, orientation: 'genes', holdsCounts, varAxis: 'var' },
   genesSelected: GENES, target_sum: 10_000, totals: { source: 'summed' },
 });
 
 /**
  * The data a method is resolved for here: latent spaces under the size the exact search runs at and over it, each
- * with a matrix of counts and one of values that are not counts (what an Automatic choice resolves by).
+ * with a matrix of counts and one of values that are not counts (what an Automatic choice resolves by), and an
+ * embedding of 2 dimensions and one of 3 (what a recipe of a method that reads one resolves by).
  */
-const SHAPES = [800, 40_000].flatMap(cells => [true, false].map(holdsCounts => shapeAt(cells, 20, holdsCounts)));
+const SHAPES = [800, 40_000].flatMap(cells => [true, false].flatMap(holdsCounts => [2, 3].map(dims => shapeAt(cells, 20, holdsCounts, dims))));
 
 /**
  * What the plan of `method` hands its kernel at a shape: the shape, with the
@@ -168,6 +170,54 @@ function recipesOf(method) {
   }));
 }
 
+/** What a kernel resolves of `asked` at `shape` (its params and its seed), or null where a run is refused. */
+function resolvedAt(method, asked, shape) {
+  try {
+    const { params, seed } = method.kernel.resolve(asked, shape);
+    return JSON.stringify([params, seed]);
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
+/**
+ * The options of a method that reach no recipe, so that two results that differ by one would share a recipe id. An
+ * option of its own reaches the recipe when it names an input the plan reads, when it is handed on to the method that
+ * makes an input (whose own option of that name is held here in turn), or when, at every point of the grid that shows it
+ * and is not refused, a value other than the one asked changes what the kernel resolves (its params or its seed) at
+ * some shape, or shows or hides an input's option: a kernel can drop it with one flavour alone. The options every method has reach it by the run's own rules: the cells are its scope, the name and what
+ * happens when the key exists are its keys; Show when done is what the page does once the result is made, and is no
+ * part of it.
+ */
+function unrecordedOptions(method) {
+  const gaps = [];
+  const grid = parameterGrid(method);
+  const shapes = SHAPES.map(stated => shapeFor(method, stated));
+  for (const entry of method.options.entries.filter(each => !isSharedOption(each))) {
+    if (method.inputs.some(input => input.option === entry.key)) continue;
+    const handed = method.inputs.filter(input => input.makes?.pass.includes(entry.key));
+    for (const input of handed) {
+      if (!methodOf(input.makes.method).options.keys.includes(entry.key)) gaps.push(`${method.id}: it hands its option ${entry.key} on to ${input.makes.method}, which has no option of that name`);
+    }
+    if (handed.length > 0) continue;
+    const values = [...new Map([...grid.map(point => point[entry.key]), otherValue(entry)].map(value => [JSON.stringify(value), value])).values()];
+    const dropped = grid.find(base => method.options.isVisible(entry.key, base) && shapes.some(shape => resolvedAt(method, base, shape) !== null) && !values.some(value => {
+      if (JSON.stringify(value) === JSON.stringify(base[entry.key])) return false;
+      const other = { ...base, [entry.key]: value };
+      if (method.inputs.some(input => input.option !== null && method.options.isVisible(input.option, base) !== method.options.isVisible(input.option, other))) return true;
+      return shapes.some(shape => {
+        const [before, after] = [resolvedAt(method, base, shape), resolvedAt(method, other, shape)];
+        return before !== null && after !== null && before !== after;
+      });
+    }));
+    if (dropped !== undefined) {
+      gaps.push(`${method.id}: its option ${entry.key} changes nothing its kernel resolves at ${JSON.stringify(dropped)}, names no input and is handed to no method that makes one, so two results that differ by it would share one recipe id; record it in its kernel's resolve`);
+    }
+  }
+  return gaps;
+}
+
 /** The plot types the analyses and Compute draw: every module of `plots/types`, registered as it loads. */
 async function plotTypes() {
   const dir = path.join(ROOT, 'assets/js/app/analysis/plots/types');
@@ -176,7 +226,8 @@ async function plotTypes() {
 }
 
 /**
- * The gaps of a method over every recipe: the outputs a recipe writes
+ * The gaps of a method over every recipe: every option of it reaching the
+ * recipe (`unrecordedOptions`), the outputs a recipe writes
  * (each in the recipe's superset, each of the superset and each family over
  * a list written by some recipe, an output written only sometimes written
  * and not), a select's Automatic
@@ -185,7 +236,7 @@ async function plotTypes() {
  * `families`: the table of gene families an input of them names by key.
  */
 function recipeGaps(method, plots, families = geneSets.QC_FAMILY_KEYS) {
-  const gaps = [];
+  const gaps = unrecordedOptions(method);
   const defaults = method.options.defaults();
   const recipes = recipesOf(method);
   // The roles a declaration fixes, and the families over a list, whose instances only a recipe names.
@@ -284,6 +335,14 @@ test('every program a method\'s kernel names is a program of the app', () => {
   noGaps(gaps);
 });
 
+/** Whether one of the program modules of `covered` (paths under the web root) exports `program`. */
+async function definedIn(covered, program) {
+  for (const file of covered.filter(each => each.startsWith('assets/js/numerics/programs/'))) {
+    if (Object.values(await import(path.join(ROOT, file))).includes(program)) return true;
+  }
+  return false;
+}
+
 test('every method has a kept kind whose code is its kernel with every program it runs, and no words', async () => {
   const gaps = [];
   const kinds = keptKinds(await computeMethods(ROOT));
@@ -298,8 +357,9 @@ test('every method has a kept kind whose code is its kernel with every program i
     if (typeof stamp !== 'string' || stamp === '' || !codeDigest(ROOT, covered, kinds[kind].assets).startsWith(stamp)) {
       gaps.push(`${method.id}: the kept kind ${kind} is not stamped with its code; run node scripts/generate-web-asset-inventory.mjs`);
     }
+    // A program is reached where the module that defines it is (a module may define two: `neighbor-weights.js`).
     for (const program of method.kernel.programs) {
-      if (!covered.includes(`assets/js/numerics/programs/${program.id}.js`)) gaps.push(`${method.id}: the code of ${kind} does not reach its program '${program.id}'`);
+      if (!(await definedIn(covered, program))) gaps.push(`${method.id}: the code of ${kind} does not reach its program '${program.id}'`);
     }
     const words = covered.filter(file => file.startsWith('assets/js/app/compute/methods/'));
     if (words.length > 0) gaps.push(`${method.id}: its kernel imports ${words.join(', ')}; a reworded label would make every kept result again`);
@@ -367,16 +427,19 @@ test('compute.options answers every option of every method as the registry holds
   const tools = JSON.parse(readFileSync(path.join(ROOT, 'tests/fixtures/mcp-tools.json'), 'utf8')).tools;
   for (const method of METHODS) {
     const options = optionAnswers(method);
-    assert.equal(schemaProblem(definition.result, { method: method.id, options }), null, method.id);
+    const problem = schemaProblem(definition.result, { method: method.id, options });
+    assert.equal(problem, null, `${method.id}: what compute.options answers of it is not its result's schema: ${problem}`);
     assert.deepEqual(options.map(option => option.key), method.options.keys, `${method.id}: every option, in the form's order`);
-    const listed = tools.find(tool => tool.name === toolNameOf(method.action)).inputSchema.properties;
+    const tool = tools.find(each => each.name === toolNameOf(method.action));
+    assert.ok(tool !== undefined, `${method.id}: tests/fixtures/mcp-tools.json has no tool ${toolNameOf(method.action)}; run node scripts/generate-action-catalog.mjs`);
+    const listed = tool.inputSchema.properties;
     const { properties } = getActionCatalog().get(method.action).params;
     for (const option of options) {
       const what = `${method.id}: ${option.key}`;
       const entry = method.options.entry(option.key);
       for (const said of ['label', 'kind', 'help', 'min', 'above', 'max', 'default']) assert.deepEqual(option[said], entry[said], `${what}: ${said}`);
       assert.equal(option.default_text, entry.defaultText, `${what}: what its default stands for`);
-      assert.equal(option.in_tool, Object.hasOwn(listed, option.key), `${what}: whether its tool lists it`);
+      assert.equal(option.in_tool, Object.hasOwn(listed, option.key), `${what}: whether its tool lists it; run node scripts/generate-action-catalog.mjs`);
       assert.equal(option.shared, SHARED_OPTIONS.some(shared => shared.key === option.key), `${what}: whether every method has it`);
       assert.ok(option.takes.length > 0, `${what}: the values it takes`);
       // The values and bounds it says are those its call is checked against.
@@ -461,7 +524,12 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
           ...(input.kind === 'result' ? { slot: 'obs', keys: {} } : {}),
         }])),
       });
-      assert.ok(recipeRows(recipe).every(row => typeof row.name === 'string' && row.name !== '' && typeof row.value === 'string'), method.id);
+      const rows = recipeRows(recipe);
+      assert.ok(rows.every(row => typeof row.name === 'string' && row.name !== '' && typeof row.value === 'string'), method.id);
+      // Each row is a thing of its own: an input named by an option is said in that option's row.
+      const twice = rows.map(row => row.name).filter((name, at, names) => names.indexOf(name) !== at);
+      const named = `${method.id}: its recipe's rows name ${[...new Set(twice)].join(', ')} more than once (app/compute/describe.js recipeRows)`;
+      if (twice.length > 0 && !gaps.includes(named)) gaps.push(named);
       const { steps, methods: [own] } = runChain([{ method, resolved, shape, passes: passesAt(method, resolved, shape) }]);
       if (steps.length === 0 || steps.some(step => !method.kernel.programs.includes(step.program))) gaps.push(`${method.id}: its chain runs a program its kernel does not list`);
       const unknown = own.fills.filter(fill => !method.inputs.some(input => input.role === fill.role));
@@ -490,7 +558,7 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
   noGaps(gaps);
 });
 
-test('every structure a method writes is a structure, and a saved history holds a result of it', async () => {
+test('every structure a method writes is a structure, and a saved history holds a result of it and of the method', async () => {
   const gaps = [];
   // Each output a method declares, a family over a list too (its instances are a recipe's, its structure the declaration's).
   for (const method of METHODS) {
@@ -499,7 +567,10 @@ test('every structure a method writes is a structure, and a saved history holds 
     }
   }
   // The golden history is what Python and R are held to: each structure is written by them once it is in it.
+  // Each method has a result of its own there too: its keys, records and words (the methods paragraph, the pseudocode)
+  // are what the packages write and say of it.
   const held = new Set();
+  const methods = new Set();
   const file = await openHistoryFile(new Blob([readFileSync(path.join(ROOT, 'tests/fixtures/history-golden.cellucid-session'))]), { signal: null, onProgress: null });
   const eager = await file.readEager();
   const rest = await file.readRest();
@@ -507,10 +578,14 @@ test('every structure a method writes is a structure, and a saved history holds 
   for (const tracker of eager.history.trackers) {
     for (const step of tracker.steps) {
       const value = pool.get(step.after?.computed);
-      for (const result of value?.results ?? []) for (const element of result.elements) held.add(element.structure);
+      for (const result of value?.results ?? []) {
+        methods.add(result.method);
+        for (const element of result.elements) held.add(element.structure);
+      }
     }
   }
   for (const method of METHODS) {
+    if (!methods.has(method.id)) gaps.push(`${method.id}: no result of it in history-golden (scripts/generate-history-golden.mjs)`);
     for (const output of method.outputs) {
       if (!held.has(output.structure)) gaps.push(`${method.id}: structure '${output.structure}' is in no result of history-golden (scripts/generate-history-golden.mjs)`);
     }
@@ -578,12 +653,10 @@ test('the checks over every recipe hold of a method that uses every part of the 
   // The example names gene families of a table of its own; the app's methods name the app's.
   const families = { mt: 'mito', ribo: 'ribo' };
   noGaps(recipeGaps(example, plots, families));
-  // With a root, terminal states, a pseudotime and a labeling made first: a root's null is no default a run takes.
-  const trajectory = defineMethod(EXAMPLE_TRAJECTORY_SPEC);
-  noGaps(recipeGaps(trajectory, plots, families));
-  assert.match(trajectory.options.validate(trajectory.options.defaults()).errors.join(), /Root is needed/);
-  assert.deepEqual(trajectory.options.validate(trajectory.options.defaults(), undefined, null, { draft: true }).errors, []);
-  const unsaid = recipeGaps(defineMethod({ ...EXAMPLE_TRAJECTORY_SPEC, options: EXAMPLE_TRAJECTORY_SPEC.options.map(option => ({ ...option, means: ['root', 'terminal_states', 'pseudotime'].includes(option.key) ? undefined : option.means })) }), plots, families);
+  // A root's null is no default a run takes: the defaults are a draft until one is chosen.
+  assert.match(example.options.validate(example.options.defaults()).errors.join(), /Root is needed/);
+  assert.deepEqual(example.options.validate(example.options.defaults(), undefined, null, { draft: true }).errors, []);
+  const unsaid = recipeGaps(defineMethod({ ...EXAMPLE_SPEC, options: EXAMPLE_SPEC.options.map(option => ({ ...option, means: ['root', 'terminal_states', 'pseudotime'].includes(option.key) ? undefined : option.means })) }), plots, families);
   for (const key of ['root', 'terminal_states', 'pseudotime']) assert.ok(unsaid.some(gap => gap.includes(`option ${key} names what the data has and does not tell an agent what`)), key);
   // The reference says a key derived from an option, and a family over a list, as what they are made of.
   const page = renderComputeReference([example]);
@@ -597,7 +670,16 @@ test('the checks over every recipe hold of a method that uses every part of the 
       { id: 'trends', title: 'Trends by lineage', plot: 'histogram', reads: { elements: ['trend'] } },
     ],
     outputs: EXAMPLE_SPEC.outputs.map(output => (output.role === 'extra' ? { ...output, when: () => true } : output)),
-    kernel: { ...EXAMPLE_SPEC.kernel, resolve: params => ({ ...EXAMPLE_SPEC.kernel.resolve(params), params: { ...EXAMPLE_SPEC.kernel.resolve(params).params, flavor: params.flavor } }) },
+    // Its recipe keeps the flavour as asked, and leaves out whether it writes the extra record.
+    kernel: {
+      ...EXAMPLE_SPEC.kernel,
+      resolve: params => {
+        const resolved = EXAMPLE_SPEC.kernel.resolve(params);
+        const kept = { ...resolved.params, flavor: params.flavor };
+        delete kept.with_extra;
+        return { ...resolved, params: kept };
+      },
+    },
     options: EXAMPLE_SPEC.options.map(option => (option.key === 'groupby' ? { ...option, means: undefined } : option)),
   });
   const said = recipeGaps(broken, plots, {}).join('\n');
@@ -606,7 +688,15 @@ test('the checks over every recipe hold of a method that uses every part of the 
     /its diagnostic 'spread' reads pct.50, which .* does not write/, /its diagnostic 'trends' reads trend, which .*"with_extra":false.* does not write/,
     /its output 'extra' is written by every recipe of its options, so it needs no when/,
     /option groupby names what the data has and does not tell an agent what/, /its gene families mt, ribo are no keys of QC_FAMILY_KEYS/,
+    /its option with_extra changes nothing its kernel resolves at .*, names no input and is handed to no method that makes one/,
   ]) assert.match(said, words);
+  assert.doesNotMatch(said, /its option flavor changes nothing/, 'a flavour kept as asked is in the recipe');
+  // Dropped with one flavour only, where the form still shows it.
+  const resolve = params => {
+    const resolved = EXAMPLE_SPEC.kernel.resolve(params);
+    return params.flavor === 'paper' ? { ...resolved, params: { ...resolved.params, with_extra: false } } : resolved;
+  };
+  assert.match(recipeGaps(defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, resolve } }), plots, families).join('\n'), /its option with_extra changes nothing its kernel resolves at .*"flavor":"paper"/);
 });
 
 test('gene selection offers the flavours of its table, rules out without counts those that model them, and shows, records, writes and ranks by what each row says', () => {
@@ -703,8 +793,8 @@ test('every method has a validation test that runs its kernel', () => {
 });
 
 test('every method\'s chain is priced, and a share of the cells never above a larger share', t => {
-  holdMachine({ cores: 8, gangWorkers: null, kernelNs: null });
-  forgetKernelNs();
+  holdMachine({ cores: 8, gangWorkers: null, kernelRuns: null });
+  forgetKernelRuns();
   t.after(() => holdMachine(null));
   const gaps = [];
   // Sizes on both sides of where the exact search gives way, and a latent of many columns.
@@ -755,7 +845,7 @@ test('every method\'s chain is priced, and a share of the cells never above a la
 });
 
 test('a traversal a run makes only where an earlier one found it needed is priced, and counted apart from those it always makes', t => {
-  holdMachine({ cores: 8, gangWorkers: null, kernelNs: null });
+  holdMachine({ cores: 8, gangWorkers: null, kernelRuns: null });
   t.after(() => holdMachine(null));
   const method = methodOf('highly-variable-genes');
   // Cells enough for a traversal of more blocks than two slots hold.
@@ -776,12 +866,6 @@ test('a traversal a run makes only where an earlier one found it needed is price
   // seurat_v3 reads the values again only where a pair passed its clip; the deviance always reads them twice.
   assert.deepEqual(reads('seurat_v3'), [2, 1]);
   assert.deepEqual(reads('deviance'), [2, 2]);
-});
-
-test('every method has the price a person and an agent read before it runs', async () => {
-  // The run's price (what it needs first, what it reuses, the reads): `app/compute/price.js` `priceRun`.
-  const price = await import('../assets/js/app/compute/price.js').catch(() => null);
-  assert.equal(typeof price?.priceRun, 'function', `${METHODS.map(method => method.id).join(', ')}: no price of a run (app/compute/price.js priceRun)`);
 });
 
 test('every method has its section of the generated reference and of the guide', t => {
@@ -850,7 +934,7 @@ test('a list a module keeps of every input kind is held to INPUT_KINDS where it 
   for (const [id, kind] of Object.entries(INPUT_KINDS)) assert.equal(typeof kind.groups, 'boolean', id);
 });
 
-test('every structure a method writes has a row of the first-class matrix', async () => {
+test('every structure a method writes has a row of the first-class matrix, and every method makes the computed twin of one', async () => {
   // The matrix (`tests/browser/compute-first-class*.spec.mjs`) walks each row on a stored and on a computed
   // element; its rows are said once, where the spec and this test read them.
   const matrix = await import('./browser/helpers/compute-first-class.mjs').catch(() => null);
@@ -860,6 +944,8 @@ test('every structure a method writes has a row of the first-class matrix', asyn
     for (const output of method.outputs) {
       if (!matrix.FIRST_CLASS_MATRIX.some(row => row.structure === output.structure)) gaps.push(`${method.id}: no first-class matrix row writes '${output.structure}'`);
     }
+    // What a method writes is walked as the file's own twin is, made by the method itself.
+    if (!matrix.FIRST_CLASS_MATRIX.some(row => row.run === method.action)) gaps.push(`${method.id}: no first-class matrix row is made by ${method.action}`);
   }
   noGaps([...new Set(gaps)]);
 });

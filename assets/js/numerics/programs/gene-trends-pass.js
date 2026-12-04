@@ -525,15 +525,16 @@ export const GENE_TRENDS_PASS = defineProgram({
     return { summary };
   },
   work: S => [
-    { phase: 'range', count: S.n },
-    { phase: 'rows', count: S.n * S.L },
-    { phase: 'weigh', count: S.n * S.L },
-    // Each entry adds to each lineage's sums.
-    { phase: S.orientation === BY_CELLS ? 'gsum' : 'genes', count: S.entries * S.L },
+    { phase: 'range', count: S.n, calls: 1 },
+    { phase: 'rows', count: S.n * S.L, calls: 1 },
+    { phase: 'weigh', count: S.n * S.L, calls: 1 },
+    // Each entry adds to each lineage's sums: a call a block.
+    { phase: S.orientation === BY_CELLS ? 'gsum' : 'genes', count: S.entries * S.L, calls: S.blocks },
     // Each gene's trend in each lineage: a local fit at every bin over its window of bins.
-    { phase: 'fit', count: S.G * S.L * S.B * S.window },
+    { phase: 'fit', count: S.G * S.L * S.B * S.window, calls: 1 },
     // Every lineage's numbers at every var position.
-    { phase: 'place', count: S.L * S.A * S.B },
+    { phase: 'place', count: S.L * S.A * S.B, calls: 1 },
+
   ],
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: Suo's in

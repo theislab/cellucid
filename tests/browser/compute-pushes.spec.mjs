@@ -8,7 +8,9 @@
  * one step whose arrays the history keeps in the browser's storage; undo and
  * redo take the arrays away and bring them back; and a pushed embedding
  * whose stored copy the browser let go is made again, from the step's
- * arrays, when the view shows it.
+ * arrays, when the view shows it. An embedding pushed without "show" while
+ * the view shows none is what the view shows, and its push says it was
+ * shown, as a computation's outcome does.
  */
 
 import path from 'node:path';
@@ -76,8 +78,9 @@ test.describe('in a window whose storage lasts', () => {
     test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
 
     const pushed = await pushBoth(page);
-    expect(pushed.embedding).toMatchObject({ name: 'X_pushed', arrays: [{ slot: 'obsm', key: 'X_pushed' }], cells: 300 });
-    expect(pushed.graph).toMatchObject({ name: 'pushed_graph', arrays: [{ slot: 'obsp', key: 'pushed_graph' }], cells: 300, edges: 600 });
+    // Each outcome says what its landing did: the embedding pushed with show was shown as asked, with nothing to note.
+    expect(pushed.embedding).toMatchObject({ name: 'X_pushed', arrays: [{ slot: 'obsm', key: 'X_pushed' }], cells: 300, notes: [], shown: true });
+    expect(pushed.graph).toMatchObject({ name: 'pushed_graph', arrays: [{ slot: 'obsp', key: 'pushed_graph' }], cells: 300, edges: 600, notes: [] });
     expect(pushed.steps).toEqual(['Added the embedding X_pushed (300 cells, 2 dimensions)', 'Added the neighbor graph pushed_graph (300 cells, 600 entries)']);
     expect(await presented(page)).toEqual([['pushed', 'obsm', 'X_pushed'], ['pushed', 'obsp', 'pushed_graph']]);
 
@@ -169,6 +172,35 @@ test.describe('in a window whose storage lasts', () => {
     expect(await drawnAsPushed()).toEqual({ stored: true, drawn: true, edges: 300 });
     expect(await page.evaluate(() => window._cellucidHistories.current().pool.stats().read)).toBeGreaterThan(readBefore);
     expect(await page.evaluate(() => window._cellucidHistories.current().active.steps.size)).toBe(stepsBefore);
+    expect(errors).toEqual([]);
+  });
+
+  test('an embedding pushed while the view shows none is what the view shows, and the push says it was shown, unasked', async ({ page }) => {
+    const errors = collectBrowserErrors(page);
+    await openApp(page);
+    test.skip(!(await workersKeepFiles(page)), 'this window gives a worker no storage that lasts');
+
+    const outcomes = await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      // Every embedding switched off, with the vector fields the file binds to them: the view shows none.
+      await getActions().dispatch('mapping.set', { embeddings: { enabled: [], defaults: { '1d': null, '2d': null, '3d': null } }, vector_fields: [] });
+      const empty = window._cellucidState.getViewLayoutKey('live');
+      const n = window._cellucidState.cellIdentity.nOriginal;
+      const values = Float32Array.from({ length: n * 2 }, (_, i) => (i & 1 ? (i >> 1) % 17 : (i >> 1) % 13));
+      // Pushed without show: a view that showed no embedding shows the first one that lands.
+      const embedding = await getActions().dispatch('embedding.push', { key: 'X_pushed', n_obs: n, cells: null, dimensions: 2, values });
+      // A graph changes no view: not asked to be shown, its push says nothing of showing.
+      const indptr = Uint32Array.from({ length: n + 1 }, (_, row) => row * 2);
+      const indices = new Uint32Array(n * 2);
+      for (let row = 0; row < n; row++) indices.set([(row + 1) % n, (row + n - 1) % n], row * 2);
+      const graph = await getActions().dispatch('graph.push', { key: 'pushed_graph', n_obs: n, cells: null, indptr, indices, data: new Float32Array(n * 2).fill(1) });
+      return { empty, embedding: embedding.outcome, graph: graph.outcome };
+    });
+    expect(outcomes.empty).toBeNull();
+    expect(outcomes.embedding).toMatchObject({ name: 'X_pushed', notes: [], shown: true });
+    expect(outcomes.graph).not.toHaveProperty('shown');
+    const layoutKey = await page.evaluate(() => window._cellucidState.dimensionManager.resolveRepresentation({ key: 'X_pushed', columns: [0, 1] }));
+    expect(await page.evaluate(() => window._cellucidState.getViewLayoutKey('live'))).toBe(layoutKey);
     expect(errors).toEqual([]);
   });
 });

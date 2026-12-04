@@ -24,11 +24,13 @@
  * - **A price** (`priceChain`) is made of the same plan a run follows
  *   (`numerics/engine/chain.js`): the workers (every worker of the pool, as
  *   many as each program takes, as the page's frames taught and as the
- *   memory allowance holds), the bytes held at the peak, and the time, from
- *   what each program's phases cost on this machine on that many workers
- *   (`kernelNs`: measured by earlier runs, a number of workers apart from
- *   another; on a number never run the time is an estimate from the numbers
- *   that were, and before any run from the rates the program states for
+ *   memory allowance holds), the bytes held at the peak, and the time of
+ *   each program's phases on this machine on that many workers, by the
+ *   calls and the count its work states (`kernelRuns`: priced from the
+ *   runs this machine measured, a number of workers apart from another,
+ *   placed by what the program and the engine state a run, a call and a
+ *   count cost, and never less for a larger shape; on a number never run the time is an
+ *   estimate from the numbers that were, and before any run as stated for
  *   the page's transport, and the price says so: `estimated`). Nothing is
  *   refused for its size: a price that names a `limit` says why the run may
  *   not finish here, and the run is still the person's to start.
@@ -111,11 +113,11 @@ import { getWorkerPool, poolStartWaitMs, poolWorkerCount } from './worker-pool.j
 export const COMPUTE_PART = 'compute';
 
 /**
- * Where the measured rates are kept across visits. Its version moves with
- * what a count of a program's phase is: a rate kept for another count is
- * not read.
+ * Where the runs measured of each phase are kept across visits. Its version
+ * moves with what a run of a phase keeps and what its calls and counts are:
+ * what was kept as another is not read.
  */
-export const KERNEL_NS_STORAGE_KEY = 'cellucid:kernel-ns:v3';
+export const KERNEL_RUNS_STORAGE_KEY = 'cellucid:kernel-runs:v1';
 
 /**
  * How a chain's arrays cross threads here: `'shared'` on a cross-origin
@@ -133,114 +135,271 @@ export function chainTransport(scope = globalThis) {
 // ---------------------------------------------------------------------------
 
 /**
- * Measured nanoseconds one count of a phase takes on a number of workers, by
- * `<program>.<phase>@<workers>`. A phase's time is kept apart for each number
- * of workers it ran on: how it changes with them (what of it is divided
- * among the workers and what is not) differs by phase, transport and
- * machine, so one count's time says another's only as an estimate.
- * @type {Record<string, number>}
+ * What a phase costs beside its count before this machine measured it, in
+ * nanoseconds, by transport: `run`, once in a run that calls it (its code
+ * made ready on the gang's workers, which every chain starts anew, and its
+ * first call's way through it); `call`, each call, and `member` more for
+ * each member of the gang past the first (the gang's barrier at the call's
+ * end; on handed-over buffers what each member is handed for it and posts
+ * back); `partial`, each number of the call's partials (every unit's
+ * partial values), merged on one thread after it. Stated from the phases
+ * of Pancreas's runs, whose counts are small beside their calls, on gangs
+ * of 2, 4 and 8 members (developer doc 40, the price).
  */
-let measuredNs = {};
-let ratesRecalled = false;
+export const STATED_PHASE_NS = Object.freeze({
+  shared: Object.freeze({ run: 450_000, call: 8_000, member: 10_500, partial: 4 }),
+  handed: Object.freeze({ run: 1_050_000, call: 5_000, member: 65_000, partial: 6 }),
+});
 
-/** A measured rate's key, read: the phase it is of and the workers it ran on. */
-const RATE_KEY = /^(.+)@([1-9]\d*)$/;
+/** How many of a phase's latest runs on one number of workers are kept to price it by. */
+const RUNS_KEPT = 16;
+
+/**
+ * What runs measured of each phase on this machine, by
+ * `<program>.<phase>@<workers>` (an exchange of owned state by
+ * `<program>.<exchange>:<buffer>@<workers>`): the latest runs, each
+ * `[calls, count, ms]`: the calls and the count the run's work states, and
+ * the time the phase took (an exchange: the times it was made, those times
+ * its buffer's bytes, and the time). A phase's runs are kept apart for each
+ * number of workers it ran on: how its time changes with them (what of it
+ * is divided among the workers and what is not) differs by phase,
+ * transport and machine, so one number's time says another's only as an
+ * estimate.
+ * @type {Record<string, Array<[number, number, number]>>}
+ */
+let measuredRuns = {};
+let runsRecalled = false;
+
+/** A measured run's key, read: the phase it is of and the workers it ran on. */
+const RUN_KEY = /^(.+)@([1-9]\d*)$/;
 
 const machineKey = () => `${String(globalThis.navigator?.userAgent ?? '')}|${reportedCores() ?? 0}`;
 
 /** The workers a phase of `step` runs on: the step's, as many as the phase has units at most. */
 const phaseWorkers = (step, phase) => Math.min(step.members, Math.max(1, unitsOf(step.program, phase, step.S)));
 
+const finiteNotNegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const isRun = run => Array.isArray(run) && run.length === 3 && run.every(finiteNotNegative);
+
 /**
  * What runs measured of each phase on this machine, or null: nothing yet.
  * Kept in memory and, as a convenience across visits, in this browser's
  * storage under the browser and its cores.
  *
- * @returns {Record<string, number>|null} By `<program>.<phase>@<workers>`
+ * @returns {Record<string, Array<[number, number, number]>>|null} By `<program>.<phase>@<workers>`, each run
+ *   `[calls, count, ms]`
  */
-export function measuredKernelNs() {
-  if (!ratesRecalled) {
-    ratesRecalled = true;
+export function measuredKernelRuns() {
+  if (!runsRecalled) {
+    runsRecalled = true;
     try {
-      const saved = JSON.parse(webStorage('localStorage')?.getItem(KERNEL_NS_STORAGE_KEY) ?? 'null');
-      if (saved?.machine === machineKey() && saved.rates !== null && typeof saved.rates === 'object') {
-        for (const [key, ns] of Object.entries(saved.rates)) if (RATE_KEY.test(key) && typeof ns === 'number' && ns >= 0 && Number.isFinite(ns)) measuredNs[key] = ns;
+      const saved = JSON.parse(webStorage('localStorage')?.getItem(KERNEL_RUNS_STORAGE_KEY) ?? 'null');
+      if (saved?.machine === machineKey() && saved.runs !== null && typeof saved.runs === 'object') {
+        for (const [key, runs] of Object.entries(saved.runs)) {
+          if (RUN_KEY.test(key) && Array.isArray(runs) && runs.length > 0 && runs.every(isRun)) measuredRuns[key] = runs.slice(-RUNS_KEPT);
+        }
       }
     } catch {
-      // Kept as a convenience: without it the rates are measured again.
+      // Kept as a convenience: without it the runs are measured again.
     }
   }
-  return Object.keys(measuredNs).length === 0 ? null : measuredNs;
-}
-
-/** One rate measured (`<program>.<phase>@<workers>`): each earlier measurement counts half as much as the one after it. */
-function noteRate(key, ns) {
-  measuredNs[key] = measuredNs[key] === undefined ? ns : (measuredNs[key] + ns) / 2;
+  return Object.keys(measuredRuns).length === 0 ? null : measuredRuns;
 }
 
 /**
- * A run measured its phases on its workers, and its exchanges of owned
- * state (`exchangesOf`): a phase's time a count, an exchange's time a byte
- * of the buffer it moved, each kept by the workers it ran on. A time under
- * the clock's step reads 0 (a worker of a page that shares no memory ticks
- * in tenths of a millisecond), and is kept as measured: the phase took
- * less than the clock can tell. A phase that does the work of another
- * inside its calls (`workWithinOf`) is kept at its own time: what it took
- * less that work at the other phase's rate on its workers (as a price adds
- * it, `stepTime`), so the rate of each is the same whichever way a run
- * goes; where that work took the whole time or more, its own is 0.
+ * One run of a phase measured on the workers of `key`: kept among the
+ * latest. A run that made no call and counted nothing says nothing of it.
+ *
+ * @param {string} key
+ * @param {number} calls
+ * @param {number} count
+ * @param {number} ms
+ */
+function noteRun(key, calls, count, ms) {
+  if (!(calls + count > 0) || !finiteNotNegative(ms)) return;
+  const runs = (measuredRuns[key] ??= []);
+  runs.push([calls, count, ms]);
+  if (runs.length > RUNS_KEPT) runs.shift();
+}
+
+/**
+ * What a phase of `step` states it costs, in nanoseconds, a run of `calls`
+ * calls and `count` counts on `workers` workers: the engine's part a run
+ * (where it calls it at all), and a call's for the step's gang and the
+ * phase's partials (`STATED_PHASE_NS`: its units' partial values, every
+ * call), the program's own part a run of the phase (`warmup`: its code
+ * coming up to speed), and the program's rate of one worker a count,
+ * divided among the workers. Work done inside another phase's calls is its
+ * count alone (`calls` 0).
+ *
+ * @typedef {(calls: number, count: number, workers: number) => number} StatedNs
+ * @param {number} rate - The program's own rate of the phase, of one worker
+ * @param {'shared'|'handed'} transport
+ * @param {import('../../numerics/engine/chain.js').StepPlan} step
+ * @param {string} phase
+ * @returns {StatedNs}
+ */
+function statedPhase(rate, transport, step, phase) {
+  const { partial } = STATED_PHASE_NS[transport];
+  const run = STATED_PHASE_NS[transport].run + (step.program.warmup[phase] ?? 0);
+  const callNs = statedCallNs(transport, step.members) + unitsOf(step.program, phase, step.S) * step.program.phases[phase].partial * partial;
+  return (calls, count, workers) => (calls > 0 ? run : 0) + calls * callNs + (count * rate) / workers;
+}
+
+/**
+ * The engine's part of a call on a gang of `members` workers, in
+ * nanoseconds, before its partials (`STATED_PHASE_NS`).
+ *
+ * @param {'shared'|'handed'} transport
+ * @param {number} members
+ * @returns {number}
+ */
+const statedCallNs = (transport, members) => STATED_PHASE_NS[transport].call + (members - 1) * STATED_PHASE_NS[transport].member;
+
+/**
+ * How a phase whose program states no rate for it scales between its runs:
+ * by its count alone, as measured.
+ *
+ * @type {StatedNs}
+ */
+const countAlone = (calls, count) => count;
+
+/**
+ * What one byte of an owned buffer costs a gather of it on handed-over
+ * buffers before this machine measured one, in nanoseconds, for a first
+ * member that receives the whole buffer: every other member's parts come to
+ * it through the page, and it writes them into its arena
+ * (`engine/member.js` `Mesh`). Measured on this machine (developer doc 40).
+ */
+const HANDED_EXCHANGE_NS = 0.16;
+
+/**
+ * What an exchange of owned state states it costs, in nanoseconds, made
+ * `times` times moving `bytes` bytes in all on `members` workers: a call's
+ * part each time, and `HANDED_EXCHANGE_NS` a byte the first member receives
+ * (`(members - 1) / members` of the buffer: the other members' parts, which
+ * it writes into its arena).
+ *
+ * @param {'shared'|'handed'} transport
+ * @returns {StatedNs}
+ */
+const statedExchange = transport => (times, bytes, members) => times * statedCallNs(transport, members) + (bytes * HANDED_EXCHANGE_NS * (members - 1)) / members;
+
+/**
+ * The time of a run of `calls` calls and `count` counts priced from the
+ * runs measured on one number of workers, in milliseconds: each measured
+ * shape at the median of its times, the shapes in the order of what `stated`
+ * says they cost, each no less than one stated cheaper (a running maximum,
+ * so a larger shape never takes less); a shape between two measured ones
+ * at its stated time times their ratios of time to stated time, interpolated
+ * geometrically by its stated time, and one below or above them all at the
+ * nearest one's ratio. A shape the page ran is priced at what it took; the
+ * time follows the stated time wherever the measured times do, so a share
+ * never costs more than a larger share; and a small run's parts that do not
+ * grow with its count price small runs, a large run's rate a count large
+ * ones, never a small run's time read as a rate a count.
+ *
+ * @param {ReadonlyArray<[number, number, number]>} runs - Each `[calls, count, ms]`
+ * @param {number} calls
+ * @param {number} count
+ * @param {number} workers
+ * @param {StatedNs} stated
+ * @returns {number}
+ */
+function shapedMs(runs, calls, count, workers, stated) {
+  /** By stated time, the times measured of the shapes stated so (shapes stated alike are one point). @type {Map<number, number[]>} */
+  const byStated = new Map();
+  for (const [each, counted, ms] of runs) {
+    const at = stated(each, counted, workers);
+    let times = byStated.get(at);
+    if (times === undefined) byStated.set(at, times = []);
+    times.push(ms);
+  }
+  const at = [...byStated.keys()].sort((left, right) => left - right);
+  const ms = [];
+  for (const point of at) ms.push(Math.max(ms.at(-1) ?? 0, medianOf(byStated.get(point))));
+  const size = stated(calls, count, workers);
+  const ratio = i => (at[i] > 0 ? ms[i] / at[i] : 0);
+  if (size <= at[0]) return at[0] > 0 ? ratio(0) * size : ms[0];
+  const last = at.length - 1;
+  if (size >= at[last]) return ratio(last) * size;
+  const above = at.findIndex(point => point >= size);
+  const below = above - 1;
+  if (at[above] === size) return ms[above];
+  const [low, high] = [ratio(below), ratio(above)];
+  // A ratio of 0 (a time under the clock's step) has no logarithm: the times themselves, a line between them.
+  if (!(low > 0) || !(high > 0)) return ms[below] + ((ms[above] - ms[below]) * (size - at[below])) / (at[above] - at[below]);
+  return size * low * (high / low) ** (Math.log(size / at[below]) / Math.log(at[above] / at[below]));
+}
+
+/** The median of some numbers (at least one): a measured time that one slow or quick run does not move. */
+export function medianOf(values) {
+  const sorted = [...values].sort((left, right) => left - right);
+  const half = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
+}
+
+/**
+ * A run measured its phases on its workers (`phaseMs`), and its exchanges
+ * of owned state (`exchanges`), each kept by the workers it ran on with the
+ * calls and the count the run's work states (an exchange: the times it was
+ * made, and those times its buffer's bytes). A time under the clock's step
+ * reads 0 (a worker of a page that shares no memory ticks in tenths of a
+ * millisecond), and is kept as measured: the phase took less than the clock
+ * can tell. A phase that does the work of another inside its calls
+ * (`workWithinOf`) is kept at its own time: what it took less that work as
+ * the other phase's runs price it on its workers (as a price adds it,
+ * `stepTime`), so each phase's runs are its own whichever way a run goes;
+ * where that work took the whole time or more, its own is 0.
  *
  * @param {import('../../numerics/engine/chain.js').StepPlan} step
  * @param {{phaseMs: Record<string, number>, exchanges?: Record<string, {count: number, ms: number}>}} measured
  * @param {'shared'|'handed'} transport
  */
-function noteKernelNs(step, { phaseMs, exchanges = {} }, transport) {
-  measuredKernelNs();
+function noteKernelRuns(step, { phaseMs, exchanges = {} }, transport) {
+  measuredKernelRuns();
   const within = workWithinOf(step.program, step.S, step.params);
   const hosts = new Set(within.map(({ by }) => by));
   const own = workOf(step.program, step.S, step.params);
-  const noteOwn = ({ phase, count }, ms) => {
-    if (count > 0 && ms >= 0 && Number.isFinite(ms)) noteRate(`${step.program.id}.${phase}@${phaseWorkers(step, phase)}`, (ms * 1e6) / count);
-  };
+  const noteOwn = ({ phase, count, calls }, ms) => noteRun(`${step.program.id}.${phase}@${phaseWorkers(step, phase)}`, calls, count, ms);
   // The phases that host no other's work first: a phase done inside another's calls is then taken at what this run
   // measured of it, where it ran as a phase of its own.
   for (const entry of own) if (!hosts.has(entry.phase)) noteOwn(entry, phaseMs[entry.phase]);
-  const measured = ratesByPhase(measuredNs);
+  const measured = runsByPhase(measuredKernelRuns());
   for (const entry of own) {
     if (!hosts.has(entry.phase)) continue;
     let ms = phaseMs[entry.phase];
     for (const { phase, count, by } of within) {
       if (by !== entry.phase || count === 0) continue;
-      const rate = phaseNs(measured.get(`${step.program.id}.${phase}`), step.program.rates[transport][phase], phaseWorkers(step, by));
+      const rate = step.program.rates[transport][phase];
       // A phase with no rate at all leaves the time it is in unsplit: none is kept for that phase.
-      ms = rate === null ? NaN : ms - (count * rate.ns) / 1e6;
+      ms = rate === undefined ? NaN : ms - priceOfRuns(measured.get(`${step.program.id}.${phase}`), 0, count, phaseWorkers(step, by), statedPhase(rate, transport, step, phase)).ms;
     }
     noteOwn(entry, Math.max(0, ms));
   }
   for (const [name, { count, ms }] of Object.entries(exchanges)) {
     const bytes = step.specs[name.slice(name.indexOf(':') + 1)]?.bytes ?? 0;
-    if (!(count > 0) || !(ms >= 0) || !(bytes > 0)) continue;
-    noteRate(`${step.program.id}.${name}@${step.members}`, (ms * 1e6) / (count * bytes));
+    if (count > 0 && bytes > 0) noteRun(`${step.program.id}.${name}@${step.members}`, count, count * bytes, ms);
   }
   try {
-    webStorage('localStorage')?.setItem(KERNEL_NS_STORAGE_KEY, JSON.stringify({ machine: machineKey(), rates: measuredNs }));
+    webStorage('localStorage')?.setItem(KERNEL_RUNS_STORAGE_KEY, JSON.stringify({ machine: machineKey(), runs: measuredRuns }));
   } catch {
     // As above.
   }
 }
 
 /**
- * Forget the measured rates (tests); with `recall`, read the rates this
+ * Forget the measured runs (tests); with `recall`, read the runs this
  * browser kept again at the next price, as a new visit does.
  *
  * @param {{recall?: boolean}} [options]
  */
-export function forgetKernelNs({ recall = false } = {}) {
-  measuredNs = {};
+export function forgetKernelRuns({ recall = false } = {}) {
+  measuredRuns = {};
   measuredEntryNs = { cells: null, genes: null };
   measuredIntakeNs = null;
   measuredSpillNs = { write: null, read: null };
-  ratesRecalled = !recall;
+  runsRecalled = !recall;
 }
 
 /**
@@ -257,7 +416,7 @@ let measuredEntryNs = { cells: null, genes: null };
 /**
  * A stream's fill read `entries` in `readerMs`, reading as `orientation`
  * says: what an entry costs the reader, as `passEntryNs` reads it (0 where
- * it took less than the reader's clock can tell, `noteKernelNs`); nothing
+ * it took less than the reader's clock can tell, `noteKernelRuns`); nothing
  * of a fill that read nothing (`readerMs` null: blocks this thread held).
  */
 function notePassEntryNs({ entries, readerMs }, orientation) {
@@ -314,49 +473,43 @@ export function passIntakeNs() {
 }
 
 /**
- * The measured rates by phase: `<program>.<phase>` to each `[workers, ns]`
+ * The measured runs by phase: `<program>.<phase>` to each `[workers, runs]`
  * it was measured on.
  *
- * @param {Record<string, number>|null} rates
- * @returns {Map<string, Array<[number, number]>>}
+ * @param {Record<string, Array<[number, number, number]>>|null} runs
+ * @returns {Map<string, Array<[number, ReadonlyArray<[number, number, number]>]>>}
  */
-function ratesByPhase(rates) {
+function runsByPhase(runs) {
   const byPhase = new Map();
-  for (const [key, ns] of Object.entries(rates ?? {})) {
-    const read = RATE_KEY.exec(key);
-    if (read === null) continue;
+  for (const [key, kept] of Object.entries(runs ?? {})) {
+    const read = RUN_KEY.exec(key);
+    if (read === null || kept.length === 0) continue;
     let measured = byPhase.get(read[1]);
     if (measured === undefined) byPhase.set(read[1], measured = []);
-    measured.push([Number(read[2]), ns]);
+    measured.push([Number(read[2]), kept]);
   }
   return byPhase;
 }
 
 /**
- * The nanoseconds one count of a phase takes on `workers` workers, and
- * whether that is an estimate: measured on that many, it is the measurement.
- * On a number never run it is estimated from the numbers that were: from
- * two or more, a part every run has and a part divided among the workers,
- * fitted to them (least squares, neither part below 0); from one, that
- * measurement divided among the workers; from none, the rate the program
- * states for one worker, divided likewise. Null: no rate at all.
+ * A time on `workers` workers, a number never run, from the times of the
+ * same run priced on the numbers that were (`measured`, each `[workers,
+ * ms]`): from two or more, a part every run has and a part divided among
+ * the workers, fitted to them (least squares, neither part below 0); from
+ * one, that time divided among the workers.
  *
- * @param {Array<[number, number]>|undefined} measured - Each `[workers, ns]` the phase was measured on
- * @param {number|undefined} stated - The program's own rate, of one worker
+ * @param {Array<[number, number]>} measured
  * @param {number} workers
- * @returns {{ns: number, estimated: boolean}|null}
+ * @returns {number}
  */
-function phaseNs(measured, stated, workers) {
-  if (measured === undefined) return stated === undefined ? null : { ns: stated / workers, estimated: true };
-  const own = measured.find(([ran]) => ran === workers);
-  if (own !== undefined) return { ns: own[1], estimated: false };
-  if (measured.length === 1) return { ns: (measured[0][1] * measured[0][0]) / workers, estimated: true };
-  // ns = fixed + divided / workers, fitted over x = 1 / workers.
+function acrossWorkers(measured, workers) {
+  if (measured.length === 1) return (measured[0][1] * measured[0][0]) / workers;
+  // ms = fixed + divided / workers, fitted over x = 1 / workers.
   let sumX = 0;
   let sumY = 0;
-  for (const [ran, ns] of measured) {
+  for (const [ran, ms] of measured) {
     sumX += 1 / ran;
-    sumY += ns;
+    sumY += ms;
   }
   const meanX = sumX / measured.length;
   const meanY = sumY / measured.length;
@@ -364,10 +517,10 @@ function phaseNs(measured, stated, workers) {
   let under = 0;
   let throughOver = 0;
   let throughUnder = 0;
-  for (const [ran, ns] of measured) {
-    over += (1 / ran - meanX) * (ns - meanY);
+  for (const [ran, ms] of measured) {
+    over += (1 / ran - meanX) * (ms - meanY);
     under += (1 / ran - meanX) * (1 / ran - meanX);
-    throughOver += ns / ran;
+    throughOver += ms / ran;
     throughUnder += 1 / (ran * ran);
   }
   let divided = over / under;
@@ -381,42 +534,29 @@ function phaseNs(measured, stated, workers) {
     fixed = 0;
     divided = throughOver / throughUnder;
   }
-  return { ns: fixed + divided / workers, estimated: true };
+  return fixed + divided / workers;
 }
 
 /**
- * What one byte of an owned buffer costs a gather of it on handed-over
- * buffers before this machine measured one, in nanoseconds, for a first
- * member that receives the whole buffer: every other member's parts come to
- * it through the page, and it writes them into its arena
- * (`engine/member.js` `Mesh`). Measured on this machine (developer doc 40).
- */
-const HANDED_EXCHANGE_NS = 0.16;
-
-/**
- * The nanoseconds one byte of an owned buffer costs an exchange of it on
- * `members` workers (`exchangesOf`), and whether that is an estimate.
- * Nothing moves on shared memory, where every part is in place, nor in a
- * gang of one. Measured on that many workers, the measurement; on another
- * number, the measurement on the nearest number of two or more, scaled by
- * the part of the buffer the first member receives, `(members - 1) /
- * members` (the other members' parts, which it writes into its arena);
- * before any, `HANDED_EXCHANGE_NS` likewise.
+ * The time of a run of a phase (or an exchange) of `calls` calls and
+ * `count` counts on `workers` workers, in milliseconds, and whether that is
+ * an estimate: from its runs measured on that many workers, placed between
+ * them by its stated time (`shapedMs`). On a number never run it is estimated from
+ * the numbers that were, each pricing the run on its own workers
+ * (`acrossWorkers`); from none, as stated.
  *
- * @param {Array<[number, number]>|undefined} measured - Each `[workers, ns]` the exchange was measured on
- * @param {number} members
- * @param {'shared'|'handed'} transport
- * @returns {{ns: number, estimated: boolean}}
+ * @param {Array<[number, ReadonlyArray<[number, number, number]>]>|undefined} measured - Each `[workers, runs]`
+ * @param {number} calls
+ * @param {number} count
+ * @param {number} workers
+ * @param {StatedNs} stated
+ * @returns {{ms: number, estimated: boolean}}
  */
-function exchangeNs(measured, members, transport) {
-  if (transport === 'shared' || members < 2) return { ns: 0, estimated: false };
-  const received = workers => (workers - 1) / workers;
-  const own = measured?.find(([ran]) => ran === members);
-  if (own !== undefined) return { ns: own[1], estimated: false };
-  const others = (measured ?? []).filter(([ran]) => ran >= 2);
-  if (others.length === 0) return { ns: HANDED_EXCHANGE_NS * received(members), estimated: true };
-  const [ran, ns] = others.reduce((nearest, each) => (Math.abs(each[0] - members) < Math.abs(nearest[0] - members) ? each : nearest));
-  return { ns: (ns * received(members)) / received(ran), estimated: true };
+function priceOfRuns(measured, calls, count, workers, stated) {
+  if (measured === undefined) return { ms: stated(calls, count, workers) / 1e6, estimated: true };
+  const own = measured.find(([ran]) => ran === workers);
+  if (own !== undefined) return { ms: shapedMs(own[1], calls, count, workers, stated), estimated: false };
+  return { ms: acrossWorkers(measured.map(([ran, runs]) => [ran, shapedMs(runs, calls, count, ran, stated)]), workers), estimated: true };
 }
 
 /**
@@ -515,17 +655,18 @@ function streamReadsOf(step) {
  * traversal takes the longer of its share of the phases that read the
  * stream and the reader's time for it (what the step's request says of
  * its stream, `readMs`), and the phases that read no stream add their
- * own, as do its exchanges of owned state (`exchangeNs`). A traversal of a
- * stream the step holds resident reads nothing: its kernels' share alone. A
- * phase's measured time holds each of its calls' barrier, so a block costs
- * nothing beside it. The work of a phase done inside another's calls
- * (`workWithinOf`) is that phase's rate on the other's workers, part of the
- * other's time.
+ * own, as do its exchanges of owned state. A traversal of a stream the
+ * step holds resident reads nothing: its kernels' share alone. A phase is
+ * priced from its runs measured, by its calls and its count
+ * (`priceOfRuns`), each call's barrier among them, so a block costs nothing
+ * beside its call. The work of a phase done inside another's calls
+ * (`workWithinOf`) is that phase's count on the other's workers, part of
+ * the other's time.
  *
  * @param {Object} step - A step of the plan
  * @param {import('../../numerics/engine/chain.js').StepRequest & {streams?: Record<string, {readMs?: (traversal: number) => number}>}} request -
  *   What the step was asked as
- * @param {Map<string, Array<[number, number]>>} measured - `ratesByPhase`
+ * @param {Map<string, Array<[number, ReadonlyArray<[number, number, number]>]>>} measured - `runsByPhase`
  * @param {'shared'|'handed'} transport - How the run's arrays would cross threads: a program states its rates for each
  * @returns {{ms: number|null, estimated: boolean, traversals: number, reads: number, fewestReads: number}} `traversals`: of
  *   its streams, together, at most; `reads`: those that read a stream from whoever fills it; `fewestReads`: as many,
@@ -540,24 +681,32 @@ function stepTime(step, request, measured, transport) {
   const traversals = names.reduce((sum, name) => sum + streams[name].traversals, 0);
   const reads = names.reduce((sum, name) => sum + streams[name].reads, 0);
   const fewestReads = names.reduce((sum, name) => sum + streams[name].fewestReads, 0);
-  // Each phase's own work on its own workers, and the work of a phase done inside another's calls on the other's.
-  const work = [...workOf(step.program, step.S, step.params).map(({ phase, count }) => ({ phase, count, by: phase })), ...workWithinOf(step.program, step.S, step.params)];
-  for (const { phase, count, by } of work) {
+  // Each phase's own calls and work on its own workers, and the work of a phase done inside another's calls on the
+  // other's (it makes no call of its own).
+  const work = [
+    ...workOf(step.program, step.S, step.params).map(({ phase, count, calls }) => ({ phase, count, calls, by: phase })),
+    ...workWithinOf(step.program, step.S, step.params).map(({ phase, count, by }) => ({ phase, count, calls: 0, by })),
+  ];
+  for (const { phase, count, calls, by } of work) {
     // A phase with no work in this run (a branch the run does not take) costs nothing and asks for no rate.
-    if (count === 0) continue;
-    const rate = phaseNs(measured.get(`${step.program.id}.${phase}`), step.program.rates[transport][phase], phaseWorkers(step, by));
-    if (rate === null) return { ms: null, estimated: true, traversals, reads, fewestReads };
-    if (rate.estimated) estimated = true;
-    const ms = (count * rate.ns) / 1e6;
-    if (step.program.phases[by].stream === null) otherMs += ms;
-    else streamMs += ms;
+    if (count === 0 && calls === 0) continue;
+    const rate = step.program.rates[transport][phase];
+    const runs = measured.get(`${step.program.id}.${phase}`);
+    if (rate === undefined && runs === undefined) return { ms: null, estimated: true, traversals, reads, fewestReads };
+    const priced = priceOfRuns(runs, calls, count, phaseWorkers(step, by), rate === undefined ? countAlone : statedPhase(rate, transport, step, phase));
+    if (priced.estimated) estimated = true;
+    if (step.program.phases[by].stream === null) otherMs += priced.ms;
+    else streamMs += priced.ms;
   }
-  // An exchange of owned state is no phase and reads no stream: its bytes, each time the plan makes it.
-  for (const { exchange, buffer, count } of exchangesOf(step.program, step.S, step.params)) {
-    if (count === 0) continue;
-    const rate = exchangeNs(measured.get(`${step.program.id}.${exchange}:${buffer}`), step.members, transport);
-    if (rate.estimated) estimated = true;
-    otherMs += (count * step.specs[buffer].bytes * rate.ns) / 1e6;
+  // An exchange of owned state is no phase and reads no stream: each time the plan makes it, and its bytes each time.
+  // Nothing moves on shared memory, where every part is in place, nor in a gang of one.
+  if (transport === 'handed' && step.members > 1) {
+    for (const { exchange, buffer, count } of exchangesOf(step.program, step.S, step.params)) {
+      if (count === 0) continue;
+      const priced = priceOfRuns(measured.get(`${step.program.id}.${exchange}:${buffer}`), count, count * step.specs[buffer].bytes, step.members, statedExchange(transport));
+      if (priced.estimated) estimated = true;
+      otherMs += priced.ms;
+    }
   }
   // What the store takes to write the output streams the step spills goes on beside its kernels.
   let writeMs = 0;
@@ -689,9 +838,11 @@ function outputsHeldPlan(steps, plan, how, room) {
 
 /**
  * The plan of `steps` on the most workers the pool, the frames and the room allow, each stream it reads more than
- * once held resident where the room holds all of it too (`residentPlan`); with why it may not fit.
+ * once held resident where the room holds all of it too (`residentPlan`); with why it may not fit. `bounded`: some of
+ * its lengths are the most a step can make, not what it will (a second part's, planned once its first has run), so
+ * the memory it says is what it may need at most.
  */
-function planFor(steps, ownBytes = 0) {
+function planFor(steps, ownBytes = 0, bounded = false) {
   const transport = chainTransport();
   const most = taughtGangWorkers(poolWorkerCount());
   const room = roomBytes(ownBytes);
@@ -705,15 +856,16 @@ function planFor(steps, ownBytes = 0) {
   if (plan.heldBytes <= room) ({ plan, steps: requests } = outputsHeldPlan(steps, plan, { transport, workers }, room));
   if (plan.heldBytes <= room) ({ plan, steps: requests } = residentPlan(requests, plan, { transport, workers }, room));
   let limit = null;
+  const needs = bounded ? 'may need up to' : 'needs';
   if (plan.wide && !wideMemoryAvailable()) {
     limit = {
       what: 'memory64',
-      words: `This needs ${formatBytes(plan.arenaBytes)} in one WebAssembly memory. A 32-bit memory holds 4 GB, and this browser makes no 64-bit one.`,
+      words: `This ${needs} ${formatBytes(plan.arenaBytes)} in one WebAssembly memory. A 32-bit memory holds 4 GB, and this browser makes no 64-bit one.`,
     };
   } else if (plan.heldBytes > room) {
     limit = {
       what: 'memory',
-      words: `This needs ${formatBytes(plan.heldBytes)} of memory on one worker, and this page may use ${formatBytes(room)} more.`,
+      words: `This ${needs} ${formatBytes(plan.heldBytes)} of memory on one worker, and this page may use ${formatBytes(room)} more.`,
     };
   }
   return { plan, requests, transport, room, limit };
@@ -752,14 +904,15 @@ function planFor(steps, ownBytes = 0) {
  * What a chain of steps costs here, before it starts.
  *
  * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
- * @param {{ownBytes?: number, opensAfterMs?: number}} [options] - `ownBytes`: what of the working set the run will
- *   have given back by then (a chain open now, priced for when it is closed: the remake of what it makes);
- *   `opensAfterMs`: what the run takes before it opens the chain (a start of the pool's workers under way goes on
- *   meanwhile, and the run waits for what is left of it then)
+ * @param {{ownBytes?: number, opensAfterMs?: number, bounded?: boolean}} [options] - `ownBytes`: what of the working
+ *   set the run will have given back by then (a chain open now, priced for when it is closed: the remake of what it
+ *   makes); `opensAfterMs`: what the run takes before it opens the chain (a start of the pool's workers under way goes
+ *   on meanwhile, and the run waits for what is left of it then); `bounded`: some lengths are the most a step can
+ *   make (a method's second part, planned by the run at what its first made), so a limit says what it may need at most
  * @returns {ChainPrice}
  */
-export function priceChain(steps, { ownBytes = 0, opensAfterMs = 0 } = {}) {
-  return priceOf(planFor(steps, ownBytes), opensAfterMs);
+export function priceChain(steps, { ownBytes = 0, opensAfterMs = 0, bounded = false } = {}) {
+  return priceOf(planFor(steps, ownBytes, bounded), opensAfterMs);
 }
 
 /**
@@ -775,7 +928,7 @@ function residentBytesOf(plan) {
 const bytesOfRole = (specs, role) => Object.fromEntries(Object.values(specs).filter(spec => spec.role === role).map(spec => [spec.name, spec.bytes]));
 
 function priceOf({ plan, requests, transport, room, limit }, opensAfterMs = 0) {
-  const measured = ratesByPhase(measureOf('kernelNs', measuredKernelNs));
+  const measured = runsByPhase(measureOf('kernelRuns', measuredKernelRuns));
   const times = plan.steps.map((step, at) => ({
     ...stepTime(step, requests[at], measured, transport), workers: step.members,
     inputBytes: bytesOfRole(step.specs, 'input'),
@@ -1101,7 +1254,7 @@ class Chain {
       streams[name] = outcome.status === 'fulfilled' ? /** @type {any} */ (outcome.value) : null;
     });
     for (const [name, handoff] of Object.entries(outputs)) handoff.length = answer.lengths[name];
-    noteKernelNs(step, answer, this._transport);
+    noteKernelRuns(step, answer, this._transport);
     for (const [name, fill] of Object.entries(streams)) {
       if (fill === null) continue;
       // A stream read of a spilled output stream is the store's reading, apart from a pass's.

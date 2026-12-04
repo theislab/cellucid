@@ -13,11 +13,14 @@
  *    leaves (the forest start of PyNNDescent, McInnes, BSD-2-Clause; no code
  *    of it is used).
  * 3. **Rounds on a frozen snapshot** (NN-descent, Dong, Charikar & Li 2011):
- *    a cell's neighbours and reverse neighbours bring their own; a new
- *    neighbour brings all of its, an old one only its new ones. A round
- *    reads one snapshot of the lists and writes the other, so its rows are
- *    independent of each other and of who computes them. Rounds end when one
- *    changes fewer than `delta` of the entries, or after `rounds`.
+ *    a cell's nearest `join` neighbours and its `join` nearest reverse
+ *    neighbours bring their own (their nearest `join` and their reverse
+ *    neighbours); a new neighbour brings all of those, an old one only its
+ *    new ones. The `join` nearest stand for the sample of a list Dong et al.
+ *    join, taken by distance rather than drawn. A round reads one snapshot of
+ *    the lists and writes the other, so its rows are independent of each
+ *    other and of who computes them. Rounds end when one changes fewer than
+ *    `delta` of the entries, or after `rounds`.
  * 4. **Its own recall.** A sample of cells is searched exactly
  *    (`neighbor-exact.js`'s kernel) and compared with the lists: the summary
  *    says how many of the true neighbours were found, and how much farther
@@ -25,7 +28,7 @@
  *
  * The search keeps `kappa` nearest a cell while it runs and returns the first
  * `k` of them: wider lists find the true neighbours where k alone does not
- * (the rule that sets `kappa` and `trees` is `neighborSearchParams`).
+ * (the rule that sets `kappa`, `join` and `trees` is `neighborSearchParams`).
  *
  * Everything that costs time is a kernel of `scripts/wasm-numerics/neighbors.c`. The
  * result depends on the latent and the parameters alone: ties go to the
@@ -97,28 +100,37 @@ export function neighborProgramFor(cells) {
  * them it keeps the nearer one's.
  *
  * - `kappa`, the columns searched: recall follows it, not `k`, and more
- *   dimensions need more of it. To 2^20 cells, 20 at 24 dimensions and 30 at
- *   50; above that, 2 more at 50 dimensions (none at 24) each time the cells
- *   double. Never under `k`.
+ *   dimensions need more of it. The rule's own, its floor: to 2^20 cells, 20
+ *   at 24 dimensions and 30 at 50; above that, 2 more at 50 dimensions (none
+ *   at 24) each time the cells double. Never under `k`.
+ * - `join`, the columns of a list a round joins, and the reverse neighbours
+ *   a cell keeps for it: the geometric mean of `kappa` and the floor, so
+ *   every column while `k` is at most the floor, and fewer than `kappa` as
+ *   `k` passes it. The candidates a round compares a cell with grow as the
+ *   square of `join`, so as `kappa` grows they grow in proportion to it, as
+ *   the cell's list does, where joining every column would grow them as its
+ *   square for a recall far over the bar (developer doc 40).
  * - `trees`: to 2^20 cells, 16 at 24 dimensions and 24 at 50. Above that the
  *   count doubles as the cells do: once for every three doublings of the
  *   cells at 24 dimensions, once for every one at 50.
  *
  * More cells need more work a cell for the same recall, much more where the
- * dimensions are many. Neither number falls as the cells grow, so a part of
- * a dataset never costs more than the whole.
+ * dimensions are many. No number falls as the cells grow, so a part of a
+ * dataset never costs more than the whole.
  *
  * @param {{cells: number, dimensions: number, k: number}} latent - `k`: the
  *   other cells returned a cell
- * @returns {{d: number, k: number, kappa: number, trees: number, leafSize: number, rounds: number, delta: number}}
+ * @returns {{d: number, k: number, kappa: number, join: number, trees: number, leafSize: number, rounds: number, delta: number}}
  */
 export function neighborSearchParams({ cells, dimensions, k }) {
   const share = Math.min(1, Math.max(0, (dimensions - 24) / (50 - 24)));
   let cellDoublings = 0;
   for (let size = 2 ** 20; size < cells; size *= 2) cellDoublings++;
-  const kappa = Math.max(k, Math.round(20 + 10 * share + 2 * share * cellDoublings));
+  const floor = Math.round(20 + 10 * share + 2 * share * cellDoublings);
+  const kappa = Math.max(k, floor);
+  const join = Math.round(Math.sqrt(floor * kappa));
   const trees = Math.round(16 + 8 * share) * 2 ** Math.ceil(cellDoublings / (3 - 2 * share));
-  return { d: dimensions, k, kappa, trees, leafSize: 30, rounds: 12, delta: 0.001 };
+  return { d: dimensions, k, kappa, join, trees, leafSize: 30, rounds: 12, delta: 0.001 };
 }
 
 /** What the random draws of a run belong to: the first number under the seed. */
@@ -231,24 +243,25 @@ export const NEIGHBOR_SEARCH = defineProgram({
   wasm: true,
 
   shape(params, lengths) {
-    const { d, k, kappa, trees, leafSize, rounds, seed } = params;
-    for (const [name, value, least] of /** @type {const} */ ([['d', d, 1], ['k', k, 1], ['kappa', kappa, 1], ['trees', trees, 1], ['leafSize', leafSize, 2], ['rounds', rounds, 0], ['seed', seed, 0]])) {
+    const { d, k, kappa, join, trees, leafSize, rounds, seed } = params;
+    for (const [name, value, least] of /** @type {const} */ ([['d', d, 1], ['k', k, 1], ['kappa', kappa, 1], ['join', join, 1], ['trees', trees, 1], ['leafSize', leafSize, 2], ['rounds', rounds, 0], ['seed', seed, 0]])) {
       if (!Number.isSafeInteger(value) || value < least) refuse(`${name} is ${String(value)}, not a whole number of ${least} or more.`);
     }
     if (kappa < k) refuse(`kappa (${kappa}) is the columns searched and cannot be under k (${k}), the columns returned.`);
+    if (join > kappa) refuse(`join (${join}) is the columns of a list a round joins and cannot be over kappa (${kappa}), the columns searched.`);
     if (!(params.delta >= 0)) refuse(`delta is ${String(params.delta)}, not a share of 0 or more.`);
     if (lengths.latent % d !== 0) refuse(`the latent holds ${formatCountOf(lengths.latent, 'value')}, which is no whole number of rows of ${d}.`);
     const n = lengths.latent / d;
     const rowUnit = rowUnitOf(n);
     const batch = Math.min(trees, TREE_BATCH);
     // The most cells a row can meet: itself, its own entries, and the leaf-mates of a batch or
-    // what its neighbours and reverse neighbours bring. The set is a power of two over twice that.
-    const meets = 1 + kappa + Math.max(batch * leafSize, 4 * kappa * kappa);
+    // what its joined neighbours and reverse neighbours bring. The set is a power of two over twice that.
+    const meets = 1 + kappa + Math.max(batch * leafSize, 4 * join * join);
     let setSlots = 64;
     while (setSlots < 2 * meets) setSlots *= 2;
     const sample = Math.min(RECALL_SAMPLE, n);
     return {
-      n, d, k, kappa, trees, batch, leafSize, rounds, seed,
+      n, d, k, kappa, join, trees, batch, leafSize, rounds, seed,
       rowUnit,
       rowUnits: Math.ceil(n / rowUnit),
       reverseRows: Math.ceil(n / REVERSE_RANGES),
@@ -275,8 +288,9 @@ export const NEIGHBOR_SEARCH = defineProgram({
     indices1: { type: 'i32', length: S.n * S.kappa, role: 'state', over: 'perm' },
     distances1: { type: 'f32', length: S.n * S.kappa, role: 'state', over: 'leafOf' },
     flags1: { type: 'u8', length: S.n * S.kappa, role: 'state' },
-    reverseIndices: { type: 'i32', length: S.n * S.kappa, role: 'state' },
-    reverseFlags: { type: 'u8', length: S.n * S.kappa, role: 'state' },
+    // A round's reverse neighbours, `join` a cell.
+    reverseIndices: { type: 'i32', length: S.n * S.join, role: 'state' },
+    reverseFlags: { type: 'u8', length: S.n * S.join, role: 'state' },
     // The last lists end in the first snapshot (`settle`), so the result is written over the second.
     knnIndices: { type: 'i32', length: S.n * S.k, role: 'output', row: S.k, over: 'perm' },
     knnDistances: { type: 'f32', length: S.n * S.k, role: 'output', row: S.k, over: 'leafOf' },
@@ -284,14 +298,14 @@ export const NEIGHBOR_SEARCH = defineProgram({
     rowD: { type: 'f32', length: S.kappa, role: 'scratch' },
     rowI: { type: 'i32', length: S.kappa, role: 'scratch' },
     rowF: { type: 'u8', length: S.kappa, role: 'scratch' },
-    general: { type: 'i32', length: 2 * S.kappa, role: 'scratch' },
-    generalF: { type: 'u8', length: 2 * S.kappa, role: 'scratch' },
+    general: { type: 'i32', length: 2 * S.join, role: 'scratch' },
+    generalF: { type: 'u8', length: 2 * S.join, role: 'scratch' },
     vector: { type: 'f32', length: S.d, role: 'scratch' },
     stack: { type: 'i32', length: 96, role: 'scratch' },
     // A tree's top levels as they are split (`splitLevel`).
     top: { type: 'f64', length: 3 * TOP_NODES, role: 'scratch' },
     reverseCount: { type: 'i32', length: S.reverseRows, role: 'scratch' },
-    reverseD: { type: 'f32', length: S.reverseRows * S.kappa, role: 'scratch' },
+    reverseD: { type: 'f32', length: S.reverseRows * S.join, role: 'scratch' },
     result: { type: 'f64', length: 2, role: 'scratch' },
     sampleRows: { type: 'i32', length: SAMPLE_UNIT, role: 'scratch' },
     sampleLimit: { type: 'f32', length: SAMPLE_UNIT, role: 'scratch' },
@@ -426,8 +440,8 @@ export const NEIGHBOR_SEARCH = defineProgram({
       scratch: ['reverseCount', 'reverseD'],
       sends: (S, b) => b.reverseIndices + b.reverseFlags,
       writes: (S, a, u, P, into) => {
-        into.write('reverseIndices', reverseFirst(S, u) * S.kappa, reverseFirst(S, u + 1) * S.kappa);
-        into.write('reverseFlags', reverseFirst(S, u) * S.kappa, reverseFirst(S, u + 1) * S.kappa);
+        into.write('reverseIndices', reverseFirst(S, u) * S.join, reverseFirst(S, u + 1) * S.join);
+        into.write('reverseFlags', reverseFirst(S, u) * S.join, reverseFirst(S, u + 1) * S.join);
       },
       // A stretch of the lists a step, and the range's end after the last.
       run(c, u, a) {
@@ -442,11 +456,11 @@ export const NEIGHBOR_SEARCH = defineProgram({
         const stretch = Math.ceil(REVERSE_CALL_ENTRIES / kappa);
         const s0 = c.step * stretch;
         c.x.reverse_scan(
-          kappa, kappa, c.at.pi, read ? c.at.indices0 : c.at.indices1, read ? c.at.distances0 : c.at.distances1, read ? c.at.flags0 : c.at.flags1, s0, Math.min(m, s0 + stretch),
+          kappa, c.S.join, c.at.pi, read ? c.at.indices0 : c.at.indices1, read ? c.at.distances0 : c.at.distances1, read ? c.at.flags0 : c.at.flags1, s0, Math.min(m, s0 + stretch),
           from, to, c.at.reverseIndices, c.at.reverseFlags, c.at.reverseCount, c.at.reverseD
         );
         if (s0 + stretch < m) return AGAIN;
-        c.x.reverse_end(kappa, from, to, c.at.reverseIndices, c.at.reverseFlags, c.at.reverseCount);
+        c.x.reverse_end(c.S.join, from, to, c.at.reverseIndices, c.at.reverseFlags, c.at.reverseCount);
         return undefined;
       },
     },
@@ -470,7 +484,7 @@ export const NEIGHBOR_SEARCH = defineProgram({
         // Snapshot `round & 1` is read, the other written.
         const even = (round & 1) === 0;
         c.x.join_range(
-          at.latent, d, kappa, kappa, at.pi, even ? at.indices0 : at.indices1, even ? at.distances0 : at.distances1, even ? at.flags0 : at.flags1,
+          at.latent, d, kappa, c.S.join, at.pi, even ? at.indices0 : at.indices1, even ? at.distances0 : at.distances1, even ? at.flags0 : at.flags1,
           at.reverseIndices, at.reverseFlags, row, Math.min(to, row + CALL_ROWS), even ? at.indices1 : at.indices0, even ? at.distances1 : at.distances0,
           even ? at.flags1 : at.flags0, at.set, setSlots, at.rowD, at.rowI, at.rowF, at.general, at.generalF, at.result
         );
@@ -631,23 +645,26 @@ export const NEIGHBOR_SEARCH = defineProgram({
   // and what a round evaluates follow the data, so `reverse` and `join` are what the measured
   // latents took; a price is corrected by the rates of the runs a machine has made.
   work(S) {
-    const { n, d, k, kappa, trees, leafSize, sample } = S;
+    const { n, d, k, kappa, join, trees, leafSize, sample } = S;
     let depth = 0;
     for (let size = n; size > leafSize; size = Math.ceil(size / 2)) depth++;
+    // The trees are built and searched a batch a call; a round reverses and joins once each, at most every round.
+    const batches = Math.ceil(trees / S.batch);
     return [
-      { phase: 'finite', count: n * d },
-      { phase: 'orderTop', count: n * d * Math.min(depth, TREE_TOP_LEVELS) },
-      { phase: 'orderSub', count: n * d * Math.max(0, depth - TREE_TOP_LEVELS) },
-      { phase: 'permute', count: n * d },
-      { phase: 'trees', count: trees * n * d * depth },
-      { phase: 'init', count: trees * n * leafSize * d },
-      { phase: 'reverse', count: ROUNDS_EXPECTED * REVERSE_RANGES * n * kappa },
-      { phase: 'join', count: 8 * n * d * kappa * Math.sqrt(kappa) },
+      { phase: 'finite', count: n * d, calls: 1 },
+      { phase: 'orderTop', count: n * d * Math.min(depth, TREE_TOP_LEVELS), calls: 1 },
+      { phase: 'orderSub', count: n * d * Math.max(0, depth - TREE_TOP_LEVELS), calls: 1 },
+      { phase: 'permute', count: n * d, calls: 1 },
+      { phase: 'trees', count: trees * n * d * depth, calls: batches },
+      { phase: 'init', count: trees * n * leafSize * d, calls: batches },
+      { phase: 'reverse', count: ROUNDS_EXPECTED * REVERSE_RANGES * n * kappa, calls: S.rounds },
+      { phase: 'join', count: 8 * n * d * join * Math.sqrt(join), calls: S.rounds },
       // The last round's lists copied into place, both of them.
-      { phase: 'settle', count: 2 * n * kappa },
-      { phase: 'recall', count: sample * n * d },
-      { phase: 'remap', count: n * k },
+      { phase: 'settle', count: 2 * n * kappa, calls: 1 },
+      { phase: 'recall', count: sample * n * d, calls: 1 },
+      { phase: 'remap', count: n * k, calls: 1 },
     ];
+
   },
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
@@ -663,12 +680,17 @@ export const NEIGHBOR_SEARCH = defineProgram({
   examples: [
     {
       name: 'clusters, two batches of trees, rounds that end by themselves',
-      params: { d: 13, k: 6, kappa: 9, trees: 20, leafSize: 12, rounds: 12, delta: 0.001, seed: 7 },
+      params: { d: 13, k: 6, kappa: 9, join: 9, trees: 20, leafSize: 12, rounds: 12, delta: 0.001, seed: 7 },
       inputs: rng => ({ latent: exampleLatent(rng, 700, 13) }),
     },
     {
+      name: 'many neighbours, a round joining fewer columns than it searches',
+      params: { d: 9, k: 24, kappa: 24, join: 11, trees: 6, leafSize: 16, rounds: 12, delta: 0.001, seed: 4 },
+      inputs: rng => ({ latent: exampleLatent(rng, 640, 9) }),
+    },
+    {
       name: 'duplicate cells, rows that are not finite, one round',
-      params: { d: 7, k: 5, kappa: 5, trees: 3, leafSize: 8, rounds: 1, delta: 0.001, seed: 1 },
+      params: { d: 7, k: 5, kappa: 5, join: 5, trees: 3, leafSize: 8, rounds: 1, delta: 0.001, seed: 1 },
       inputs: rng => {
         const latent = exampleLatent(rng, 300, 7);
         // Forty copies of one cell, more than a list holds, and three rows that are no cells.
@@ -681,22 +703,22 @@ export const NEIGHBOR_SEARCH = defineProgram({
     },
     {
       name: 'the forest alone, two dimensions, a last unit of four rows',
-      params: { d: 2, k: 4, kappa: 6, trees: 2, leafSize: 5, rounds: 0, delta: 0.001, seed: 3 },
+      params: { d: 2, k: 4, kappa: 6, join: 6, trees: 2, leafSize: 5, rounds: 0, delta: 0.001, seed: 3 },
       inputs: rng => ({ latent: exampleLatent(rng, 260, 2) }),
     },
     {
       name: 'fewer cells than neighbours',
-      params: { d: 3, k: 8, kappa: 8, trees: 2, leafSize: 2, rounds: 2, delta: 0.001, seed: 5 },
+      params: { d: 3, k: 8, kappa: 8, join: 8, trees: 2, leafSize: 2, rounds: 2, delta: 0.001, seed: 5 },
       inputs: rng => ({ latent: exampleLatent(rng, 5, 3) }),
     },
     {
       name: 'one cell',
-      params: { d: 4, k: 3, kappa: 3, trees: 1, leafSize: 30, rounds: 12, delta: 0.001, seed: 0 },
+      params: { d: 4, k: 3, kappa: 3, join: 3, trees: 1, leafSize: 30, rounds: 12, delta: 0.001, seed: 0 },
       inputs: rng => ({ latent: exampleLatent(rng, 1, 4) }),
     },
     {
       name: 'no cell',
-      params: { d: 4, k: 3, kappa: 3, trees: 1, leafSize: 30, rounds: 12, delta: 0.001, seed: 0 },
+      params: { d: 4, k: 3, kappa: 3, join: 3, trees: 1, leafSize: 30, rounds: 12, delta: 0.001, seed: 0 },
       inputs: () => ({ latent: new Float32Array(0) }),
     },
   ],

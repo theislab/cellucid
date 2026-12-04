@@ -219,7 +219,9 @@ test('every diagnostic of every recipe and flavour reads only what it declares a
         const declared = [...diagnostic.reads.elements, ...(diagnostic.reads.ranked ? [ranks.flag, ...ranks.by] : [])];
         for (const role of declared) assert.ok(written.has(role), `${method.id} ${diagnostic.id} reads ${role}, which ${JSON.stringify(params)} does not write`);
         const elements = Object.fromEntries(declared.map(role => [role, madeUpElement(method, role, params, random)]));
-        const result = resultOf(method.id, params, { summary: Object.fromEntries(method.summary.map(entry => [entry.key, entry.type === 'integer' ? 2 : 0.5])) });
+        // A summary of each number's type: a list as long as the recipe's.
+        const made = entry => (entry.type === 'numbers' ? Array.from({ length: entry.length(params) }, () => random()) : entry.type === 'integer' ? 2 : 0.5);
+        const result = resultOf(method.id, params, { summary: Object.fromEntries(method.summary.map(entry => [entry.key, made(entry)])) });
         const label = `${method.id} ${diagnostic.id} ${JSON.stringify(params)}`;
         const { reads } = readsOf(method.id, diagnostic, elements, { params, inputs: madeUpInputs(method, diagnostic, random), names: Array.from({ length: GENES }, (_, at) => `G${at}`) });
         const plot = (await diagnosticOf(result, diagnostic, reads))?.plot;
@@ -511,6 +513,30 @@ test('diffusion map: one bar an eigenvalue, the largest gap marked and the conne
   assert.deepEqual([one.plot.options.markers, one.notes], [[{ category: 'DC2', label: 'largest gap' }], []]);
 });
 
+test('a layout by iteration: one bar an iteration named by its list\'s label, a list that falls over decades on a log scale; the table each iteration\'s', async () => {
+  const DRAW_GRAPH = methodOf('draw-graph');
+  const moved = [0.9, 0.2, 0.05, 0.004];
+  const result = resultOf('draw-graph', { maxiter: 40 }, { summary: { movement: 0.004, movement_by_iteration: moved, movement_iterations: [10, 20, 30, 40] } });
+  const [diagnostic] = diagnosticsOf(DRAW_GRAPH, result.recipe.params);
+  assert.equal(diagnostic.id, 'by-iteration');
+  const drawn = await diagnosticOf(result, diagnostic, readsOf('draw-graph', diagnostic, {}).reads);
+  assert.equal(drawn.plot.plotType, 'barplot');
+  assert.deepEqual(drawn.plot.pageData[0].categories, ['10', '20', '30', '40']);
+  assert.deepEqual(drawn.plot.pageData[0].heights, moved);
+  assert.equal(drawn.plot.pageData[0].heightsLabel, 'Movement by iteration');
+  assert.equal(drawn.plot.options.logScale, true);
+  assert.deepEqual(drawn.table, { columns: ['iteration', 'movement_by_iteration'], rows: [[10, 0.9], [20, 0.2], [30, 0.05], [40, 0.004]] });
+  // t-SNE's divergence, estimated at the iterations its second list names, within a power of ten: a linear scale.
+  const TSNE = methodOf('tsne');
+  const tsne = resultOf('tsne', {}, { summary: { kl_by_iteration: [4.4, 3.1, 1.4], kl_iterations: [50, 100, 150] } });
+  const [divergence] = diagnosticsOf(TSNE, tsne.recipe.params);
+  const kl = await diagnosticOf(tsne, divergence, readsOf('tsne', divergence, {}).reads);
+  assert.deepEqual([kl.plot.pageData[0].categories, kl.plot.options.logScale], [['50', '100', '150'], false]);
+  // A movement of 0 (nothing moved) has no place on a log scale.
+  const still = await diagnosticOf(resultOf('draw-graph', { maxiter: 25 }, { summary: { movement: 0, movement_by_iteration: [0.5, 0.001, 0], movement_iterations: [10, 20, 25] } }), diagnostic, readsOf('draw-graph', diagnostic, {}).reads);
+  assert.equal(still.plot.options.logScale, false);
+});
+
 test('DPT: the pseudotime by the root\'s field, the root\'s group first and outlined, the others by their median; the table its quartiles and the cells not reached', async () => {
   const DPT_METHOD = methodOf('dpt');
   const categories = ['Ductal', 'Alpha', 'Beta', 'Gone'];
@@ -519,13 +545,13 @@ test('DPT: the pseudotime by the root\'s field, the root\'s group first and outl
   const codes = Int32Array.from({ length: 300 }, (_, cell) => (cell % 29 === 5 ? -1 : cell % 3));
   const pseudotime = Float32Array.from(codes, (code, cell) => (cell % 17 === 2 ? NaN : [0.1, 0.5, 0.9][Math.max(code, 0)] + random() * 0.2));
   const root = { field: 'clusters', category: 'Ductal', cell: null };
-  const result = resultOf('dpt', { root }, { summary: { cells: 300, root_cell: 3, reached: 280, unreached: 20 } });
+  const result = resultOf('dpt', { root }, { summary: { cells: 300, root_cell: 3, reached: 280, unreached: 20 }, inputs: [{ role: 'root', key: 'clusters' }] });
   const [diagnostic] = diagnosticsOf(DPT_METHOD, result.recipe.params);
   assert.equal(diagnostic.id, 'by-group');
   const read = readsOf('dpt', diagnostic, { pseudotime: columnRead(pseudotime) }, { inputs: { root: { codes, categories } } });
   const drawn = await diagnosticOf(result, diagnostic, read.reads);
   assert.deepEqual(read.asked.sort(), ['input:root', 'pseudotime']);
-  assert.deepEqual(drawn.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'unreached']);
+  assert.deepEqual(drawn.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_value']);
   // The root's group first, then by median; a category with no cell is no row; the cells in none last.
   assert.deepEqual(drawn.table.rows.map(row => row[0]), ['Ductal', 'Alpha', 'Beta', '(no group)']);
   for (const row of drawn.table.rows) {
@@ -552,6 +578,39 @@ test('DPT: the pseudotime by the root\'s field, the root\'s group first and outl
   const gone = await diagnosticOf(result, diagnostic, readsOf('dpt', diagnostic, { pseudotime: columnRead(pseudotime) }, { inputs: { root: { gone: true } } }).reads);
   assert.deepEqual(gone.table.rows.map(row => [row[0], row[1]]), [['every cell', 300]]);
   assert.match(gone.notes.join(' '), /clusters is no longer in the dataset/);
+});
+
+test('the embedding density by its groups: each group\'s spread on its own scale, by median, the cells of no density counted; over every cell, no plot', async () => {
+  const DENSITY = methodOf('embedding-density');
+  const categories = ['Tight', 'Loose', 'Flat'];
+  // Each group scaled to [0, 1] on its own: Tight's cells near its densest, Loose's spread, Flat's two cells none.
+  const codes = Int32Array.from({ length: 90 }, (_, cell) => (cell < 2 ? 2 : cell % 13 === 0 ? -1 : cell % 2));
+  const density = Float32Array.from(codes, (code, cell) => (code === 2 || code === -1 ? NaN : code === 0 ? 0.6 + (cell % 9) / 20 : (cell % 11) / 10));
+  const result = resultOf('embedding-density', { groupby: 'clusters' }, { inputs: [{ role: 'embedding', key: 'X_umap' }, { role: 'groups', key: 'clusters' }] });
+  const [diagnostic] = diagnosticsOf(DENSITY, result.recipe.params);
+  assert.deepEqual([diagnostic.id, diagnostic.title], ['by-group', 'Density by group']);
+  const read = readsOf('embedding-density', diagnostic, { density: columnRead(density) }, { inputs: { groups: { codes, categories } } });
+  const drawn = await diagnosticOf(result, diagnostic, read.reads);
+  assert.deepEqual(read.asked.sort(), ['density', 'input:groups']);
+  assert.deepEqual(drawn.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_value']);
+  // No root: every group by its median, a group with no density after those with one, the cells of none last.
+  assert.deepEqual(drawn.table.rows.map(row => row[0]), ['Loose', 'Tight', 'Flat', '(no group)']);
+  for (const row of drawn.table.rows) {
+    const slot = row[0] === '(no group)' ? -1 : categories.indexOf(row[0]);
+    const values = [...codes.keys()].filter(cell => codes[cell] === slot).map(cell => density[cell]);
+    assert.equal(row[1], values.length, `${row[0]}: its cells`);
+    assert.deepEqual(row.slice(3, 6), [0.5, 0.25, 0.75].map(p => quantile(values, p)), `${row[0]}: its quartiles, numpy's`);
+    assert.equal(row[6], values.filter(value => !Number.isFinite(value)).length, `${row[0]}: its cells with no density`);
+  }
+  assert.deepEqual(drawn.plot.pageData.map(page => page.pageName), ['Loose', 'Tight'], 'a box a group with a density');
+  assert.deepEqual(drawn.plot.options.emphasis, []);
+  // The groups' field gone from the dataset: every cell together, said so.
+  const gone = await diagnosticOf(result, diagnostic, readsOf('embedding-density', diagnostic, { density: columnRead(density) }, { inputs: { groups: { gone: true } } }).reads);
+  assert.deepEqual(gone.table.rows.map(row => [row[0], row[1]]), [['every cell', 90]]);
+  assert.equal(gone.notes.length, drawn.notes.length + 1, 'the groups gone are noted');
+  assert.ok(gone.notes.some(note => note.includes('clusters') && !drawn.notes.includes(note)), 'the note names the field');
+  // A density over every cell is one scale for all: there is nothing by group to draw.
+  assert.deepEqual(diagnosticsOf(DENSITY, resultOf('embedding-density', {}).recipe.params), []);
 });
 
 test('PAGA: the connectivities of its record by the groups it ran on, the tree dotted, the groups by a walk of the tree from the largest', async () => {
@@ -635,7 +694,7 @@ test('a pseudotime with fates: by group with its entropy chosen above the plot; 
 
   const byGroup = declaredAs('by-group', { elements: ['pseudotime', 'entropy'], inputs: ['root'] });
   const pseudotimes = await diagnosticOf(result, byGroup, readsFor(byGroup));
-  assert.deepEqual(pseudotimes.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'unreached', 'palantir_entropy_mean']);
+  assert.deepEqual(pseudotimes.table.columns, ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_value', 'palantir_entropy_mean']);
   assert.deepEqual(pseudotimes.table.rows.map(row => [row[0], row[7]]), [['Ductal', 1], ['Beta', 0.5], ['Alpha', Math.fround(0.1)]]);
   assert.deepEqual(pseudotimes.picks, [{ key: 'values', label: 'Values', options: [{ value: 'palantir_pseudotime', label: 'palantir_pseudotime' }, { value: 'palantir_entropy', label: 'palantir_entropy' }], value: 'palantir_pseudotime' }]);
   const entropies = await diagnosticOf(result, byGroup, readsFor(byGroup, { values: 'palantir_entropy' }));

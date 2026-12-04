@@ -11,7 +11,7 @@
  *
  * The first cases arm the pick through the module, as a form does. The
  * root form's cases walk a Compute row whose method takes a root
- * (`app/compute/ui/family-row.js` with the example trajectory method): its
+ * (`app/compute/ui/family-row.js` with the example method): its
  * line says a root is needed; a category's earliest cell is marked once the
  * price resolves it; Pick on the plot takes the cell clicked, with its
  * category, and marks it; By name finds a cell by its obs name in the
@@ -338,8 +338,8 @@ test.describe('touch', () => {
 });
 
 /**
- * Mount a Compute row of one method, the example trajectory method (a
- * root, terminal states and, `withPseudotime`, a pseudotime), in the
+ * Mount a Compute row of one method, the example method (with a root,
+ * terminal states and, `withPseudotime`, a pseudotime), in the
  * Clustering panel, with the page's own viewer, state, data and reader, as
  * `window.__rootRow` (its family `root-example`, or `time-example` with the
  * pseudotime). Its price stands in for one (the example has no action):
@@ -351,12 +351,12 @@ function mountRootRow(page, { withPseudotime = false } = {}) {
   return page.evaluate(async withTime => {
     const { createFamilyRow } = await import('/assets/js/app/compute/ui/family-row.js');
     const { defineMethod, sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
-    const { EXAMPLE_TRAJECTORY_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
+    const { EXAMPLE_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
     const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
     const method = defineMethod({
-      ...EXAMPLE_TRAJECTORY_SPEC,
-      options: EXAMPLE_TRAJECTORY_SPEC.options.filter(option => withTime || option.kind !== 'pseudotime').map(option => ({ ...option, tip: sharedTipKey('cells') })),
-      inputs: EXAMPLE_TRAJECTORY_SPEC.inputs.filter(input => withTime || input.kind !== 'pseudotime'),
+      ...EXAMPLE_SPEC,
+      options: EXAMPLE_SPEC.options.filter(option => withTime || option.kind !== 'pseudotime').map(option => ({ ...option, tip: sharedTipKey('cells') })),
+      inputs: EXAMPLE_SPEC.inputs.filter(input => withTime || input.kind !== 'pseudotime'),
     });
     const manager = getDataSourceManager();
     const viewer = window._cellucidViewer;

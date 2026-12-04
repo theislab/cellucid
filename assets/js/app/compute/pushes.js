@@ -291,7 +291,8 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     const kept = record.elements.find(element => element.slot === plan.output.slot && element.key === plan.key);
     if (kept === undefined) throw new TypeError(`The kept result ${plan.id} holds no ${plan.output.slot}['${plan.key}'].`);
     const { version } = catalog.get(type);
-    await computed.land({
+    const asked = params.show === true;
+    const landed = await computed.land({
       result: {
         id: plan.id, method: PUSHED_METHOD.id,
         // What was asked, without its arrays (a value of the state holds none): the step holds them.
@@ -300,8 +301,13 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
         elements: [{ slot: kept.slot, key: kept.key, modality: kept.modality ?? null, role: kept.role, structure: plan.output.structure, digest: kept.digest, about: kept.about }],
         summary: record.summary ?? plan.said,
       },
-    }, { show: params.show === true, signal, heavy });
-    return { result: plan.id, name: plan.key, arrays: [{ slot: plan.output.slot, key: plan.key }], ...plan.said };
+    }, { show: asked, signal, heavy });
+    // Why its landing showed less than asked, and whether it is shown (asked, or a view that showed no embedding
+    // took it), as a computation's outcome says it (`run.js`).
+    return {
+      result: plan.id, name: plan.key, arrays: [{ slot: plan.output.slot, key: plan.key }], ...plan.said,
+      notes: landed.notes, ...(asked || landed.shown ? { shown: landed.shown } : {}),
+    };
   }
 
   /** The step of the open history that pushed the result `id` (its outcome names it), or null. */

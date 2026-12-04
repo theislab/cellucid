@@ -23,7 +23,7 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
-import { buildOverlayFidelityWarnings, pagaDrawnText, readShownVectorFieldId } from '../exports/figure/overlay-fidelity.js';
+import { buildOverlayFidelityWarnings, pagaDrawnText } from '../exports/figure/overlay-fidelity.js';
 import { buildRenderModeFidelityWarnings } from '../exports/figure/render-mode.js';
 import {
   buildViewerBackgroundFidelityWarnings,
@@ -71,11 +71,18 @@ function drawCaption(context, caption, width, height) {
 }
 
 /**
- * What a figure says it draws of the PAGA graph: a note for each panel that
- * draws it, from the figure's own record of its panels (its provenance).
+ * What a figure says it draws of the overlays, from its own record of its
+ * panels (its provenance): the vector field once for each field a panel
+ * draws (only a panel of an embedding the field is bound to draws it), and
+ * the PAGA graph for each panel that draws it.
  */
-function pagaNotes(metadata) {
-  return (metadata?.views ?? []).filter(view => view.paga !== null).map(view => pagaDrawnText(view.paga));
+function overlayNotes(metadata) {
+  const views = metadata?.views ?? [];
+  const fields = [...new Set(views.map(view => view.vectorField ?? null).filter(field => field !== null))];
+  return [
+    ...fields.map(field => `The vector field ${field} is drawn as arrows on a grid (the mean of nearby cells' vectors, a still picture of the flow); source "screen" shows its moving particles.`),
+    ...views.filter(view => (view.paga ?? null) !== null).map(view => pagaDrawnText(view.paga)),
+  ];
 }
 
 /** One figure pixel per CSS pixel: the PNG is exactly `width × height`. */
@@ -296,7 +303,7 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
       plot: allViews ? null : { width: plot.width * fit, height: plot.height * fit },
       view: allViews ? null : viewNameOf(viewer, viewId),
       label: allViews ? null : viewLabelOf(viewer, viewId),
-      notes: [...sizeNotes(figure, asked, dpi, legendMovedBelow), `The picture is the figure at 96 dpi (${figure.width} × ${figure.height} px)${scale}.`, ...(simulated ? [`Drawn as a reader with ${colorblindMode} sees it (the preview's color-vision simulation); Export writes the true colors.`] : []), ...notes, ...pagaNotes(metadata), ...highlightNotes(), ...captionNotes()],
+      notes: [...sizeNotes(figure, asked, dpi, legendMovedBelow), `The picture is the figure at 96 dpi (${figure.width} × ${figure.height} px)${scale}.`, ...(simulated ? [`Drawn as a reader with ${colorblindMode} sees it (the preview's color-vision simulation); Export writes the true colors.`] : []), ...notes, ...overlayNotes(metadata), ...highlightNotes(), ...captionNotes()],
     };
   }
 
@@ -326,11 +333,6 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
     // The figure's advice is for a download; a picture can show the overlay.
     if (overlays.some(warning => warning.fix !== undefined)) {
       notes.push('To see it as drawn, take the picture with source "screen" (the view on screen now, overlays included).');
-    }
-    // The vector field is drawn as a still picture of its flow.
-    const shownField = readShownVectorFieldId(documentRef);
-    if (shownField !== null) {
-      notes.push(`The vector field ${shownField} is drawn as arrows on a grid (the mean of nearby cells' vectors, a still picture of the flow); source "screen" shows its moving particles.`);
     }
     // The figure draws the highlight as the screen does.
     notes.push(...highlightNotes());
@@ -367,8 +369,8 @@ export function createViewReads({ state, viewer, documentRef, getFigureExport, s
       xLabel: '',
       yLabel: '',
     }, { viewId });
-    // The PAGA graph is drawn as on screen: what it drew is said.
-    notes.push(...pagaNotes(metadata));
+    // The vector field as a still picture of its flow and the PAGA graph as on screen, where the figure drew them.
+    notes.push(...overlayNotes(metadata));
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const size = pngSidesOf(bytes);
     return {

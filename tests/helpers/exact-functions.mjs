@@ -1,5 +1,5 @@
 /**
- * The exponential, the logarithms and the cube root to far more digits than a double holds,
+ * The exponential, the logarithms, the cube root, the sine and the cosine to far more digits than a double holds,
  * in integer arithmetic alone (BigInt fixed point), so a test can say how far
  * a double-precision function is from the true value with no other numeric
  * library as its witness.
@@ -108,6 +108,82 @@ export function exactCbrt(x) {
   return r;
 }
 
+/** Fraction bits π/2 is held to for reducing an argument: enough for every double up to 2^1000, with `BITS` left. */
+const WIDE = BITS + 1100n;
+
+/** atan(1/k) to `bits` fraction bits, for an integer k of 2 or more: its series in 1/k². */
+function atanOfInverse(k, bits) {
+  const one = 1n << (bits + 32n);
+  const square = k * k;
+  let power = one / k;
+  let sum = 0n;
+  for (let i = 1n, sign = 1n; power !== 0n; i += 2n, sign = -sign) {
+    sum += sign * (power / i);
+    power /= square;
+  }
+  return sum >> 32n;
+}
+
+/** π/2 to `WIDE` fraction bits, by Machin's formula: π/4 = 4 atan(1/5) − atan(1/239). */
+const HALF_PI_WIDE = 2n * (4n * atanOfInverse(5n, WIDE) - atanOfInverse(239n, WIDE));
+const HALF_PI = HALF_PI_WIDE >> (WIDE - BITS);
+
+/**
+ * The fixed-point x (of `fixedOf`) as `r + q · π/2` with |r| ≤ π/4 (to the last fraction bit): `r` and `q` modulo 4,
+ * from π/2 held to `WIDE` bits, so the reduction of every double up to 2^1000 keeps `BITS` of its remainder.
+ */
+function reducedByHalfPi(x) {
+  const wide = x << (WIDE - BITS);
+  const magnitude = wide < 0n ? -wide : wide;
+  let q = magnitude / HALF_PI_WIDE;
+  let r = magnitude - q * HALF_PI_WIDE;
+  if (2n * r > HALF_PI_WIDE) {
+    r -= HALF_PI_WIDE;
+    q += 1n;
+  }
+  r >>= WIDE - BITS;
+  if (wide < 0n) {
+    r = -r;
+    q = -q;
+  }
+  return { r, quadrant: Number(((q % 4n) + 4n) % 4n) };
+}
+
+/** sin and cos of a fixed-point r with |r| ≤ π/4, by their Taylor series. */
+function sinCosOfSmall(r) {
+  const square = multiply(r, r);
+  let term = r;
+  let sinSum = 0n;
+  for (let i = 1n; term !== 0n; i += 2n) {
+    sinSum += term;
+    term = -multiply(term, square) / ((i + 1n) * (i + 2n));
+  }
+  term = ONE;
+  let cosSum = 0n;
+  for (let i = 0n; term !== 0n; i += 2n) {
+    cosSum += term;
+    term = -multiply(term, square) / ((i + 1n) * (i + 2n));
+  }
+  return { sin: sinSum, cos: cosSum };
+}
+
+/** The sine of a fixed-point value (radians). */
+export function exactSin(x) {
+  const { r, quadrant } = reducedByHalfPi(x);
+  const { sin, cos } = sinCosOfSmall(r);
+  return [sin, cos, -sin, -cos][quadrant];
+}
+
+/** The cosine of a fixed-point value (radians). */
+export function exactCos(x) {
+  const { r, quadrant } = reducedByHalfPi(x);
+  const { sin, cos } = sinCosOfSmall(r);
+  return [cos, -sin, -cos, sin][quadrant];
+}
+
+/** π/2 as fixed point, to the last fraction bit: what a test checks a reduction's constants against. */
+export const EXACT_HALF_PI = HALF_PI;
+
 /** The true value of each function at the double `x`, as fixed point. */
 export const EXACT = Object.freeze({
   exp: x => exactExp(fixedOf(x)),
@@ -117,6 +193,8 @@ export const EXACT = Object.freeze({
   log2: x => exactLog2(fixedOf(x)),
   log10: x => exactLog10(fixedOf(x)),
   cbrt: x => exactCbrt(fixedOf(x)),
+  sin: x => exactSin(fixedOf(x)),
+  cos: x => exactCos(fixedOf(x)),
 });
 
 /** The true `x^b` for doubles `x > 0` and `b`, as fixed point. */

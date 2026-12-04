@@ -544,13 +544,15 @@ def mudata_expected(mdata: Any, fmt: str) -> dict[str, Any]:
     items = {}
     for name in order:
         modality = mdata.mod[name]
-        values = dense(modality.X)
-        placed = np.full((mdata.n_obs, modality.n_vars), np.nan)
         rows = [position[text(item)] for item in modality.obs_names]
-        placed[rows, :] = values
+        # A modality with no matrix reads back with an X of None: it has none.
+        placed = None
+        if modality.X is not None:
+            placed = np.full((mdata.n_obs, modality.n_vars), np.nan)
+            placed[rows, :] = dense(modality.X)
         items[name] = {
             "varNames": [text(item) for item in modality.var_names],
-            "X": numbers(placed),
+            "X": None if placed is None else numbers(placed),
             "nCells": modality.n_obs,
         }
         for key in modality.obs.columns:
@@ -618,12 +620,35 @@ def citeseq_mudata(subset: bool) -> Any:
     return mdata
 
 
+def unmeasured_mudata(bare: str) -> Any:
+    """Two modalities on 20 cells, one of them (``bare``: ``rna``, the modality a MuData opens with, or ``atac``) with
+    no matrix: its features and an embedding alone, as a modality kept for its annotations is."""
+    import anndata as ad
+    import mudata as md
+    import pandas as pd
+
+    generator = rng(51)
+    cells = 20
+    names = [f"cell{index}" for index in range(cells)]
+
+    def modality(name: str, features: int) -> Any:
+        prefix = "GENE" if name == "rna" else "PEAK"
+        matrix = None if name == bare else sparse.csr_matrix(counts(generator, cells, features, 0.3).astype(np.float32))
+        adata = ad.AnnData(matrix, obs=pd.DataFrame(index=names), var=pd.DataFrame(index=[f"{prefix}{index}" for index in range(features)]))
+        adata.obsm[f"X_{name}_umap"] = generator.normal(size=(cells, 2))
+        return adata
+
+    return md.MuData({"atac": modality("atac", 6), "rna": modality("rna", 8)})
+
+
 def write_mudata(out: Path) -> list[Path]:
     import mudata as md
 
     written = []
-    for name, subset in (("citeseq", False), ("citeseq-subset", True)):
-        mdata = citeseq_mudata(subset)
+    cases = [(name, lambda subset=subset: citeseq_mudata(subset)) for name, subset in (("citeseq", False), ("citeseq-subset", True))]
+    cases += [(f"{bare}-without-matrix", lambda bare=bare: unmeasured_mudata(bare)) for bare in ("atac", "rna")]
+    for name, make in cases:
+        mdata = make()
         h5mu = out / f"{name}.h5mu"
         mdata.write(str(h5mu))
         write_expected(h5mu, mudata_expected(md.read_h5mu(str(h5mu)), "h5mu"))

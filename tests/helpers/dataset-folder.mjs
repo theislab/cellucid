@@ -2,29 +2,62 @@
  * A dataset of `cellucid-datasets` (the sibling checkout) open in a reader
  * of this thread, as a person picks its folder, and what a computation reads
  * of it, as the app's computation reads hand it over: a graph's rows (its
- * diagonal apart) and an obsm array's rows.
+ * diagonal apart), an obsm array's rows, a categorical column's codes and a
+ * pass over the matrix.
+ *
+ * The folders a test may read are `DATASET_FOLDERS`: CI's Node job checks
+ * out each of them (`tests/ci-sibling-checkouts-contract.test.mjs`), so a
+ * folder a test starts reading fails that contract until the job checks it
+ * out. A folder that is not there skips its test through `skipAbsentSibling`,
+ * which fails it where siblings are required.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { openDatasetStore } from '../../assets/js/data/anndata/open.js';
-import { AnnDataReader } from '../../assets/js/data/anndata/reader.js';
-import { fillGraph, fillObsmRows, graphShape } from '../../assets/js/data/anndata/reader/compute-reads.js';
-import { siblingRoot } from '../../scripts/shared-files.mjs';
-import { graphTargets, releaseTargets, target } from './compute-reads.mjs';
+import { fillGraph, fillObsmRows, fillObsValues, graphShape } from '../../assets/js/data/anndata/reader/compute-reads.js';
+import { fillPassOrder, matrixPassMajors, streamFree, streamMatrix } from '../../assets/js/data/anndata/reader/matrix-pass.js';
+import { readHandoff } from '../../assets/js/numerics/engine/handoff.js';
+import { siblingRoot, skipAbsentSibling } from '../../scripts/shared-files.mjs';
+import { graphTargets, sourceReader, target } from './compute-reads.mjs';
+import { cutOf, streamReader, wireOf } from './matrix-pass.mjs';
+
+/** The folders of `cellucid-datasets/anndata` the tests read. */
+export const DATASET_FOLDERS = Object.freeze(['pancreas.zarr']);
 
 /**
- * The dataset folder `name` of `cellucid-datasets/anndata` open in a reader
- * closed when the test ends; null where that repository is not checked out.
+ * Where the folder `name` of `cellucid-datasets/anndata` is; null where it is
+ * not checked out (the repository is not, or only part of it is).
+ *
+ * @param {string} name - One of `DATASET_FOLDERS`
+ * @returns {string|null}
+ */
+export function datasetFolder(name) {
+  if (!DATASET_FOLDERS.includes(name)) throw new RangeError(`${name} is not a folder the tests read (DATASET_FOLDERS), which CI checks out`);
+  const root = siblingRoot('cellucid-datasets');
+  const folder = root === null ? null : path.join(root, 'anndata', name);
+  return folder !== null && existsSync(folder) ? folder : null;
+}
+
+/**
+ * Skips the running test when the folder `name` is not checked out
+ * (`skipAbsentSibling`: a failure where siblings are required); true when it
+ * did.
  *
  * @param {import('node:test').TestContext} t
- * @param {string} name - A folder of `anndata/` (`pancreas.zarr`)
- * @returns {Promise<AnnDataReader|null>}
+ * @param {string} name
  */
-export async function datasetReader(t, name) {
-  const root = siblingRoot('cellucid-datasets');
-  if (root === null) return null;
-  const folder = path.join(root, 'anndata', name);
+export function skipAbsentDataset(t, name) {
+  return skipAbsentSibling(t, datasetFolder(name) !== null, `cellucid-datasets/anndata/${name} is not checked out beside this repository`);
+}
+
+/**
+ * A folder on this disk as a person picks it: each file under it by its
+ * path inside the folder.
+ *
+ * @param {string} folder
+ * @returns {{files: Map<string, File>, rootName: string}}
+ */
+export function pickedDisk(folder) {
   const files = new Map();
   const walk = (at, relative) => {
     for (const entry of readdirSync(at)) {
@@ -35,14 +68,31 @@ export async function datasetReader(t, name) {
     }
   };
   walk(folder, '');
-  const opened = await openDatasetStore({ source: { files, rootName: name } }, { decodedChunkCacheBytes: 1 << 26 });
-  const reader = new AnnDataReader();
-  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
-  t.after(() => {
-    reader.close();
-    releaseTargets();
-  });
-  return reader;
+  return { files, rootName: path.basename(folder) };
+}
+
+/**
+ * The folder `name` of `cellucid-datasets/anndata` as a person picks it;
+ * null where it is not checked out.
+ *
+ * @param {string} name - One of `DATASET_FOLDERS`
+ */
+export function datasetSource(name) {
+  const folder = datasetFolder(name);
+  return folder === null ? null : pickedDisk(folder);
+}
+
+/**
+ * The dataset folder `name` open in a reader closed when the test ends;
+ * null, the test skipped (`skipAbsentDataset`), where it is not checked out.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {string} name - One of `DATASET_FOLDERS`
+ * @returns {Promise<import('../../assets/js/data/anndata/reader.js').AnnDataReader|null>}
+ */
+export async function datasetReader(t, name) {
+  if (skipAbsentDataset(t, name)) return null;
+  return sourceReader(t, datasetSource(name));
 }
 
 /** The graph `obsp[key]` as a computation is handed it: its rows, and each cell's weight to itself apart. */
@@ -58,4 +108,53 @@ export async function readRows(reader, key, cells, columns) {
   const into = target('f32', cells * columns, columns);
   await fillObsmRows(reader, key, { target: into.handoff, signal: new AbortController().signal });
   return into.taken();
+}
+
+/** The categorical column `obs[key]` as each cell's code, with its categories. */
+export async function readCodes(reader, key, cells) {
+  const into = target('i32', cells, 1);
+  const answer = await fillObsValues(reader, key, { target: into.handoff, signal: new AbortController().signal, as: 'codes' });
+  return { codes: await into.taken(), categories: answer.categories };
+}
+
+/**
+ * What the velocity check (`velocity-check.mjs`) reads of a dataset of the
+ * trajectory references: its groups' codes, its UMAP and the velocity in it.
+ *
+ * @param {Object} reader
+ * @param {{cells: number, groups: {key: string}}} dataset - Its entry in `trajectory.json`
+ */
+export async function readVelocityInputs(reader, dataset) {
+  const n = dataset.cells;
+  const groups = await readCodes(reader, dataset.groups.key, n);
+  return {
+    dataset, n, codes: groups.codes, categories: groups.categories,
+    umap: await readRows(reader, 'X_umap', n, 2),
+    velocity: await readRows(reader, 'velocity_umap', n, 2),
+  };
+}
+
+/**
+ * One traversal of `X` over `genes` (null: every gene) as the reader
+ * delivers it to a run: its cut, its blocks, the majors read, the pass
+ * order (each pass row's scope row; empty where they are the same), and
+ * the blocks as a program's streamed input (`source`).
+ *
+ * @param {Object} reader
+ * @param {ReadonlyArray<number>|null} genes
+ */
+export async function readPass(reader, genes) {
+  const majors = await matrixPassMajors(reader, 'X', { genes });
+  const cut = cutOf(majors, 2 ** 21);
+  const wire = wireOf(cut, 1);
+  const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
+  await streamMatrix(reader, 'X', { genes, plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
+  const { port1, port2 } = new MessageChannel();
+  const shape = { type: 'u32', length: majors.rows, row: 1 };
+  const [order] = await Promise.all([readHandoff({ ...shape, port: port2 }), fillPassOrder(reader, 'X', { target: { ...shape, port: port1 }, signal: new AbortController().signal })]);
+  const blocks = read.blocks;
+  return {
+    cut, blocks, majors, scopeRow: majors.permuted ? order : new Uint32Array(0),
+    source: { stream: true, integers: cut.integers, plan: cut.plan, block: j => blocks[j] },
+  };
 }

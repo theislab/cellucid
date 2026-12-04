@@ -12,6 +12,10 @@
  *   within the black box's own spread over its seeds (each seed is at most
  *   twice its largest distance to the first from any other); every
  *   eigenvector of unit length, as Palantir divides each by its norm.
+ * - Copies of a cell, on the reference's planted latent (cell 0 with twelve
+ *   copies, its scale 0; cell 100 with two): Palantir leaves a pair at
+ *   distance 0 out of its kernel, and the eigenvalues agree with its
+ *   seeds' within the black box's spread.
  * - The recipe: Palantir's kernel (`⌊knn/3⌋`, the transitions' right
  *   eigenvectors) and the neighbor search `neighbors` records, by the same
  *   rule.
@@ -30,77 +34,23 @@
  * (`scripts/generate-palantir-reference.py`, Palantir 1.4.6).
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { PALANTIR_DIFFMAP_KERNEL } from '../assets/js/app/compute/kernels/palantir-diffmap.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
-import { fillObsmRows } from '../assets/js/data/anndata/reader/compute-reads.js';
-import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { GRAPH_EIGEN } from '../assets/js/numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER, patternOfEdges } from '../assets/js/numerics/programs/graph-order.js';
 import { MULTISCALE_SPACE, eigengapEigs } from '../assets/js/numerics/programs/multiscale-space.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { siblingRoot } from '../scripts/shared-files.mjs';
-import { computeInline } from './helpers/compute-inline.mjs';
-import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
-import { folderReaderOf, target } from './helpers/compute-reads.mjs';
+import { elementOf } from './helpers/compute-run.mjs';
+import { datasetReader, readRows } from './helpers/dataset-folder.mjs';
+import { palantirDiffmapOf } from './helpers/palantir-inline.mjs';
+import { columnsAt, finiteRows, subspaceSine } from './helpers/statistics.mjs';
+import { PALANTIR_REFERENCE, referenceArray } from './helpers/trajectory-reference.mjs';
 
 const METHOD = methodOf('palantir-diffmap');
-const FIXTURES = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const PALANTIR = JSON.parse(readFileSync(new URL('palantir.json', FIXTURES), 'utf8')).palantir;
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
-
-/** A fixture's float32 array. */
-function float32Of({ file }) {
-  const bytes = readFileSync(new URL(file, FIXTURES));
-  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-}
-
-/** Palantir's diffusion maps of `latent` (`width` columns a row), as a run computes them, the options not at their default. */
-function palantirDiffmapOf(latent, width, options = {}) {
-  const entry = resolvedMethod('palantir-diffmap', options, { cells: latent.length / width, width });
-  const [made] = computeInline([{ ...entry, arrays: { rep: { values: latent } } }]);
-  return { ...made, resolved: entry.resolved };
-}
-
-/**
- * The columns of `values` (`rows` rows of `width`, row-major) on the rows
- * that hold numbers, made orthonormal (Gram–Schmidt, twice).
- */
-function orthonormalColumns(values, width, rows) {
-  const kept = [];
-  for (let row = 0; row < rows; row++) if (Number.isFinite(values[row * width])) kept.push(row);
-  const columns = Array.from({ length: width }, (_, j) => Float64Array.from(kept, row => values[row * width + j]));
-  for (let j = 0; j < width; j++) {
-    for (let again = 0; again < 2; again++) {
-      for (let i = 0; i < j; i++) {
-        let dot = 0;
-        for (let r = 0; r < kept.length; r++) dot += columns[i][r] * columns[j][r];
-        for (let r = 0; r < kept.length; r++) columns[j][r] -= dot * columns[i][r];
-      }
-    }
-    let norm = 0;
-    for (let r = 0; r < kept.length; r++) norm += columns[j][r] ** 2;
-    for (let r = 0; r < kept.length; r++) columns[j][r] /= Math.sqrt(norm);
-  }
-  return columns;
-}
-
-/** The sine of the largest principal angle between the column spaces of two arrays of the same rows and width. */
-function subspaceSine(left, right, width, rows) {
-  const a = orthonormalColumns(left, width, rows);
-  const b = orthonormalColumns(right, width, rows);
-  // The squared cosines are the eigenvalues of CᵀC, C = AᵀB; the smallest is the largest angle's.
-  const cross = a.map(column => b.map(other => column.reduce((sum, value, r) => sum + value * other[r], 0)));
-  const gram = new Float64Array(width * width);
-  for (let i = 0; i < width; i++) for (let j = 0; j < width; j++) for (let x = 0; x < width; x++) gram[i * width + j] += cross[x][i] * cross[x][j];
-  const work = new Float64Array(symmetricEigenWorkLength(width));
-  symmetricEigen(gram, width, work);
-  return Math.sqrt(Math.max(0, 1 - work[symmetricEigenValuesAt(width) + width - 1]));
-}
+const PALANTIR = PALANTIR_REFERENCE.palantir;
 
 test('palantir-diffmap is the method whose kernel this file validates', () => {
   assert.equal(METHOD.kernel, PALANTIR_DIFFMAP_KERNEL);
@@ -124,21 +74,20 @@ test('palantir-diffmap: its recipe is Palantir\'s kernel and the transitions\' r
   assert.equal(METHOD.options.entry('knn').min, 3);
   assert.equal(METHOD.options.entry('n_components').min, 3);
   assert.equal(METHOD.options.entry('n_eigs').min, 2);
-  assert.deepEqual(METHOD.options.validate({ ...defaults, n_eigs: 11 }).errors, ['Multiscale components must be at most the components']);
+  // More multiscale components than components is one error, which names the option.
+  const { errors } = METHOD.options.validate({ ...defaults, n_eigs: 11 });
+  assert.equal(errors.length, 1);
+  assert.ok(errors[0].startsWith(METHOD.options.entry('n_eigs').label), errors[0]);
+  assert.equal(METHOD.options.validate({ ...defaults, n_eigs: 10 }).valid, true);
   assert.throws(() => PALANTIR_DIFFMAP_KERNEL.resolve({ ...defaults, n_eigs: 11 }, { cells: 1000, width: 50 }), /nEigs is 11/);
 });
 
 test('palantir-diffmap: on Pancreas, Palantir\'s columns, and its eigenvalues and multiscale space within the black box\'s spread over its seeds', async t => {
-  if (DATASETS_ROOT === null) {
-    t.skip('cellucid-datasets is not checked out beside this repository');
-    return;
-  }
+  const reader = await datasetReader(t, 'pancreas.zarr');
+  if (reader === null) return;
   const cells = 3696;
   const width = 50;
-  const reader = await folderReaderOf(t, path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr'));
-  const given = target('f32', cells * width, width);
-  await fillObsmRows(reader, PALANTIR.latent, { target: given.handoff, signal: new AbortController().signal });
-  const latent = await given.taken();
+  const latent = await readRows(reader, PALANTIR.latent, cells, width);
   const made = palantirDiffmapOf(latent, width, { n_components: PALANTIR.nComponents, knn: PALANTIR.knn });
   assert.deepEqual(made.elements.map(element => [element.slot, element.key, element.role]), [
     ['obsm', 'DM_EigenVectors', 'intermediate'], ['obsm', 'DM_EigenVectors_multiscaled', 'intermediate'], ['uns', 'DM_EigenValues', 'intermediate'],
@@ -158,7 +107,10 @@ test('palantir-diffmap: on Pancreas, Palantir\'s columns, and its eigenvalues an
     assert.deepEqual(space.shape, set.DM_EigenVectors_multiscaled.shape, what);
     const error = Math.max(...set.DM_EigenValues.map((value, j) => Math.abs(value - evals[j])));
     assert.ok(error <= eigenvalueBar, `${what}: eigenvalues within ${error} (the black box's spread ${eigenvalueBar})`);
-    const sine = subspaceSine(space.values, float32Of(set.DM_EigenVectors_multiscaled), space.shape[1], cells);
+    const theirs = referenceArray(set.DM_EigenVectors_multiscaled);
+    const rows = finiteRows(space.shape[1], space.values, theirs);
+    assert.equal(rows.length, cells, `${what}: every cell has coordinates`);
+    const sine = subspaceSine(columnsAt(space.values, space.shape[1], rows), columnsAt(theirs, space.shape[1], rows));
     assert.ok(sine <= spaceBar, `${what}: the multiscale space's subspace at a sine of ${sine} (the black box's spread ${spaceBar})`);
   }
   // Each eigenvector of unit length, as Palantir divides each by its norm; the stationary one constant.
@@ -180,6 +132,27 @@ test('palantir-diffmap: on Pancreas, Palantir\'s columns, and its eigenvalues an
   assert.equal(made.summary.eigenvalue_1, evals[1]);
   assert.ok(made.summary.residual < 1e-4, `residual ${made.summary.residual}`);
   assert.deepEqual(METHOD.notes(made.summary), []);
+});
+
+test('palantir-diffmap on copies of a cell: a pair at distance 0 is no edge of the kernel, and the eigenvalues are Palantir\'s within the black box\'s spread over its seeds', () => {
+  const { latent, copies, DM_EigenValues: sets } = PALANTIR.duplicates;
+  const [cells, width] = latent.shape;
+  const values = referenceArray(latent);
+  // The planted copies are what the reference says they are.
+  for (const { cell, rows } of copies) {
+    for (const row of rows) assert.deepEqual(values.subarray(row * width, (row + 1) * width), values.subarray(cell * width, (cell + 1) * width), `row ${row} is a copy of cell ${cell}`);
+  }
+  const made = palantirDiffmapOf(values, width, { n_components: PALANTIR.nComponents, knn: PALANTIR.knn });
+  const evals = elementOf(made, 'uns', 'DM_EigenValues').value;
+  const spread = Math.max(...sets.slice(1).map(set => Math.max(...set.values.map((value, j) => Math.abs(value - sets[0].values[j])))));
+  // The black box's spread as on Pancreas: any two of its seeds are at most twice the farthest any is from the first.
+  const bar = 2 * spread;
+  for (const set of sets) {
+    const error = Math.max(...set.values.map((value, j) => Math.abs(value - evals[j])));
+    assert.ok(error <= bar, `against Palantir's seed ${set.seed}: eigenvalues within ${error} (the black box's spread ${bar})`);
+  }
+  assert.equal(made.summary.cells, cells);
+  assert.equal(made.summary.isolated, 0, 'a copy has neighbors beyond its copies');
 });
 
 test('palantir-diffmap: the right eigenvectors are the transitions\' own, of unit length, the stationary one constant on its part', () => {

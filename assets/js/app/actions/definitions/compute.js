@@ -59,6 +59,12 @@ function touchesOf(method) {
 }
 
 /**
+ * What removing a result can change: what any result's landing acts on, since
+ * what showed it lets it go (a PAGA the overlay names leaves its select).
+ */
+const REMOVAL_TOUCHES = Object.freeze([...new Set(RESULT_METHODS.flatMap(touchesOf))]);
+
+/**
  * What a result is computed from besides its parameters: the open cells, the
  * results and the data mapping an input is read from, the expression values
  * a method computed from genes normalises to, and what says which cells it
@@ -232,15 +238,17 @@ const PUSHED_N_OBS = Object.freeze({ type: 'integer', minimum: 0, description: '
 
 const PUSHED_SHOW = Object.freeze({ type: 'boolean', default: false, description: 'Show it once it is added.' });
 
-/** What a push answers: the result it is, and where it was written. */
+/** What a push answers: the result it is, where it was written, and what its landing did with show. */
 const PUSHED_RESULT = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['result', 'name', 'arrays', 'cells'],
+  type: 'object', additionalProperties: false, required: ['result', 'name', 'arrays', 'cells', 'notes'],
   properties: {
     result: { type: 'string', description: 'The result\'s id: the hash of what was pushed.' },
     name: { type: 'string', description: 'The key it was written under.' },
     arrays: { type: 'array', items: ELEMENT, description: 'The element it wrote, by its slot and key.' },
     cells: { type: 'integer', minimum: 0, description: 'The cells it holds a row for.' },
     edges: { type: 'integer', minimum: 0, description: 'A graph\'s stored entries.' },
+    notes: { type: 'array', items: { type: 'string' }, description: 'Why it was shown less than asked, when it was.' },
+    shown: { type: 'boolean', description: 'With show: whether it was shown as asked; true unasked when a view that showed no embedding shows the one pushed. False as its notes say.' },
   },
 });
 
@@ -373,7 +381,7 @@ export const computeActions = Object.freeze([
         with_dependents: { type: 'boolean', default: false, description: 'Also remove the results computed from it. Left false, a result others were computed from is refused, naming them.' },
       },
     },
-    touches: TOUCHES,
+    touches: REMOVAL_TOUCHES,
     reads: [],
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed the computed ${quote.bare(params.result)}${params.with_dependents === true ? ' and what was computed from it' : ''}`,

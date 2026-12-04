@@ -20,7 +20,12 @@ function pngBytes(width, height) {
   return bytes;
 }
 
-function setUp({ overlayOn = true, caption = null, panes = [{ viewId: 'live', visibleCssLeft: 300, visibleCssTop: 0, visibleCssWidth: 700, visibleCssHeight: 500 }] } = {}) {
+/**
+ * `drawn`: the vector field each panel of the figure draws, as its record of
+ * its panels says it (`figure-export-engine.js`: a field only in a panel of
+ * an embedding it is bound to), one entry a panel.
+ */
+function setUp({ overlayOn = true, drawn: drawnFields = [overlayOn ? 'velocity' : null], caption = null, panes = [{ viewId: 'live', visibleCssLeft: 300, visibleCssTop: 0, visibleCssWidth: 700, visibleCssHeight: 500 }] } = {}) {
   const drawn = [];
   const glcanvas = { width: 2000, height: 1000, getBoundingClientRect: () => ({ width: 1000, height: 500 }) };
   const overlay = { checked: overlayOn };
@@ -55,10 +60,15 @@ function setUp({ overlayOn = true, caption = null, panes = [{ viewId: 'live', vi
   };
   const state = { pointCount: 3696, getActiveViewId: () => 'live' };
   let figureCalls = 0;
+  const metadata = { views: drawnFields.map((vectorField, at) => ({ id: at === 0 ? 'live' : `v${at}`, vectorField, paga: null })) };
   const getFigureExport = () => ({
     renderFigure: async () => {
       figureCalls++;
-      return { blob: new Blob([pngBytes(700, 500)]), plot: { width: 600, height: 480 } };
+      return { blob: new Blob([pngBytes(700, 500)]), plot: { width: 600, height: 480 }, metadata };
+    },
+    renderExportPicture: async () => {
+      figureCalls++;
+      return { blob: new Blob([pngBytes(700, 500)]), notes: [], plot: null, asked: { width: 700 }, dpi: 300, metadata };
     },
   });
   // The camera path's interface says which caption is on screen.
@@ -102,7 +112,7 @@ test('a view not on screen is refused with what to do', async () => {
   );
 });
 
-test('a figure picture taken while the flow is shown says it is drawn as arrows, and how to see the particles', async () => {
+test('a figure picture that draws the flow says it is drawn as arrows, and how to see the particles; one that draws none says nothing of it', async () => {
   const { reads, figureCalls } = setUp({ overlayOn: true });
   const out = await reads.picture({ width: 640, height: 480, legend: true }, {});
   assert.equal(figureCalls(), 1);
@@ -111,6 +121,24 @@ test('a figure picture taken while the flow is shown says it is drawn as arrows,
   const off = setUp({ overlayOn: false });
   const plain = await off.reads.picture({ width: 640, height: 480, legend: true }, {});
   assert.doesNotMatch(plain.notes.join('\n'), /source "screen"/);
+  // The overlay is on, and the view shows an embedding the field is not bound to: the figure draws no arrows there
+  // (nor does the screen), so the picture says none.
+  const unbound = setUp({ overlayOn: true, drawn: [null] });
+  const elsewhere = await unbound.reads.picture({ width: 640, height: 480, legend: true }, {});
+  assert.doesNotMatch(elsewhere.notes.join('\n'), /vector field/);
+});
+
+test('an export picture says the flow is drawn as arrows once, where any of its panels draws it', async () => {
+  const previousBitmap = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async () => ({ width: 700, height: 500, close() {} });
+  try {
+    const both = await setUp({ drawn: ['velocity', null, 'velocity'] }).reads.picture({ source: 'export', width: 1000, height: 1000, legend: true }, {});
+    assert.equal(both.notes.filter(note => /The vector field velocity is drawn as arrows/.test(note)).length, 1);
+    const none = await setUp({ drawn: [null, null] }).reads.picture({ source: 'export', width: 1000, height: 1000, legend: true }, {});
+    assert.doesNotMatch(none.notes.join('\n'), /vector field/);
+  } finally {
+    globalThis.createImageBitmap = previousBitmap;
+  }
 });
 
 test('the catalog offers the screen picture', () => {

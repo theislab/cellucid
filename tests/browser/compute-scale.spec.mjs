@@ -16,7 +16,11 @@
  * made: a diffusion map, diffusion pseudotime from the earliest HSC_MPP cell,
  * PAGA of the Leiden clusters, what a UMAP's spectral start adds to its
  * default start (one epoch from each), the Palantir-style pseudotime with its
- * own diffusion maps made first, and gene trends along it.
+ * own diffusion maps made first, and gene trends along it. And the
+ * embeddings: t-SNE with its own neighbors made first, then a second t-SNE
+ * reading them; ForceAtlas2 in 2D and in 3D on neighbors made from the
+ * mapped latent space; the density on the stored 2D and 3D UMAPs, over
+ * every cell and by cell type.
  *
  * Only an engine can show this: the time of each step on its workers, the
  * longest frame of the page while they run, what the workers hold of the
@@ -60,7 +64,7 @@
  */
 
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
@@ -68,13 +72,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { expect, test } from './helpers/test.mjs';
-import { MEMORY_SAMPLE_MS, runMeasured } from './helpers/compute-run-measure.mjs';
-import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
+import { runMeasured } from './helpers/compute-run-measure.mjs';
+import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
 import { bytesOfKind, watchThreads } from './helpers/thread-memory.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { KERNEL_NS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
+import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -90,8 +94,10 @@ const execFileAsync = promisify(execFile);
  * chain (QC metrics through PCA); and the trajectory's steps, its chain
  * (neighbors, UMAP, Leiden, the diffusion map, DPT and PAGA), what the
  * spectral start adds to a UMAP, Palantir from its kept maps and with its maps
- * made first, and gene trends. A budget is 1.6 times what a person waits for
- * the step on this machine, from Run to its result landed (storing included),
+ * made first, and gene trends; and the embeddings (t-SNE with its neighbors
+ * made first and again reading them, ForceAtlas2 in 2D and 3D, the density in
+ * 2D and 3D over every cell and by cell type). A budget is 1.6 times what a
+ * person waits for the step on this machine, from Run to its result landed (storing included),
  * the median of runs alone, rounded up (developer doc 40 has the table); null
  * where no run in that engine has measured it yet, which fails and says so.
  * Firefox's and WebKit's are timed through the driver, which costs those
@@ -123,6 +129,14 @@ const BUDGETS = {
     palantir: { chromium: 29, firefox: 27, webkit: 26 },
     palantirWithMaps: { chromium: 64, firefox: 58, webkit: 49 },
     geneTrends: { chromium: 6, firefox: 8, webkit: 9 },
+    tsneWithNeighbors: { chromium: 113, firefox: 114, webkit: 87 },
+    tsne: { chromium: 87, firefox: 93, webkit: 78 },
+    drawGraph: { chromium: 109, firefox: 113, webkit: 82 },
+    drawGraph3d: { chromium: 228, firefox: 250, webkit: 163 },
+    density: { chromium: 1, firefox: 1, webkit: 1 },
+    densityByType: { chromium: 1, firefox: 1, webkit: 1 },
+    density3d: { chromium: 1, firefox: 1, webkit: 2 },
+    density3dByType: { chromium: 6, firefox: 9, webkit: 12 },
     countedBytes: 3 * GIB,
   },
   handed: {
@@ -149,8 +163,8 @@ const RECORD_BYTES = 64 * 1024;
 // The machine as it is: its cores, and what its runs teach the engine. And a window whose origin has a file system,
 // as a browser's ordinary window does: a computed result is kept in a file there and read back from it (WebKit gives
 // a session that keeps nothing no file system, and a result is then a Blob in memory, as in a private window).
-test.use({ device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelNs: 'measured' }, persistentStorage: true });
-test.skip(!existsSync(path.join(DATASETS, 'suo.zarr')), `the datasets repository is not at ${DATASETS}`);
+test.use({ device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelRuns: 'measured' }, persistentStorage: true });
+skipWithoutSample(test, 'suo');
 
 /** This run's browser's processes: the processes it started, and for WebKit its services, which the system starts. */
 async function browserProcesses(browserName) {
@@ -246,6 +260,9 @@ function watchMemory(browserName) {
   };
 }
 
+/** How often what the pool's workers hold is asked of the engine, in milliseconds: it says so only when asked. */
+const THREAD_SAMPLE_MS = 250;
+
 /**
  * Sample what the analysis pool's workers hold of array buffers until
  * stopped (`helpers/thread-memory.mjs`): the most above what they held when
@@ -265,7 +282,7 @@ async function watchGang(threads) {
       most = bytes;
       atMost = rows.filter(row => row.kind === 'pool-worker').map(row => row.bytes);
     });
-  }, MEMORY_SAMPLE_MS);
+  }, THREAD_SAMPLE_MS);
   return async () => {
     clearInterval(timer);
     await sampling;
@@ -405,7 +422,7 @@ for (const transport of ['shared', 'handed']) {
         // What the runs measured of each program's phases, by `<program>.<phase>@<workers>`, in nanoseconds a count,
         // as the page keeps them for its next visit: what the rates a program states for this transport are
         // restated from.
-        kernelNs: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.rates ?? null, KERNEL_NS_STORAGE_KEY),
+        kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
       };
       mkdirSync(RECORDS, { recursive: true });
       writeFileSync(path.join(RECORDS, `${browserName}-${transport}.json`), `${JSON.stringify(record, null, 2)}\n`);
@@ -478,7 +495,7 @@ test('Suo, shared: the trajectory on the graph the first run made (a diffusion m
       load: { before, after: loadNow() }, idleBytes,
       runs: { umap, leiden, diffmap, dpt, paga, pcaEpoch, spectralEpoch, palantir, trends },
       digests: await digests(page),
-      kernelNs: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.rates ?? null, KERNEL_NS_STORAGE_KEY),
+      kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
     };
     mkdirSync(RECORDS, { recursive: true });
     writeFileSync(path.join(RECORDS, `${browserName}-${transport}-trajectory.json`), `${JSON.stringify(record, null, 2)}\n`);
@@ -519,6 +536,92 @@ test('Suo, shared: the trajectory on the graph the first run made (a diffusion m
     expect(paga.outcome.distances, 'PAGA counts the distances of the neighbors the first run made').toBe(true);
     expect(palantir.outcome.reached).toBeGreaterThan(0);
     expect(trends.outcome.lineages, 'a lineage a fate Palantir found').toBe(Math.max(1, palantir.outcome.terminal_states));
+
+    // Each bar from here on is held softly, so one that fails hides none of those after it.
+    expectSameDigests(record);
+    const budget = BUDGETS[transport];
+    expectPriced(record, budget);
+    for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
+  } finally {
+    await Promise.all(stopMemory.map(stop => stop()));
+    await threads?.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+/** Suo's stored UMAPs, which the density runs on, and the field of its cells' types it groups them by. */
+const SUO_UMAP = Object.freeze({ 2: 'X_umap_2d', 3: 'X_umap_3d' });
+const CELL_TYPE = 'cell_type';
+
+// On shared memory, where the page stays usable while each runs (the gate's bar of a frame).
+test('Suo, shared: the embeddings (t-SNE with its neighbors made first and again reading them, ForceAtlas2 in 2D and 3D, the density in 2D and 3D over every cell and by cell type) within this machine\'s budgets', { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+  test.setTimeout(15 * 60_000);
+  const transport = 'shared';
+  const server = await serveDatasets({ held: ['suo.zarr'] });
+  const stopMemory = [];
+  let threads = null;
+  try {
+    await openSuo(page, context, server, transport);
+    threads = await watchThreads(page, browserName);
+    const before = loadNow();
+    const idleBytes = await browserBytes(browserName);
+    const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+    // The file stores a graph with no record of the latent space it was made from: with none mapped, the neighbors
+    // ForceAtlas2 lays out are made here from the mapped latent space, which its start reads too.
+    await act(page, 'mapping.set', { knn: null });
+    // t-SNE computes its own neighbors first (⌊3 · perplexity⌋ + 1 of them), which never become the mapped graph; a
+    // second t-SNE under a name of its own reads them again, as only its layout is new.
+    const tsneFirst = await peakOf(() => runMeasured(page, 'compute.tsne', {}));
+    const tsneAgain = await peakOf(() => runMeasured(page, 'compute.tsne', { key_added: 'X_tsne_again' }));
+    const neighbors = await peakOf(() => runMeasured(page, 'compute.neighbors', {}));
+    const drawGraph = await peakOf(() => runMeasured(page, 'compute.draw-graph', {}));
+    const drawGraph3d = await peakOf(() => runMeasured(page, 'compute.draw-graph', { n_components: 3 }));
+    const density = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[2] }));
+    const densityByType = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[2], groupby: CELL_TYPE }));
+    const density3d = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[3] }));
+    const density3dByType = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[3], groupby: CELL_TYPE }));
+    const record = {
+      kind: 'embeddings', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
+      build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
+      load: { before, after: loadNow() }, idleBytes,
+      runs: { tsneFirst, tsneAgain, neighbors, drawGraph, drawGraph3d, density, densityByType, density3d, density3dByType },
+      digests: await digests(page),
+      kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
+    };
+    mkdirSync(RECORDS, { recursive: true });
+    writeFileSync(path.join(RECORDS, `${browserName}-${transport}-embeddings.json`), `${JSON.stringify(record, null, 2)}\n`);
+    const seconds = {
+      tsneWithNeighbors: tsneFirst.ms / 1000,
+      tsne: tsneAgain.ms / 1000,
+      drawGraph: drawGraph.ms / 1000,
+      drawGraph3d: drawGraph3d.ms / 1000,
+      density: density.ms / 1000,
+      densityByType: densityByType.ms / 1000,
+      density3d: density3d.ms / 1000,
+      density3dByType: density3dByType.ms / 1000,
+    };
+    console.log([
+      `[compute-scale] embeddings, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
+      `rows: ${Object.entries(seconds).map(([row, value]) => `${row} ${value.toFixed(2)} s`).join(', ')}`,
+      `t-SNE: KL ${tsneFirst.outcome.kl}, kept share ${tsneFirst.outcome.kept_share}, grid ${tsneFirst.outcome.grid_boxes} boxes, made again ${tsneFirst.outcome.grid_remade}; ForceAtlas2's final movement ${drawGraph.outcome.movement} (2D), ${drawGraph3d.outcome.movement} (3D)`,
+      ...measuredLines(record, idleBytes),
+    ].join('\n  '));
+
+    // What the runs made: every cell, each run computing only its own steps, the second t-SNE from the first's neighbors.
+    const computedSteps = run => run.steps.filter(step => !step.reused).map(step => step.method);
+    expect(computedSteps(tsneFirst)).toEqual(['neighbors', 'tsne']);
+    expect(computedSteps(tsneAgain)).toEqual(['tsne']);
+    expect(computedSteps(neighbors)).toEqual(['neighbors']);
+    for (const run of [drawGraph, drawGraph3d]) {
+      expect(computedSteps(run)).toEqual(['draw-graph']);
+      expect(run.outcome.followed, 'the graph the data mapping names: the neighbors made here').toBe('knn');
+    }
+    for (const run of [density, densityByType, density3d, density3dByType]) expect(computedSteps(run)).toEqual(['embedding-density']);
+    for (const run of Object.values(record.runs)) expect(run.outcome.cells).toBe(CELLS);
+    for (const run of [tsneFirst, tsneAgain, drawGraph, drawGraph3d]) expect(run.outcome.non_finite).toBe(0);
+    expect(densityByType.outcome.groups).toBe(density3dByType.outcome.groups);
+    expect(densityByType.outcome.groups).toBeGreaterThan(1);
 
     // Each bar from here on is held softly, so one that fails hides none of those after it.
     expectSameDigests(record);
@@ -598,7 +701,7 @@ for (const transport of ['shared', 'handed']) {
         runs: { ...prepare, neighbors },
         pcaStored: await storedBytesOf(page, 'obsm', scores),
         digests: await digests(page),
-        kernelNs: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.rates ?? null, KERNEL_NS_STORAGE_KEY),
+        kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
       };
       mkdirSync(RECORDS, { recursive: true });
       writeFileSync(path.join(RECORDS, `${browserName}-${transport}-prepare.json`), `${JSON.stringify(record, null, 2)}\n`);

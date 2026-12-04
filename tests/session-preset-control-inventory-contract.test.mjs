@@ -92,7 +92,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { absentSibling } from '../scripts/shared-files.mjs';
+import { skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import {
   assertPublishedDefaultProfile,
@@ -507,14 +507,15 @@ async function readPresetControls(bytes, label) {
 /**
  * The presets the catalog advertises, or `null` when the `cellucid-datasets`
  * repository is not checked out beside this one (and none is named by
- * `CELLUCID_DATASETS_ROOT`).
+ * `CELLUCID_DATASETS_ROOT`): then test `t` is skipped, saying so
+ * (`skipAbsentSibling`; a failure where siblings are required).
  *
  * Read the way the viewer reads them: through `anndata/datasets.json`, each
  * `session` at its catalog path, held to the declared byte length and SHA-256.
  * Only an absent *repository* is a reason to skip; a present repository whose
  * catalog is missing, or advertises no session, is a defect and fails.
  */
-async function readPublishedPresets() {
+async function readPublishedPresets(t) {
   let repositoryRoot;
   try {
     repositoryRoot = await stat(PRESET_REPOSITORY_URL);
@@ -530,7 +531,7 @@ async function readPublishedPresets() {
       `CELLUCID_DATASETS_ROOT names ${NAMED_PRESET_REPOSITORY}, which is not a cellucid-datasets checkout`,
     );
   }
-  if (absentSibling(present, 'the cellucid-datasets repository is not checked out beside this one')) return null;
+  if (skipAbsentSibling(t, present, 'the cellucid-datasets repository is not checked out beside this one, so the published presets cannot be read here')) return null;
 
   const catalog = JSON.parse(await readFile(PRESET_CATALOG_URL, 'utf8'));
   assert.equal(catalog.schema, 2, 'the sample catalog must be schema 2');
@@ -685,14 +686,8 @@ test('a group of pressed buttons is never a control: the selection tool is an in
 });
 
 test('every published preset records the current control inventory', async (t) => {
-  const presets = await readPublishedPresets();
-  if (presets === null) {
-    t.skip(
-      'the cellucid-datasets repository is not checked out beside this one, '
-        + 'so the published presets cannot be read here',
-    );
-    return;
-  }
+  const presets = await readPublishedPresets(t);
+  if (presets === null) return;
   assert.ok(
     presets.length > 0,
     `${PRESET_CATALOG_URL.pathname} advertises no session; a catalog without `
@@ -753,14 +748,8 @@ test('every published preset records the current control inventory', async (t) =
  * `index.html` declares them, so no other control's runtime value is judged.
  */
 test('every published preset records each preference the loader accepts', async (t) => {
-  const presets = await readPublishedPresets();
-  if (presets === null) {
-    t.skip(
-      'the cellucid-datasets repository is not checked out beside this one, '
-        + 'so the published presets cannot be read here',
-    );
-    return;
-  }
+  const presets = await readPublishedPresets(t);
+  if (presets === null) return;
   // Every key of the settings inventory is a control's id (accordion
   // sections, keyed `accordion:<id>`, are the layout's).
   const preferenceElements = currentInventoryKeys

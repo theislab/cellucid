@@ -259,12 +259,23 @@ export function createHistory({
   }
   /**
    * Values a capture added to the pool that no record holds yet: only what is
-   * shown, the head's values or the paused draft of the tracker in use name
-   * them. Each goes from the pool once none of those does (`sweep`), or stays
-   * once a record takes it (`claim`). An action that changed nothing, a
-   * canceled one and a paused change keep nothing.
+   * shown, the head's values, the paused draft of the tracker in use or work
+   * under way name them. Each goes from the pool once none of those does
+   * (`sweep`), or stays once a record takes it (`claim`). An action that
+   * changed nothing, a canceled one and a paused change keep nothing.
    */
   const transient = new Set();
+  /**
+   * What work under way captured and has not put where it is named yet (each
+   * domain → hash, filled as each value is taken): an action's state before
+   * it until it is shown, an observed change's readings until it is
+   * recorded, a reconcile's until it is shown (an action's state after it is
+   * its token's `after`). A capture takes one domain after another across
+   * awaits, and other work may end and sweep meanwhile, so each value is held
+   * from the moment it is taken (`heldByWork`), never only once the last one
+   * is.
+   */
+  const workCaptures = new Set();
   /**
    * The values the step being merged into (a camera gesture, a slider drag)
    * made and only its after-values hold: one a later merge replaces goes from
@@ -274,7 +285,7 @@ export function createHistory({
   /**
    * The readings open now (`recorder.reading`): the inputs an action that
    * prepares read at its plan, each until it is released. Their values are
-   * held one by one, as what is shown is (`readByWork`): the work between a
+   * held one by one, as what is shown is (`heldByWork`): the work between a
    * plan and its landing takes minutes, and holding the pool whole
    * (`pool.hold`) would keep every value released meanwhile.
    */
@@ -310,15 +321,30 @@ export function createHistory({
     return [...trackers.values()].filter(tracker => tracker.removed === null);
   }
 
-  async function capture(ids) {
-    const hashes = {};
+  /**
+   * The values of `ids` as shown now, each kept in the pool and named in
+   * `into` (domain → hash, returned) as soon as it is taken. A caller whose
+   * values something names only later holds `into` meanwhile
+   * (`workCaptures`); one that shows them uses `captureShown`.
+   */
+  async function capture(ids, into = {}) {
     for (const id of orderedDomains(ids)) {
       const value = await domains.owner(id).capture();
       const { hash, added } = await pool.putNew(value);
       if (added) transient.add(hash);
-      hashes[id] = hash;
+      into[id] = hash;
     }
-    return hashes;
+    return into;
+  }
+
+  /** `capture` of what is shown: each value is part of `shown` as soon as it is taken. Returns the values taken. */
+  async function captureShown(ids) {
+    const taken = {};
+    for (const id of orderedDomains(ids)) {
+      await capture([id], taken);
+      shown = { ...shown, [id]: taken[id] };
+    }
+    return taken;
   }
 
   /** A record holds these hashes now: they stay in the pool until a prune finds nothing refers to them. */
@@ -406,25 +432,31 @@ export function createHistory({
   }
 
   /**
-   * The values work under way read and has not recorded yet: the inputs of
-   * each open reading and of each action being recorded. Its step will name
-   * them (`Step.reads`), so each stays in the pool until that work is
+   * The values work under way read or captured and has not recorded yet:
+   * the inputs of each open reading and of each action being recorded (its
+   * step will name them, `Step.reads`), the state after an action as it is
+   * captured, and what other work captured and names nowhere yet
+   * (`workCaptures`). Each stays in the pool until that work is
    * recorded or ends, whatever replaces it in what is shown meanwhile.
    */
-  function readByWork() {
+  function heldByWork() {
     const out = new Set();
     const add = reads => {
       for (const [input, hash] of Object.entries(reads ?? {})) if (input !== 'history') out.add(hash);
     };
     for (const reading of openReadings) add(reading.reads);
-    for (const token of openTokens) add(token.reads);
+    for (const token of openTokens) {
+      add(token.reads);
+      for (const hash of Object.values(token.after)) out.add(hash);
+    }
+    for (const captured of workCaptures) for (const hash of Object.values(captured)) out.add(hash);
     return out;
   }
 
   // What shown state uses, which the pool never moves out of memory (`value-pool.js`): what is shown, the
-  // head's values, the paused draft in use, what work under way read, and captures no record took yet.
+  // head's values, the paused draft in use, what work under way read or captured, and captures no record took yet.
   pool.shownBy(() => [
-    ...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...readByWork(), ...transient,
+    ...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...heldByWork(), ...transient,
   ]);
 
   /**
@@ -440,14 +472,14 @@ export function createHistory({
     return kept;
   }
 
-  /** Drop the values a capture made that nothing holds any more (shown, the head, the paused draft in use, what work under way read). */
+  /** Drop the values a capture made that nothing holds any more (shown, the head, the paused draft in use, what work under way read or captured). */
   function sweep() {
     // What was shown until now may be an earlier step's alone from here on: the pool may move its arrays out.
     pool.shownChanged();
     if (transient.size === 0) return;
     // The paused draft is what is shown against the head: kept current before it is read.
     if (active !== null && active.paused !== null) notePaused(active);
-    const held = new Set([...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...readByWork()]);
+    const held = new Set([...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...heldByWork()]);
     for (const hash of [...transient]) {
       if (held.has(hash)) continue;
       transient.delete(hash);
@@ -506,7 +538,7 @@ export function createHistory({
       const settled = restored.filter(id => typeof domains.owner(id).settle === 'function');
       if (!destroyed && settled.length > 0) {
         try {
-          shown = { ...shown, ...await capture(withDerivedDomains(settled)) };
+          await captureShown(withDerivedDomains(settled));
         } catch (error) {
           if (failure === null) failure = { error };
         }
@@ -540,14 +572,14 @@ export function createHistory({
         if (!destroyed) {
           // What it (and, after one that reads the dataset again, every domain) shows now.
           const again = partial && REREADING_DOMAINS.includes(id) ? DOMAIN_IDS : [id];
-          try { shown = { ...shown, ...await capture(again) }; } catch { /* the restore's own failure is reported */ }
+          try { await captureShown(again); } catch { /* the restore's own failure is reported */ }
         }
         if (!partial) throw error;
         failed.push({ part: 'domain', domain: id, error });
         continue;
       }
       // Captured again: the domain, the domains that follow it, or every domain after one that reads the dataset again.
-      shown = { ...shown, ...await capture(REREADING_DOMAINS.includes(id) ? DOMAIN_IDS : withDerivedDomains([id])) };
+      await captureShown(REREADING_DOMAINS.includes(id) ? DOMAIN_IDS : withDerivedDomains([id]));
     }
   }
 
@@ -946,10 +978,7 @@ export function createHistory({
       return null;
     }
     let offNow = {};
-    if (offIds.size > 0) {
-      offNow = await capture([...offIds]);
-      shown = { ...shown, ...offNow };
-    }
+    if (offIds.size > 0) offNow = await captureShown([...offIds]);
     const touches = orderedDomains([...new Set([
       ...changed, ...Object.keys(offNow).filter(id => offNow[id] !== headValues[id]),
     ])]);
@@ -1024,16 +1053,16 @@ export function createHistory({
 
   /**
    * Let go of the values of `hashes` a gesture alone made (`owned`) that
-   * nothing in `still` holds. One that work under way read (`readByWork`) is
-   * left to the sweep instead: the step that work records names it, and the
-   * sweep after it drops it when no step took it.
+   * nothing in `still` holds. One that work under way read or captured
+   * (`heldByWork`) is left to the sweep instead: the step that work records
+   * names it, and the sweep after it drops it when no step took it.
    */
   function dropOwned(owned, hashes, still) {
-    const read = readByWork();
+    const held = heldByWork();
     for (const hash of hashes) {
       if (!owned.has(hash) || still.has(hash)) continue;
       owned.delete(hash);
-      if (read.has(hash)) transient.add(hash); else pool.release(hash);
+      if (held.has(hash)) transient.add(hash); else pool.release(hash);
     }
   }
 
@@ -1173,27 +1202,37 @@ export function createHistory({
       const inTurn = meta.rewrite === null && !exclusiveBusy;
       const taken = inTurn ? [...new Set([...touched, ...(reading === null ? domainsRead(definition) : [])])] : [];
       let tracker;
-      let captured;
-      for (;;) {
-        const count = observedCount;
-        if (inTurn) await awaitWithSignal(observedRecorded(taken), signal);
-        if (active === null || destroyed) return null;
-        tracker = active;
-        if (meta.rewrite === null) {
-          const refusal = bindingRefusal(tracker, meta, personMovedSince);
-          if (refusal !== null) throw refusal;
+      // Held from the sweep until it is shown: a value it takes may be new (a change made outside the history).
+      const captured = {};
+      workCaptures.add(captured);
+      try {
+        for (;;) {
+          const count = observedCount;
+          if (inTurn) await awaitWithSignal(observedRecorded(taken), signal);
+          if (active === null || destroyed) return null;
+          tracker = active;
+          if (meta.rewrite === null) {
+            const refusal = bindingRefusal(tracker, meta, personMovedSince);
+            if (refusal !== null) throw refusal;
+          }
+          await capture(touched, captured);
+          if (!observedSince(count, taken)) break;
         }
-        captured = await capture(touched);
-        if (!observedSince(count, taken)) break;
+        if (meta.rewrite === null) healOutsideChange(tracker, captured);
+        else shown = { ...shown, ...captured };
+      } finally {
+        workCaptures.delete(captured);
       }
-      if (meta.rewrite === null) healOutsideChange(tracker, captured);
-      else shown = { ...shown, ...captured };
       // An action that prepared records the inputs its plan read and the time since (`reading`); one
       // planned before this tracker started, those inputs as they are now.
       const declared = reading === null ? readsTaken(definition, params, captured) : reading.inputs;
       const reads = reading?.reads ?? withNamedArrays(readsOf(declared, shown, declared.includes('history') ? branchTipRead(tracker, params) : null), definition, params, captured);
       // The values it captured stay readable until it is recorded or put back.
-      const token = { tracker, definition, params, meta, before: captured, reads, startedAt: reading?.startedAt ?? now(), unhold: pool.hold(), meanwhile: new Set() };
+      const token = {
+        tracker, definition, params, meta, before: captured, reads, startedAt: reading?.startedAt ?? now(), unhold: pool.hold(), meanwhile: new Set(),
+        // Its state after it, held from the sweep as it is captured until its step names it (`recorder.after`).
+        after: {},
+      };
       openTokens.add(token);
       return token;
     },
@@ -1263,7 +1302,7 @@ export function createHistory({
         kept = await keptParams(token.params);
         paramsByWork.add(kept);
         token.kept = kept;
-        const after = await capture(withDerivedDomains(token.definition.touches));
+        const after = await capture(withDerivedDomains(token.definition.touches), token.after);
         if (token.meta.rewrite !== null) {
           return rewrite(token.tracker, token.meta.rewrite, { ...token, after, outcome });
         }
@@ -1288,7 +1327,7 @@ export function createHistory({
     async failed(token) {
       try {
         if (destroyed) return;
-        shown = { ...shown, ...await capture(withDerivedDomains(token.definition.touches)) };
+        await captureShown(withDerivedDomains(token.definition.touches));
         const back = Object.fromEntries(Object.entries(token.before).filter(([id]) => !token.meanwhile.has(id)));
         restoringDepth++;
         try {
@@ -1347,7 +1386,13 @@ export function createHistory({
     const unhold = pool.hold();
     const task = observedTask();
     const change = { touches, superseded: false, task, early: null };
-    const early = capture(touches);
+    // Its readings are held from the sweep until it is recorded; an earlier change of its task may record
+    // this one's early reading (`early` below), and it is recorded before this one is.
+    const earlyValues = {};
+    const lateValues = {};
+    workCaptures.add(earlyValues);
+    workCaptures.add(lateValues);
+    const early = capture(touches, earlyValues);
     early.catch(() => {});
     for (const other of observedChanges) {
       if (!other.touches.some(id => touches.includes(id))) continue;
@@ -1365,13 +1410,15 @@ export function createHistory({
         const startedAt = now();
         kept = await keptParams(params);
         paramsByWork.add(kept);
-        const after = change.superseded ? await change.early : await capture(touches);
+        const after = change.superseded ? await change.early : await capture(touches, lateValues);
         const before = readsOf(touches, shown, null);
         const reads = withNamedArrays(readsOf(readsTaken(definition, params, before), shown, null), definition, params, before);
         return await recordAction(tracker, { definition, params, kept, meta, after, outcome, reads, startedAt, observed: true });
       } finally {
         paramsByWork.delete(kept);
         observedChanges.delete(change);
+        workCaptures.delete(earlyValues);
+        workCaptures.delete(lateValues);
         sweep();
         unhold();
       }
@@ -1443,8 +1490,10 @@ export function createHistory({
         referencedHashes(tracker, keep);
       }
     }
-    // A value only what is shown or work under way read holds is held as a capture's is: it goes once neither does.
-    for (const hash of [...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...readByWork()]) {
+    // What a record names is held by that record, a value a load captured for it too (a domain its file lacks).
+    claim(keep);
+    // A value only what is shown or work under way read or captured holds is held as a capture's is: it goes once neither does.
+    for (const hash of [...Object.values(shown), ...Object.values(headValues), ...Object.values(active?.paused?.draft ?? {}), ...heldByWork()]) {
       if (!keep.has(hash)) transient.add(hash);
       keep.add(hash);
     }
@@ -1535,8 +1584,7 @@ export function createHistory({
     const opened = start === 'opened' ? openedValues() : null;
     let rootValues;
     if (opened === null) {
-      rootValues = await capture(DOMAIN_IDS);
-      shown = { ...shown, ...rootValues };
+      rootValues = await captureShown(DOMAIN_IDS);
     } else {
       await restoreTo(withoutOff(opened));
       rootValues = { ...opened };
@@ -1764,8 +1812,7 @@ export function createHistory({
     const foreign = stamps === null ? null : await foreignActions(stamps, catalog);
     const by = createBy({ origin: 'replay' });
     settleBeforeMove(active, byOf(meta));
-    const rootValues = await capture(DOMAIN_IDS);
-    shown = { ...shown, ...rootValues };
+    const rootValues = await captureShown(DOMAIN_IDS);
     const taken = liveTrackers().map(tracker => tracker.name);
     const tracker = beginTracker({
       name: suffixedName(name, 'replay', taken),
@@ -1887,7 +1934,7 @@ export function createHistory({
     const records = saved.trackers.map(record => knownOnly({ ...record, steps: record.steps.map(step => ({ ...step })), journal: [...record.journal] }));
     const activeRecord = records.find(record => record.id === saved.activeTracker);
     if (activeRecord === undefined) throw new RangeError('A saved history names an active tracker it does not hold');
-    const previous = await capture(DOMAIN_IDS);
+    const previous = await captureShown(DOMAIN_IDS);
     shown = { ...previous };
     // A domain a saved root does not hold (a file from before the domain, or
     // written by hand) is the value its owner says its absence means
@@ -2282,7 +2329,7 @@ export function createHistory({
         if (active !== null) throw new Error('A state is put back without a step only before the first tracker starts');
         const leftOut = Object.keys(values).filter(id => !DOMAIN_IDS.includes(id)).sort();
         const known = Object.fromEntries(Object.entries(values).filter(([id]) => DOMAIN_IDS.includes(id)));
-        shown = { ...shown, ...await capture(Object.keys(known)) };
+        await captureShown(Object.keys(known));
         const loaded = await pool.load(Object.values(shown));
         try {
           const applied = keepShown === null ? known : keepShown(known, id => pool.get(shown[id]));
@@ -2303,7 +2350,14 @@ export function createHistory({
     reconcile() {
       return exclusive(async () => {
         if (active === null) return;
-        healOutsideChange(active, await capture(DOMAIN_IDS));
+        // Held from the sweep until it is shown: a value it takes may be new (a change made outside the history).
+        const captured = {};
+        workCaptures.add(captured);
+        try {
+          healOutsideChange(active, await capture(DOMAIN_IDS, captured));
+        } finally {
+          workCaptures.delete(captured);
+        }
       });
     },
     /**

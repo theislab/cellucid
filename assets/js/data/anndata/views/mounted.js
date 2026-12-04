@@ -494,7 +494,9 @@ function unsValueNode(path, value) {
     if (value.every(item => typeof item === 'boolean')) return valueArray({ path, dtype: BOOL_DTYPE, shape: [value.length], values: Uint8Array.from(value, Number), attrs: encodingAttrs('array') });
     return valueArray({ path, dtype: numericDtype('float', 8), shape: [value.length], values: Float64Array.from(value, Number), attrs: encodingAttrs('array') });
   }
-  const entries = Object.entries(value ?? {}).filter(([, item]) => item !== null && item !== undefined);
+  // anndata's null element, as the element writer writes `null` (`nullElement`).
+  if (value === null) return valueArray({ path, dtype: BOOL_DTYPE, shape: [], values: Uint8Array.of(0), attrs: encodingAttrs('null') });
+  const entries = Object.entries(value);
   return viewGroup({ path, attrs: encodingAttrs('dict'), children: new Map(entries.map(([name, item]) => [name, () => unsValueNode(joinPath(path, name), item)])) });
 }
 

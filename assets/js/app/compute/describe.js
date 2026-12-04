@@ -6,8 +6,11 @@
  * (`Resolution`), or, for a value a rule derived, by the label the method
  * gives it (`recorded`: `Trees`, `Columns searched`). An input says what it
  * read in the words of its kind (`INPUT_KINDS`): an element by its slot and
- * key, a matrix as Data mapping names it, a result by its name. Pure:
- * importable in Node.
+ * key, a matrix as Data mapping names it, a result by its name. An input
+ * named by an option the recipe records (a root, the groups, the gene
+ * families) is said in that option's row, after its value ("Ductal
+ * (cell_type), its earliest cell; obs['cell_type'] (stored in the file)"),
+ * so every row has a name of its own. Pure: importable in Node.
  *
  * @module app/compute/describe
  */
@@ -78,17 +81,25 @@ export function recipeRows(recipe) {
   // A pushed array's method stands for nothing: nothing computed it here.
   const reference = referenceWords(method, recipe.params);
   const rows = [{ name: 'Method', value: reference === null ? upperFirst(method.title) : `${upperFirst(method.title)} (${reference})` }];
+  // What each input read, in words, by the option that names it; an input of no option, or of one the recipe does not
+  // record, is a row of its own.
+  const readBy = new Map();
+  const ownRows = [];
+  for (const input of recipe.inputs) {
+    const declared = method.inputs.find(candidate => candidate.role === input.role);
+    const words = inputWords(input, declared?.kind);
+    const option = declared?.option ?? null;
+    if (option !== null && Object.hasOwn(recipe.params, option)) readBy.set(option, [...(readBy.get(option) ?? []), words]);
+    else ownRows.push({ name: option === null ? upperFirst(input.role) : method.options.entry(option).label, value: words });
+  }
   for (const [key, value] of Object.entries(recipe.params)) {
     const entry = method.options.keys.includes(key) ? method.options.entry(key) : null;
     const label = entry?.label ?? method.recorded[key];
     if (label === undefined) throw new TypeError(`Method '${method.id}' records '${key}' in a recipe and gives it no label (recorded).`);
-    rows.push({ name: label, value: entry === null ? valueWords(key, value) : describeValue(entry, value) });
+    const said = entry === null ? valueWords(key, value) : describeValue(entry, value);
+    rows.push({ name: label, value: [said, ...(readBy.get(key) ?? [])].join('; ') });
   }
-  for (const input of recipe.inputs) {
-    const declared = method.inputs.find(candidate => candidate.role === input.role);
-    const label = declared?.option === null || declared === undefined ? upperFirst(input.role) : method.options.entry(declared.option).label;
-    rows.push({ name: label, value: inputWords(input, declared?.kind) });
-  }
+  rows.push(...ownRows);
   rows.push({ name: 'Cells', value: recipe.scope.cells === null ? `${formatCount(recipe.scope.n)} (every cell of the file)` : formatCountOf(recipe.scope.n, 'cell') });
   if (recipe.seed !== null) rows.push({ name: 'Seed', value: String(recipe.seed) });
   // The outputs the recipe wrote, on the gene axis of the matrix it read (a pushed result holds one of its method's).

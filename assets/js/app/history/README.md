@@ -24,8 +24,11 @@ generated from), and the history's core:
   runs alone** (`exclusive`: actions wait at the gate, the actions and observed changes under way
   finish first, a change observed meanwhile is recorded after it against what is shown then); the
   inner operations (`jumpNow`, `journaled`, `removeSteps`, …) refuse to run outside one. The pool
-  keeps only what something refers to: a capture nothing took is released once nothing shows it,
-  and a gesture merged into one step keeps one value (`value-pool.js` `release`, `hold`). Verify
+  keeps only what something refers to: a capture nothing took is released once nothing shows it
+  and no work under way holds it (work holds each value it captures from the moment it is taken until
+  what is shown or its step names it: `workCaptures`, `heldByWork`; a value a record names, a load's
+  included, is never a capture's), and a gesture merged into one step keeps one value (`value-pool.js`
+  `release`, `hold`). Verify
   and a delete compare values in their owners' canonical form (`canonical`: generated ids renamed,
   times dropped). A step of a Verify that could not run (`replaySteps` `failures`: anything but a
   refusal, a field that could not be read) gives no verdict, and whatever happens the state shown
@@ -37,7 +40,7 @@ generated from), and the history's core:
   turn the person left is refused there); when its result lands, `recorder.before` is given the
   reading, so the step at the head as it is then holds the inputs it was planned on.
   `recorder.release` closes a reading; until then its values stay in the pool, held one by one
-  with those of an action being recorded (`readByWork`), never by holding the pool. **A chain** of
+  with those of an action being recorded (`heldByWork`), never by holding the pool. **A chain** of
   required actions (`meta.chain`) is a step an action: consecutive ones on one branch by the
   person are put in one group named by the action that required them (`chainStep`), and each
   required step's label says what it was for. After every pass that puts domains back (`putBack`),
@@ -238,8 +241,9 @@ checked whole by its validator:
   each sub-value once by name (parts) and each array once by digest (cell sets in the cell-set
   encoding), in one IndexedDB transaction. A history is kept once it holds anything of the person's
   (a step, a conversation, a note, a paused draft). One page writes a saved state (a Web Lock, and
-  the store's writer check): a second tab continuing it opens a copy. A saved state removed while it
-  is written is written whole again; a full storage pauses it and says so once, and any removal of
+  the store's writer check): a second tab continuing it opens a copy. A write that fails anywhere
+  after it took the changes (its records read, the transaction) is followed by a whole one, so no
+  change it took is lost; so is a saved state removed while it is written; a full storage pauses it and says so once, and any removal of
   saved states, in any tab, resumes it.
 - The pool's typed arrays that shown state uses are part of the working set
   (`data/memory-budget.js`, part `history`); the others are a holder of the share `history`, in

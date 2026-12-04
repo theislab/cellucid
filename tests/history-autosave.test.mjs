@@ -318,6 +318,35 @@ test('a saved state removed while it is written is written again whole, as a new
   assert.equal(database.stores.get('steps').size, 3, 'nothing of the removed state stays');
 });
 
+test('a write whose records cannot be read loses nothing: the next one holds every step', async () => {
+  const database = memoryDatabase();
+  const page = await tab({ database });
+  await page.history.step({ colors: { by: 'leiden' } });
+  await page.writes.run();
+  // Two steps written in one go, while the history cannot give one of the values they name.
+  const lost = await page.history.step({ colors: { by: 'louvain' } });
+  await page.history.step({ colors: { by: 'kmeans' } });
+  const { shape } = page.history.pool;
+  page.history.pool.shape = hash => {
+    if (hash === lost.after.colors) throw new RangeError(`The history has no value ${hash.slice(0, 12)}`);
+    return shape(hash);
+  };
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...args) => { warned.push(args); };
+  try {
+    await page.writes.run();
+  } finally {
+    console.warn = warn;
+    page.history.pool.shape = shape;
+  }
+  assert.equal(warned.length, 1, 'the failed write is said');
+  // The next write, after a step that names neither of them.
+  await page.history.step({ colors: { by: 'hdbscan' } });
+  await page.writes.run();
+  assert.deepEqual((await readBack(page.store, page.autosave.entryId)).history, page.history.snapshot());
+});
+
 test('a named save stays as it was made; renamed and removed with what only it held', async () => {
   const database = memoryDatabase();
   const page = await tab({ database });

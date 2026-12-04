@@ -7,7 +7,10 @@
  *   their format;
  * - a multimodal file shows one Modality select in Data mapping; choosing
  *   another modality reads its features (a protein, NaN on the cells it was
- *   not measured on), and a session saved on a modality restores it;
+ *   not measured on), and a session saved on a modality restores it; a
+ *   file that opens with a modality of no matrix (mudata's null element in
+ *   place of its X) opens with no expression until a modality with one is
+ *   chosen;
  * - a 10x `.h5` alone has no embedding: it opens to the empty view, whose one
  *   line says so and offers to compute one, nothing drawn, and what needs
  *   positions (keeping a view, export, Select mode, a picture, the camera,
@@ -128,6 +131,24 @@ test('a CITE-seq .h5mu shows one Modality select; choosing the proteins reads th
     await expect.poll(() => page.evaluate(() => window._cellucidState.getDataMapping().modality)).toBe('prot');
     await expect.poll(() => page.evaluate(() => window._cellucidState.getVarAxisGeneCount())).toBe(5);
   });
+  expect(errors).toEqual([]);
+});
+
+test('a .h5mu whose RNA has no matrix opens with no expression; choosing the modality that has one reads its features', async ({ page }) => {
+  const errors = collectBrowserErrors(page);
+  await openStart(page);
+  await chooseFiles(page.locator('#user-data-file-input'), await unpacked('mudata', 'mudata-0.4.1', 'rna-without-matrix.h5mu'));
+  await expectOpened(page, 20);
+  const mapping = () => page.evaluate(() => {
+    const { modality, expression = null } = window._cellucidState.getDataMapping();
+    return { modality, expression };
+  });
+  expect(await mapping()).toEqual({ modality: 'rna', expression: null });
+  await openGenesSection(page);
+  await page.locator('#data-mapping-modality').selectOption('atac');
+  await page.locator('#data-mapping-apply').click();
+  await expect.poll(mapping).toEqual({ modality: 'atac', expression: 'X' });
+  await expect.poll(() => page.evaluate(() => window._cellucidState.getVarAxisGeneCount())).toBe(6);
   expect(errors).toEqual([]);
 });
 

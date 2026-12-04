@@ -37,7 +37,23 @@
  *   distances where it has them: the `distances` of the neighbors result a
  *   computation made it with, or of the neighbors record a file names it in
  *   (`uns[<record>]['distances_key']`); else the graph itself
- *   (`shape.distances` says which).
+ *   (`shape.distances` says which). A graph whose maker's options the
+ *   method sets (`makes.sets`: a t-SNE's own neighbors) is never the
+ *   mapped one: left to automatic, it is the file's own graph under the
+ *   key its maker writes at those options, else its maker is planned with
+ *   them, so a result of that recipe here is read again (its plan's
+ *   `reuse`) and one of other options is made again in its place.
+ * - A **latent** read from a graph (`from`: where a layout starts) is the
+ *   one the graph was made from: of a computation, its recipe's; of the
+ *   file, the one its neighbors record names (`use_rep`, `n_pcs`; scanpy's
+ *   `X_pca` where it names none); of a graph stored with no record, the
+ *   mapped latent where it is of the graph's modality, else that modality's
+ *   best by its name; else the one left to automatic reads.
+ * - **embedding**: an obsm array of 2 or 3 columns, stored or computed, the
+ *   option names; left to Automatic, the one the view in focus shows, else
+ *   the data mapping's first enabled one of them, else the first
+ *   (`candidates.js` `automaticEmbedding`), never one made first. The kernel
+ *   is told its key and its columns (`shape.embedding`).
  * - **labeling**: a categorical obs field (a column of `obs`) the option names; left to
  *   automatic, what the option's `automatic` says (`candidates.js`
  *   `automaticLabelingKey`: the sample field by its name, or a clustering
@@ -90,11 +106,15 @@
  *   else one made first with the newest one's options and what is read;
  *   none where its option is hidden (a UMAP's PAGA, read only for a PAGA
  *   start). The columns of each array of rows read are the kernel's
- *   (`shape.result.widths`). A graph of groups read (an `uns.abstraction`,
- *   a PAGA) is read whole at plan time (`readPaga`): how large it is is the
- *   kernel's (`shape.result.abstractions`), the field its groups are of the
- *   run's (`inputs[role].abstraction`), and one whose groups no longer hold
- *   is refused with the record's words.
+ *   (`shape.result.widths`). An element a step reads as parts (a graph of
+ *   groups: `structures.js` `Structure.parts`) is read whole at plan time
+ *   (`readPaga`): how large it is is the kernel's
+ *   (`shape.result.abstractions`), the field its groups are of the run's
+ *   (`inputs[role].abstraction`), and one whose groups no longer hold is
+ *   refused with the record's words. One a step of the same run makes is
+ *   known once made (null), its groups the field its maker groups by. The
+ *   file's own set that is under the usual keys and cannot be read is
+ *   refused with why, where the input makes none.
  *
  * **The cells of the scope**, as original positions, are the kernel's
  * (`shape.originals`; null: every cell of the file) where the method writes
@@ -105,7 +125,30 @@
  * made again when a computation made it and it no longer matches what it
  * was made from; it is read where the run makes it (`feeds`), a latent
  * space two plans back too (a UMAP's latent space, PCA's, through the
- * neighbors between). One helper holds that shape (`madeOrStored`).
+ * neighbors between). One helper holds that shape (`madeOrStored`). The
+ * run's chain links what it makes to the step that reads it row for row
+ * (`chain.js`), which holds only between plans on the same cells, and only
+ * for an array the maker gives as the reader takes it: a maker on other
+ * cells than the plan it feeds (a PCA of a modality that measured some of
+ * the cells, for neighbors of every cell), or an element read as parts,
+ * is fed **stored** (`feeds[role].stored`): read where its maker stored it,
+ * through the reader's own scope, once it has landed. Its size is then known
+ * once made (null in the plan); the price bounds it by what the maker's
+ * programs declare (`price.js`), and the run sizes it when the reader's
+ * chain opens (`run.js`).
+ *
+ * **A kernel sized by what it reads** (`kernel.sizedBy`: a chain whose
+ * buffers follow the values of some inputs, an embedding's rows and a
+ * labeling's codes) is told its sizes (`shape.sized`), made of those values
+ * read for the scope's cells where they are in this browser; where one is a
+ * computed result not made here, `shape.sized` is null and the run sizes it
+ * when its chain opens (`sizedPlan`), once it has made that result. Such an
+ * input is never read from a step of the same run, whose values no plan
+ * holds. Sizing reads those values into the page and makes the sizes on its
+ * thread, a time that grows with the cells: a plan says what its sizing
+ * took (`sizingMs`), which the price measures apart from an action's own
+ * stages (`price.js` `noteSized`), and a plan made only to find what a run
+ * needs first is not sized (`runPlans`' `sizing`), so a dispatch sizes once.
  *
  * **A result made again from its recipe** (`recipePlans`) reads the same
  * arrays by the keys its recipe names; a result it was computed from that
@@ -121,7 +164,7 @@ import { listNames, quoteName } from '../actions/targets/names.js';
 import { resolvePage } from '../actions/targets/pages.js';
 import { GENE_FAMILIES, QC_FAMILY_KEYS } from '../analysis/shared/gene-sets.js';
 import { captureViewFilters } from '../state/domains/filters.js';
-import { unrankedLatents } from '../utils/field-roles.js';
+import { latentRepresentation, unrankedLatents } from '../utils/field-roles.js';
 import { cellSetDigest } from '../../data/cell-identity.js';
 import { expressionAxisRoute, latentCandidateReason, modalityNames, obsmWidth } from '../../data/data-mapping-candidates.js';
 import { expressionMatrixName } from '../../data/data-mapping.js';
@@ -131,18 +174,22 @@ import {
 import { totalsSourceOf } from '../../data/library-sizes.js';
 import { readHandoff } from '../../numerics/engine/handoff.js';
 import {
-  automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, automaticPseudotimeKey, geneAxisColumns, geneNamesColumn,
-  geneColumnCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates, resultCandidates, storedResultKeys,
+  automaticEmbedding, automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, automaticPseudotimeKey, embeddingCandidates, geneAxisColumns,
+  geneNamesColumn, geneColumnCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates, resultCandidates, storedRefusalWords,
+  storedResultKeys,
 } from './candidates.js';
 import { SharedWorks } from '../../utils/abort.js';
+import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { sayFailure } from '../../utils/errors.js';
 import { upperFirst } from '../../utils/text-case.js';
 import { formatCount, formatCountOf } from '../../utils/format-units.js';
 import { indexOf, pageKey } from './computed-value.js';
 import { decideKeys, takenKeys } from './keys.js';
-import { INPUT_KINDS, labelingKeyIn, outputsOf, refusalSentence, requireEveryInputKind } from './methods/define-method.js';
-import { STRUCTURES, namingElement } from './structures.js';
+import { INPUT_KINDS, keysAt, labelingKeyIn, outputsOf, refusalSentence, requireEveryInputKind } from './methods/define-method.js';
+import { STRUCTURES, namingElement, readAsParts } from './structures.js';
 import { KernelRefusal } from '../../numerics/refusal.js';
+import { NEIGHBOR_EXACT } from '../../numerics/programs/neighbor-exact.js';
+import { neighborProgramFor } from '../../numerics/programs/neighbor-search.js';
 import { PUSHED_METHOD, methodOf } from './methods/index.js';
 import { neighborsNameOf } from './methods/shared.js';
 import { recipeId, recipeOf } from './recipe.js';
@@ -157,8 +204,24 @@ const USUAL_NEIGHBORS = Object.freeze({ record: 'neighbors', connectivities: 'co
  * scanpy's record that name each matrix (`uns[<record>]`).
  */
 const NEIGHBORS_PARTS = Object.freeze({ distances: 'distances', distancesKey: 'distances_key', connectivitiesKey: 'connectivities_key' });
-/** The latent space scanpy computes neighbors in when told none. */
+/** The latent space scanpy computes neighbors in when told none, which its record then leaves unnamed. */
 const USUAL_LATENT = 'X_pca';
+
+/**
+ * The latent space a neighbors record says its graph was made from (`said`:
+ * its params), as the page names it for the graph's `modality`: its
+ * `use_rep`, else scanpy's `X_pca`, which a record leaves unnamed; null
+ * with no record, or one naming no single array (a record of several
+ * modalities' arrays).
+ *
+ * @param {Record<string, unknown>|null} said
+ * @param {string|null} modality
+ * @returns {string|null}
+ */
+function recordedLatentKey(said, modality) {
+  const rep = said === null ? null : said.use_rep ?? USUAL_LATENT;
+  return typeof rep === 'string' ? presentedRef({ slot: 'obsm', key: rep, modality }).key : null;
+}
 
 /** The bytes of one element of an array handed to a kernel (float32 values, int32 indices and codes). */
 const ELEMENT_BYTES = 4;
@@ -168,7 +231,7 @@ const ELEMENT_BYTES = 4;
  * column, the gene families and the modality are of its axis), the
  * graph's latent space after the graph.
  */
-const KIND_ORDER = Object.freeze(['expression', 'latent', 'graph', 'labeling', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'result']);
+const KIND_ORDER = Object.freeze(['expression', 'latent', 'embedding', 'graph', 'labeling', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'result']);
 requireEveryInputKind('app/compute/resolve.js KIND_ORDER', KIND_ORDER);
 
 /** A field of the cells a file input names that the file open now does not hold. */
@@ -202,6 +265,7 @@ const FILE_HOLDS = Object.freeze({
     return { words: `the expression matrix ${quoteName(value)}${of}`, missing: { kind: 'matrix', name: value, field: null } };
   },
   latent: ({ candidates, input, named }) => (candidates.obsm.some(item => item.key === input.key) ? null : { words: named, missing: { kind: 'latent', name: input.key, field: null } }),
+  embedding: ({ candidates, input, named }) => (candidates.obsm.some(item => item.key === input.key) ? null : { words: named, missing: null }),
   graph: ({ candidates, input, named }) => (candidates.obsp.some(item => item.key === input.key) ? null : { words: named, missing: { kind: 'graph', name: input.key, field: null } }),
   // A column of an obsm element is read from the element (`obsmColumnRead`).
   pseudotime: ({ candidates, ownFields, input, named }) => ((input.slot === 'obsm' ? candidates.obsm.some(item => item.key === input.key) : ownFields.has(input.key)) ? null : missingField(named, input.key)),
@@ -265,7 +329,8 @@ function expressionShape(facts) {
  *   reads it on its result's own rows (`readsOwnRows`), a fill of it looking up none; `abstraction`: of a result read
  *   that holds a graph of groups, by its role, the obs field its groups are of (`abstractionsRead`); `resultModality`: of
  *   a result read, the modality it is of, whose `uns` its `uns` elements are read from
- * @property {Record<string, {method: number, output: string}>} feeds - The inputs an earlier plan of the run makes
+ * @property {Record<string, {method: number, output: string, stored?: boolean}>} feeds - The inputs an earlier plan of the
+ *   run makes; `stored`: read where its maker stored it once made, not linked in the run's chain
  * @property {Object} shape - What the kernel reads of the data's size
  * @property {Object} resolved - The kernel's `resolve`
  * @property {ReadonlyArray<{role: string, slot: string, structure: string, final: boolean}>} outputs - What its
@@ -288,6 +353,9 @@ function expressionShape(facts) {
  *   turn finds it and computes nothing
  * @property {number} readBytes - The bytes of the arrays it is handed from the dataset
  * @property {number} checkBytes - What the reader holds while it hands a graph over
+ * @property {number|null} sizingMs - What making its kernel's sizes took (`kernel.sizedBy`), its inputs' values read
+ *   included; null where this planning made none (a kernel not sized by what it reads, a plan not sized, an input
+ *   not here yet)
  */
 
 const refuse = (words, code = 'refused', missing = null) => new ActionRefused(words, { code, missing });
@@ -331,11 +399,11 @@ function ascendingIndexOf(list, value) {
   return -1;
 }
 
+/** Whether the output `role` of the method `of` is an element a step reads as parts (`structures.js` `readAsParts`). */
+const partsRole = (of, role) => readAsParts(of.superset.find(output => output.role === role)?.structure);
+
 /** The input kinds an option of a method may hide (`when`): read as nothing then (every gene, every cell together, no result). */
 const HIDEABLE_KINDS = Object.freeze(['genes', 'labeling', 'result']);
-
-/** The structure of a graph of groups (PAGA), which a result read hands over as its parts (`price.js` `ABSTRACTION_PARTS`). */
-const ABSTRACTION = 'uns.abstraction';
 
 /**
  * The var positions a boolean var column marks, ascending: the column of
@@ -596,6 +664,120 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
     const reason = latentCandidateReason(item);
     if (reason !== null) throw refuse(`${quoteName(key)} cannot be read as a latent space: ${reason}.`, 'unusable');
     return { key, width: /** @type {number} */ (obsmWidth(item)) };
+  }
+
+  /**
+   * The embedding an option of kind `embedding` names, or the one it reads
+   * when it names none (`automaticEmbedding`), with its columns and where
+   * Automatic found it (`from`: `view`, `mapping`, `first`; `named` for one
+   * named). Refused with the option's label for an obsm array the dataset
+   * does not hold or that is no embedding of 2 or 3 columns, and where there
+   * is none.
+   *
+   * @param {{title: string, options: Object}} method
+   * @param {{option: string}} input
+   * @param {string|null} named
+   * @returns {{key: string, width: number, from: 'named'|'view'|'mapping'|'first'}}
+   */
+  function embeddingNamed(method, input, named) {
+    const label = method.options.entry(input.option).label;
+    const embeddings = () => listNames(embeddingCandidates(state).map(candidate => candidate.key));
+    if (named === null) {
+      const automatic = automaticEmbedding(state);
+      if (automatic === null) {
+        throw refuse(`${upperFirst(method.title)} reads an embedding of 2 or 3 columns, and this dataset has none: compute one first (a UMAP), or name an obsm array (${label}).`, 'no-input');
+      }
+      return automatic;
+    }
+    const found = embeddingCandidates(state).find(candidate => candidate.key === named);
+    if (found !== undefined) return { ...found, from: 'named' };
+    const item = state.getMappingCandidates().obsm.find(candidate => candidate.key === named);
+    if (item === undefined) throw refuse(`${label}: there is no obsm array ${quoteName(named)} in this dataset; its embeddings are ${embeddings()}.`, 'no-target');
+    const width = obsmWidth(item);
+    throw refuse(`${label}: ${quoteName(named)} is no embedding of 2 or 3 columns${width === null ? '' : ` (it holds ${formatCountOf(width, 'column')})`}; the dataset's are ${embeddings()}.`, 'unusable');
+  }
+
+  /**
+   * The values of an input a kernel is sized by (`kernel.sizedBy`), for the
+   * cells `originals` (ascending original positions; null: every cell of
+   * the file) in their order: an embedding's rows as float32 (the values a
+   * run is handed), a labeling's stored codes (−1: none), null for no
+   * labeling read; undefined where its values are a computed result's not
+   * made in this browser (a plan makes nothing).
+   *
+   * @param {string} kind
+   * @param {{key: string|null, from: Object}} input
+   * @param {Uint32Array|null} originals
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<Float32Array|Int32Array|null|undefined>}
+   */
+  async function sizingValues(kind, input, originals, signal) {
+    if (input.key === null) return null;
+    if ('result' in input.from && computed.statusOf(input.from.result)?.made !== true) return undefined;
+    const identity = state.cellIdentity;
+    const open = originals === null || originals === identity.kept ? null : identity.openPositionsOf(originals);
+    if (kind === 'embedding') {
+      const width = latentNamed(input.key).width;
+      const rows = await requireAdapter().getObsmColumns(input.key, Array.from({ length: width }, (_, column) => column), { signal, cells: open });
+      return rows instanceof Float32Array ? rows : new Float32Array(rows);
+    }
+    if (kind === 'labeling') {
+      const named = labelingNamed(input.key);
+      const { field } = await resolveLoadedField(state, { source: 'obs', key: named.key }, { kind: 'category', signal });
+      const { codes } = field;
+      const count = open === null ? codes.length : open.length;
+      // One typed pass on the page's thread, which a mapped `from` (a call and a property read an element) is not.
+      const read = new Int32Array(count);
+      for (let row = 0; row < count; row++) {
+        const position = open === null ? row : open[row];
+        read[row] = position < 0 ? -1 : codes[position];
+      }
+      return read;
+    }
+    throw new TypeError(`An input of kind '${kind}' is no input a kernel is sized by: an embedding's rows and a labeling's codes are.`);
+  }
+
+  /**
+   * What a kernel sized by what it reads (`kernel.sizedBy`) is told of
+   * them (`shape.sized`): its sizes made of each input's values on the
+   * scope's cells, or null where one of them is a computed result not made
+   * in this browser (the run sizes it when its chain opens: `sizedPlan`).
+   *
+   * @param {{id: string, kernel: Object, inputs: ReadonlyArray<{role: string, kind: string}>}} method
+   * @param {Record<string, Object>} inputs - The plan's, by role
+   * @param {Object} shape
+   * @param {Uint32Array|null} originals
+   * @param {AbortSignal|null} signal
+   */
+  async function sizedOf(method, inputs, shape, originals, signal) {
+    const read = {};
+    for (const role of method.kernel.sizedBy.roles) {
+      const kind = method.inputs.find(input => input.role === role)?.kind;
+      if (kind === undefined) throw new TypeError(`Method '${method.id}': its kernel is sized by the input '${role}', which it does not read.`);
+      const values = await sizingValues(kind, inputs[role], originals, signal);
+      if (values === undefined) return null;
+      read[role] = values;
+    }
+    // In steps, a task each: the page draws between them.
+    const steps = method.kernel.sizedBy.sizes(shape, read);
+    for (;;) {
+      const step = steps.next();
+      if (step.done === true) return step.value;
+      await yieldToMacrotask();
+      signal?.throwIfAborted();
+    }
+  }
+
+  /**
+   * `sizedOf`, and what it took in milliseconds, its values read included
+   * (null where it made none: an input not here yet).
+   *
+   * @returns {Promise<{sized: Object|null, ms: number|null}>}
+   */
+  async function measuredSizes(method, inputs, shape, originals, signal) {
+    const from = performance.now();
+    const sized = await sizedOf(method, inputs, shape, originals, signal);
+    return { sized, ms: sized === null ? null : performance.now() - from };
   }
 
   function graphNamed(key) {
@@ -949,8 +1131,8 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
   }
 
   /**
-   * The graphs of groups a result read holds (its maker's `uns.abstraction`
-   * outputs: a PAGA), each read whole (`readPaga`): by role, how large it is
+   * The graphs of groups a result read holds (its maker's outputs a step
+   * reads as parts: a PAGA), each read whole (`readPaga`): by role, how large it is
    * (`abstractions`: its groups, its edges, the dimensions of its places or
    * null), the obs field its groups are of as the page names it (`fields`:
    * a modality's column under its presented key), which the run reads as
@@ -970,7 +1152,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
     const fields = {};
     let bytes = 0;
     for (const [role, key] of Object.entries(keys)) {
-      if (of.superset.find(output => output.role === role)?.structure !== ABSTRACTION) continue;
+      if (!partsRole(of, role)) continue;
       const record = await adapter.readPaga(key, { modality, signal });
       const where = `${modality === null ? '' : `mod[${quoteName(modality)}].`}uns[${quoteName(key)}]`;
       if (record === null) throw refuse(`There is no ${of.title} in ${where}.`, 'no-target', { kind: 'result', name: key, field: null });
@@ -982,6 +1164,33 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
       bytes += n * ELEMENT_BYTES + abstractions[role].edges * 3 * ELEMENT_BYTES + (dimensions ?? 0) * record.n * 8;
     }
     return { abstractions, fields, bytes };
+  }
+
+  /**
+   * The graphs of groups a result made by the plan `maker` of this run holds
+   * (`abstractionsRead`'s answer before it is made): how large each is is
+   * known once it is made (null), and its groups are those of the field its
+   * maker groups the cells by (its `labeling` input, as the page names it).
+   *
+   * @param {Object} of - The method whose result is read
+   * @param {Record<string, string>} keys - By role, the key of each element read
+   * @param {MethodPlan} maker
+   * @returns {{abstractions: Record<string, null>, fields: Record<string, string>}}
+   */
+  function abstractionsMade(of, keys, maker) {
+    const labeling = maker.method.inputs.find(input => input.kind === 'labeling');
+    const field = labeling === undefined ? null : maker.inputs[labeling.role]?.key ?? null;
+    /** @type {Record<string, null>} */
+    const abstractions = {};
+    /** @type {Record<string, string>} */
+    const fields = {};
+    for (const role of Object.keys(keys)) {
+      if (!partsRole(of, role)) continue;
+      if (field === null) throw new TypeError(`Method '${of.id}' writes a graph of groups by no labeling it reads.`);
+      abstractions[role] = null;
+      fields[role] = field;
+    }
+    return { abstractions, fields };
   }
 
   /** The options refused for what they are (a value out of its range, two that do not go together). */
@@ -1008,29 +1217,142 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
   }
 
   /**
-   * The latent space the graph `key` was made from, when the file says it:
-   * its neighbors record names the array and how many of its columns. A
-   * modality's graph was made from that modality's array, as the page names
-   * it (`obsm['rna:X_pca']`).
+   * The latent space the graph `key` was made from, where the file says it:
+   * its neighbors record names the array (`use_rep`; scanpy leaves it out
+   * when it read `X_pca`, its usual one) and how many of its columns
+   * (`n_pcs`). A modality's graph was made from that modality's array, as
+   * the page names it (`obsm['rna:X_pca']`). null where no record names an
+   * array here.
    */
   async function latentOfStoredGraph(adapter, key, signal) {
     const graph = storedGraphRecord(key);
-    let said = null;
-    if (graph !== null) {
-      try {
-        said = await adapter.readUns([graph.record, 'params'], { modality: graph.modality, signal });
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        // A record that cannot be read says nothing: the latent space is found as when none is named.
-      }
-    }
-    const known = latents();
-    const shown = rep => presentedRef({ slot: 'obsm', key: rep, modality: graph?.modality ?? null }).key;
-    const named = typeof said?.use_rep === 'string' ? known.find(latent => latent.key === shown(said.use_rep)) : undefined;
-    const usual = named ?? known.find(latent => latent.key === shown(USUAL_LATENT));
-    if (usual === undefined) return null;
+    const said = await storedGraphParams(adapter, graph, signal);
+    const shown = recordedLatentKey(said, graph?.modality ?? null);
+    const named = shown === null ? undefined : latents().find(latent => latent.key === shown);
+    if (named === undefined) return null;
     const columns = Number(said?.n_pcs);
-    return { ...usual, columns: Number.isSafeInteger(columns) && columns >= 1 && columns < usual.width ? /** @type {[number, number]} */ ([0, columns]) : null };
+    return { ...named, columns: Number.isSafeInteger(columns) && columns >= 1 && columns < named.width ? /** @type {[number, number]} */ ([0, columns]) : null };
+  }
+
+  /**
+   * The params of the neighbors record of a graph the file stores
+   * (`storedGraphRecord`), as scanpy and Cellucid write them; null where
+   * there is none, or it cannot be read (it then says nothing).
+   *
+   * @param {Object} adapter
+   * @param {{record: string, modality: string|null}|null} graph
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<Record<string, unknown>|null>}
+   */
+  async function storedGraphParams(adapter, graph, signal) {
+    if (graph === null) return null;
+    try {
+      const said = await adapter.readUns([graph.record, 'params'], { modality: graph.modality, signal });
+      return said !== null && typeof said === 'object' ? /** @type {Record<string, unknown>} */ (said) : null;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      return null;
+    }
+  }
+
+  /**
+   * The latent space the graph `key` the file stores was most likely made
+   * from where no record says it (a file may store its graph alone, and
+   * its `X_pca` may be a picture of two columns): of the
+   * latent spaces of the graph's own modality, the one the data mapping
+   * names, else the best by its name (`latentRepresentation`), as a method
+   * told none reads one; null where that modality holds none.
+   */
+  function unrecordedLatentOf(key) {
+    const of = ownRef({ slot: 'obsp', key }, modalities()).modality;
+    const own = latents().filter(latent => ownRef({ slot: 'obsm', key: latent.key }, modalities()).modality === of);
+    const mapped = state.getDataMapping()?.latent ?? null;
+    const chosen = own.some(latent => latent.key === mapped) ? mapped : latentRepresentation(own);
+    const latent = own.find(each => each.key === chosen);
+    return latent === undefined ? null : { ...latent, columns: null };
+  }
+
+  /**
+   * The graph of an input whose maker's options its method sets
+   * (`makes.sets`), as the file stores it: the element under the key the
+   * maker writes at `made` (its params, those set among them), where the
+   * file holds it and no computed result does; null otherwise, so the maker
+   * is planned at `made` (a result of that recipe here is read again, one
+   * of other options made again in its place).
+   *
+   * The file's is read only where its record says it was made as this run
+   * would make it (`ownGraphDiffers`): of every cell, with the neighbors,
+   * the latent space and its columns, and the seed of an approximate search
+   * that `made` asks. Otherwise the run is refused with what differs: the
+   * maker cannot take a name the file holds (`keys.js`, a key the dataset
+   * holds is never replaced), and reading it would compute from other
+   * neighbors than the recipe says.
+   *
+   * @param {Object} adapter
+   * @param {Object} method - The method that reads it
+   * @param {{option: string, makes: {method: string, output: string}}} input
+   * @param {Object} made
+   * @param {{digest: string|null, n: number}} scope - The run's cells
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<{slot: string, key: string, modality: null}|null>}
+   */
+  async function ownGraphOf(adapter, method, input, made, scope, signal) {
+    const maker = methodOf(input.makes.method);
+    const key = keysAt(maker, { params: made }).written[input.makes.output];
+    const ref = { slot: 'obsp', key, modality: null };
+    if (indexOf(computed.value()).byKey.has(pageKey(ref))) return null;
+    if (!(await storedKeysOf(adapter, 'obsp', null, signal)).includes(key)) return null;
+    const graph = storedGraphRecord(key);
+    // A record that cannot be read says nothing it was made with: it is not read as made for this run.
+    const said = await storedGraphParams(adapter, graph, signal);
+    const differs = ownGraphDiffers(said, made, scope, graph?.modality ?? null);
+    if (differs === null) return ref;
+    const name = graph?.record ?? key;
+    throw refuse(`The dataset's ${name} were made ${differs.stored}, and ${method.title} asks for them ${differs.asked}. A name the dataset holds is never replaced: name them under ${method.options.entry(input.option).label} to read them as they are, or compute ${maker.title} under a name of your own and name those.`, 'unusable');
+  }
+
+  /**
+   * How a file's own graph differs from the one a run would make at `made`,
+   * by its neighbors record (`said`: its `params`, as scanpy and Cellucid
+   * write them), in words (`stored`, `asked`), or null where it is the same:
+   * the cells (a file's graph is of every cell), the neighbors, the latent
+   * space (`recordedLatentKey`: scanpy's `X_pca` where the record names
+   * none; with no record, one it does not say), its columns, and
+   * the seed of an approximate search (an exact one draws nothing).
+   *
+   * @param {Record<string, unknown>|null} said
+   * @param {{n_neighbors: number, use_rep?: string|null, n_pcs?: number|null, random_state?: number}} made
+   * @param {{digest: string|null, n: number}} scope
+   * @param {string|null} modality - The graph's
+   * @returns {{stored: string, asked: string}|null}
+   */
+  function ownGraphDiffers(said, made, scope, modality) {
+    const stored = [];
+    const asked = [];
+    const apart = (one, other) => {
+      stored.push(one);
+      asked.push(other);
+    };
+    if (scope.digest !== null) apart('of every cell', 'of these cells');
+    const listed = Number(said?.n_neighbors);
+    if (listed !== made.n_neighbors) apart(Number.isFinite(listed) ? `of ${formatCountOf(listed, 'neighbor')}` : 'of neighbors it does not say', `of ${formatCountOf(made.n_neighbors, 'neighbor')}`);
+    const recordedLatent = recordedLatentKey(said, modality);
+    const askedLatent = made.use_rep ?? automaticLatentKey(state);
+    if (recordedLatent !== askedLatent) {
+      apart(recordedLatent === null ? 'in a latent space it does not say' : `in ${quoteName(recordedLatent)}`, askedLatent === null ? 'in a latent space made first' : `in ${quoteName(askedLatent)}`);
+    }
+    const width = askedLatent === null ? null : latents().find(latent => latent.key === askedLatent)?.width ?? null;
+    const columnsOf = value => {
+      const columns = Number(value);
+      return Number.isSafeInteger(columns) && columns >= 1 && (width === null || columns < width) ? columns : null;
+    };
+    const [storedColumns, askedColumns] = [columnsOf(said?.n_pcs), columnsOf(made.n_pcs)];
+    if (storedColumns !== askedColumns) apart(storedColumns === null ? 'of all its columns' : `of its first ${formatCountOf(storedColumns, 'column')}`, askedColumns === null ? 'of all its columns' : `of its first ${formatCountOf(askedColumns, 'column')}`);
+    if (neighborProgramFor(scope.n) !== NEIGHBOR_EXACT) {
+      const seed = said?.random_state === undefined || said?.random_state === null ? null : Number(said.random_state);
+      if (seed !== made.random_state) apart(seed === null ? 'with a seed it does not say' : `with seed ${seed}`, `with seed ${made.random_state}`);
+    }
+    return stored.length === 0 ? null : { stored: stored.join(', '), asked: asked.join(', ') };
   }
 
   /**
@@ -1143,9 +1465,10 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
   function planModality(method, params, found) {
     if (method.inputs.some(input => input.kind === 'expression')) return { modality: mappedModality(), mapped: true };
     for (const input of method.inputs.filter(each => each.kind === 'result')) {
+      if (!found.has(input.role)) continue;
       const read = found.get(input.role);
-      if (read !== null && read !== undefined) return { modality: read.modality, mapped: false };
-      if (read === null && methodOf(input.of).inputs.some(each => each.kind === 'expression')) return { modality: mappedModality(), mapped: true };
+      if (read !== null && read.keys !== null) return { modality: read.modality, mapped: false };
+      if (methodOf(input.of).inputs.some(each => each.kind === 'expression')) return { modality: mappedModality(), mapped: true };
     }
     if (followsLabeling(method)) {
       const key = labelingKeyOf(method, method.inputs.find(input => input.kind === 'labeling'), params);
@@ -1191,12 +1514,13 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
    * element it wrote, as the page names it), else the newest mounted
    * result of `input.of` that holds every element read, else the file's
    * own set of the method's usual keys. `{result, keys}` (computed) or
-   * `{keys}` (the file's); null when there is none (it is made first, or
-   * refused).
+   * `{keys}` (the file's); null when there is none, and `keys` null with
+   * why where the file's set cannot be read (`storedResultKeys`): it is made
+   * first, or refused.
    *
    * @returns {Promise<{result?: Object, keys: Record<string, {slot: string, key: string, modality: string|null}>,
-   *   modality: string|null}|null>} `modality`: the modality the result is of (`resultModalityOf`; of the file's, the
-   *   one whose groups hold the set)
+   *   modality: string|null}|{keys: null, modality: string|null, refused: {ref: Object, why: string}}|null>} `modality`:
+   *   the modality the result is of (`resultModalityOf`; of the file's, the one whose groups hold the set)
    */
   async function resultFound(adapter, input, params, signal) {
     const of = methodOf(input.of);
@@ -1242,14 +1566,16 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
 
   /**
    * The file's own set of the keys a `result` input reads, as a plan would find it
-   * (`candidates.js` `storedResultKeys`): what a form's Automatic says before Run.
+   * (`candidates.js` `storedResultKeys`): what a form's Automatic says before Run; null for none, a set that cannot
+   * be read among them.
    *
    * @param {{of: string, reads: Function}} input
    * @param {Object} params
    * @param {{signal?: AbortSignal|null}} [options]
    */
-  function fileResultKeys(input, params, { signal = null } = {}) {
-    return storedResultKeys(storedFileOf(requireAdapter(), signal), methodOf(input.of), input, params);
+  async function fileResultKeys(input, params, { signal = null } = {}) {
+    const stored = await storedResultKeys(storedFileOf(requireAdapter(), signal), methodOf(input.of), input, params);
+    return stored === null || stored.keys === null ? null : stored;
   }
 
   /**
@@ -1282,12 +1608,14 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
    * Plan `method` with `params` into `plans` (after what it needs first),
    * and answer its plan. `asIs`: read a computed input as it is, also one
    * that is out of date (what a step does once what it requires was done).
-   * `pricing`: the plan is for a price alone (`scopeOf`).
+   * `pricing`: the plan is for a price alone (`scopeOf`). `sizing`: a kernel
+   * sized by what it reads is sized (false: `shape.sized` is null, as for an
+   * input not here yet).
    *
    * @param {MethodPlan[]} plans
    * @returns {Promise<MethodPlan>}
    */
-  async function planInto(plans, method, params, why, signal, { asIs = false, pricing = false } = {}) {
+  async function planInto(plans, method, params, why, signal, { asIs = false, pricing = false, sizing = true } = {}) {
     const adapter = requireAdapter();
     requireOptions(method, params);
     /** What each `result` input reads, found before the scope (its modality decides the scope). */
@@ -1331,18 +1659,33 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
 
     /** @typedef {{ref: {slot: string, key: string, modality: string|null}|null, made?: MethodPlan, index?: number, fed?: true}} Read */
 
-    /** The params an input's maker runs with when nothing was found: its defaults, the options passed on. */
-    const defaultsOf = input => () => ({ ...methodOf(input.makes.method).options.defaults(), ...Object.fromEntries(input.makes.pass.map(option => [option, params[option]])) });
+    /**
+     * The params an input's maker runs with when nothing was found: its defaults, the options passed on, and those the
+     * method sets from its own and the scope's cells.
+     */
+    const defaultsOf = input => () => ({
+      ...methodOf(input.makes.method).options.defaults(),
+      ...Object.fromEntries(input.makes.pass.map(option => [option, params[option]])),
+      ...input.makes.sets?.(params, scope.n),
+    });
 
     /** The input `role` is the element `ref` (as the page names it), from where it is. */
     const taken = (role, ref, extra = {}) => {
       inputs[role] = { slot: ref.slot, key: ref.key, modality: ref.modality ?? null, from: arrayFrom(ref), columns: null, ...extra };
       if ('result' in inputs[role].from) reads.add('computed');
     };
+    /**
+     * The feed of an input from the plan `index` of this run, its output `output`: linked in the run's chain, or
+     * read stored once made (`stored`) where the chain cannot link it row for row: an element of the cells
+     * (`cells`) its maker computes on other cells, or one read as parts (`parts`).
+     */
+    const feedOf = (index, output, { cells, parts = false }) => (parts || (cells && plans[index].scope.digest !== scope.digest)
+      ? { method: index, output, stored: true }
+      : { method: index, output });
     /** The input `role` is read where the plan `index` of this run makes its output `output`. */
     const fedBy = (role, ref, index, output, extra = {}) => {
       inputs[role] = { slot: ref.slot, key: ref.key, modality: ref.modality ?? null, from: { result: plans[index].id }, columns: null, ...extra };
-      feeds[role] = { method: index, output };
+      feeds[role] = feedOf(index, output, { cells: ELEMENT_SLOTS[ref.slot].axis === 'cells' });
       reads.add('computed');
     };
     /** Where the plan `made` writes its output `role`, as the page names it. */
@@ -1382,7 +1725,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
       const asked = paramsText(make.params);
       let index = plans.findIndex(plan => plan.method === make.maker && plan.params !== null && paramsText(plan.params) === asked);
       if (index < 0) {
-        await planInto(plans, make.maker, make.params, make.why, signal, { pricing });
+        await planInto(plans, make.maker, make.params, make.why, signal, { pricing, sizing });
         index = plans.length - 1;
       }
       const made = plans[index];
@@ -1452,9 +1795,18 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         }
         // The kernel is told the columns the array stores, and says which of them it reads.
         shape.width = width;
+      } else if (input.kind === 'embedding') {
+        const read = embeddingNamed(method, input, named);
+        // Automatic followed the view in focus, or the data mapping's embeddings.
+        if (read.from === 'view') reads.add('views');
+        if (read.from === 'mapping') follow('embeddings');
+        taken(input.role, { slot: 'obsm', key: read.key, modality: null });
+        shape.embedding = { key: read.key, dims: read.width };
       } else if (input.kind === 'graph') {
         let ref = named === null ? null : { slot: 'obsp', key: graphNamed(named), modality: null };
-        if (named === null) {
+        if (named === null && input.makes?.sets !== undefined) {
+          ref = await ownGraphOf(adapter, method, input, defaultsOf(input)(), scope, signal);
+        } else if (named === null) {
           follow('knn');
           const key = automaticGraphKey(state);
           ref = key === null ? null : { slot: 'obsp', key, modality: null };
@@ -1467,7 +1819,8 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
           throw refuse(`${upperFirst(method.title)} needs a ${INPUT_KINDS[input.kind].words}, and this dataset has none: name the obsp matrix to read (${method.options.entry(input.option).label}).`, 'no-input');
         }
         if (read.fed === true) {
-          // Linked in the run's chain: nothing is handed over. A graph read for its distances reads the made ones.
+          // Made by the run: linked in its chain, nothing handed over; read stored (made on other cells), how many entries
+          // it holds among these cells is known once made. A graph read for its distances reads the made ones.
           const output = input.distances && read.made.outputs.some(each => each.role === NEIGHBORS_PARTS.distances) ? NEIGHBORS_PARTS.distances : input.makes.output;
           const directed = output === NEIGHBORS_PARTS.distances;
           fedBy(input.role, madeRef(read.made, output), read.index, output, directed ? { directed: true } : {});
@@ -1609,20 +1962,34 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         let from;
         let resultModality = null;
         let widthsFrom = {};
-        if (read !== null) {
+        /** The plan of this run that makes the result read, where it is not here yet. */
+        let maker = null;
+        if (read !== null && read.keys !== null) {
           keys = read.keys;
           from = read.result === undefined ? { file: datasetKey() } : { result: read.result.id };
           resultModality = read.modality;
           widthsFrom = { held: read.result ?? null };
         } else {
-          if (input.makes === null) throw refuse(`${upperFirst(method.title)} reads ${of.title}, and none was computed on this dataset.`, 'no-input');
+          if (input.makes === null) {
+            // The file's own set under the usual keys that cannot be read is said, not taken for none.
+            if (read !== null) throw refuse(`${upperFirst(method.title)} reads ${of.title}, and ${storedRefusalWords(read.refused)}`, 'unusable');
+            throw refuse(`${upperFirst(method.title)} reads ${of.title}, and none was computed on this dataset.`, 'no-input');
+          }
           const made = await madeOrStored(input, null, () => resultMakerParams(input, params));
           const { required, optional } = input.reads(params);
           keys = Object.fromEntries([...required, ...optional].filter(role => made.made.outputs.some(output => output.role === role)).map(role => [role, madeRef(made.made, role)]));
           from = { result: made.made.id };
           resultModality = made.made.modality;
           widthsFrom = { made: made.made };
-          if (made.fed === true) feeds[input.role] = { method: made.index, output: input.makes.output };
+          if (made.fed === true) {
+            maker = made.made;
+            // The chain links a result read element by element part by part, on the same cells; one read as parts, or
+            // an element of the cells its maker computes on other cells, is read stored once made.
+            feeds[input.role] = feedOf(made.index, input.makes.output, {
+              cells: Object.keys(keys).some(role => ELEMENT_SLOTS[of.superset.find(output => output.role === role).slot].axis === 'cells'),
+              parts: Object.keys(keys).some(role => partsRole(of, role)),
+            });
+          }
         }
         const naming = keys[input.makes?.output ?? Object.keys(keys)[0]] ?? Object.values(keys)[0];
         // Named by its element as the page names it (a modality's per-cell one under its presented key, of no
@@ -1635,7 +2002,8 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         const named = Object.fromEntries(Object.entries(keys).map(([role, ref]) => [role, ref.key]));
         shape.result = resultShape(of, named, widthsFrom);
         readBytes += resultBytes(of, shape.result, scope.n);
-        const groups = await abstractionsRead(adapter, of, named, resultModality, scope.n, signal);
+        // A graph of groups this run makes is known once made; one here is read whole now.
+        const groups = maker === null ? await abstractionsRead(adapter, of, named, resultModality, scope.n, signal) : { ...abstractionsMade(of, named, maker), bytes: 0 };
         if (Object.keys(groups.fields).length > 0) {
           shape.result.abstractions = groups.abstractions;
           inputs[input.role].abstraction = groups.fields;
@@ -1669,6 +2037,10 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         if (from !== null && latents().some(each => each.key === from.key)) latent = { key: from.key, width: latentNamed(from.key).width, columns: from.columns };
       } else {
         latent = await latentOfStoredGraph(adapter, graph.key, signal);
+        if (latent === null) {
+          follow('latent');
+          latent = unrecordedLatentOf(graph.key);
+        }
       }
       if (latent === null) {
         follow('latent');
@@ -1685,6 +2057,14 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
 
     // A method that writes cells finds them as scope rows; the store keeps them as original positions.
     if (writesCells(method)) shape.originals = scope.originals;
+    let sizingMs = null;
+    if (method.kernel.sizedBy !== undefined) {
+      if (Object.keys(feeds).some(role => method.kernel.sizedBy.roles.includes(role))) {
+        throw new TypeError(`Method '${method.id}': its kernel is sized by what it reads, which a step of the same run never makes.`);
+      }
+      shape.sized = null;
+      if (sizing) ({ sized: shape.sized, ms: sizingMs } = await measuredSizes(method, inputs, shape, scope.originals, signal));
+    }
     let resolved;
     try {
       resolved = method.kernel.resolve(params, shape);
@@ -1725,7 +2105,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
       reuse: computed.statusOf(id)?.made === true,
       // For a price: the result is kept in this browser though the state does not show it, so its turn computes nothing.
       kept: pricing && computed.statusOf(id)?.made !== true && (await adapter.computedRecord(id)) !== null,
-      readBytes, checkBytes,
+      readBytes, checkBytes, sizingMs,
     };
     plans.push(plan);
     return plan;
@@ -1881,6 +2261,10 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         if (kind === 'pseudotime' && input.slot === 'obsm') {
           throw refuse(`${upperFirst(method.title)} cannot be computed again: it followed the pseudotime ${input.slot}['${input.key}'] of a result that is no longer here. Compute that result again, then run it again.`, 'no-input');
         }
+        // What a kernel is sized by is read before its run, never from a step of the same run.
+        if (method.kernel.sizedBy?.roles.includes(input.role) === true) {
+          throw refuse(`${upperFirst(method.title)} cannot be computed again: it read ${input.slot}['${input.key}'] of a result that is no longer here. Compute that result again, then run it again.`, 'no-input');
+        }
         // Computed from a result that is mounted no more: that one first, in the same run.
         let index = plans.findIndex(plan => plan.id === from);
         if (index < 0) {
@@ -1896,7 +2280,17 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         const maker = plans[index];
         const output = maker.outputs.find(each => pageKey(presentedRef({ slot: each.slot, key: maker.keys[each.role], modality: ELEMENT_SLOTS[each.slot].modality ? maker.modality : null })) === pageKey(input));
         if (output === undefined) throw new TypeError(`The result ${from} writes no ${input.slot}['${input.key}'].`);
-        feeds[input.role] = { method: index, output: output.role };
+        const of = kind === 'result' ? methodOf(method.inputs.find(each => each.role === input.role).of) : null;
+        const roles = kind === 'result' ? Object.keys(input.keys) : [output.role];
+        const parts = of !== null && roles.some(role => partsRole(of, role));
+        const cells = roles.some(role => ELEMENT_SLOTS[(of ?? maker.method).superset.find(each => each.role === role).slot].axis === 'cells');
+        // Made again here, it is mounted nowhere: the chain links it, on the same cells, or (an element read as parts)
+        // the run reads it from what it stored, by its result. An element of the cells made on other cells is read
+        // stored through the reader's own cells, which only a result shown can be.
+        if (!parts && cells && maker.scope.digest !== recipe.scope.cells) {
+          throw refuse(`${upperFirst(method.title)} cannot be computed again: it read ${input.slot}['${input.key}'] of a result computed on other cells, which is no longer here. Compute that result again, then run it again.`, 'no-input');
+        }
+        feeds[input.role] = parts ? { method: index, output: output.role, stored: true } : { method: index, output: output.role };
         if (kind === 'result') {
           modality = maker.modality;
           inputs[input.role].resultModality = maker.modality;
@@ -1907,12 +2301,18 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
           selection = (await passOver(input, { fed: true, marked: shape.genesSelected }))?.selection ?? null;
         }
         if (kind === 'result') {
-          const of = methodOf(method.inputs.find(each => each.role === input.role).of);
-          // A graph of groups is read whole when the run is planned: one this run would make first is not there yet.
-          if (Object.keys(input.keys).some(role => of.superset.find(output => output.role === role)?.structure === ABSTRACTION)) {
-            throw refuse(`${upperFirst(method.title)} cannot be computed again: the ${of.title} it started from is no longer here. Compute ${of.title} again, then run it again.`, 'no-input');
-          }
           shape.result = resultShape(of, input.keys, { made: maker });
+          if (parts) {
+            // Each cell's group is read from the field its maker groups by, as the page shows it: one this run makes
+            // again too is shown nowhere.
+            const labeling = maker.method.inputs.find(each => each.kind === 'labeling');
+            if (labeling !== undefined && maker.feeds[labeling.role] !== undefined) {
+              throw refuse(`${upperFirst(method.title)} cannot be computed again: the groups ${maker.inputs[labeling.role].slot}['${maker.inputs[labeling.role].key}'] its ${of.title} was computed by are no longer here. Compute them again, then run it again.`, 'no-input');
+            }
+            const groups = abstractionsMade(of, input.keys, maker);
+            shape.result.abstractions = groups.abstractions;
+            inputs[input.role].abstraction = groups.fields;
+          }
         }
         continue;
       }
@@ -1927,6 +2327,10 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
       } else if (kind === 'latent') {
         const width = input.columns === null ? latentNamed(input.key).width : input.columns[1] - input.columns[0];
         shape.width = width;
+        readBytes += recipe.scope.n * width * ELEMENT_BYTES;
+      } else if (kind === 'embedding') {
+        const { width } = latentNamed(input.key);
+        shape.embedding = { key: input.key, dims: width };
         readBytes += recipe.scope.n * width * ELEMENT_BYTES;
       } else if (kind === 'labeling') {
         shape.labeling = { key: labelingKeyIn(modality, input.key), categories: await labelingCategories(input.key, signal) };
@@ -1957,6 +2361,11 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
       }
     }
     if (writesCells(method)) shape.originals = originals === undefined ? await recipeOriginals(adapter, recipe, method) : originals;
+    let sizingMs = null;
+    if (method.kernel.sizedBy !== undefined) {
+      originals ??= await recipeOriginals(adapter, recipe, method);
+      ({ sized: shape.sized, ms: sizingMs } = await measuredSizes(method, inputs, shape, originals, signal));
+    }
     const resolved = { params: recipe.params, seed: recipe.seed, columns: Object.fromEntries(recipe.inputs.filter(input => input.columns !== null).map(input => [input.role, input.columns])) };
     for (const input of Object.values(inputs)) input.ownRows = readsOwnRows(input, recipe.scope.cells);
     /** @type {MethodPlan} */
@@ -1964,7 +2373,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
       method, params: null, why: 'needs', scope: { digest: recipe.scope.cells, n: recipe.scope.n, datasetCells: state.cellIdentity.nOriginal }, modality, varAxis,
       reads: [], followed: [], notes: [], inputs, feeds, shape, resolved,
       outputs: outputsOf(method, recipe.params, { varAxis }), widths: method.kernel.widths?.(resolved, shape) ?? {}, passedOver: [], facts, selection,
-      name: '', keys: recipe.keys, replaces: [], recipe, id, reuse: false, readBytes, checkBytes,
+      name: '', keys: recipe.keys, replaces: [], recipe, id, reuse: false, readBytes, checkBytes, sizingMs,
     };
     plans.push(plan);
     return plan;
@@ -1973,19 +2382,36 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
   return Object.freeze({
     fileResultKeys,
     /**
+     * `plan` with its kernel's sizes (`shape.sized`) where its plan could
+     * not make them (an input a computed result not made in this browser
+     * then, which the run has made since); `plan` itself otherwise.
+     *
+     * @param {MethodPlan} plan
+     * @param {AbortSignal|null} signal
+     * @returns {Promise<MethodPlan>}
+     */
+    async sizedPlan(plan, signal) {
+      if (plan.method.kernel.sizedBy === undefined || plan.shape.sized !== null) return plan;
+      const originals = plan.scope.digest === null ? null : await requireAdapter().scopeCells(plan.scope.digest);
+      const { sized, ms } = await measuredSizes(plan.method, plan.inputs, plan.shape, originals, signal);
+      if (sized === null) throw new TypeError(`Method '${plan.method.id}': what it is sized by is still not in this browser when its chain opens.`);
+      return { ...plan, shape: { ...plan.shape, sized }, sizingMs: ms };
+    },
+    /**
      * The methods of a run of `method` with `params` (every option), in the
      * order they are computed: what it needs first, then itself (the last).
      *
      * @param {Object} method
      * @param {Object} params
-     * @param {{signal?: AbortSignal|null, asIs?: boolean, pricing?: boolean}} [options] - `asIs`: a computed input
-     *   that is out of date is read as it is, not made again first; `pricing`: the plans are for a price alone, and
-     *   name no scope to the reader
+     * @param {{signal?: AbortSignal|null, asIs?: boolean, pricing?: boolean, sizing?: boolean}} [options] - `asIs`: a
+     *   computed input that is out of date is read as it is, not made again first; `pricing`: the plans are for a
+     *   price alone, and name no scope to the reader; `sizing`: a kernel sized by what it reads is sized (false: its
+     *   plan's `shape.sized` is null, sized when its turn plans it again or its chain opens)
      * @returns {Promise<MethodPlan[]>}
      */
-    async runPlans(method, params, { signal = null, asIs = false, pricing = false } = {}) {
+    async runPlans(method, params, { signal = null, asIs = false, pricing = false, sizing = true } = {}) {
       const plans = [];
-      await planInto(plans, method, params, 'asked', signal, { asIs, pricing });
+      await planInto(plans, method, params, 'asked', signal, { asIs, pricing, sizing });
       return plans;
     },
     /**

@@ -1,0 +1,396 @@
+{
+ "about": "The references of Compute's ForceAtlas2 (scripts/generate-embedding-reference.py --forceatlas2): fa2_modified (GPL-3), run as a black box with scanpy's settings, on Pancreas' stored graph and the synthetic set's. Cells are original positions; every array is little-endian, row-major, one row a cell.",
+ "environment": {
+  "python": "3.12.13",
+  "packages": {
+   "fa2_modified": "0.4",
+   "numpy": "2.5.5",
+   "scanpy": "1.12.6",
+   "scipy": "1.18.1"
+  }
+ },
+ "settings": {
+  "outboundAttractionDistribution": false,
+  "linLogMode": false,
+  "adjustSizes": false,
+  "edgeWeightInfluence": 1.0,
+  "jitterTolerance": 1.0,
+  "barnesHutOptimize": true,
+  "barnesHutTheta": 1.2,
+  "multiThreaded": false,
+  "scalingRatio": 2.0,
+  "strongGravityMode": false,
+  "gravity": 1.0
+ },
+ "seeds": [
+  0,
+  1,
+  2,
+  3,
+  4
+ ],
+ "jitter": {
+  "share": 0.01,
+  "of": "the start's first column's standard deviation",
+  "draw": "RandomState(seed)"
+ },
+ "keptShare": {
+  "index": "embedding.json",
+  "entry": "keptShare"
+ },
+ "datasets": {
+  "pancreas": {
+   "graph": {
+    "key": "connectivities"
+   },
+   "start": {
+    "rule": "pca",
+    "dim": 2,
+    "values": {
+     "file": "pancreas.fa2.start.f32",
+     "type": "f32",
+     "shape": [
+      3696,
+      2
+     ]
+    }
+   },
+   "iterations": 500,
+   "layout": {
+    "file": "pancreas.fa2.layout.f32",
+    "type": "f32",
+    "shape": [
+     3696,
+     2
+    ]
+   },
+   "keptShare": 0.2611111111111111,
+   "rmsRadius": 10039.282455110526,
+   "jittered": {
+    "runs": [
+     {
+      "seed": 0,
+      "keptShare": 0.26093073593073596,
+      "rmsRadius": 10070.412258765033
+     },
+     {
+      "seed": 1,
+      "keptShare": 0.26114718614718613,
+      "rmsRadius": 10058.855209844081
+     },
+     {
+      "seed": 2,
+      "keptShare": 0.2614357864357864,
+      "rmsRadius": 10062.131839155687
+     },
+     {
+      "seed": 3,
+      "keptShare": 0.26132756132756135,
+      "rmsRadius": 10050.363756637407
+     },
+     {
+      "seed": 4,
+      "keptShare": 0.26116522366522366,
+      "rmsRadius": 10085.960576167497
+     }
+    ],
+    "keptShare": {
+     "mean": 0.2612012987012987,
+     "sd": 0.00019258799155899513,
+     "min": 0.26093073593073596,
+     "max": 0.2614357864357864
+    },
+    "rmsRadius": {
+     "mean": 10065.54472811394,
+     "sd": 13.484797616952873,
+     "min": 10050.363756637407,
+     "max": 10085.960576167497
+    }
+   },
+   "exact": {
+    "layout": {
+     "file": "pancreas.fa2.exact.layout.f32",
+     "type": "f32",
+     "shape": [
+      3696,
+      2
+     ]
+    },
+    "keptShare": 0.2591450216450216,
+    "rmsRadius": 10583.65221336585,
+    "jittered": {
+     "runs": [
+      {
+       "seed": 0,
+       "keptShare": 0.25986652236652236,
+       "rmsRadius": 10614.689468553837
+      },
+      {
+       "seed": 1,
+       "keptShare": 0.25912698412698415,
+       "rmsRadius": 10613.286947086004
+      },
+      {
+       "seed": 2,
+       "keptShare": 0.2595959595959596,
+       "rmsRadius": 10606.943377782312
+      },
+      {
+       "seed": 3,
+       "keptShare": 0.2593975468975469,
+       "rmsRadius": 10607.8815254556
+      },
+      {
+       "seed": 4,
+       "keptShare": 0.25952380952380955,
+       "rmsRadius": 10612.193604530303
+      }
+     ],
+     "keptShare": {
+      "mean": 0.2595021645021645,
+      "sd": 0.00027098331914430476,
+      "min": 0.25912698412698415,
+      "max": 0.25986652236652236
+     },
+     "rmsRadius": {
+      "mean": 10610.998984681612,
+      "sd": 3.407640646600334,
+      "min": 10606.943377782312,
+      "max": 10614.689468553837
+     }
+    },
+    "steps": [
+     {
+      "iterations": 1,
+      "layout": {
+       "file": "pancreas.fa2.exact.step1.f32",
+       "type": "f32",
+       "shape": [
+        3696,
+        2
+       ]
+      }
+     },
+     {
+      "iterations": 2,
+      "layout": {
+       "file": "pancreas.fa2.exact.step2.f32",
+       "type": "f32",
+       "shape": [
+        3696,
+        2
+       ]
+      }
+     },
+     {
+      "iterations": 3,
+      "layout": {
+       "file": "pancreas.fa2.exact.step3.f32",
+       "type": "f32",
+       "shape": [
+        3696,
+        2
+       ]
+      }
+     },
+     {
+      "iterations": 10,
+      "layout": {
+       "file": "pancreas.fa2.exact.step10.f32",
+       "type": "f32",
+       "shape": [
+        3696,
+        2
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "synthetic": {
+   "graph": {
+    "index": "embedding.json",
+    "entry": "datasets.synthetic.graph.connectivities"
+   },
+   "start": {
+    "rule": "pca",
+    "dim": 2,
+    "values": {
+     "file": "synthetic.fa2.start.f32",
+     "type": "f32",
+     "shape": [
+      300,
+      2
+     ]
+    }
+   },
+   "iterations": 500,
+   "layout": {
+    "file": "synthetic.fa2.layout.f32",
+    "type": "f32",
+    "shape": [
+     300,
+     2
+    ]
+   },
+   "keptShare": 0.3937777777777778,
+   "rmsRadius": 2057.170368405401,
+   "jittered": {
+    "runs": [
+     {
+      "seed": 0,
+      "keptShare": 0.38955555555555554,
+      "rmsRadius": 2055.4468544154156
+     },
+     {
+      "seed": 1,
+      "keptShare": 0.39666666666666667,
+      "rmsRadius": 2036.156458345081
+     },
+     {
+      "seed": 2,
+      "keptShare": 0.39355555555555555,
+      "rmsRadius": 2063.7246499101525
+     },
+     {
+      "seed": 3,
+      "keptShare": 0.3893333333333333,
+      "rmsRadius": 2118.0137599626746
+     },
+     {
+      "seed": 4,
+      "keptShare": 0.394,
+      "rmsRadius": 2096.524779893962
+     }
+    ],
+    "keptShare": {
+     "mean": 0.3926222222222222,
+     "sd": 0.003136405113667095,
+     "min": 0.3893333333333333,
+     "max": 0.39666666666666667
+    },
+    "rmsRadius": {
+     "mean": 2073.9733005054572,
+     "sd": 32.88810152071579,
+     "min": 2036.156458345081,
+     "max": 2118.0137599626746
+    }
+   },
+   "exact": {
+    "layout": {
+     "file": "synthetic.fa2.exact.layout.f32",
+     "type": "f32",
+     "shape": [
+      300,
+      2
+     ]
+    },
+    "keptShare": 0.3982222222222222,
+    "rmsRadius": 2777.4506347175093,
+    "jittered": {
+     "runs": [
+      {
+       "seed": 0,
+       "keptShare": 0.39911111111111114,
+       "rmsRadius": 2785.296592326456
+      },
+      {
+       "seed": 1,
+       "keptShare": 0.3977777777777778,
+       "rmsRadius": 2777.5726565943833
+      },
+      {
+       "seed": 2,
+       "keptShare": 0.3973333333333333,
+       "rmsRadius": 2781.3472667746964
+      },
+      {
+       "seed": 3,
+       "keptShare": 0.3968888888888889,
+       "rmsRadius": 2771.512030203561
+      },
+      {
+       "seed": 4,
+       "keptShare": 0.3993333333333333,
+       "rmsRadius": 2777.519067983746
+      }
+     ],
+     "keptShare": {
+      "mean": 0.3980888888888889,
+      "sd": 0.0010841165260133759,
+      "min": 0.3968888888888889,
+      "max": 0.3993333333333333
+     },
+     "rmsRadius": {
+      "mean": 2778.6495227765686,
+      "sd": 5.119636835830286,
+      "min": 2771.512030203561,
+      "max": 2785.296592326456
+     }
+    },
+    "steps": [
+     {
+      "iterations": 1,
+      "layout": {
+       "file": "synthetic.fa2.exact.step1.f32",
+       "type": "f32",
+       "shape": [
+        300,
+        2
+       ]
+      }
+     },
+     {
+      "iterations": 2,
+      "layout": {
+       "file": "synthetic.fa2.exact.step2.f32",
+       "type": "f32",
+       "shape": [
+        300,
+        2
+       ]
+      }
+     },
+     {
+      "iterations": 3,
+      "layout": {
+       "file": "synthetic.fa2.exact.step3.f32",
+       "type": "f32",
+       "shape": [
+        300,
+        2
+       ]
+      }
+     },
+     {
+      "iterations": 10,
+      "layout": {
+       "file": "synthetic.fa2.exact.step10.f32",
+       "type": "f32",
+       "shape": [
+        300,
+        2
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ "files": [
+  "pancreas.fa2.exact.layout.f32",
+  "pancreas.fa2.exact.step1.f32",
+  "pancreas.fa2.exact.step10.f32",
+  "pancreas.fa2.exact.step2.f32",
+  "pancreas.fa2.exact.step3.f32",
+  "pancreas.fa2.layout.f32",
+  "pancreas.fa2.start.f32",
+  "synthetic.fa2.exact.layout.f32",
+  "synthetic.fa2.exact.step1.f32",
+  "synthetic.fa2.exact.step10.f32",
+  "synthetic.fa2.exact.step2.f32",
+  "synthetic.fa2.exact.step3.f32",
+  "synthetic.fa2.layout.f32",
+  "synthetic.fa2.start.f32"
+ ]
+}

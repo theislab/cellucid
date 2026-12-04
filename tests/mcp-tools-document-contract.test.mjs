@@ -35,6 +35,7 @@ import { RELAY_STATUS_TOOL } from '../assets/js/app/agent/bridge/relay-protocol.
 
 const REGENERATE = 'Run node scripts/generate-action-catalog.mjs (it writes the catalogue and the local agent tools, '
   + 'here and in both packages).';
+const REBUNDLE = 'Run node scripts/generate-relay-bundle.mjs (it writes the relay\'s bundle from the catalogue).';
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
@@ -45,20 +46,20 @@ test('mcp-tools.json is what the catalogue and the agent modules make now', () =
 
 test('its tools are the web connector\'s: the relay\'s list while no tab is connected, name for name and field for field', () => {
   const document = JSON.parse(readFileSync(MCP_TOOLS_PATH, 'utf8'));
-  assert.equal(document.schema, MCP_TOOLS_SCHEMA);
-  assert.equal(document.catalogDigest, sha256(readFileSync(ACTION_CATALOG_PATH, 'utf8')));
-  assert.deepEqual(document.tools, RELAY_BUNDLE.tools);
-  assert.deepEqual(document.tools, mcpToolsOf(catalogDocument(getActionCatalog())));
-  assert.deepEqual(document.statusTool, LOCAL_STATUS_TOOL);
+  assert.equal(document.schema, MCP_TOOLS_SCHEMA, `tests/fixtures/mcp-tools.json is of another schema. ${REGENERATE}`);
+  assert.equal(document.catalogDigest, sha256(readFileSync(ACTION_CATALOG_PATH, 'utf8')), `tests/fixtures/mcp-tools.json is of another catalogue. ${REGENERATE}`);
+  assert.deepEqual(document.tools, mcpToolsOf(catalogDocument(getActionCatalog())), `tests/fixtures/mcp-tools.json is not the catalogue's tools. ${REGENERATE}`);
+  assert.deepEqual(document.tools, RELAY_BUNDLE.tools, `relay/generated/bundle.js lists other tools than the catalogue's. ${REBUNDLE}`);
+  assert.deepEqual(document.statusTool, LOCAL_STATUS_TOOL, `tests/fixtures/mcp-tools.json holds another status tool. ${REGENERATE}`);
   assert.equal(document.statusTool.name, RELAY_STATUS_TOOL.name, 'the status tool takes the name no action can');
   assert.ok(!document.tools.some(tool => tool.name === document.statusTool.name));
-  assert.deepEqual(document.agentNames, LOCAL_AGENT_NAMES);
-  assert.equal(document.agentFallback, LOCAL_AGENT_FALLBACK);
+  assert.deepEqual(document.agentNames, LOCAL_AGENT_NAMES, `tests/fixtures/mcp-tools.json names other agents. ${REGENERATE}`);
+  assert.equal(document.agentFallback, LOCAL_AGENT_FALLBACK, `tests/fixtures/mcp-tools.json names another fallback agent. ${REGENERATE}`);
 });
 
 test('the local instructions: the shared text, a local connection section, and only tool names that exist', () => {
   const document = JSON.parse(readFileSync(MCP_TOOLS_PATH, 'utf8'));
-  assert.equal(document.instructions, instructionsFor('local'));
+  assert.equal(document.instructions, instructionsFor('local'), `tests/fixtures/mcp-tools.json holds other instructions than the agents'. ${REGENERATE}`);
   assert.equal(
     instructionsFor('local').split('\n\nConnection')[0],
     instructionsFor('connector').split('\n\nConnection')[0],

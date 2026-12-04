@@ -1,10 +1,11 @@
 /**
  * The kernel programs' exhaustive sweeps, in `npm test`: what
  * `numerics-programs` answers first under the cuts that lead
- * (`programCuts`), here under every other cut of every example
- * (`helpers/compare-program.mjs`, module overview): the same bytes in one
- * thread, reversed and on gangs over both transports, and a plan that calls
- * only work it states.
+ * (`programCuts`: a program's first example), here for every other example
+ * and every other cut (`helpers/compare-program.mjs`, module overview): the
+ * same bytes in one thread, reversed and on gangs over both transports (and
+ * the 64-bit binary under each other example's first cut), and a plan that
+ * calls only work it states.
  *
  * And under every cut together, every phase of every program works in the
  * run's buffers and the scratch it names: it names only scratch its units
@@ -39,19 +40,19 @@ after(() => gang.close());
 /** Whether an example of `program` is compared under a cut that does not lead (`programCuts`). */
 const sweeps = program => programCuts(program).some(({ cuts }) => cuts.some(cut => !cut.leads));
 
-test('every program that reads a stream has cuts beyond the leading ones to sweep', () => {
+test('every program that reads a stream or gives more than one example has cuts beyond the leading ones to sweep', () => {
   for (const program of [...PROGRAMS, ...COMPARED_TOYS]) {
-    assert.equal(sweeps(program), Object.keys(program.streams).length > 0, program.id);
+    assert.equal(sweeps(program), Object.keys(program.streams).length > 0 || program.examples.length > 1, program.id);
   }
 });
 
 for (const program of [...PROGRAMS, ...COMPARED_TOYS].filter(sweeps)) {
-  test(`${program.id}: the same bytes in one thread, reversed, and on gangs over both transports, under every other cut`, async () => {
+  test(`${program.id}: the same bytes in one thread, reversed, and on gangs over both transports, for every other example and cut`, async () => {
     await compareProgram(program, gang, { sweep: true });
   });
 }
 
-test('every phase a program\'s plan calls with units to run, under every other cut, is work it states, at a rate on each transport', async () => {
+test('every phase a program\'s plan calls with units to run, for every other example and cut, is work it states, at a rate on each transport', async () => {
   const { twin } = await import(new URL('./helpers/numerics-twin.mjs', import.meta.url).href);
   for (const program of PROGRAMS) assertPlanStatesWork(program, { kernels: program.wasm ? twin : undefined, sweep: true });
 });

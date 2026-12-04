@@ -66,7 +66,8 @@ export const LATENT_COLUMNS = defineProgram({
     if (S.units > 0) yield ['copy'];
     return { summary: { cells: S.n, columns: S.d } };
   },
-  work: S => [{ phase: 'copy', count: S.n * S.d }],
+  work: S => [{ phase: 'copy', count: S.n * S.d, calls: S.units > 0 ? 1 : 0 }],
+
   // One worker's nanoseconds for one value copied, for a price before this machine has run the program
   // (measured: developer doc 40). The first run's own rates take their place.
   rates: {

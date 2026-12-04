@@ -143,6 +143,11 @@ Its methods are manager modules mixed into `DataState` at load time
 the modules in `ui/modules/`; it is about 1,000 lines of wiring, so new
 features go into a module of their own, not into the coordinator.
 
+An overlay's switch and choices are settings (`paga-overlay-controls.js`,
+`velocity-overlay-controls.js`): only the person, an agent, a restore or a
+step that names `settings` among what it touches changes them. Where they
+cannot draw, the status line says why; they are never changed to say it.
+
 ## Utilities
 
 Shared, layer-free helpers belong in `assets/js/utils/` (`utils/README.md`:

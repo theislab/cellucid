@@ -30,7 +30,7 @@
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { defaultModality } from '../../data-mapping.js';
-import { annDataOpeningPaths, attributeValue, encodingType, frameRows } from '../elements.js';
+import { annDataOpeningPaths, attributeValue, encodingType, frameRows, storedElement } from '../elements.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
 import { loadFrameStructure } from '../dataframe.js';
 import { LayoutRefusal } from './refusal.js';
@@ -197,7 +197,7 @@ export async function muDataView(root, { name, signal = null, activity = null })
   if (isGroup(obsmaps)) children.set('obsmap', () => obsmaps);
   if (defaultMeasuresAll) {
     for (const key of ['X', 'layers', 'raw', 'varm']) {
-      if (defaultGroup.has(key)) children.set(key, () => defaultGroup.get(key));
+      if (storedElement(defaultGroup, key) !== null) children.set(key, () => defaultGroup.get(key));
     }
   }
   return viewGroup({

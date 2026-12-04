@@ -19,6 +19,7 @@ import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { createHistory } from '../assets/js/app/history/history.js';
 import { validateHistory } from '../assets/js/app/history/model.js';
+import { referencedHashes } from '../assets/js/app/history/tree.js';
 import { createExpressionDomain } from '../assets/js/app/state/domains/expression.js';
 import { FIXED_TARGET, RAW_VALUES, requireExpressionTransform } from '../assets/js/data/expression-transform.js';
 
@@ -105,6 +106,17 @@ test('a saved state without the Expression values restores them as stored, whate
     const root = loaded.steps.get(loaded.rootId);
     assert.deepEqual(target.history.pool.get(root.after.expression), AS_STORED, `${how}: the root holds "as stored"`);
     validateHistory(target.history.snapshot());
+    // What the load took for the domains the file lacks is the loaded tracker's: another tracker shown
+    // (one loaded beside it, with a layout of its own) leaves it in the pool.
+    const beside = await makePage();
+    await beside.dispatcher.dispatch('a.set', { v: 3 });
+    const besideValues = new Map(beside.history.pool.hashes().map(hash => [hash, beside.history.pool.get(hash)]));
+    await target.history.importTrackers(beside.history.snapshot(), { file: 'beside.cellucid-session', values: besideValues });
+    assert.equal(target.page.layout, 'light', `${how}: the tracker loaded beside is shown`);
+    const named = new Set();
+    for (const tracker of target.history.allTrackers()) referencedHashes(tracker, named);
+    assert.deepEqual([...named].filter(hash => !target.history.pool.has(hash)), [], `${how}: every value a record names is in the pool`);
+    assert.equal(target.history.pool.get(root.after.layout), 'dark', `${how}: the loaded root keeps the layout shown at its load`);
   }
 });
 

@@ -1,9 +1,9 @@
 /**
  * The app's own elementary functions (`assets/js/numerics/det-math.js`):
  * what every kernel program and the app's statistics compute `exp`, `log`,
- * `log1p`, `expm1`, `log2`, `log10`, `pow`, `cbrt`, the exponent of a double,
- * a power of two and a fast power with, so that a result is the same bits in
- * every engine.
+ * `log1p`, `expm1`, `log2`, `log10`, `pow`, `cbrt`, `sin`, `cos`, the exponent
+ * of a double, a power of two and a fast power with, so that a result is the
+ * same bits in every engine.
  *
  * - They answer what FreeBSD's `msun` answers, bit for bit, on the reference
  *   vectors that C wrote (`fixtures/numerics/msun-reference.json`,
@@ -15,10 +15,15 @@
  *   error it states.
  * - What is exact is exact: the logarithm of a power of the base, an
  *   integer power of an integer a double holds, the cube root of a cube,
- *   the exponent of every double and every power of two.
+ *   the exponent of every double and every power of two, the sine of a
+ *   tiny argument, and the symmetries of the sine and the cosine.
  * - The edges: zeros and their signs, subnormal numbers, infinities, NaN,
  *   where `exp` and `pow` overflow and underflow, C99's special values of
- *   `pow`, and the order of neighbouring doubles.
+ *   `pow`, the reduction of `sin` and `cos` near multiples of π/2 and at the
+ *   largest doubles, and the order of neighbouring doubles.
+ * - `sin` and `cos` are within one unit in the last place of the engine's
+ *   own `Math.sin` and `Math.cos` on a dense grid: a second witness beside
+ *   msun's C.
  * - `expOfNonPositive` is `exp` bit for bit: at each branch's edges and
  *   their neighbours, through every binade of the arguments at or below 0,
  *   and on a Gaussian kernel's own arguments.
@@ -32,13 +37,16 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  POW_TABLE, cbrt, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log2, pow, powerOfTwo, tablePow,
+  POW_TABLE, cbrt, cos, cosOfReduced, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log2, pow, powerOfTwo, sin, sinOfReduced,
+  tablePow,
 } from '../assets/js/numerics/det-math.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { EXACT, exactPow, relativeErrorFrom, ulpsFrom } from './helpers/exact-functions.mjs';
+import { EXACT, exactCos, exactPow, exactSin, fixedOf, relativeErrorFrom, ulpsFrom } from './helpers/exact-functions.mjs';
 
+/** The functions of one argument that rise on all they are defined on. */
+const RISING = { exp, log, log1p, expm1, log2, log10, cbrt };
 /** The functions of one argument; `pow` takes two. */
-const FUNCTIONS = { exp, log, log1p, expm1, log2, log10, cbrt };
+const FUNCTIONS = { ...RISING, sin, cos };
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/numerics/msun-reference.json', import.meta.url), 'utf8'));
 
 const WORD = new DataView(new ArrayBuffer(8));
@@ -279,6 +287,20 @@ test('what is exact is exact: logarithms of powers, integer powers, cube roots o
   for (let k = -358; k <= 341; k++) assert.equal(cbrt(powerOfTwo(3 * k)), powerOfTwo(k), `cbrt(2^${3 * k})`);
 });
 
+/**
+ * An argument of `sin` or `cos`: on the kernel's interval, in the first turns, out to the medium reduction's end
+ * (about 2^20 · π/2), beyond it, near a multiple of π/2, and out to 2^1000.
+ */
+function trigDraw(rng) {
+  const kind = rng.below(6);
+  if (kind === 0) return (rng.unit() - 0.5) * 1.6;
+  if (kind === 1) return (rng.unit() - 0.5) * 20;
+  if (kind === 2) return (rng.unit() - 0.5) * 3.3e6;
+  if (kind === 3) return (rng.unit() - 0.5) * 2 ** (21 + rng.below(980));
+  if (kind === 4) return stepped((1 + rng.below(2 ** 24)) * (Math.PI / 2), rng.below(7) - 3);
+  return stepped(2 ** rng.below(990) * (1 + rng.below(1024)) * (Math.PI / 2), rng.below(7) - 3);
+}
+
 test('each function is under one unit in the last place from the true value', () => {
   const rng = makeStream(11);
   const draws = {
@@ -289,6 +311,8 @@ test('each function is under one unit in the last place from the true value', ()
     log2: () => [rng.unit() * 4, rng.unit() * 1e6, 1 + (rng.unit() - 0.5) * 1e-5, rng.unit() * 1e-250][rng.below(4)],
     log10: () => [rng.unit() * 10, rng.unit() * 1e12, 1 + (rng.unit() - 0.5) * 1e-5, rng.unit() * 1e-250][rng.below(4)],
     cbrt: () => [(rng.unit() - 0.5) * 16, rng.unit(), (rng.unit() - 0.5) * 1e9, rng.unit() * 1e-250][rng.below(4)],
+    sin: () => trigDraw(rng),
+    cos: () => trigDraw(rng),
   };
   for (const [name, f] of Object.entries(FUNCTIONS)) {
     let worst = 0;
@@ -324,6 +348,102 @@ test('pow is within one unit in the last place from the true power', () => {
   }
   assert.ok(worst < 1, `at most ${worst} units in the last place from the truth`);
   assert.ok(worst > 0.4, `the draws reach its hard cases (${worst})`);
+});
+
+test('sin and cos: their edges, what is exact, their symmetries and their order', () => {
+  assert.ok(Object.is(sin(0), 0));
+  assert.ok(Object.is(sin(-0), -0));
+  assert.equal(cos(0), 1);
+  assert.equal(cos(-0), 1);
+  for (const x of [Infinity, -Infinity, NaN]) {
+    assert.ok(Number.isNaN(sin(x)), `sin(${x})`);
+    assert.ok(Number.isNaN(cos(x)), `cos(${x})`);
+  }
+  // Below 2^−26 the sine rounds to its argument and below 2^−27 · √2 the cosine to 1, subnormal arguments among them.
+  for (const x of [5e-324, 2.2250738585072014e-308, 1e-300, 1e-20, 1.4901161193847656e-8, fromWords(0x3e4fffff, 0xffffffff)]) {
+    assert.equal(sin(x), x, `sin(${x})`);
+    assert.ok(Object.is(sin(-x), -x), `sin(-${x})`);
+  }
+  for (const x of [5e-324, 1e-300, 1e-20, fromWords(0x3e46a09d, 0xffffffff)]) assert.equal(cos(x), 1, `cos(${x})`);
+  // The doubles nearest π/2, π and 2π: what is left of the multiple, under one unit in the last place.
+  assert.equal(sin(Math.PI), 1.2246467991473532e-16);
+  assert.equal(cos(Math.PI), -1);
+  assert.equal(cos(Math.PI / 2), 6.123233995736766e-17);
+  assert.equal(sin(Math.PI / 2), 1);
+  assert.equal(sin(2 * Math.PI), -2.4492935982947064e-16);
+  // The hardest reduction a double has (Muller, "Elementary Functions", the nearest a double comes to a multiple of π/2), and the largest double.
+  assert.equal(cos(6381956970095103 * 2 ** 797), -4.687165924254628e-19);
+  assert.equal(sin(1.7976931348623157e308), 0.004961954789184062);
+  assert.equal(cos(1.7976931348623157e308), -0.9999876894265599);
+  assert.equal(sin(1e22), -0.8522008497671888);
+
+  const rng = makeStream(16);
+  for (let i = 0; i < 20000; i++) {
+    const x = trigDraw(rng);
+    assert.ok(Object.is(sin(-x), -sin(x)), `sin(-${x}) is -sin(${x})`);
+    assert.ok(Object.is(cos(-x), cos(x)), `cos(-${x}) is cos(${x})`);
+  }
+  // Rising and falling where they do: the sine on [0, π/2] (and so, odd, on [−π/2, 0]), the cosine on [0, π].
+  for (let run = 0; run < 400; run++) {
+    const sinStart = 1e-9 + rng.unit() * 1.55;
+    const cosStart = 0.02 + rng.unit() * 3.1;
+    let sinBefore = sin(sinStart);
+    let cosBefore = cos(cosStart);
+    for (let step = 1; step <= 64; step++) {
+      const s = sin(stepped(sinStart, step));
+      const c = cos(stepped(cosStart, step));
+      assert.ok(s >= sinBefore, `sin keeps the order at ${stepped(sinStart, step)}`);
+      assert.ok(c <= cosBefore, `cos keeps the order at ${stepped(cosStart, step)}`);
+      sinBefore = s;
+      cosBefore = c;
+    }
+  }
+});
+
+test('the kernels of an angle held to more than a double are within one unit in the last place, and sin and cos at a tail of 0', () => {
+  const rng = makeStream(18);
+  let worst = 0;
+  for (let i = 0; i < 3000; i++) {
+    const x = (rng.unit() - 0.5) * (i % 3 === 0 ? 1e-6 : 1.5707963267948966);
+    // A tail below half a unit in the last place of the head, of either sign.
+    const tail = (rng.unit() - 0.5) * Math.abs(x) * 2 ** -53;
+    const truth = fixedOf(x) + fixedOf(tail);
+    const s = sinOfReduced(x, tail);
+    const c = cosOfReduced(x, tail);
+    if (s !== 0) worst = Math.max(worst, ulpsFrom(s, exactSin(truth)));
+    worst = Math.max(worst, ulpsFrom(c, exactCos(truth)));
+    assert.ok(Object.is(sinOfReduced(x, 0), sin(x)) && Object.is(cosOfReduced(x, 0), cos(x)), `at ${x} with no tail`);
+  }
+  assert.ok(worst < 1, `at most ${worst} units in the last place from the true sine and cosine of the angle`);
+});
+
+test('sin and cos are within one unit in the last place of the engine\'s own on a dense grid', () => {
+  /** The units in the last place between two doubles of one sign, by their bits. */
+  const ulpsApart = (a, b) => {
+    if (Object.is(a, b)) return 0;
+    WORD.setFloat64(0, a);
+    const bitsA = WORD.getBigInt64(0);
+    WORD.setFloat64(0, b);
+    const bitsB = WORD.getBigInt64(0);
+    return Number(bitsA > bitsB ? bitsA - bitsB : bitsB - bitsA);
+  };
+  let worst = 0;
+  let checked = 0;
+  // Every 2^−12 over the first 64 turns, then each binade of the magnitude to 2^1000.
+  for (let x = -402; x <= 402; x += 2 ** -12) {
+    if (Math.sign(sin(x)) === Math.sign(Math.sin(x))) worst = Math.max(worst, ulpsApart(sin(x), Math.sin(x)));
+    worst = Math.max(worst, ulpsApart(cos(x), Math.cos(x)));
+    checked++;
+  }
+  const rng = makeStream(17);
+  for (let e = -30; e <= 1000; e++) {
+    for (let i = 0; i < 64; i++) {
+      const x = (1 + rng.unit()) * 2 ** e;
+      worst = Math.max(worst, ulpsApart(sin(x), Math.sin(x)), ulpsApart(cos(x), Math.cos(x)));
+      checked++;
+    }
+  }
+  assert.ok(worst <= 1, `at most ${worst} units in the last place from Math.sin and Math.cos over ${checked} arguments`);
 });
 
 test('the exponent of every double and every power of two, from the bits', () => {
@@ -380,7 +500,7 @@ test('neighbouring doubles keep their order', () => {
     log10: () => rng.unit() * 1e4 + 1e-3,
     cbrt: () => rng.unit() * 1e6 + 1e-9,
   };
-  for (const [name, f] of Object.entries(FUNCTIONS)) {
+  for (const [name, f] of Object.entries(RISING)) {
     for (let run = 0; run < 200; run++) {
       const start = Math.abs(starts[name]());
       const sign = (name === 'exp' || name === 'cbrt') && run % 2 === 1 ? -1 : 1;

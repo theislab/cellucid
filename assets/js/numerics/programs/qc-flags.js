@@ -268,11 +268,12 @@ export const QC_FLAGS = defineProgram({
     return { summary: { cells: S.n - masked, masked, outliers, mtOutliers, byTotal, byGenes, byTop, groups: S.slots, madZero } };
   },
   work: S => [
-    { phase: 'group', count: S.n },
-    { phase: 'logit', count: S.n },
-    { phase: 'select', count: S.n * S.metrics },
-    { phase: 'flags', count: S.n },
-    { phase: 'record', count: S.slots * S.metrics },
+    { phase: 'group', count: S.n, calls: 1 },
+    { phase: 'logit', count: S.mt === 1 ? S.n : 0, calls: S.mt === 1 ? 1 : 0 },
+    { phase: 'select', count: S.n * S.metrics, calls: 1 },
+    { phase: 'flags', count: S.n, calls: 1 },
+    { phase: 'record', count: S.slots * S.metrics, calls: 1 },
+
   ],
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the

@@ -47,6 +47,9 @@ on the file as stored:
     fate. ``agreement`` is the black box against itself over the seeds: the
     pseudotime's and the entropy's Spearman correlation and the share of
     cells whose leading fate agrees, for every pair of seeds.
+``refinements`` (of each run)
+    How many times Palantir refined the pseudotime (the lines
+    ``_compute_pseudotime`` prints, "Correlation at iteration …").
 ``automatic``
     For each seed, the terminal states Palantir finds by itself from the same
     root (it finds few or none on Pancreas): how many, and their categories.
@@ -56,6 +59,17 @@ on the file as stored:
     reference's DPT runs drew with seeds 1 to 4, each with the named terminal
     states; the velocity share's mean and spread over the five is the bar of
     the Palantir-style pseudotime.
+``duplicates``
+    Palantir's adaptive kernel where cells are copies, on a planted latent
+    written beside it (``palantir.duplicates.latent``: 400 cells of 5 columns
+    along a curve, numpy's ``default_rng(3)``; cell 0 copied over rows 1 to
+    12, as many copies as its scale counts, and cell 100 over rows 101 and
+    102): ``run_diffusion_maps`` (10 components, 30 neighbours) at each seed
+    of SEEDS, its ``DM_EigenValues``. Palantir leaves a pair out of its
+    kernel where scanpy's distance is stored as 0; scanpy computes a
+    distance as ``‖x‖² + ‖y‖² − 2x·y``, which gives copies a distance of 0
+    here (the script refuses a latent where it does not) and a distance of
+    rounding size on a latent of larger norm (Pancreas's ``X_pca``).
 ``geneTrends``
     For the first seed's run: ``run_magic_imputation`` on the log-normalised
     counts (10,000 a cell, log1p) of the 2,000 genes the PCA reference
@@ -78,7 +92,9 @@ beside this repository.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -129,6 +145,11 @@ TERMINALS = TRAJECTORY.ENDOCRINE
 EARLY_CELL_SEED = 20
 # PAGA: the thresholds the overlay's tests read the edge count at.
 PAGA_THRESHOLDS = (0.01, 0.1)
+# The planted copies of `duplicates`: cells, columns, the generator's seed, and each copied cell with its copies' rows.
+DUPLICATES_CELLS = 400
+DUPLICATES_WIDTH = 5
+DUPLICATES_SEED = 3
+DUPLICATES_COPIES = ((0, range(1, 13)), (100, range(101, 103)))
 # Gene trends.
 TARGET_SUM = 1e4
 TOP_GENES = 20
@@ -221,11 +242,51 @@ def fate_columns(frame, names, labels, categories) -> list:
     return [next(column for column in frame.columns if category_of[column] == name) for name in TERMINALS]
 
 
-def palantir_run(adata, root_name, terminals, seed: int) -> None:
+def palantir_run(adata, root_name, terminals, seed: int) -> int:
+    """Palantir's run, its progress printed as it prints it; answers how many times it refined the pseudotime."""
     import palantir
 
-    palantir.core.run_palantir(adata, root_name, terminal_states=terminals, knn=KNN, num_waypoints=NUM_WAYPOINTS,
-                               max_iterations=MAX_ITERATIONS, n_jobs=1, seed=seed)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        palantir.core.run_palantir(adata, root_name, terminal_states=terminals, knn=KNN, num_waypoints=NUM_WAYPOINTS,
+                                   max_iterations=MAX_ITERATIONS, n_jobs=1, seed=seed)
+    print(printed.getvalue(), end="", flush=True)
+    return sum(line.startswith("Correlation at iteration") for line in printed.getvalue().splitlines())
+
+
+def duplicates_reference(arrays) -> dict:
+    """Palantir's diffusion eigenvalues on the planted copies (module overview, ``duplicates``)."""
+    import palantir
+    from scanpy.neighbors import Neighbors
+
+    rng = np.random.default_rng(DUPLICATES_SEED)
+    place = np.linspace(0, 1, DUPLICATES_CELLS)
+    latent = np.stack([np.sin(3 * place * (column + 1)) + 0.05 * rng.standard_normal(DUPLICATES_CELLS)
+                       for column in range(DUPLICATES_WIDTH)], axis=1).astype(np.float32)
+    for cell, rows in DUPLICATES_COPIES:
+        latent[list(rows)] = latent[cell]
+    values = latent.astype(np.float64)
+    # Palantir's kernel reads scanpy's distances: the premise is that they hold the copies at exactly 0.
+    temp = ad.AnnData(values)
+    neighbors = Neighbors(temp)
+    neighbors.compute_neighbors(n_neighbors=KNN, n_pcs=0, method=None)
+    distances = neighbors.distances.tocsr()
+    for cell, rows in DUPLICATES_COPIES:
+        group = {cell, *rows}
+        for row in group:
+            stored = distances[row]
+            at = [float(value) for column, value in zip(stored.indices, stored.data) if column in group]
+            if any(value != 0 for value in at):
+                raise SystemExit(f"duplicates: scanpy's distances from row {row} to its copies are {at}, not 0")
+    eigenvalues = []
+    for seed in SEEDS:
+        made = palantir.utils.run_diffusion_maps(pd.DataFrame(values), n_components=N_COMPONENTS, knn=KNN, seed=seed)
+        eigenvalues.append([float(value) for value in as_array(made["EigenValues"])])
+    return {
+        "latent": arrays.write("palantir.duplicates.latent", latent, "f32"),
+        "copies": [{"cell": cell, "rows": list(rows)} for cell, rows in DUPLICATES_COPIES],
+        "DM_EigenValues": [{"seed": seed, "values": values} for seed, values in zip(SEEDS, eigenvalues)],
+    }
 
 
 def outcome(adata, labels, categories, names) -> dict:
@@ -354,7 +415,7 @@ def write(target: Path) -> list[str]:
     runs, records, automatic = [], [], []
     for at, seed in enumerate(SEEDS):
         adata = made[at].copy()
-        palantir_run(adata, root_name, terminals, seed)
+        refinements = palantir_run(adata, root_name, terminals, seed)
         run = outcome(adata, labels, categories, names)
         runs.append(run)
         if at == 0:
@@ -366,6 +427,7 @@ def write(target: Path) -> list[str]:
             "entropy": arrays.write(f"palantir.seed{seed}.entropy", original(run["entropy"]), "f32"),
             "fates": arrays.write(f"palantir.seed{seed}.fates", original(run["fates"]), "f32"),
             "waypoints": sorted(int(positions[w]) for w in run["waypoints"]),
+            "refinements": refinements,
             **run["check"],
             "fateMeanByCluster": run["fateMeanByCluster"],
             "leadingFateIsOwn": run["leadingFateIsOwn"],
@@ -394,6 +456,9 @@ def write(target: Path) -> list[str]:
         over_roots.append({"root": int(positions[names.get_loc(name)]), "seed": seed, **check})
         print(f"  root {over_roots[-1]['root']} seed {seed}: share {check['sharePositive']:.4f}", flush=True)
 
+    print("duplicates", flush=True)
+    duplicates = duplicates_reference(arrays)
+
     print("gene trends", flush=True)
     pca_index = json.loads(PCA_REFERENCE.read_text(encoding="utf-8"))
     genes = np.asarray(pca_index["datasets"]["pancreas"]["genes"], dtype=np.int64)
@@ -421,6 +486,7 @@ def write(target: Path) -> list[str]:
             "automatic": automatic,
             "overRoots": {"runs": over_roots,
                           "sharePositive": TRAJECTORY.spread([run["sharePositive"] for run in over_roots])},
+            "duplicates": duplicates,
             "geneTrends": trends,
         },
         "files": sorted(arrays.files),

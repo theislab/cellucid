@@ -1,4 +1,4 @@
-"""Write the trajectory's fixtures: a file that stores a twin of every structure the trajectory writes, and the same data with its text as pandas 3 writes it.
+"""Write the trajectory's fixtures: a file that stores a twin of every structure the trajectory writes, the same data with its text as pandas 3 writes it, and a file of the path with scanpy's embeddings and densities.
 
 ``tests/browser/fixtures/compute-trajectory-first-class.h5ad`` (the first-class
 matrix's trajectory rows, ``tests/browser/helpers/compute-first-class.mjs``):
@@ -46,9 +46,23 @@ missing) and of the genes, and the cell types' colors. The categories of
 ``obs['cell_type']`` are one too: anndata writes categories as a
 ``string-array``, and reads either.
 
+``tests/browser/fixtures/compute-embeddings-first-class.h5ad`` (the first-class
+matrix's rows of the embeddings) is the same path, its cells in their own
+order (``embeddings_anndata``): its counts, ``obs['cell_type']`` and
+``obs['leiden']``, ``obsm['X_pca']`` and ``obsm['X_umap']``, ``sc.pp.neighbors``
+of ``X_pca``, and scanpy's own embeddings and densities on it, the twins of
+what Compute's t-SNE, ForceAtlas2 and density write: ``sc.tl.tsne`` of
+``X_pca`` (``obsm['X_tsne']``, ``uns['tsne']``), ``sc.tl.draw_graph`` with
+``layout='fa'`` from ``X_umap`` (``obsm['X_draw_graph_fa']``,
+``uns['draw_graph']``), a UMAP in three dimensions (``obsm['X_umap_3d']``,
+the stored twin of a layout in 3D: scanpy draws ForceAtlas2 in 2D only) and
+``sc.tl.embedding_density`` of ``X_umap`` by ``cell_type``
+(``obs['umap_density_cell_type']``, ``uns['umap_density_cell_type_params']``).
+
 Runs in the environment of the references that run GPL software
 (``.environments/palantir-ref``, from ``scripts/palantir-reference.lock``),
-because ``sc.tl.paga`` and ``sc.pl.paga`` need igraph; the priority order is
+because ``sc.tl.paga`` and ``sc.pl.paga`` need igraph and ``sc.tl.draw_graph``
+needs ``fa2_modified``; the priority order is
 cellucid-python's (``CELLUCID_PYTHON_ROOT``, else beside this checkout).
 Offline; nothing at test time imports it. From the repository root::
 
@@ -87,6 +101,7 @@ from cellucid.subsample import SUBSAMPLE_SPEC_VERSION, _rank_argsort, _ranks  # 
 FIXTURES = ROOT / "tests" / "browser" / "fixtures"
 FIXTURE = FIXTURES / "compute-trajectory-first-class.h5ad"
 NULLABLE_TEXT_FIXTURE = FIXTURES / "compute-trajectory-nullable-text.h5ad"
+EMBEDDINGS_FIXTURE = FIXTURES / "compute-embeddings-first-class.h5ad"
 
 #: The model's seed, and the seed of the file's priority order.
 SEED = 20_261_124
@@ -204,6 +219,30 @@ def trajectory_anndata(seed: int) -> ad.AnnData:
     return adata
 
 
+def embeddings_anndata(seed: int) -> ad.AnnData:
+    """The path with scanpy's embeddings and densities, the stored twins of what Compute's layouts and density write."""
+    rng = np.random.default_rng(seed)
+    path = planted(rng)
+    names = pd.Index([f"cell_{i}" for i in range(N_CELLS)], dtype=object)
+    obs = pd.DataFrame({
+        "cell_type": pd.Categorical(np.array(["Stem", *FATES])[path["arm"]], categories=["Stem", *FATES]),
+        "leiden": pd.Categorical(path["group"].astype(str), categories=[str(group) for group in range(STEM_GROUPS + 2 * ARM_GROUPS)]),
+    }, index=names)
+    genes = pd.Index([f"G{gene:02d}" for gene in range(N_GENES)], dtype=object)
+    adata = ad.AnnData(X=counts(rng, path), obs=obs, var=pd.DataFrame(index=genes))
+    adata.obsm["X_pca"] = path["latent"]
+    sc.pp.neighbors(adata, use_rep="X_pca", n_neighbors=15, random_state=0)
+    # A UMAP in three dimensions, kept apart before the one in two takes its key.
+    sc.tl.umap(adata, n_components=3, random_state=0)
+    adata.obsm["X_umap_3d"] = adata.obsm.pop("X_umap").astype(np.float32)
+    del adata.uns["umap"]
+    adata.obsm["X_umap"] = path["umap"]
+    sc.tl.tsne(adata, use_rep="X_pca", random_state=0)
+    sc.tl.draw_graph(adata, layout="fa", init_pos="X_umap", random_state=0)
+    sc.tl.embedding_density(adata, basis="umap", groupby="cell_type")
+    return adata
+
+
 def in_priority_order(adata: ad.AnnData) -> ad.AnnData:
     """The cells by ascending rank under the file's seed, as cellucid-python writes a Cellucid-ready file; the root
     as its row here."""
@@ -236,6 +275,10 @@ def with_nullable_text(adata: ad.AnnData) -> ad.AnnData:
 
 
 def write(seed: int, target: Path) -> None:
+    if target.name == EMBEDDINGS_FIXTURE.name:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        embeddings_anndata(seed).write_h5ad(target)
+        return
     adata = in_priority_order(trajectory_anndata(seed))
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.name != NULLABLE_TEXT_FIXTURE.name:
@@ -282,7 +325,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--check", action="store_true", help="compare with the committed fixtures, write nothing")
     args = parser.parse_args()
-    for fixture in (FIXTURE, NULLABLE_TEXT_FIXTURE):
+    for fixture in (FIXTURE, NULLABLE_TEXT_FIXTURE, EMBEDDINGS_FIXTURE):
         if not args.check:
             write(SEED, fixture)
             print(f"Wrote {fixture.relative_to(ROOT)} ({fixture.stat().st_size:,} bytes)")

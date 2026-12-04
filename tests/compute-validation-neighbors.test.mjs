@@ -40,19 +40,23 @@ test('neighbors: its recipe records the search that runs, its rule\'s numbers, t
   assert.deepEqual(exact, { params: { n_neighbors: 15, dimensions: 30, metric: 'euclidean', method: 'umap', exact: true }, seed: null, columns: {} });
   // From there the approximate search, with what its rule gives a latent of this size (measured: developer doc 40).
   const sizes = [
-    [{ cells: EXACT_BELOW_CELLS, width: 24 }, { trees: 16, columns_searched: 20 }],
-    [{ cells: 561_947, width: 24 }, { trees: 16, columns_searched: 20 }],
-    [{ cells: 561_947, width: 50 }, { trees: 24, columns_searched: 30 }],
-    [{ cells: 2_000_000, width: 50 }, { trees: 48, columns_searched: 32 }],
-    [{ cells: 4_000_000, width: 50 }, { trees: 96, columns_searched: 34 }],
+    [{ cells: EXACT_BELOW_CELLS, width: 24 }, { trees: 16, columns_searched: 20, columns_joined: 20 }],
+    [{ cells: 561_947, width: 24 }, { trees: 16, columns_searched: 20, columns_joined: 20 }],
+    [{ cells: 561_947, width: 50 }, { trees: 24, columns_searched: 30, columns_joined: 30 }],
+    [{ cells: 2_000_000, width: 50 }, { trees: 48, columns_searched: 32, columns_joined: 32 }],
+    [{ cells: 4_000_000, width: 50 }, { trees: 96, columns_searched: 34, columns_joined: 34 }],
   ];
   for (const [shape, rule] of sizes) {
     const { params, seed } = resolve({ random_state: 7 }, shape);
     assert.deepEqual(params, { n_neighbors: 15, dimensions: shape.width, metric: 'euclidean', method: 'umap', exact: false, ...rule, leaf_size: 30, rounds: 12, delta: 0.001 }, JSON.stringify(shape));
     assert.equal(seed, 7);
   }
-  // More neighbors asked for than the rule searches: it searches that many.
-  assert.equal(resolve({ n_neighbors: 41 }, { cells: 100_000, width: 24 }).params.columns_searched, 40);
+  // More neighbors asked for than the rule searches: it searches that many, and a round joins the geometric mean of
+  // those and the rule's own (t-SNE's 90 at perplexity 30: 42 of them).
+  const many = resolve({ n_neighbors: 41 }, { cells: 100_000, width: 24 }).params;
+  assert.deepEqual([many.columns_searched, many.columns_joined], [40, 28]);
+  const tsne = resolve({ n_neighbors: 91 }, { cells: 561_947, width: 24 }).params;
+  assert.deepEqual([tsne.columns_searched, tsne.columns_joined], [90, 42]);
   // The first columns of a wider latent are what is read, and what the search is sized for.
   const narrowed = resolve({ n_pcs: 10 }, { cells: 100_000, width: 50 });
   assert.deepEqual(narrowed.columns, { rep: [0, 10] });

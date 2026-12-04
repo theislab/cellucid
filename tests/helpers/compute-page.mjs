@@ -21,11 +21,11 @@ import { indexOf } from '../../assets/js/app/compute/computed-value.js';
 import { getNotificationCenter } from '../../assets/js/app/notification-center.js';
 import { createComputedDomain } from '../../assets/js/app/state/domains/computed.js';
 import { forgetGangWorkers } from '../../assets/js/app/worker-pool/frame-watch.js';
-import { forgetKernelNs } from '../../assets/js/app/worker-pool/kernel-run.js';
+import { forgetKernelRuns } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { getWorkerPool } from '../../assets/js/app/worker-pool/worker-pool.js';
 import { createCellIdentity } from '../../assets/js/data/cell-identity.js';
 import { keptCatalog } from '../../assets/js/data/kept/catalog.js';
-import { resetMemoryModel } from '../../assets/js/data/memory-budget.js';
+import { memoryReport, resetMemoryModel, setWorkingSet } from '../../assets/js/data/memory-budget.js';
 import { holdMachine } from '../../assets/js/utils/machine.js';
 import { makePage } from '../history-fake-page.mjs';
 import { annData, array, categorical, dense, group, mapping, minimalAnnData, sparse, stringFrame } from './anndata-store.mjs';
@@ -79,7 +79,11 @@ export function plantedLatent({ n = 480, broken = 0 } = {}) {
  * also stores a neighbor graph (`connectivities`, each cell joined to the two
  * before and after it in its group) with its scanpy record; `distances`
  * beside it, the record naming them: a directed graph of each cell to the
- * next cell and to the next of its group; `labels`: it
+ * next cell and to the next of its group; `record`: what the graph's
+ * record says it was made from (`{use_rep, n_pcs}`, each left out where
+ * scanpy was told none; the planted latent's key unless said), `false`
+ * for a graph stored with no record; `obsm`: arrays stored in its `obsm`
+ * beside the latent space and the embedding, by key; `labels`: it
  * also stores a column `leiden`; `broken`: that many of its first latent
  * rows hold a value that is not finite; `X` (with its `genes`): the
  * expression matrix it stores, else one of zeros over two genes; `layers`:
@@ -104,8 +108,8 @@ export function plantedLatent({ n = 480, broken = 0 } = {}) {
  * @returns {{files: Map<string, File>, rootName: string}} A folder a person picked
  */
 export function plantedDataset({
-  n = 480, graph = false, distances = false, labels = false, categorical: types = true, broken = 0, X = undefined, genes = ['gene-a', 'gene-b'], layers = {}, uns = {}, vars = {},
-  latent: stored = true, adt = null, modalityGroups = false, modalityGraph = false, modalityElements = {}, groups = GROUPS,
+  n = 480, graph = false, distances = false, record = { use_rep: LATENT.key }, labels = false, categorical: types = true, broken = 0, X = undefined, genes = ['gene-a', 'gene-b'], layers = {},
+  uns = {}, vars = {}, obsm: arrays = {}, latent: stored = true, adt = null, modalityGroups = false, modalityGraph = false, modalityElements = {}, groups = GROUPS,
 } = {}) {
   const latent = plantedLatent({ n, broken });
   const grouped = () => categorical(Int8Array.from({ length: n }, (_, cell) => groupOf(cell)), [...groups]);
@@ -124,7 +128,13 @@ export function plantedDataset({
     }
     const graphs = { connectivities: sparse({ indptr, indices: Int32Array.from(indices), data: new Float32Array(indices.length).fill(1), shape: [n, n] }) };
     const text = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
-    const record = { connectivities_key: text('connectivities'), params: mapping({ use_rep: text(LATENT.key), method: text('umap') }) };
+    const scalar = value => array([BigInt(value)], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
+    const said = {
+      method: text('umap'),
+      ...(record.use_rep === undefined ? {} : { use_rep: text(record.use_rep) }),
+      ...(record.n_pcs === undefined ? {} : { n_pcs: scalar(record.n_pcs) }),
+    };
+    const neighbors = { connectivities_key: text('connectivities'), params: mapping(said) };
     if (distances) {
       // Each cell to the next cell and to the next of its group: directed, as a neighbor search's distances are.
       const after = new Int32Array(n + 1);
@@ -134,10 +144,10 @@ export function plantedDataset({
         after[cell + 1] = listed.length;
       }
       graphs.distances = sparse({ indptr: after, indices: Int32Array.from(listed), data: Float32Array.from(listed, (_, at) => 1 + at % 3), shape: [n, n] });
-      record.distances_key = text('distances');
+      neighbors.distances_key = text('distances');
     }
     extra.obsp = mapping(graphs);
-    unsEntries.neighbors = mapping(record);
+    if (record !== false) unsEntries.neighbors = mapping(neighbors);
   }
   // A modality's graph is in its own obsp, its record in its own uns.
   const modalityGraphs = graph && modalityGraph ? { obsp: extra.obsp, neighbors: unsEntries.neighbors } : null;
@@ -149,6 +159,7 @@ export function plantedDataset({
   const obsm = mapping({
     X_umap_2d: dense(Float32Array.from({ length: n * 2 }, (_, at) => latent[(at >> 1) * LATENT.width + (at & 1)]), [n, 2]),
     ...(stored === false ? {} : { [stored === true ? LATENT.key : stored]: dense(latent, [n, LATENT.width]) }),
+    ...arrays,
   });
   const tree = minimalAnnData({
     nObs: n, genes, X, obs, obsm,
@@ -175,8 +186,8 @@ export function plantedDataset({
         X: tree.children.X, obs: stringFrame(cellNames(Array.from({ length: n }, (_, cell) => cell)), modalityGroups ? { cell_type: grouped() } : {}), var: tree.children.var,
         ...(modalityGraphs === null ? {} : { obsp: modalityGraphs.obsp }),
         ...(modalityElements.obsm === undefined ? {} : { obsm: mapping(modalityElements.obsm) }),
-        ...(modalityGraphs === null && modalityElements.uns === undefined ? {} : {
-          uns: mapping({ ...(modalityGraphs === null ? {} : { neighbors: modalityGraphs.neighbors }), ...(modalityElements.uns ?? {}) }),
+        ...(modalityGraphs?.neighbors === undefined && modalityElements.uns === undefined ? {} : {
+          uns: mapping({ ...(modalityGraphs?.neighbors === undefined ? {} : { neighbors: modalityGraphs.neighbors }), ...(modalityElements.uns ?? {}) }),
         }),
       }),
     }, { 'mod-order': ['adt', 'hto'] }),
@@ -220,7 +231,7 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
   // Three cores: the pool's two workers make every gang one of several members, and a page starts no more threads
   // than that. Each thread loads every module of the pool worker, which is most of what a page costs a test.
   holdMachine({ cores: 3, gangWorkers: null });
-  forgetKernelNs();
+  forgetKernelRuns();
   forgetGangWorkers();
   forgetMeasured();
   resetMemoryModel();
@@ -297,6 +308,48 @@ export function loadFieldsOf(t, page) {
     return { values: new (read.dtype === 'float64' ? Float64Array : Float32Array)(read.data) };
   });
   return loaded;
+}
+
+/**
+ * Palantir, a method in two parts, priced on a page of `n` cells, handed over, whose diffusion map is made and whose
+ * root is the first group of `cell_type`: in all the room there is (`held`), and in the most room in which its price
+ * still says a limit (`tight`, priced with `low` bytes left free), found by halving from four times `held`'s peak.
+ * `room(bytes)` leaves that many bytes free again.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {number} n - The cells of the page
+ */
+export async function palantirPricedTightest(t, n) {
+  const page = await openComputePage(t, { isolated: false, dataset: { n } });
+  const codes = Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length);
+  Object.assign(page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type'), { categories: [...GROUPS], codes, loaded: true });
+  // A small room lets the page's fields go: the root's is loaded again, its loading said to no card here.
+  const notifications = getNotificationCenter();
+  const kept = { loading: notifications.loading, complete: notifications.complete, fail: notifications.fail };
+  Object.assign(notifications, { loading: () => 'loading', complete: () => {}, fail: () => {} });
+  t.after(() => Object.assign(notifications, kept));
+  page.state.setFieldLoader(async () => ({ codes }));
+  t.after(() => setWorkingSet('elsewhere', 0));
+  const room = bytes => {
+    setWorkingSet('elsewhere', 0);
+    const { allowanceBytes, workingSetBytes } = memoryReport();
+    setWorkingSet('elsewhere', Math.max(0, allowanceBytes - workingSetBytes - bytes));
+  };
+  const params = { root: { field: 'cell_type', category: GROUPS[0], cell: null }, knn: 10 };
+  await page.act('compute.palantir-diffmap', {});
+  const priceIn = bytes => {
+    room(bytes);
+    return page.compute.priceRun('compute.palantir', params);
+  };
+  const held = await priceIn(Number.MAX_SAFE_INTEGER);
+  let low = 0;
+  let high = 4 * held.peakBytes;
+  while (high - low > 1) {
+    const middle = Math.floor((low + high) / 2);
+    if ((await priceIn(middle)).limit !== null) low = middle;
+    else high = middle;
+  }
+  return { page, params, room, held, low, tight: await priceIn(low) };
 }
 
 /** The steps of the history in use, oldest first, each as `[label, group's title or null]`. */

@@ -653,7 +653,6 @@ export function createComputedStore({ identity, opening, about = null, environme
       let bytes = 0;
       let json = true;
       for (const [name, item] of Object.entries(value)) {
-        if (item === null || item === undefined) continue;
         const stored = await storeUns(write, `${path}/${name}`, item, signal);
         said[name] = stored.said;
         bytes += stored.bytes;
@@ -661,6 +660,7 @@ export function createComputedStore({ identity, opening, about = null, environme
       }
       return { said: { encoding: 'dict', items: said }, bytes, json };
     }
+    // JSON leaves, null among them (anndata's null element, `element-writer.js` `nullElement`, as scanpy's `None`).
     await write.writer.unsValue(path, value);
     return { said: { encoding: 'json', value }, bytes: 0, json: true };
   }
@@ -1015,6 +1015,7 @@ export function createComputedStore({ identity, opening, about = null, environme
       };
       const unsOf = async (item, name) => {
         const kind = encodingType(item);
+        if (kind === 'null') return null;
         if (isGroup(item)) {
           if (kind === 'csr_matrix' || kind === 'csc_matrix') return { $sparse: name, ...await sparseOf(item, `${name}/`) };
           const record = {};

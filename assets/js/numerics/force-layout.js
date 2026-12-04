@@ -5,6 +5,13 @@
  * written from the paper: where PAGA's groups are placed (`pos`), and where
  * a UMAP started from a PAGA lays them out in 3D.
  *
+ * The rule of a layout of a graph of groups is here once, for every program
+ * that lays one out (`paga.js`, `paga-start.js`), so a record's groups lie
+ * where they lie whichever of them places them: what its parameters may be
+ * (`requireGroupsLayout`), which pairs are laid out and by what weight
+ * (`layoutConnectivity`, `reachesThreshold`, `layoutEdges`) and the steps it
+ * runs in (`forceLayoutStep`).
+ *
  * In a frame of area 1, the spacing is `k = √(1/V)` for `V` nodes. Every
  * pair of nodes repels with the force `k²/d` at distance `d`, and the two
  * ends of an edge of weight `w` attract with `w·d²/k` (the paper's
@@ -28,8 +35,8 @@
  * then edge by edge), with `+ − × ÷` and `√` alone, so a layout is the same
  * bits in every engine and on any number of cores. Nothing is allocated: the
  * places and the displacements are arrays the caller holds, and the
- * iterations run in spans (`forceLayoutIterate`), so a program can check
- * whether it is stopped between them.
+ * iterations run in spans (`forceLayoutIterate`; `forceLayoutStep` gives
+ * them), so a program can check whether it is stopped between them.
  *
  * Pure: importable in Node, a worker and the page.
  *
@@ -40,6 +47,9 @@ import { draw, key3, unit } from './rng.js';
 
 /** How many iterations a layout takes: a recipe constant, recorded with it. */
 export const FORCE_LAYOUT_ITERATIONS = 500;
+
+/** Node pairs a step of a layout walks at most between two checkpoints (`forceLayoutStep`). */
+const STEP_PAIRS = 1 << 20;
 
 /** The temperature at the first iteration: the most a node moves in it, in units of the frame's side. */
 const START_TEMPERATURE = 0.1;
@@ -170,4 +180,100 @@ export function forceLayoutIterate(pos, disp, nodes, dimensions, edgeA, edgeB, e
       for (let axis = 0; axis < dimensions; axis++) pos[at + axis] += disp[at + axis] * step;
     }
   }
+}
+
+/**
+ * Step `step` of a layout of `iterations` in all, from where each node
+ * starts (`forceLayoutStart`, at step 0): as many iterations as walk about
+ * `STEP_PAIRS` pairs of nodes, one at least. The arguments are
+ * `forceLayoutStart`'s and `forceLayoutIterate`'s.
+ *
+ * @param {Float64Array} pos
+ * @param {Float64Array} disp
+ * @param {number} nodes
+ * @param {number} dimensions
+ * @param {Int32Array} edgeA
+ * @param {Int32Array} edgeB
+ * @param {Float64Array} edgeW
+ * @param {number} edges
+ * @param {number} step
+ * @param {number} iterations
+ * @param {number} seed
+ * @returns {boolean} Whether iterations are left: the next step runs them
+ */
+export function forceLayoutStep(pos, disp, nodes, dimensions, edgeA, edgeB, edgeW, edges, step, iterations, seed) {
+  if (step === 0) forceLayoutStart(pos, nodes, dimensions, seed);
+  const span = Math.max(1, Math.floor(STEP_PAIRS / Math.max(1, nodes * nodes)));
+  const from = step * span;
+  const to = Math.min(iterations, from + span);
+  forceLayoutIterate(pos, disp, nodes, dimensions, edgeA, edgeB, edgeW, edges, from, to, iterations);
+  return to < iterations;
+}
+
+/**
+ * A pair's connectivity as a layout of groups reads it: the float32 a
+ * record of the groups holds it as wherever it is read from
+ * (`data/anndata/paga-record.js`), so PAGA computing it in float64 lays its
+ * groups out by the same numbers as a start reading the record it wrote.
+ *
+ * @param {number} connectivity
+ * @returns {number}
+ */
+function layoutConnectivity(connectivity) {
+  return Math.fround(connectivity);
+}
+
+/**
+ * Whether a pair of groups joined with `connectivity` is laid out, and
+ * counted as an edge: at the threshold it is, its connectivity read as a
+ * layout reads it (`layoutConnectivity`).
+ *
+ * @param {number} connectivity
+ * @param {number} threshold
+ * @returns {boolean}
+ */
+export function reachesThreshold(connectivity, threshold) {
+  return layoutConnectivity(connectivity) >= threshold;
+}
+
+/**
+ * The edges a graph of groups is laid out over: of its first `pairs` pairs
+ * (`fromA`, `fromB`, joined with `fromW`), those that reach `threshold`, in
+ * their order, each pulled by its connectivity as a layout reads it
+ * (`layoutConnectivity`), into the first elements of `edgeA`, `edgeB`,
+ * `edgeW`. Those may be the arrays the pairs are read from.
+ *
+ * @param {ArrayLike<number>} fromA
+ * @param {ArrayLike<number>} fromB
+ * @param {ArrayLike<number>} fromW
+ * @param {number} pairs
+ * @param {number} threshold
+ * @param {Int32Array} edgeA
+ * @param {Int32Array} edgeB
+ * @param {Float64Array} edgeW
+ * @returns {number} How many they are
+ */
+export function layoutEdges(fromA, fromB, fromW, pairs, threshold, edgeA, edgeB, edgeW) {
+  let edges = 0;
+  for (let pair = 0; pair < pairs; pair++) {
+    if (!reachesThreshold(fromW[pair], threshold)) continue;
+    edgeA[edges] = fromA[pair];
+    edgeB[edges] = fromB[pair];
+    edgeW[edges++] = layoutConnectivity(fromW[pair]);
+  }
+  return edges;
+}
+
+/**
+ * The parameters of a layout of a graph of groups, checked; `refuse` throws
+ * the words, as the program that takes them says who refuses.
+ *
+ * @param {{dimensions: number, iterations: number, threshold: number, seed: number}} params
+ * @param {(words: string) => never} refuse
+ */
+export function requireGroupsLayout({ dimensions, iterations, threshold, seed }, refuse) {
+  if (dimensions !== 2 && dimensions !== 3) refuse(`groups are laid out in 2 or 3 dimensions, not ${String(dimensions)}.`);
+  if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(`iterations is a whole number of 1 or more, not ${String(iterations)}.`);
+  if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 1)) refuse(`threshold is a connectivity above 0 and at most 1, not ${String(threshold)}.`);
+  if (!Number.isSafeInteger(seed) || seed < 0) refuse(`seed is a whole number of 0 or more, not ${String(seed)}.`);
 }

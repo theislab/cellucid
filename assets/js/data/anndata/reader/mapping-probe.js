@@ -11,8 +11,7 @@
  */
 
 import { defaultGraph, expressionRuleInputs } from '../../data-mapping.js';
-import { isGroup } from '../../../formats/store.js';
-import { child, requireMapping, validateDataFrame } from '../elements.js';
+import { child, requireMapping, storedElement, validateDataFrame } from '../elements.js';
 import { probeColumns, readDataFrameIndex } from '../dataframe.js';
 import { readLog1pRecord } from '../uns.js';
 import { storedMatrix, regionReader, storedValueFacts, probeElement } from '../probe.js';
@@ -156,19 +155,20 @@ export class AnnDataReaderMappingProbeMethods {
     let raw = null;
     let rawShape = null;
     const rawGroup = child(group, 'raw');
-    if (isGroup(rawGroup) && rawGroup.has('X')) {
-      const rawX = probeElement('X', rawGroup.get('X'));
+    const rawNode = storedElement(rawGroup, 'X');
+    if (rawNode !== null) {
+      const rawX = probeElement('X', rawNode);
       rawShape = rawX.shape?.length === 2 ? rawX.shape : [0, 0];
       raw = {
         nVars: rawX.shape?.length === 2 ? rawX.shape[1] : 0,
-        X: { storage: rawX.storage, dtype: rawX.dtype, ...await factsOf(rawGroup.get('X'), undefined, child(child(stored, 'raw'), 'X'), 'raw.X') },
+        X: { storage: rawX.storage, dtype: rawX.dtype, ...await factsOf(rawNode, undefined, child(child(stored, 'raw'), 'X'), 'raw.X') },
         varColumns: rawGroup.has('var') ? probeColumns(rawGroup.get('var'), format, `${label} raw.var`, rawX.shape?.length === 2 ? rawX.shape[1] : null) : [],
       };
     }
     let matrixX = null;
     let nVars = null;
-    if (group.has('X')) {
-      const node = group.get('X');
+    const node = storedElement(group, 'X');
+    if (node !== null) {
       const probe = probeElement('X', node);
       // Whether X is scaled decides between it and raw (`defaultExpression`):
       // asked only when there is a raw to choose.

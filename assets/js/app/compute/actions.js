@@ -122,19 +122,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     })().catch(error => reportActionFailure(error, { category: 'analysis' }));
   }
 
-  /**
-   * The embedding the view in focus shows, by its canonical id; null when it
-   * shows none, or when no layout of it is published (it shows nothing yet).
-   */
-  function activeLayout() {
-    try {
-      return state.getViewLayoutKey(state.getActiveViewId());
-    } catch (error) {
-      if (error instanceof RangeError) return null;
-      throw error;
-    }
-  }
-  const run = createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater, activeLayout });
+  const run = createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater });
   computed.provide({ make: run.make, lands: landing.lands });
 
   /**
@@ -162,12 +150,16 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     const recipe = withheld ? withheldParams(result.recipe.params) : result.recipe.params;
     // What the recipe that ran says: what a run resolved (an Automatic choice, a target) over what was asked.
     const params = resolvedParams(method, result.asked.params, recipe);
+    const diagnostics = diagnosticsOf(method, result.recipe.params);
+    // A list a plot of its details draws (a divergence by iteration) is read there, in its plot and its table, and is
+    // no list of its own among the numbers.
+    const drawnLists = new Set(diagnostics.flatMap(each => each.reads.summary));
     return {
       ...row,
       // A target withheld is no row of the recipe.
       recipe: recipeRows(recipe === result.recipe.params ? result.recipe : { ...result.recipe, params: withoutKey(recipe, TARGET_SUM) }),
       summary,
-      summaryRows: method.summary.filter(entry => Object.hasOwn(summary, entry.key)).map(entry => ({ key: entry.key, label: entry.label, value: summary[entry.key], unit: entry.unit })),
+      summaryRows: method.summary.filter(entry => Object.hasOwn(summary, entry.key) && !(entry.type === 'numbers' && drawnLists.has(entry.key))).map(entry => ({ key: entry.key, label: entry.label, value: summary[entry.key], unit: entry.unit })),
       notes: result.summary === null ? [] : method.notes(summary),
       scanpy: method.code(params, inputsRead(result.recipe, id => byId.get(id))),
       differsFromScanpy: [...method.differsFromScanpy],
@@ -175,7 +167,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
       elementsAbout: result.elements.map(elementAbout),
       // The plots its details draw (each says whether it reads the results computed from it), and whether its values
       // are here to draw them from.
-      diagnostics: diagnosticsOf(method, result.recipe.params).map(each => ({ id: each.id, title: each.title, dependants: each.reads.dependants })),
+      diagnostics: diagnostics.map(each => ({ id: each.id, title: each.title, dependants: each.reads.dependants })),
       made: computed.statusOf(result.id)?.made === true,
     };
   }

@@ -12,8 +12,9 @@
  *
  * - `resolve(params, shape)` answers every value the numbers depend on (a
  *   result's recipe holds them): the parameters asked for and the ones a
- *   rule derives from the latent's size (which search runs, its trees and
- *   the columns it searches: `numerics/programs/neighbor-search.js`).
+ *   rule derives from the latent's size (which search runs, its trees, the
+ *   columns it searches and those a round joins:
+ *   `numerics/programs/neighbor-search.js`).
  * - `chain(resolved, shape, fed)` answers the engine steps (the search,
  *   then the graph's weights from its lists), the engine inputs each of the
  *   method's inputs fills (`takes`) and the engine outputs each of its
@@ -50,12 +51,12 @@ const WEIGHTS = 'umap';
  * searches a latent space records its search so (`searchOf` reads it back).
  *
  * @param {{cells: number, dimensions: number, k: number}} shape - `k`: the other cells a list holds
- * @returns {{exact: boolean, trees?: number, columns_searched?: number, leaf_size?: number, rounds?: number, delta?: number}}
+ * @returns {{exact: boolean, trees?: number, columns_searched?: number, columns_joined?: number, leaf_size?: number, rounds?: number, delta?: number}}
  */
 export function searchRecipe({ cells, dimensions, k }) {
   if (neighborProgramFor(cells) === NEIGHBOR_EXACT) return { exact: true };
   const rule = neighborSearchParams({ cells, dimensions, k });
-  return { exact: false, trees: rule.trees, columns_searched: rule.kappa, leaf_size: rule.leafSize, rounds: rule.rounds, delta: rule.delta };
+  return { exact: false, trees: rule.trees, columns_searched: rule.kappa, columns_joined: rule.join, leaf_size: rule.leafSize, rounds: rule.rounds, delta: rule.delta };
 }
 
 /**
@@ -71,7 +72,7 @@ export function searchOf(params, k, seed) {
   return {
     program: NEIGHBOR_SEARCH,
     params: {
-      d: params.dimensions, k, kappa: params.columns_searched, trees: params.trees, leafSize: params.leaf_size,
+      d: params.dimensions, k, kappa: params.columns_searched, join: params.columns_joined, trees: params.trees, leafSize: params.leaf_size,
       rounds: params.rounds, delta: params.delta, seed,
     },
   };

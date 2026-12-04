@@ -8,12 +8,13 @@
  * shared memory, 3 on handed-over buffers; a WebAssembly program runs its
  * twin and its binary. Every run must give the bytes of the first
  * (`helpers/compare-program.mjs`). A program joins by its line in that
- * list, and one that gives no example is refused by name. Here each example
- * is compared under the cuts that lead (`programCuts`: the first of each way
- * it is read, and the program's first held resident), and its plan is held
- * to the work it states there; `numerics-programs-sweep` does both under
- * every other cut, and holds every phase to its buffers and scratch under
- * all of them, in `npm test`.
+ * list, and one that gives no example is refused by name. Here each program
+ * is compared under the cuts that lead (`programCuts`: its first example, its
+ * representative case, under the first cut of each way it is read, and the
+ * program's first cut held resident), and its plan is held to the work it
+ * states there; `numerics-programs-sweep` does both for every other example
+ * and cut, and holds every phase to its buffers and scratch under all of
+ * them, in `npm test`.
  *
  * An executor makes no array for a call: one thread, and each member of a
  * gang over both transports, makes as many arrays for a run of many calls as
@@ -47,7 +48,7 @@ before(() => {
 after(() => gang.close());
 
 for (const program of [...PROGRAMS, ...COMPARED_TOYS]) {
-  test(`${program.id}: the same bytes in one thread, reversed, and on gangs over both transports, under the leading cuts`, async () => {
+  test(`${program.id}: the same bytes in one thread, reversed, and on gangs over both transports, under the cuts that lead, its first example's`, async () => {
     await compareProgram(program, gang);
   });
 }

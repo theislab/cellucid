@@ -70,7 +70,7 @@
  */
 
 import { isArrayNode, isGroup } from '../../formats/store.js';
-import { attributeValue, child, elementBytes, encodingType, frameRows, textArrayOf, valueKind } from './elements.js';
+import { attributeValue, child, elementBytes, encodingType, frameRows, storedElement, textArrayOf, valueKind } from './elements.js';
 import { readRowSlabs, readStored } from './values.js';
 import { readNullableValues } from './dataframe.js';
 import { bestGuessOrder, compareCodePoints, defaultExpression, expressionRuleInputs, vectorFieldKeys } from '../data-mapping.js';
@@ -131,7 +131,7 @@ const BYTE_READ_BLOCK_BYTES = REMOTE_POLICY.mergeGapBytes;
 
 /** The cell count of a store root, from metadata: `X`'s rows, else the obs index's length. */
 function storeCellCount(root) {
-  const X = child(root, 'X');
+  const X = storedElement(root, 'X');
   if (X !== null) {
     if (isArrayNode(X)) return X.shape[0];
     const shape = attributeValue(X, 'shape');
@@ -162,8 +162,8 @@ function storeCellCount(root) {
  */
 export async function defaultExpressionPath(root, { launch = null, read = null } = {}) {
   if (typeof launch === 'string' && launch !== '' && child(root, launch) !== null) return launch;
-  const X = child(root, 'X');
-  const rawX = child(child(root, 'raw'), 'X');
+  const X = storedElement(root, 'X');
+  const rawX = storedElement(child(root, 'raw'), 'X');
   const shapeOf = node => (isArrayNode(node) ? node.shape : attributeValue(node, 'shape'));
   const layers = child(root, 'layers');
   const layerNames = isGroup(layers) ? layers.keys() : [];

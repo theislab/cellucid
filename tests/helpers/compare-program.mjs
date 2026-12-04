@@ -25,12 +25,14 @@
  * made once. None may change a byte: a cut follows memory, never the data.
  *
  * The cuts that lead (`programCuts`) answer first whether the executors
- * agree: the first cut of each way an example is read (its own slots and row
- * units), and the first cut of the program held resident, the one mode no
- * first cut reaches. `npm run test:core` compares under those
- * (`numerics-programs`), and `npm test` under every other cut as well
- * (`numerics-programs-sweep`). The same split holds a program's plan to the
- * work it states (`assertPlanStatesWork`).
+ * agree: those of the program's first example, its representative case, the
+ * first cut of each way it is read (its own slots and row units), and the
+ * first cut of the program held resident, the one mode no first cut
+ * reaches. `npm run test:core` compares under those (`numerics-programs`),
+ * so a program's time there is one example's whatever it adds, and `npm
+ * test` every other example and cut as well (`numerics-programs-sweep`). The
+ * same split holds a program's plan to the work it states
+ * (`assertPlanStatesWork`).
  */
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -137,18 +139,18 @@ export function cutsOf(program, inputs) {
 
 /**
  * Every example of `program` with the cuts it is compared under, each
- * saying whether it leads (module overview): the first of each way, and the
- * first held resident of the whole program.
+ * saying whether it leads (module overview): the first of each way of the
+ * first example, and the first held resident of the whole program.
  *
  * @param {Object} program
  * @returns {Array<{example: Object, cuts: Array<ReturnType<typeof cutsOf>[number] & {leads: boolean}>}>}
  */
 export function programCuts(program) {
   let heldLeads = true;
-  return program.examples.map(example => ({
+  return program.examples.map((example, at) => ({
     example,
     cuts: cutsOf(program, example.inputs(makeStream(1))).map(cut => {
-      const leads = cut.first || (cut.held && heldLeads);
+      const leads = (at === 0 && cut.first) || (cut.held && heldLeads);
       if (cut.held) heldLeads = false;
       return { ...cut, leads };
     }),
@@ -156,9 +158,10 @@ export function programCuts(program) {
 }
 
 /**
- * Compare every example of `program` across the executors, under the cuts
- * that lead (`programCuts`), or (`sweep`) under every other cut. Either
- * way each run is compared with the first, in one thread under the first cut.
+ * Compare the examples of `program` across the executors, under the cuts
+ * that lead (`programCuts`), or (`sweep`) under every other cut of every
+ * example. Either way each run is compared with the example's first, in one
+ * thread under its first cut.
  *
  * @param {Object} program
  * @param {ReturnType<typeof import('./node-gang.mjs').startNodeGang>} gang - At least three threads
@@ -168,6 +171,8 @@ export async function compareProgram(program, gang, { sweep = false } = {}) {
   assert.ok(program.examples.length > 0, `Program '${program.id}' gives no examples: the comparison of its bytes across workers and transports has nothing to run.`);
   const { twin, module, wide } = await kernelsOf(program);
   for (const { example, cuts } of programCuts(program)) {
+    // An example none of whose cuts is in this tier is run in the other alone.
+    if (cuts.every(cut => cut.leads === sweep)) continue;
     const { params } = example;
     const first = runInline(program, { params, inputs: cuts[0].inputs, kernels: twin, guard: true, slots: cuts[0].slots });
     for (const [at, { what: cut, inputs, slots, leads }] of cuts.entries()) {
@@ -180,7 +185,8 @@ export async function compareProgram(program, gang, { sweep = false } = {}) {
         assertSameRun(first, await runOnGang(gang, program, { params, inputs, members, transport, module, slots }), `${what}, ${members} workers ${transport}`);
       }
     }
-    if (wide !== null && !sweep) {
+    // The 64-bit binary under the example's first cut, in the tier that cut leads in.
+    if (wide !== null && cuts[0].leads !== sweep) {
       const { what: cut, inputs, slots } = cuts[0];
       const what = `${program.id}, ${example.name}${cut}`;
       assertSameRun(first, runInline(program, { params, inputs, kernels: wide, wide: true, guard: true, slots }), `${what}, the 64-bit binary`);
@@ -193,15 +199,16 @@ export async function compareProgram(program, gang, { sweep = false } = {}) {
 
 /**
  * Every phase `program`'s plan calls with units to run, under the cuts that
- * lead (`programCuts`) or (`sweep`) under every other cut, is
- * work it states, at a rate on each transport: a phase called and not
- * stated is priced by nothing.
+ * lead (`programCuts`) or (`sweep`) under every other cut, is work it
+ * states, at a rate on each transport, and no phase is called more often
+ * than its work states: a phase called and not stated, or a call beyond
+ * those stated, is time no price counts.
  *
  * @param {Object} program
  * @param {{kernels?: Object, sweep?: boolean}} [options] - `kernels`: what a WebAssembly program runs with
  */
 export function assertPlanStatesWork(program, { kernels, sweep = false } = {}) {
-  /** The phases a plan called with units to run, by the shape it ran at. */
+  /** Every phase call the plan made, whether it had units to run, and the shape it ran at. */
   const called = [];
   const recording = Object.freeze({
     ...program,
@@ -210,7 +217,7 @@ export function assertPlanStatesWork(program, { kernels, sweep = false } = {}) {
       let step = steps.next();
       while (!step.done) {
         const [name] = step.value;
-        if (Object.hasOwn(program.phases, name) && unitsOf(program, name, S) > 0) called.push({ name, S, params });
+        if (Object.hasOwn(program.phases, name)) called.push({ name, S, params, units: unitsOf(program, name, S) > 0 });
         step = steps.next(yield step.value);
       }
       return step.value;
@@ -221,10 +228,21 @@ export function assertPlanStatesWork(program, { kernels, sweep = false } = {}) {
       if (leads === sweep) continue;
       called.length = 0;
       runInline(recording, { params: example.params, inputs, kernels, slots });
-      for (const { name, S, params } of called) {
+      /** By phase, the calls made. */
+      const made = new Map();
+      for (const { name, S, params, units } of called) {
+        made.set(name, (made.get(name) ?? 0) + 1);
+        if (!units) continue;
         const stated = workOf(program, S, params).map(entry => entry.phase);
         assert.ok(stated.includes(name), `${program.id}, ${example.name}: its plan calls '${name}', which its work (${stated.join(', ')}) does not state: no price counts it`);
         for (const transport of ['shared', 'handed']) assert.ok(program.rates[transport][name] > 0, `${program.id}: '${name}' has no rate ${transport}`);
+      }
+      if (called.length === 0) continue;
+      const { S, params } = called[0];
+      const stated = new Map(workOf(program, S, params).map(({ phase, calls }) => [phase, calls]));
+      for (const [name, times] of made) {
+        if (!stated.has(name)) continue;
+        assert.ok(times <= stated.get(name), `${program.id}, ${example.name}: its plan calls '${name}' ${times} times, more than the ${stated.get(name)} its work states: no price counts the rest`);
       }
     }
   }

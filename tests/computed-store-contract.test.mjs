@@ -144,7 +144,8 @@ test('every kind of element is stored, read again by a later visit as it was giv
       // A value by the categories of a labeling keeps them beside it.
       labeling: { key: 'leiden', categories: ['0', '1', '2'] },
     },
-    { slot: 'uns', key: 'note', role: 'final', value: { resolution: 1, words: ['a', 'b'] } },
+    // A null leaf is anndata's null element, as scanpy's `None` (a density over every cell: no covariate).
+    { slot: 'uns', key: 'note', role: 'final', value: { resolution: 1, words: ['a', 'b'], covariate: null } },
     // raw's genes (`raw/var`, `raw/varm`), the dataset's and a modality's.
     { slot: 'raw.var', key: 'dispersions', role: 'final', column: { kind: 'numbers', values: Float32Array.of(0.5, NaN, 2, 1.25, 0) } },
     { slot: 'raw.var', key: 'highly_variable', modality: 'rna', role: 'final', column: { kind: 'booleans', values: Uint8Array.of(1, 0, 0, 1, 1) } },
@@ -180,7 +181,7 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.deepEqual(about['obs/dpt_pseudotime'], { encoding: 'array', dtype: '<f4', shape: [n], range: [0, Math.fround((n - 1) / n)], missing: 1 });
   assert.deepEqual(about['obsm/X_umap'], { encoding: 'array', dtype: '<f4', shape: [n, 2] });
   assert.deepEqual(about['obsp/connectivities'], { encoding: 'csr_matrix', dtype: '<f4', shape: [4, 4], nnz: 4 });
-  assert.deepEqual(about['uns/note'], { encoding: 'dict', value: { resolution: 1, words: ['a', 'b'] } }, 'a value that is JSON alone is said whole');
+  assert.deepEqual(about['uns/note'], { encoding: 'dict', value: { resolution: 1, words: ['a', 'b'], covariate: null } }, 'a value that is JSON alone is said whole');
   assert.deepEqual(about['uns/paga'], { encoding: 'dict', groups: 'leiden', categories: ['0', '1', '2'] }, 'a value by a labeling says which, and its categories in order');
   assert.deepEqual(about['obsm/palantir_fate_probabilities'], { encoding: 'dataframe', dtype: '<f4', shape: [n, 3], columns: ['Alpha', 'Beta cells', 'Delta'] }, 'a frame lists its columns while its bytes are gone');
   assert.deepEqual(about['uns/iroot'], { encoding: 'numeric-scalar', value: 977 }, 'a cell is said whole: it is placed while its result is not here');
@@ -207,6 +208,7 @@ test('every kind of element is stored, read again by a later visit as it was giv
   assert.equal(nodeOf(root, 'obsp', 'connectivities').attrs['encoding-type'], 'csr_matrix');
   assert.equal(nodeOf(root, 'obs', 'batch_size').attrs['encoding-type'], 'nullable-integer');
   assert.equal(nodeOf(root, 'uns').attrs['encoding-type'], 'dict');
+  assert.deepEqual(nodeOf(root, 'uns', 'note', 'covariate').attrs, { 'encoding-type': 'null', 'encoding-version': '0.1.0' }, 'a null leaf is anndata\'s null element');
   // A frame is its rows with its column names beside them; a cell and cells are original positions.
   assert.deepEqual(await nodeOf(root, 'obsm', 'palantir_fate_probabilities').read(), elements[16].frame.values);
   assert.deepEqual(nodeOf(root, 'obsm', 'palantir_fate_probabilities').attrs.columns, ['Alpha', 'Beta cells', 'Delta']);
@@ -231,6 +233,7 @@ test('every kind of element is stored, read again by a later visit as it was giv
     if (form === 'cell') assert.equal(spec.cell, held.cell, `${slot}/${key}: its cell`);
     if (form === 'cells') assert.deepEqual(Array.from(spec.cells), Array.from(held.cells), `${slot}/${key}: its cells, in their order`);
     assert.deepEqual(spec.labeling, held.labeling, `${slot}/${key}: the labeling it is by, or none`);
+    if (form === 'value' && slot === 'uns' && key === 'note') assert.deepEqual(spec.value, held.value, `${slot}/${key}: its value whole, its null leaf null`);
     const second = await again.put(claim.write, spec);
     assert.equal(second.digest, element.digest, `${element.slot}/${element.key} read and stored again`);
     assert.equal(second.bytes, element.bytes);

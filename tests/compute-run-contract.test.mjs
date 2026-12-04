@@ -19,7 +19,8 @@
  *   mapped one), a labeling named or the sample field, a gene column or
  *   every gene, the gene families by the names the mapping names, and a
  *   result named, found newest, found as the file's own keys or made
- *   first; what is not there is refused with what is;
+ *   first, a root's field, terminal states left to the method, a
+ *   pseudotime of a numeric field; what is not there is refused with what is;
  * - a method that reads the matrix reads it as a stream while its program
  *   runs, by cells and by genes, on both transports: the bytes the same
  *   program gives in one thread, a price made of its traversals that a
@@ -46,16 +47,15 @@ import { UndrawableContinuousPayloadError, createNonFiniteTally } from '../asset
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import {
   STATED_ACTION, STATED_FILLS, STATED_LANDING, STATED_PASS_ENTRY_NS, STATED_PASS_INTAKE_NS, STATED_STORE, actionMs, forgetMeasured, landingMs, noteAction, noteFill, noteLanded, noteStored,
-  passesOf, priceOfPlans,
+  chainSplit, noteReopen, noteSized, passesOf, priceOfPlans, reopenMs, sizingMs, STATED_SIZING_MS,
 } from '../assets/js/app/compute/price.js';
 import { defineMethod, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
-import { chainSplit } from '../assets/js/app/compute/run.js';
 import { createResolver, planSignature } from '../assets/js/app/compute/resolve.js';
 import { GENE_FAMILIES } from '../assets/js/app/analysis/shared/gene-sets.js';
 import { chosenCellsRows, neededOption, priceLine, queueLineParts } from '../assets/js/app/compute/ui/family-row.js';
 import { automaticPseudotimeKey, pseudotimeCandidates } from '../assets/js/app/compute/candidates.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
-import { COMPUTE_PART, measuredKernelNs } from '../assets/js/app/worker-pool/kernel-run.js';
+import { COMPUTE_PART, measuredKernelRuns } from '../assets/js/app/worker-pool/kernel-run.js';
 import { SLAB_BYTES } from '../assets/js/data/anndata/values.js';
 import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { SLOT_ENTRIES, passPlan } from '../assets/js/numerics/pass/cuts.js';
@@ -68,11 +68,11 @@ import { array, sparse } from './helpers/anndata-store.mjs';
 import { memoryAllowanceBytes, memoryReport, setWorkingSet } from '../assets/js/data/memory-budget.js';
 import { awaitWithSignal, isCancellation } from '../assets/js/utils/abort.js';
 import {
-  DATASET_KEY, GROUPS, LATENT, heard, idOf, openComputePage, plantedDataset, plantedLatent, readElement, stepsOf,
+  DATASET_KEY, GROUPS, LATENT, heard, idOf, loadFieldsOf, openComputePage, palantirPricedTightest, plantedDataset, plantedLatent, readElement, stepsOf,
 } from './helpers/compute-page.mjs';
 import { PASS_GENES, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts } from './helpers/compute-counts.mjs';
 import { TOTALS_METHOD, runOnLatent } from './helpers/compute-run.mjs';
-import { EXAMPLE_SPEC, EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { closesSettled } from './helpers/engine-events.mjs';
 import { standStillClock } from './helpers/page-clock.mjs';
 import { until } from './helpers/until.mjs';
@@ -273,6 +273,103 @@ function countedNow() {
   const parts = Object.entries(memoryReport().workingSet).filter(([part]) => part === COMPUTE_PART || part.startsWith('compute read'));
   return { parts, bytes: parts.reduce((sum, [, bytes]) => sum + bytes, 0) };
 }
+
+test('a kernel sized by what it reads is sized once a dispatch, and its sizing is priced as this page measured it, apart from its action\'s own stages', async t => {
+  const page = await openComputePage(t, { isolated: true });
+  const { compute, n } = page;
+  const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
+  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  await closesSettled();
+  const density = methodOf('embedding-density');
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const planOf = async params => (await resolver.runPlans(density, { ...density.options.defaults(), ...params }, { pricing: true })).at(-1);
+  forgetMeasured();
+  // Before any sizing measured: a fixed part and the kernel's stated time a cell.
+  const grouped = await planOf({ groupby: 'cell_type' });
+  const { cellNs } = density.kernel.sizedBy.measured(grouped.shape);
+  assert.ok(Math.abs(sizingMs(grouped) - STATED_SIZING_MS - (n * cellNs) / 1e6) < 1e-9, 'as stated');
+  // A sizing reads the embedding's rows into the page (the run's step reads them through its own fill): on a page
+  // clock that moves only by what the test makes take time, each takes 300 ms.
+  const clock = standStillClock(t);
+  let sizings = 0;
+  const columns = page.adapter.getObsmColumns.bind(page.adapter);
+  page.adapter.getObsmColumns = (...args) => {
+    sizings++;
+    clock.advance(300);
+    return columns(...args);
+  };
+  t.after(() => { page.adapter.getObsmColumns = columns; });
+  await page.act('compute.embedding-density', { groupby: 'cell_type' });
+  await compute.queue.whenIdle();
+  assert.equal(sizings, 1, 'one dispatch sizes once');
+  const own = actionMs();
+  assert.ok(Math.abs(own.ms) < 1e-6 && Math.abs(own.beforeChainMs) < 1e-6, `its sizing is not its action's own: ${JSON.stringify(own)}`);
+  assert.ok(Math.abs(sizingMs(grouped) - 300) < 1e-6, `its sizing as measured: ${sizingMs(grouped)}`);
+  // A price sizes its plan as a run does, and is measured alike; it counts the median of what was measured at the size.
+  await compute.priceRun('compute.embedding-density', { groupby: 'cell_type', key_added: 'again' });
+  assert.equal(sizings, 2);
+  const before = priceOfPlans([grouped]).ms;
+  for (let more = 0; more < 3; more++) noteSized({ ...grouped, sizingMs: 900 });
+  assert.ok(Math.abs(priceOfPlans([grouped]).ms - before - 600) < 1e-6, 'the price moves by what the sizing measured');
+  // A sizing of another series (over every cell) says nothing of one by group.
+  const whole = await planOf({});
+  noteSized({ ...whole, sizingMs: 5000 });
+  assert.ok(Math.abs(sizingMs(grouped) - 900) < 1e-6);
+  assert.ok(Math.abs(sizingMs(whole) - 5000) < 1e-6);
+});
+
+test('a run\'s own parts are priced from what this page measured nearest their size: a small run from small runs, never from a line through larger ones', t => {
+  forgetMeasured();
+  t.after(forgetMeasured);
+  // Two landings of 2 elements, and a slow one and a quick one of 40: a line through them would price 2 elements at
+  // what neither of 2 took.
+  noteLanded(2, 6);
+  noteLanded(2, 7);
+  noteLanded(40, 400);
+  noteLanded(40, 100);
+  assert.equal(landingMs(2), 6.5, 'a size measured: the median of its measurements');
+  assert.equal(landingMs(40), 250);
+  assert.equal(landingMs(21), 6.5 + ((250 - 6.5) * (21 - 2)) / (40 - 2), 'between two sizes measured: on the line between them');
+  const stated = count => STATED_LANDING.landingMs + count * STATED_LANDING.elementMs;
+  assert.ok(Math.abs(landingMs(1) - (6.5 * stated(1)) / stated(2)) < 1e-9, 'below the least measured: scaled as stated');
+  assert.ok(Math.abs(landingMs(80) - (250 * stated(80)) / stated(40)) < 1e-9, 'above the most measured: scaled as stated');
+  // A larger size measured quicker than a smaller one is priced no less: a share never costs more than a larger one.
+  noteLanded(10, 1);
+  noteLanded(10, 2);
+  assert.equal(landingMs(10), 6.5);
+  for (let count = 1; count < 100; count++) assert.ok(landingMs(count + 1) >= landingMs(count), `${count + 1} elements against ${count}`);
+});
+
+test('a chain the run opens after its earlier one closed is priced at what this page took to open one, apart from the action\'s own', async t => {
+  const page = await openComputePage(t, { dataset: { n: 480, adt: 400, latent: false } });
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const neighbors = methodOf('neighbors');
+  // A gene selection, PCA cut by its genes, and neighbors reading PCA stored: three chains, two opened after a close.
+  const plans = await resolver.runPlans(neighbors, neighbors.options.defaults(), { pricing: true });
+  forgetMeasured();
+  t.after(forgetMeasured);
+  const stated = reopenMs();
+  const before = priceOfPlans(plans);
+  noteReopen(stated + 100);
+  const after = priceOfPlans(plans);
+  assert.deepEqual(after.steps.map((step, at) => Math.round(step.ms - before.steps[at].ms)), [0, 100, 100]);
+  // A run of one chain opens none again: Leiden with its graph made first, linked, on a latent the file stores.
+  const plain = await openComputePage(t);
+  const leiden = methodOf('leiden');
+  const one = await createResolver({ state: plain.state, computed: plain.computed, getAdapter: () => plain.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' })
+    .runPlans(leiden, leiden.options.defaults(), { pricing: true });
+  assert.equal(one.filter(plan => !plan.reuse).length, 2, 'neighbors made first, linked in one chain');
+  noteReopen(stated + 100);
+  const once = priceOfPlans(one).ms;
+  noteReopen(stated + 1000);
+  noteReopen(stated + 1000);
+  assert.equal(priceOfPlans(one).ms, once);
+  // The run notes what each opening took: three chains, two noted.
+  forgetMeasured();
+  await page.act('compute.neighbors', {});
+  await page.compute.queue.whenIdle();
+  assert.notEqual(reopenMs(), stated, 'measured');
+});
 
 test('a step\'s fills are counted beside its chain\'s arena while the reader holds them, each at what it holds, and the price holds them all', async t => {
   const n = 300;
@@ -684,24 +781,32 @@ test('the price is the run\'s own plan: it refuses only what Run would, says wha
 
 /**
  * A resolver of the page, and the method that reads every kind of input
- * (`helpers/compute-example-method.mjs`). The reader's facts of a matrix
+ * (`helpers/compute-example-method.mjs`), planned with a root (the earliest
+ * cell of the first group) and a pseudotime (the latent space's first
+ * column, a numeric field of the page). The reader's facts of a matrix
  * are its matrix pass's, which this page's reader does not hold: a fake
  * answers them, and says what it was asked.
  */
-function everyKind(page) {
+function everyKind(t, page) {
   const asked = [];
+  // The groups as planted, loaded; the numeric fields read through the page's loader.
+  Object.assign(page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type'), {
+    categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true,
+  });
+  loadFieldsOf(t, page);
   page.adapter.matrixPassFacts = async (path, { scope }) => {
     asked.push({ path, scope });
     return { orientation: 'cells', rows: page.n, varAxis: 'var', geneCount: 2, selected: 2, entries: 3 * page.n, entriesExact: true, holdsCounts: false };
   };
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
   const method = defineMethod(EXAMPLE_SPEC);
-  return { resolver, method, asked, plan: (params = {}, options = {}) => resolver.runPlans(method, { ...method.options.defaults(), ...params }, options) };
+  const started = { root: { field: 'cell_type', category: GROUPS[0], cell: null }, pseudotime: `${LATENT.key}[0]` };
+  return { resolver, method, asked, plan: (params = {}, options = {}) => resolver.runPlans(method, { ...method.options.defaults(), ...started, ...params }, options) };
 }
 
-test('a plan reads every kind of input: the mapped matrix, every cell together, every gene, the families by the gene names, a result made first', async t => {
+test('a plan reads every kind of input: the mapped matrix, every cell together, every gene, the families by the gene names, a result made first, a root, terminal states left to the method, a pseudotime', async t => {
   const page = await openComputePage(t);
-  const { plan, asked } = everyKind(page);
+  const { plan, asked } = everyKind(t, page);
   for (const pricing of [true, false]) {
     const plans = await plan({}, { pricing });
     assert.deepEqual(plans.map(each => [each.method.id, each.why]), [['neighbors', 'needs'], ['leiden', 'needs'], ['example-set', 'asked']], 'the result it reads is made first, with what that needs');
@@ -714,11 +819,18 @@ test('a plan reads every kind of input: the mapped matrix, every cell together, 
       genes: { slot: 'var', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
       families: { slot: 'var', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, patterns: [{ family: 'mt', source: mt.source, flags: mt.flags }], ownRows: false },
       metrics: { slot: 'obs', key: 'leiden', modality: null, from: { result: leiden.id }, columns: null, keys: { labels: 'leiden' }, resultModality: null, ownRows: false },
+      // The root's field, the terminal states left to the method (nothing read), the pseudotime an obsm column.
+      root: { slot: 'obs', key: 'cell_type', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
+      states: { slot: 'obs', key: null, modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false },
+      time: { slot: 'obsm', key: LATENT.key, modality: null, from: { file: DATASET_KEY }, columns: [0, 1], ownRows: false },
     });
     assert.deepEqual(last.feeds, { metrics: { method: 1, output: 'labels' } }, 'read where the run makes it');
     assert.deepEqual(last.shape, {
       cells: page.n, expression: { genes: 2, selected: 2, entries: 3 * page.n, orientation: 'cells', holdsCounts: false, varAxis: 'var' },
       target_sum: 10_000, totals: { source: 'summed' }, log1p: null, labeling: null, genesSelected: 2, families: 1, result: { roles: ['labels'] },
+      // The root as a category's earliest cell, found when it runs; the pseudotime of no lineages.
+      cell: { field: 'cell_type', category: GROUPS[0], code: 0, cells: page.n / GROUPS.length, row: -1 }, categories: null,
+      pseudotime: { key: `${LATENT.key}[0]`, lineages: null, weights: null },
     });
     assert.equal(last.modality, null);
     assert.equal(last.varAxis, 'var');
@@ -779,7 +891,7 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
 
 test('a plan reads a labeling named or by its name, a result named or found, and refuses what is not there naming what is', async t => {
   const page = await openComputePage(t, { dataset: { labels: true } });
-  const { plan } = everyKind(page);
+  const { plan } = everyKind(t, page);
   // The file stores leiden: the file's own key is read, nothing is made.
   const [own] = await plan({ groupby: 'cell_type' }, { pricing: true });
   assert.equal(own.method.id, 'example-set');
@@ -792,9 +904,12 @@ test('a plan reads a labeling named or by its name, a result named or found, and
   Object.assign(field, { categories: undefined, categoryCount: undefined });
   const loaded = [];
   const load = page.state.ensureFieldLoaded;
-  page.state.ensureFieldLoaded = async index => {
-    loaded.push(page.state.obsData.fields[index].key);
-    Object.assign(page.state.obsData.fields[index], { categories, categoryCount });
+  // As the page's loader: another field through it, this one read once, then returned as it is.
+  page.state.ensureFieldLoaded = async (index, ...rest) => {
+    if (page.state.obsData.fields[index] !== field) return load.call(page.state, index, ...rest);
+    if (field.categories === undefined) loaded.push(field.key);
+    Object.assign(field, { categories, categoryCount });
+    return field;
   };
   const [unread] = await plan({ groupby: 'cell_type' }, { pricing: true });
   page.state.ensureFieldLoaded = load;
@@ -880,6 +995,15 @@ test('the first traversal of a versioned remote file writes what it fetches thro
   assert.equal(remade.readMs(0), linkReadMs({ bytes: 20e6, requests: 500 }, link) + readerMs + 20e6 / 1e4);
 });
 
+test('a method in two parts is priced with its second part planned as the run opens it: in the most room it does not fit, memory is the limit, said as a bound', async t => {
+  // The second part's lengths are known only once the first part ran. Where its handed-over inputs hold more than the
+  // whole chain (tens of thousands of cells) is `compute-run-paths-contract`'s.
+  const { held, tight } = await palantirPricedTightest(t, 1000);
+  assert.equal(held.limit, null);
+  assert.equal(tight.limit.what, 'memory');
+  assert.ok(tight.limit.words.includes('may need up to'), tight.limit.words);
+});
+
 test('a traversal is priced at the longer of its fetches over the link the reader prices the source at and its decoding at the rate the reader\'s decoders decode, then the reader\'s work on its entries and on the decoded bytes it takes in; a source of this machine fetches nothing', t => {
   t.after(() => holdMachine(null));
   const link = { latencyMs: 2, bytesPerMs: 1e5, concurrency: 5 };
@@ -960,11 +1084,17 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
   }
 }
 
+/**
+ * A phase held as measured at `ns` nanoseconds a count: one run of a call and of so many counts that the parts a run
+ * and a call are nothing beside them (`kernelRuns`).
+ */
+const ranAt = ns => [[1, 1e9, ns * 1e3]];
+
 test('a pass\'s price never says more for a share of the cells than for a larger one, by cells and by genes', async t => {
   for (const format of ['csr', 'csc']) {
     const page = await openPassPage(t, { format, n: 640 });
     const { state, n } = page;
-    holdMachine({ cores: 5, gangWorkers: null, passEntryNs: 20, kernelNs: Object.fromEntries([1, 2, 3].flatMap(workers => ['rows', 'cells'].map(phase => [`matrix-totals.${phase}@${workers}`, 5]))) });
+    holdMachine({ cores: 5, gangWorkers: null, passEntryNs: 20, kernelRuns: Object.fromEntries([1, 2, 3].flatMap(workers => ['rows', 'cells'].map(phase => [`matrix-totals.${phase}@${workers}`, ranAt(5)]))) });
     let last = null;
     for (const share of [0.1, 0.25, 0.5, 1]) {
       state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (cell < n * share ? 1 : 0));
@@ -999,8 +1129,8 @@ test('seurat_v3 on a row-major file is priced over every gene, and said to be es
   const page = await openCountsPage(t, { format: 'csr', X });
   // Every phase of every program measured on every gang: nothing of the price rests on a stated rate.
   const programs = await loadPrograms();
-  const kernelNs = Object.fromEntries(Object.values(programs).flatMap(program => Object.keys(program.phases).flatMap(phase => [1, 2, 3].map(workers => [`${program.id}.${phase}@${workers}`, 50]))));
-  holdMachine({ ...heldMachine(), kernelNs, passEntryNs: 5, passIntakeNs: 1 });
+  const kernelRuns = Object.fromEntries(Object.values(programs).flatMap(program => Object.keys(program.phases).flatMap(phase => [1, 2, 3].map(workers => [`${program.id}.${phase}@${workers}`, ranAt(50)]))));
+  holdMachine({ ...heldMachine(), kernelRuns, passEntryNs: 5, passIntakeNs: 1 });
   const v3 = { flavor: 'seurat_v3', key_added: 'v3' };
   const before = await page.compute.priceRun('compute.highly-variable-genes', v3);
   assert.equal(before.estimated, true, 'the genes that hold an entry are not known: the fit is priced over every gene, an estimate');
@@ -1088,7 +1218,7 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     // times the rates the run measured, no read shows, and re-reading is still never priced below holding.
     const machine = heldMachine();
     t.after(() => holdMachine(machine));
-    holdMachine({ ...machine, kernelNs: Object.fromEntries(Object.entries(measuredKernelNs()).map(([key, ns]) => [key, 1000 * ns])) });
+    holdMachine({ ...machine, kernelRuns: Object.fromEntries(Object.entries(measuredKernelRuns()).map(([key, runs]) => [key, runs.map(([calls, count, ms]) => [calls, count, 1000 * ms])])) });
     const [slowHolding, slowTight] = [await priceIn(high), await priceIn(low)];
     assert.deepEqual([slowHolding.matrixReads, slowTight.matrixReads, slowTight.workers], [holding.matrixReads, tight.matrixReads, holding.workers]);
     assert.ok(slowTight.ms - slowTight.startMs > slowHolding.ms - slowHolding.startMs, `re-read in ${slowTight.ms} ms against held in ${slowHolding.ms}`);
@@ -1194,7 +1324,7 @@ test('a pseudotime is any numeric field of the cells; Automatic reads the newest
 });
 
 test('a form needs a root before a price is asked, then a pseudotime where the data holds none; the (i) names the root and the terminal states', () => {
-  const method = defineMethod(EXAMPLE_TRAJECTORY_SPEC);
+  const method = defineMethod(EXAMPLE_SPEC);
   const record = { ...method.options.defaults() };
   const holds = reads => ({ pseudotimeChoices: () => ({ reads }) });
   const needed = neededOption(method, record, holds(null));
@@ -1204,7 +1334,7 @@ test('a form needs a root before a price is asked, then a pseudotime where the d
   assert.equal(neededOption(method, rooted, holds(null)).line, 'Needs a pseudotime');
   assert.equal(neededOption(method, rooted, holds('dpt_pseudotime')), null);
   assert.equal(neededOption(method, { ...rooted, pseudotime: 'latent_time' }, holds(null)), null, 'a pseudotime named needs nothing found');
-  assert.equal(neededOption(defineMethod(EXAMPLE_SPEC), defineMethod(EXAMPLE_SPEC).options.defaults(), holds(null)), null);
+  assert.equal(neededOption(methodOf('leiden'), methodOf('leiden').options.defaults(), holds(null)), null, 'a method that needs no option needs nothing');
   // The rows of the (i): the cell, or the earliest of its category until a price resolved it, and the terminal states.
   const rows = price => Object.fromEntries(chosenCellsRows(price, method, { ...rooted, terminal_states: { field: 'clusters', categories: ['Alpha', 'Beta'] } }).map(({ label, value }) => [label, value]));
   assert.deepEqual(rows(null), { Root: 'the earliest cell of Ductal, in clusters: found when it runs', 'Terminal states': 'Alpha, Beta, in clusters' });

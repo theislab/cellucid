@@ -285,9 +285,10 @@ export const GRAPH_ORDER = defineProgram({
   // In vertices and entries visited: one search of the whole graph to find the components, the ranking of at most a
   // component a vertex, and each vertex placed.
   work: S => [
-    { phase: 'components', count: S.n + S.entriesMost },
-    { phase: 'rank', count: S.n },
-    { phase: 'place', count: S.n },
+    { phase: 'components', count: S.n + S.entriesMost, calls: 1 },
+    { phase: 'rank', count: S.n, calls: 1 },
+    { phase: 'place', count: S.n, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work (each phase is one unit, so one worker runs it), for a

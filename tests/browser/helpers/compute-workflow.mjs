@@ -1,6 +1,7 @@
 /**
  * What the workflow specs of Compute share (`compute-workflow-counts.spec.mjs`,
- * workflow 1; `compute-workflow-trajectory.spec.mjs`, workflow 2): a method
+ * workflow 1; `compute-workflow-trajectory.spec.mjs`, workflow 2;
+ * `compute-workflow-embeddings.spec.mjs`, the embeddings): a method
  * run from its family's row as a person runs it, priced and timed from Run
  * to its result landed; each open cell's values read by original position;
  * the session saved as the Share dialog saves it; and the rule a step's time

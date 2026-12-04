@@ -18,7 +18,7 @@ import { sparseColumnOf } from '../../sparse-column-index.js';
 import { abortReason, awaitWithSignal, SharedWork } from '../../../utils/abort.js';
 import { residencyBudgetBytes } from '../../memory-budget.js';
 import { isGroup } from '../../../formats/store.js';
-import { AnnDataFormatError, attributeValue, child, requireMapping, shapeFromAttribute, shapeOf } from '../elements.js';
+import { AnnDataFormatError, attributeValue, child, requireMapping, shapeFromAttribute, shapeOf, storedElement } from '../elements.js';
 import { sparseContract } from '../sparse.js';
 import { geneLayoutOf, openMatrixColumns, openMatrixRows, readsThroughRowIndex } from '../matrix-access.js';
 import { requirePrefixRows } from '../priority-layout.js';
@@ -67,13 +67,12 @@ export class AnnDataReaderMatrixMethods {
     let node;
     let label;
     if (rest === 'X') {
-      if (!group.has('X')) throw new Error(`This file has no X expression matrix${where}`);
-      node = group.get('X');
+      node = storedElement(group, 'X');
+      if (node === null) throw new Error(`This file has no X expression matrix${where}`);
       label = `X${where}`;
     } else if (rest === 'raw/X') {
-      const raw = child(group, 'raw');
-      if (!isGroup(raw) || !raw.has('X')) throw new Error(`This file has no raw.X expression matrix${where}`);
-      node = raw.get('X');
+      node = storedElement(child(group, 'raw'), 'X');
+      if (node === null) throw new Error(`This file has no raw.X expression matrix${where}`);
       label = `raw.X${where}`;
     } else if (typeof rest === 'string' && rest.startsWith('layers/')) {
       const name = rest.slice('layers/'.length);

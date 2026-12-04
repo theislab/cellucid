@@ -30,12 +30,13 @@
  * step: a plan that kept an answer past it reads NaN here and what a later
  * call answered on a gang, and the comparison shows the difference.
  *
- * Guarded, a plan that makes an exchange of owned state its work does not
- * state (or more often) fails too: a price counts an exchange from that
- * statement (`exchangesOf`). Guarded or not, a call whose units declare
- * more bytes that cross to other workers than its phase says it sends
- * fails the run (`../program.js` `requireSent`): a gang's memory is
- * counted from that.
+ * Guarded, a plan that calls a phase its work states more often than it
+ * says, or makes an exchange of owned state its work does not state (or
+ * more often), fails too: a price counts each call and each exchange from
+ * that statement (`workOf`, `exchangesOf`). Guarded or
+ * not, a call whose units declare more bytes that cross to other workers
+ * than its phase says it sends fails the run (`../program.js`
+ * `requireSent`): a gang's memory is counted from that.
  *
  * A stream is handed as a block source (`handoff.js` `BlockSource`): before
  * the first call that names a block, the block is copied into its slot, as
@@ -54,7 +55,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import {
   FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isOutputStream, isResident, outputStreamsOf,
-  mergeParts, outputCutsOf, outputLengths, requireCounters, requireSent, rowsHead, shapeOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
+  mergeParts, outputCutsOf, outputLengths, requireCounters, requireSent, rowsHead, shapeOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf, workOf,
 } from '../program.js';
 import { wideMemoryAvailable } from '../../utils/large-arrays.js';
 import { checkStreamBlock } from './handoff.js';
@@ -535,21 +536,29 @@ function namedScratchOnly(program, call, scratchNames, views) {
 }
 
 /**
- * A guarded run's exchanges (`exchanged`, by `<exchange>:<buffer>`) are
- * among those the program's work states, each no more often: a price
- * counts what an exchange moves on handed-over buffers from that statement
- * (`exchangesOf`), so one left out would be time no price counts.
+ * A guarded run's calls of each phase and its exchanges (`made`, by phase
+ * and by `<exchange>:<buffer>`) are no more than the program's work states:
+ * a price counts a part a call of each phase it states, and what an exchange
+ * moves on handed-over buffers, from that statement (`workOf`,
+ * `exchangesOf`), so a call or an exchange beyond it would be time no price
+ * counts. An exchange it does not state at all is one too; a phase it does
+ * not state at all is held by the programs' contract
+ * (`tests/helpers/compare-program.mjs`), as work every program states.
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
- * @param {Map<string, number>} exchanged
+ * @param {Map<string, number>} made
  */
-function requireStatedExchanges(program, S, params, exchanged) {
-  const stated = new Map(exchangesOf(program, S, params).map(({ exchange, buffer, count }) => [`${exchange}:${buffer}`, count]));
-  for (const [name, made] of exchanged) {
-    const most = stated.get(name) ?? 0;
-    if (made > most) throw new RangeError(`Program '${program.id}': its plan makes the exchange '${name}' ${formatCountOf(made, 'time')}, more than the ${most} its work states.`);
+function requireStatedCalls(program, S, params, made) {
+  const calls = new Map(workOf(program, S, params).map(({ phase, calls: most }) => [phase, most]));
+  const exchanges = new Map(exchangesOf(program, S, params).map(({ exchange, buffer, count }) => [`${exchange}:${buffer}`, count]));
+  for (const [name, times] of made) {
+    const phase = Object.hasOwn(program.phases, name);
+    if (phase && !calls.has(name)) continue;
+    const most = (phase ? calls.get(name) : exchanges.get(name)) ?? 0;
+    const what = phase ? `calls the phase '${name}'` : `makes the exchange '${name}'`;
+    if (times > most) throw new RangeError(`Program '${program.id}': its plan ${what} ${formatCountOf(times, 'time')}, more than the ${most} its work states.`);
   }
 }
 
@@ -620,15 +629,15 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
   /** By resident stream: the blocks of its first traversal in their slots. @type {Record<string, Set<number>>} */
   const held = Object.fromEntries(Object.keys(streams).filter(name => isResident(streams[name], slots)).map(name => [name, new Set()]));
 
-  /** Guarded, the exchanges the plan made, by `<exchange>:<buffer>`: none its work does not state (`exchangesOf`). @type {Map<string, number>} */
-  const exchanged = new Map();
+  /** Guarded, the calls the plan made, by phase and by `<exchange>:<buffer>`: none its work does not state. @type {Map<string, number>} */
+  const made = new Map();
   const steps = startPlan(program, S, params, streams);
   let step = steps.next();
   while (step.call !== undefined) {
     const { call } = step;
     if (call.exchange !== undefined) {
       // One thread holds every part already.
-      if (guard) exchanged.set(`${call.exchange}:${call.buffer}`, (exchanged.get(`${call.exchange}:${call.buffer}`) ?? 0) + 1);
+      if (guard) made.set(`${call.exchange}:${call.buffer}`, (made.get(`${call.exchange}:${call.buffer}`) ?? 0) + 1);
       step = steps.next(new Float64Array(0));
       continue;
     }
@@ -656,6 +665,7 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
       ({ v: c.v, at: c.at } = withScratch(plain, call));
     }
     if (guard) {
+      made.set(call.name, (made.get(call.name) ?? 0) + 1);
       c.v = namedScratchOnly(program, call, scratchNames, c.v);
       c.at = namedScratchOnly(program, call, scratchNames, c.at);
     }
@@ -726,7 +736,7 @@ export function runInline(program, { params, inputs, kernels, order = 'forward',
   }
   scratch.release();
   written.release();
-  if (guard) requireStatedExchanges(program, S, params, exchanged);
+  if (guard) requireStatedCalls(program, S, params, made);
   writes.finish();
   const outputs = {};
   for (const [name, length] of Object.entries(outputLengths(program, specs, step.done.lengths))) {

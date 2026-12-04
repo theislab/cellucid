@@ -25,6 +25,7 @@ import {
   requireExactStringAttribute,
   shapeFromAttribute,
   shapeOf,
+  storedElement,
   textArrayOf,
   validateDataFrame,
   valueKind,
@@ -66,13 +67,13 @@ export async function describeAnnDataStore(store, { format }, readOptions = {}) 
   };
   let nObs;
   let nVars;
-  const hasExpressionMatrix = root.has('X');
+  const X = storedElement(root, 'X');
+  const hasExpressionMatrix = X !== null;
   if (hasExpressionMatrix) {
-    const X = root.get('X');
     [nObs, nVars] = isGroup(X) ? sparseContract(X, format, 'Sparse X').shape : shapeOf(X, 'Dense X', 2);
     // The genes the dataset opens with: raw's, when the default expression
     // rule reads raw (`defaultExpression`: more genes than X, or X scaled).
-    const rawX = child(child(root, 'raw'), 'X');
+    const rawX = storedElement(child(root, 'raw'), 'X');
     if (rawX !== null) {
       const rawShape = isGroup(rawX) ? sparseContract(rawX, format, 'Sparse raw.X').shape : shapeOf(rawX, 'Dense raw.X', 2);
       const inputs = await expressionRuleInputs({ X: storedMatrix(X, [nObs, nVars]), rawX: { shape: rawShape }, read: region => X.read(region) });

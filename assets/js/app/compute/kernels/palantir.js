@@ -52,6 +52,8 @@
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { portableColumnNames } from '../../../data/anndata/write/names.js';
 import { searchOf, searchRecipe } from './neighbors.js';
+import { PALANTIR_METRIC, listedOf } from './palantir-knn.js';
+import { originalOf, rootRecipe } from './root.js';
 import { shapeOf } from '../../../numerics/program.js';
 import { CODES_AT } from '../../../numerics/programs/codes-at.js';
 import { GRAPH_ORDER } from '../../../numerics/programs/graph-order.js';
@@ -66,18 +68,11 @@ import { PALANTIR_ORDER, examplePlanted } from '../../../numerics/programs/palan
 import { SHORTEST_PATHS } from '../../../numerics/programs/shortest-paths.js';
 import { WAYPOINTS } from '../../../numerics/programs/waypoints.js';
 
-/** The distance cells are compared by in the space, and how the neighbour graph is weighed: Palantir's. */
-const METRIC = 'euclidean';
+/** How the neighbour graph is weighed: Palantir's. */
 const WEIGHTS = 'distance';
 
 /** The first step of the chain's second part (module overview): the steps before it make what sizes it. */
 const SECOND_PART = 2;
-
-/** The other cells a cell's list holds: `knn` counts the cell itself, as Palantir's neighbors do. */
-const listedOf = params => params.knn - 1;
-
-/** The original position of a scope row, by the scope's cells (`shape.originals`; null: every cell of the file, a row its own position). */
-const originalOf = (shape, row) => (shape.originals === null || shape.originals === undefined ? row : shape.originals[row]);
 
 /**
  * The eigenvectors of Palantir's diffusion maps where nothing says how many
@@ -107,18 +102,6 @@ function widthsOf(shape, asked = null) {
   const components = widths.components ?? asked ?? STATED_COMPONENTS;
   if (widths.multiscaled === 0) throw new KernelRefusal('no-space', { components });
   return { components, multiscaled: Number.isSafeInteger(widths.multiscaled) ? /** @type {number} */ (widths.multiscaled) : Math.max(1, components - 1) };
-}
-
-/**
- * The root as the recipe records it: the option's value with the field's
- * stored key and stored category the plan placed it as (`shape.cell`).
- *
- * @param {{field: string, category: string, cell: number|null}|null} root
- * @param {{field: string, category: string}|undefined} placed
- */
-function rootRecipe(root, placed) {
-  if (root === null) return null;
-  return { field: placed?.field ?? root.field, category: placed?.category ?? root.category, cell: root.cell ?? null };
 }
 
 /**
@@ -174,11 +157,11 @@ export const PALANTIR_KERNEL = Object.freeze({
       throw new KernelRefusal('terminal-is-root', { category: root.category, field: root.field });
     }
     const { multiscaled } = widthsOf(shape, params.n_components);
-    const search = searchRecipe({ cells: shape.cells, dimensions: multiscaled, k: knn - 1 });
+    const search = searchRecipe({ cells: shape.cells, dimensions: multiscaled, k: listedOf(params) });
     const resolved = {
       params: {
         root, terminal_states: terminal, num_waypoints, knn, max_iterations, use_early_cell_as_start,
-        metric: METRIC, ...search, kernel: WEIGHTS,
+        metric: PALANTIR_METRIC, ...search, kernel: WEIGHTS,
       },
       // The seed draws each column's first waypoint, and the approximate search's trees where it runs.
       seed: random_state,

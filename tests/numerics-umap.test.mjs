@@ -21,7 +21,7 @@
  *   principal-component starts span, and leaves every other cell where that
  *   start put it; a PAGA start places each cell in the box scanpy's rule
  *   gives, from the record's places or from a layout of the groups in the
- *   layout's dimensions.
+ *   layout's dimensions, which is PAGA's own layout of the record.
  *
  * References: `fixtures/numerics/graph-reference.json`
  * (`scripts/generate-numerics-fixtures.py`).
@@ -39,8 +39,10 @@ import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weight
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { PAGA_START } from '../assets/js/numerics/programs/paga-start.js';
+import { PAGA, exampleCounted } from '../assets/js/numerics/programs/paga.js';
 import { SPECTRAL_START, spectralLeast } from '../assets/js/numerics/programs/spectral-start.js';
 import { UMAP_LAYOUT, umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { below, draw, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
 import { trustworthiness } from './helpers/layout-quality.mjs';
@@ -210,7 +212,7 @@ test('a share of the cells never costs more than a larger share, whichever the s
   const shares = [0.1, 0.25, 0.5, 1].map(share => Math.round(cells * share));
   assertCostsRise(shares.map(n => costOf(UMAP_LAYOUT, { dim: 2, epochs: 300, a, b, alpha: 1, gamma: 1, negatives: 5, seed: 0 }, { start: n * 2, indptr: n + 1, indices: n * 28, data: n * 28 })), 'umap-layout');
   assertCostsRise(shares.map(n => costOf(LATENT_START, { d: 24, dim: 3 }, { latent: n * 24 })), 'latent-start');
-  assertCostsRise(shares.map(n => costOf(SPECTRAL_START, { dim: 2 }, { vectors: n * 3, label: n, segStart: n + 1, start: n * 2 })), 'spectral-start');
+  assertCostsRise(shares.map(n => costOf(SPECTRAL_START, { dim: 2, components: 2 }, { vectors: n * 3, label: n, segStart: n + 1, start: n * 2 })), 'spectral-start');
   assertCostsRise(shares.map(n => costOf(GRAPH_EIGEN, {
     normalise: 'symmetric', answer: 'segments', k: 3, block: 8, degree: 20, rounds: 10, smallSegment: 160, seed: 0,
   }, { indptr: n + 1, indices: n * 28, data: n * 28, selfWeight: n, perm: n, inv: n, label: n, segStart: n + 1 })), 'graph-eigen, a spectral start\'s');
@@ -219,7 +221,7 @@ test('a share of the cells never costs more than a larger share, whichever the s
   })), 'paga-start');
 });
 
-test('the principal-component start leaves a row that is not finite out of the components and gives it none; a latent of fewer columns leaves the last axes at 0', () => {
+test('the principal-component start leaves a row that is not finite out of the components and gives it none; a latent of fewer columns than its dimensions is refused', () => {
   const latent = LATENT.slice();
   latent[5 * D + 3] = NaN;
   latent[17 * D] = -Infinity;
@@ -236,8 +238,20 @@ test('the principal-component start leaves a row that is not finite out of the c
     for (let axis = 0; axis < 3; axis++) assert.equal(outputs.start[cell * 3 + axis], alone[at * 3 + axis]);
     at++;
   }
-  const flat = startOf(LATENT.filter((_, i) => i % D < 2), 2, 3);
-  for (let cell = 0; cell < CELLS; cell++) assert.equal(flat[cell * 3 + 2], 0);
+  // As scikit-learn's PCA refuses more components than features: a start along an axis the latent has none for
+  // would be one value for every cell, a plane no layout leaves.
+  for (const [d, dim] of [[2, 3], [1, 2], [1, 3]]) {
+    assert.throws(
+      () => startOf(LATENT.filter((_, i) => i % D < d), d, dim),
+      error => error instanceof KernelRefusal && error.code === 'latent-too-narrow' && error.facts.columns === d && error.facts.dimensions === dim,
+    );
+  }
+  // One component of one column is the column centred (a spectral start's, of a latent of one column).
+  const column = LATENT.filter((_, i) => i % D === 0);
+  const mean = column.reduce((sum, value) => sum + value, 0) / CELLS;
+  const one = startOf(column, 1, 1);
+  const sign = Math.sign(one[0] * (column[0] - mean));
+  for (let cell = 0; cell < CELLS; cell++) assert.ok(Math.abs(one[cell] - sign * (column[cell] - mean)) <= 1e-5 * (1 + Math.abs(column[cell])), `cell ${cell}`);
   assert.equal(runInline(LATENT_START, { params: { d: 3, dim: 2 }, inputs: { latent: new Float32Array(0) } }).summary.placed, 0);
 });
 
@@ -340,9 +354,9 @@ test('graph-eigen answers each connected part its own eigenpairs, each an eigenv
   assert.throws(() => partsOf(one, new Float32Array(0), { ...params, answer: 'all' }), /answer is 'all'/);
 });
 
-test('a spectral start maps each part\'s eigenvectors onto the box its principal-component starts span, and leaves every other cell at that start', () => {
+test('a spectral start maps each part\'s eigenvectors onto the box its principal-component starts span, about the latent\'s centre as deep as its widest box along an axis the latent lacks, and leaves every other cell at that start', () => {
   const rng = makeStream(12);
-  for (const dim of [2, 3]) {
+  for (const dim of [2, 3]) for (let components = 1; components <= dim; components++) {
     const least = spectralLeast(dim);
     // Parts of 90, 30, `least` and `least - 1` vertices, one vertex with no edge.
     const sizes = [90, 30, least, least - 1];
@@ -356,47 +370,57 @@ test('a spectral start maps each part\'s eigenvectors onto the box its principal
       segStart[part + 1] = first;
     });
     const vectors = Float32Array.from({ length: n * (dim + 1) }, () => rng.unit() * 2 - 1);
-    const start = Float32Array.from({ length: n * dim }, () => rng.unit() * 20 - 5);
+    // The start of `components` columns: one principal component a column, as many as the latent has up to `dim`.
+    const start = Float32Array.from({ length: n * components }, () => rng.unit() * 20 - 5);
     // The second part's last axis holds one value; a cell of it has no finite start.
     for (let v = 0; v < n; v++) if (label[v] === 1) vectors[v * (dim + 1) + dim] = 0.25;
     const unstarted = label.indexOf(1);
-    start[unstarted * dim] = NaN;
-    const { outputs, summary } = runInline(SPECTRAL_START, { params: { dim }, inputs: { vectors, label, segStart, start } });
+    start[unstarted * components] = NaN;
+    const { outputs, summary } = runInline(SPECTRAL_START, { params: { dim, components }, inputs: { vectors, label, segStart, start } });
     const { placed } = outputs;
+    const what = `${dim} dimensions from ${components} components`;
     assert.deepEqual(summary, { segments: 4, parts: 3, spectral: 90 + 30 + least, kept: least - 1 + 1 });
+    const startAt = (v, axis) => (axis < components ? start[v * components + axis] : 0);
     for (let part = 0; part < 4; part++) {
       const members = [];
       for (let v = 0; v < n; v++) if (label[v] === part) members.push(v);
+      const finite = members.filter(v => [...start.subarray(v * components, (v + 1) * components)].every(Number.isFinite));
+      const boxOf = axis => [Math.min(...finite.map(v => start[v * components + axis])), Math.max(...finite.map(v => start[v * components + axis]))];
+      const widest = Math.max(...Array.from({ length: components }, (_, axis) => boxOf(axis)[1] - boxOf(axis)[0]));
       for (let axis = 0; axis < dim; axis++) {
         if (part === 3) {
-          for (const v of members) assert.equal(placed[v * dim + axis], start[v * dim + axis], 'a part too small keeps its start');
+          for (const v of members) assert.equal(placed[v * dim + axis], startAt(v, axis), `${what}: a part too small keeps its start, at the centre along an axis the latent lacks`);
           continue;
         }
-        const finite = members.filter(v => [...start.subarray(v * dim, (v + 1) * dim)].every(Number.isFinite));
-        const least2 = Math.min(...finite.map(v => start[v * dim + axis]));
-        const most = Math.max(...finite.map(v => start[v * dim + axis]));
+        const [least2, most] = axis < components ? boxOf(axis) : [-widest / 2, widest / 2];
         const values = members.map(v => vectors[v * (dim + 1) + axis + 1]);
         const low = Math.min(...values);
         const high = Math.max(...values);
         for (const v of members) {
           const expected = high > low ? least2 + ((vectors[v * (dim + 1) + axis + 1] - low) * (most - least2)) / (high - low) : least2 + (most - least2) / 2;
-          assert.equal(placed[v * dim + axis], Math.fround(expected), `part ${part}, cell ${v}, axis ${axis}`);
+          assert.equal(placed[v * dim + axis], Math.fround(expected), `${what}: part ${part}, cell ${v}, axis ${axis}`);
         }
         const spans = members.map(v => placed[v * dim + axis]);
         if (high > low) {
           assert.equal(Math.min(...spans), Math.fround(least2));
           assert.equal(Math.max(...spans), Math.fround(most));
+          assert.ok(most > least2, `${what}: part ${part} spreads along axis ${axis}`);
         }
       }
     }
     const alone = label.indexOf(-1);
-    for (let axis = 0; axis < dim; axis++) assert.equal(placed[alone * dim + axis], start[alone * dim + axis], 'a vertex with no edge keeps its start');
-    // A part none of whose cells has a finite start has no place.
+    for (let axis = 0; axis < dim; axis++) assert.equal(placed[alone * dim + axis], startAt(alone, axis), `${what}: a vertex with no edge keeps its start`);
+    // A part none of whose cells has a finite start has no place, along every axis; nor has a vertex with no edge and
+    // no start.
     const blind = start.slice();
-    for (let v = 0; v < n; v++) if (label[v] === 2) blind.fill(Infinity, v * dim, (v + 1) * dim);
-    const none = runInline(SPECTRAL_START, { params: { dim }, inputs: { vectors, label, segStart, start: blind } }).outputs.placed;
-    for (let v = 0; v < n; v++) if (label[v] === 2) assert.ok(Number.isNaN(none[v * dim]), 'no place');
+    for (let v = 0; v < n; v++) if (label[v] === 2) blind.fill(Infinity, v * components, (v + 1) * components);
+    blind.fill(NaN, alone * components, (alone + 1) * components);
+    const none = runInline(SPECTRAL_START, { params: { dim, components }, inputs: { vectors, label, segStart, start: blind } }).outputs.placed;
+    for (let v = 0; v < n; v++) {
+      if (label[v] === 2 || v === alone) for (let axis = 0; axis < dim; axis++) assert.ok(Number.isNaN(none[v * dim + axis]), `${what}: no place`);
+    }
   }
+  assert.throws(() => runInline(SPECTRAL_START, { params: { dim: 2, components: 3 }, inputs: { vectors: new Float32Array(0), label: new Int32Array(0), segStart: Int32Array.of(0), start: new Float32Array(0) } }), /components is 3/);
 });
 
 test('a PAGA start places each cell in the box half the way to its group\'s nearest group, from the record\'s places or from a layout of the groups', () => {
@@ -441,6 +465,39 @@ test('a PAGA start places each cell in the box half the way to its group\'s near
     assert.equal(laid.summary.laidOut, 1);
   }
   assert.throws(() => runInline(PAGA_START, { params: { ...params, dim: 3 }, inputs: { codes, edgeA, edgeB, edgeW, pos } }), /pos holds 10 values: 3 for each of 5 groups/);
+});
+
+test('a PAGA start lays a record out where PAGA lays the record it writes out, in two and three dimensions, by its float32 connectivities', () => {
+  // A neighbor graph of 7 groups whose connectivities PAGA computes in float64 and a record holds as float32.
+  const groups = 7;
+  const { codes, ...graph } = exampleCounted(makeStream(12), { n: 420, groups, neighbors: 9, ungrouped: 0, spare: 0 });
+  const pagaOf = (dimensions, threshold) => runInline(PAGA, { params: { groups, dimensions, iterations: 80, threshold, seed: 6 }, inputs: { codes, ...graph } });
+  const { connIndptr, connIndices, connData } = pagaOf(2, 0.01).outputs;
+  const pairs = [];
+  for (let a = 0; a < groups; a++) for (let e = connIndptr[a]; e < connIndptr[a + 1]; e++) if (connIndices[e] > a) pairs.push([a, connIndices[e], connData[e]]);
+  // The record as a start reads it (`paga-record.js`): the upper triangle, its connectivities as float32.
+  const record = { codes, edgeA: Uint32Array.from(pairs, pair => pair[0]), edgeB: Uint32Array.from(pairs, pair => pair[1]), edgeW: Float32Array.from(pairs, pair => pair[2]) };
+  const unlike = pairs.filter(([, , w]) => Math.fround(w) !== w);
+  assert.ok(unlike.length >= 3, 'connectivities that float32 holds as other numbers');
+  // Thresholds: the weakest connectivity (every pair); the weakest whose float32 is under it, a pair laid out in neither
+  // layout; the strongest float32 (the strongest pairs alone).
+  const weights = pairs.map(([, , w]) => w).sort((x, y) => x - y);
+  const under = weights.find(w => Math.fround(w) < w);
+  assert.ok(under < weights[weights.length - 1], 'a pair under the threshold beside pairs over it');
+  for (const dim of [2, 3]) {
+    const places = new Set();
+    for (const threshold of [weights[0], under, Math.fround(weights[weights.length - 1])]) {
+      const laid = pagaOf(dim, threshold);
+      assert.equal(laid.summary.edges, pairs.filter(([, , w]) => Math.fround(w) >= threshold).length, 'the pairs counted are those laid out');
+      const start = pos => runInline(PAGA_START, { params: { dim, groups, iterations: 80, threshold, seed: 6 }, inputs: { ...record, pos } });
+      const own = start(new Float64Array(0));
+      assert.equal(own.summary.laidOut, 1);
+      // A start places its cells by the groups' places: laid out by it, or PAGA's handed over, the same bytes.
+      assert.deepEqual(own.outputs.placed, start(laid.outputs.pos).outputs.placed, `${dim}D, threshold ${threshold}`);
+      places.add(own.outputs.placed.join());
+    }
+    assert.equal(places.size, 3, `${dim}D: each threshold lays out other edges`);
+  }
 });
 
 test('a start row that is not finite has no place and moves no other vertex, whatever it holds', () => {

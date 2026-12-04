@@ -16,13 +16,14 @@
  */
 
 import { isGroup } from '../../../formats/store.js';
-import { attributeValue, child, encodingType, shapeFromAttribute, shapeOf, textArrayOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
+import { attributeValue, child, encodingType, shapeFromAttribute, shapeOf, storedElement, textArrayOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
 import { nullableContract, readBooleanColumn, readBooleanMask, readDataFrameIndex, readGeneNameColumn } from '../dataframe.js';
 import { readNumbers, readStored } from '../values.js';
 import { gatheredArray, runsOfPositions } from '../views/cell-subset.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requirePositions } from '../positions.js';
 import { CELL_ORDER_BLOCK_ROWS, addCellOrderNameSums, cellOrderDigestOf } from '../../cell-order-digest.js';
+import { openOriginalsOf } from '../../cell-priority.js';
 import { setWorkingSet } from '../../memory-budget.js';
 
 /**
@@ -226,11 +227,10 @@ export class AnnDataReaderNameMethods {
    * The original position of each open cell (`cell-identity.js`
    * `originalAt`), or null when the open cells are the file's in its order.
    * @this {import('../reader.js').AnnDataReader}
-   * @private
-   * @returns {ArrayLike<number>|null}
+   * @returns {Uint32Array|null}
    */
   _openOriginals() {
-    return this._cellSubset?.openOrder ?? this._cellSubset?.kept ?? null;
+    return openOriginalsOf(this._cellSubset);
   }
 
   /**
@@ -335,7 +335,7 @@ export class AnnDataReaderNameMethods {
     }
     if (rest === 'raw') {
       const raw = child(group, 'raw');
-      if (!isGroup(raw) || !raw.has('var') || !raw.has('X')) throw new Error(`This file has no raw var axis${where}`);
+      if (!isGroup(raw) || !raw.has('var') || storedElement(raw, 'X') === null) throw new Error(`This file has no raw var axis${where}`);
       return { frame: raw.get('var'), label: `raw.var${where}`, element: `${base}raw/X`, root: false };
     }
     throw new TypeError(`Unknown var axis '${String(axis)}'`);
@@ -358,7 +358,7 @@ export class AnnDataReaderNameMethods {
       // matrix need not have its kept rows' pointers read (`_readyRows`)
       // for its gene names.
       const matrixGroup = this._root.get(element.slice(0, element.lastIndexOf('/')) || '/');
-      const matrixNode = matrixGroup?.get?.('X') ?? null;
+      const matrixNode = storedElement(matrixGroup, 'X');
       const nVars = matrixNode === null
         ? null
         : (isGroup(matrixNode) ? shapeFromAttribute(attributeValue(matrixNode, 'shape'), label)[1] : shapeOf(matrixNode, label, 2)[1]);

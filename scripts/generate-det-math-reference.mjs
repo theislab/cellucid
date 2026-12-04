@@ -1,7 +1,7 @@
 // The reference vectors of `assets/js/numerics/det-math.js`:
 // `tests/fixtures/numerics/msun-reference.json`, what FreeBSD's own `msun`
-// sources answer for `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow`
-// and `cbrt` when they are built without fused operations
+// sources answer for `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow`,
+// `cbrt`, `sin` and `cos` when they are built without fused operations
 // (`-ffp-contract=off`: every multiplication and every addition rounds on
 // its own, which is what JavaScript arithmetic does).
 // `tests/numerics-det-math.test.mjs` holds the port to them bit for bit.
@@ -9,12 +9,14 @@
 //   node scripts/generate-det-math-reference.mjs --msun DIR [--check] [--compare MILLIONS]
 //
 // DIR holds `e_exp.c`, `e_log.c`, `s_log1p.c`, `s_expm1.c`, `e_log2.c`,
-// `e_log10.c`, `k_log.h`, `e_pow.c` and `s_cbrt.c` of FreeBSD's
+// `e_log10.c`, `k_log.h`, `e_pow.c`, `s_cbrt.c`, `s_sin.c`, `s_cos.c`,
+// `k_sin.c`, `k_cos.c`, `e_rem_pio2.c` and `k_rem_pio2.c` of FreeBSD's
 // `lib/msun/src` (release/14.1.0 is what the committed fixture was made
 // from). They are compiled as they are with the host's C compiler (`cc`);
-// only `math_private.h` is replaced, by the few word-access macros the
-// files use, since the original needs FreeBSD's own headers. `pow` calls the
-// host's `sqrt` and `scalbn`, which IEEE 754 defines exactly. Nothing is
+// only `math_private.h` is replaced, by the few word-access macros and
+// helpers the files use, since the original needs FreeBSD's own headers.
+// `pow` and the reduction of large arguments call the host's `sqrt`,
+// `scalbn` and `floor`, which IEEE 754 defines exactly. Nothing is
 // downloaded and nothing of `msun` is kept in this repository.
 //
 // - no option: writes the fixture;
@@ -35,14 +37,19 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = join(ROOT, 'tests', 'fixtures', 'numerics', 'msun-reference.json');
 const SOURCES = {
   exp: 'e_exp.c', log: 'e_log.c', log1p: 's_log1p.c', expm1: 's_expm1.c', log2: 'e_log2.c', log10: 'e_log10.c', pow: 'e_pow.c', cbrt: 's_cbrt.c',
+  sin: 's_sin.c', cos: 's_cos.c',
 };
-/** Headers the sources include beside `math_private.h`, copied with them. */
-const HEADERS = ['k_log.h'];
+/** Files the sources include beside `math_private.h`, copied with them (`s_sin.c` and `s_cos.c` include `e_rem_pio2.c`). */
+const HEADERS = ['k_log.h', 'e_rem_pio2.c'];
+/** The kernels `sin` and `cos` call, compiled under their own names. */
+const KERNELS = ['k_sin.c', 'k_cos.c', 'k_rem_pio2.c'];
 /** How many arguments each function takes: one, except `pow`. */
 const arityOf = name => (name === 'pow' ? 2 : 1);
 
-/** The word-access macros of FreeBSD's `math_private.h`, for a little-endian host. */
+/** The word-access macros and helpers of FreeBSD's `math_private.h` the sources use, for a little-endian host; `s_sin.c` includes it twice. */
 const MATH_PRIVATE = `
+#ifndef CELLUCID_MATH_PRIVATE_H
+#define CELLUCID_MATH_PRIVATE_H
 #include <stdint.h>
 #include <sys/types.h>
 typedef union { double value; struct { u_int32_t lsw; u_int32_t msw; } parts; } ieee_double_shape_type;
@@ -54,6 +61,15 @@ typedef union { double value; struct { u_int32_t lsw; u_int32_t msw; } parts; } 
 #define SET_LOW_WORD(d,v) do { ieee_double_shape_type sl_u; sl_u.value = (d); sl_u.parts.lsw = (v); (d) = sl_u.value; } while (0)
 #define STRICT_ASSIGN(type, lval, rval) ((lval) = (rval))
 #define nan_mix(x, y) ((x) + (y))
+#ifndef __always_inline
+#define __always_inline
+#endif
+static inline double rnint(double x) { return ((double)(x + 0x1.8p52) - 0x1.8p52); }
+#define irint(x) ((int)(x))
+double __kernel_sin(double, double, int);
+double __kernel_cos(double, double);
+int __kernel_rem_pio2(double *, double *, int, int, int);
+#endif
 `;
 
 /** Reads the arguments as doubles from stdin (two a call for `pow`) and writes one double a call. */
@@ -62,6 +78,7 @@ const HARNESS = `
 #include <string.h>
 double msun_exp(double); double msun_log(double); double msun_log1p(double); double msun_expm1(double);
 double msun_log2(double); double msun_log10(double); double msun_cbrt(double); double msun_pow(double, double);
+double msun_sin(double); double msun_cos(double);
 int main(int argc, char **argv) {
   double (*f)(double) = 0;
   double (*f2)(double, double) = 0;
@@ -72,6 +89,8 @@ int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "log2")) f = msun_log2;
   if (argc > 1 && !strcmp(argv[1], "log10")) f = msun_log10;
   if (argc > 1 && !strcmp(argv[1], "cbrt")) f = msun_cbrt;
+  if (argc > 1 && !strcmp(argv[1], "sin")) f = msun_sin;
+  if (argc > 1 && !strcmp(argv[1], "cos")) f = msun_cos;
   if (argc > 1 && !strcmp(argv[1], "pow")) f2 = msun_pow;
   if (!f && !f2) return 2;
   size_t arity = f2 ? 2 : 1;
@@ -111,6 +130,14 @@ function buildHarness(msun) {
     execFileSync('cc', ['-O2', '-ffp-contract=off', '-c', `-D${name}=msun_${name}`, '-D__weak_reference(a,b)=', '-I', work, join(work, file), '-o', object], { stdio: 'inherit' });
     objects.push(object);
   }
+  for (const file of KERNELS) {
+    const source = join(msun, file);
+    if (!existsSync(source)) throw new Error(`${source} is missing: --msun names FreeBSD's lib/msun/src.`);
+    copyFileSync(source, join(work, file));
+    const object = join(work, file.replace(/\.c$/, '.o'));
+    execFileSync('cc', ['-O2', '-ffp-contract=off', '-c', '-D__weak_reference(a,b)=', '-I', work, join(work, file), '-o', object], { stdio: 'inherit' });
+    objects.push(object);
+  }
   const binary = join(work, 'harness');
   execFileSync('cc', ['-O2', '-ffp-contract=off', join(work, 'harness.c'), ...objects, '-o', binary], { stdio: 'inherit' });
   return { binary, work };
@@ -141,8 +168,16 @@ const BRANCH_WORDS = [
   0x00000000, 0x00100000, 0x3c900000, 0x3e200000, 0x3e300000, 0x3fd2bec4, 0x3fd62e42, 0x3fda827a, 0x3fe00000, 0x3fe6a09e,
   0x3ff00000, 0x3ff0a2b2, 0x3ff6a09e, 0x4043687a, 0x40862e42, 0x40874910, 0x43400000, 0x7fe00000, 0x7ff00000, 0x7ff80000,
 ];
-/** The high words a function adds to `BRANCH_WORDS`: where `log2` and `log10` move a mantissa past √2 into the next binade. */
-const MORE_WORDS = { log2: [0x3fe6a09c, 0x3ff6a09c], log10: [0x3fe6a09c, 0x3ff6a09c] };
+/**
+ * The high words a function adds to `BRANCH_WORDS`: where `log2` and `log10` move a mantissa past √2 into the next
+ * binade; where `sin` and `cos` round to their argument or to 1, leave their kernel, reduce by one to four times
+ * π/2 or reduce near π/2, π, 3π/2 and 2π, where the subtraction cancels, and reduce by Payne and Hanek's method.
+ */
+const TRIG_WORDS = [
+  0x3e46a09e, 0x3e500000, 0x3fe921fb, 0x3ff921fb, 0x4002d97c, 0x400921fb, 0x400f6a7a, 0x4012d97c, 0x4015fdbc, 0x401921fb,
+  0x401c463b, 0x413921fb, 0x7fefffff,
+];
+const MORE_WORDS = { log2: [0x3fe6a09c, 0x3ff6a09c], log10: [0x3fe6a09c, 0x3ff6a09c], sin: TRIG_WORDS, cos: TRIG_WORDS };
 
 /** The edges of a word: it and its neighbours, of either sign, with a low word of 0, of all ones, and drawn. */
 function edgesOf(words, rng, push) {
@@ -154,6 +189,21 @@ function edgesOf(words, rng, push) {
       }
     }
   }
+}
+
+/**
+ * A double within a few units in the last place of an integer multiple of π/2 (the multiple up to 2^30, or a power of
+ * two up to 2^1000 times it), where reducing the argument cancels most of its bits.
+ */
+function nearMultipleOfHalfPi(rng) {
+  const multiple = rng.below(2) === 0 ? 1 + rng.below(2 ** 30) : 2 ** rng.below(1001) * (1 + rng.below(1024));
+  const x = multiple * (Math.PI / 2);
+  if (!Number.isFinite(x)) return x;
+  WORD[0] = x;
+  const step = rng.below(9) - 4;
+  const low = HALVES[0] + step;
+  const carry = low < 0 ? -1 : low > 0xffffffff ? 1 : 0;
+  return (rng.below(2) === 0 ? 1 : -1) * fromWords(HALVES[1] + carry, low >>> 0);
 }
 
 /** A one-argument function's inputs: special values, every branch's edges, and draws over the ranges it is used on. */
@@ -170,10 +220,14 @@ function inputsOf(name, count, rng) {
     log2: [[0, 4], [0, 1e6], [0.99, 1.01], [0, 1e-300]],
     log10: [[0, 10], [0, 1e12], [0.99, 1.01], [0, 1e-300]],
     cbrt: [[-8, 8], [0, 1], [-1e9, 1e9], [0, 1e-300]],
+    sin: [[-7, 7], [-0.8, 0.8], [-2e6, 2e6], [-1e22, 1e22]],
+    cos: [[-7, 7], [-0.8, 0.8], [-2e6, 2e6], [-1e22, 1e22]],
   }[name];
+  const trig = name === 'sin' || name === 'cos';
   while (values.length < count) {
     const kind = values.length % 6;
     if (kind === 0) values.push(fromWords(rng.u32(), rng.u32()));
+    else if (kind === 1 && trig) values.push(nearMultipleOfHalfPi(rng));
     else if (kind === 1) values.push(Math.fround(between(0, 3e4)));
     else values.push(between(...ranges[(kind - 2) % ranges.length]));
   }
@@ -272,7 +326,7 @@ try {
       functions[name] = Array.from(expected, (value, i) => [...Array.from(inputs.subarray(arity * i, arity * (i + 1)), hexOf), hexOf(value)]);
     }
     const text = `${JSON.stringify({
-      about: 'What FreeBSD msun (lib/msun/src e_exp.c, e_log.c, s_log1p.c, s_expm1.c, e_log2.c, e_log10.c with k_log.h, e_pow.c, s_cbrt.c) answers, built without fused operations (-ffp-contract=off): [x, f(x)] for each function, [x, y, pow(x, y)] for pow, as the 64 bits of each double in hexadecimal. Written by scripts/generate-det-math-reference.mjs.',
+      about: 'What FreeBSD msun (lib/msun/src e_exp.c, e_log.c, s_log1p.c, s_expm1.c, e_log2.c, e_log10.c with k_log.h, e_pow.c, s_cbrt.c, s_sin.c and s_cos.c with k_sin.c, k_cos.c, e_rem_pio2.c and k_rem_pio2.c) answers, built without fused operations (-ffp-contract=off): [x, f(x)] for each function, [x, y, pow(x, y)] for pow, as the 64 bits of each double in hexadecimal. Written by scripts/generate-det-math-reference.mjs.',
       functions,
     }, null, 1)}\n`;
     if (process.argv.includes('--check')) {

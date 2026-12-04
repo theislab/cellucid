@@ -43,13 +43,11 @@
  * can be imported by its path: the page is driven through its interface
  * and the globals the app sets for dev tools.
  */
-import { existsSync } from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
 
 import { expect, test } from './helpers/test.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
-import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
+import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
@@ -69,13 +67,13 @@ const ACTION_FRAME_MS = 100;
 const FRAME_BUDGET_MS = 50;
 
 test.use({
-  device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelNs: 'measured' },
+  device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelRuns: 'measured' },
   // Chromium on the GPU; the other engines are launched on it by the suite.
   launchOptions: async ({ browserName, launchOptions }, use) => {
     await use(browserName === 'chromium' ? { ...launchOptions, ...browserLaunchOptions('chromium') } : launchOptions);
   },
 });
-test.skip(!existsSync(path.join(DATASETS, 'suo.zarr')), `the datasets repository is not at ${DATASETS}`);
+skipWithoutSample(test, 'suo');
 
 /** Every action asked of the page so far is done, with what it reads on the way. */
 const whenActionsDone = page => page.evaluate(() => window._cellucidActions.idle());

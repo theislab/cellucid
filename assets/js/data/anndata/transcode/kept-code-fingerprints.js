@@ -11,39 +11,45 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: 'c8ebb67fba2932a7',
+  store: '0112a4f25e665769',
   /** Gene indexes. */
-  index: '5ad147c5a4b24df6',
+  index: '416b1f8cd085a698',
   /** Files downloaded whole. */
   download: '9d2d71d628635067',
   /** The downloaded parts of files. */
   parts: '11520c53b4e28609',
   /** Computed results, as they are laid out. */
-  computed: '3eb5bf4dffce6bb1',
+  computed: '33a003fc74dee24d',
   /** What the method diffmap computes. */
-  'compute:diffmap': 'cd69dae6080a3189',
+  'compute:diffmap': 'f54dc3d9e04d502a',
   /** What the method dpt computes. */
-  'compute:dpt': '3f626056e08c9301',
+  'compute:dpt': 'ef7ccebb504ba7b5',
+  /** What the method draw-graph computes. */
+  'compute:draw-graph': '52b6f3e0f228d3d6',
+  /** What the method embedding-density computes. */
+  'compute:embedding-density': '7209eadb319edfb4',
   /** What the method gene-trends computes. */
-  'compute:gene-trends': 'cf24bab0bfa01dfa',
+  'compute:gene-trends': '924fb3cb086113a6',
   /** What the method highly-variable-genes computes. */
-  'compute:highly-variable-genes': 'ecc7e24cee5a7664',
+  'compute:highly-variable-genes': '7765ac394da26cd2',
   /** What the method leiden computes. */
-  'compute:leiden': '1167da5d3884096d',
+  'compute:leiden': 'cd84a279a727b35a',
   /** What the method neighbors computes. */
-  'compute:neighbors': '93b7036ae56ab5d8',
+  'compute:neighbors': '2112e11819036176',
   /** What the method paga computes. */
-  'compute:paga': 'feb8a14779967a49',
+  'compute:paga': '5d1e2f16b859d76e',
   /** What the method palantir computes. */
-  'compute:palantir': 'e02f8bea30f8d0c4',
+  'compute:palantir': '1d8499e0b596c23b',
   /** What the method palantir-diffmap computes. */
-  'compute:palantir-diffmap': '6ead0600707068fe',
+  'compute:palantir-diffmap': 'c41b2b68833f7ba4',
   /** What the method pca computes. */
-  'compute:pca': '3edbee02c26b80fe',
+  'compute:pca': 'f98ac3fa746f76e7',
   /** What the method qc-flags computes. */
-  'compute:qc-flags': '64b3617f2f0f80a7',
+  'compute:qc-flags': '1a36c6e7e4e307b2',
   /** What the method qc-metrics computes. */
-  'compute:qc-metrics': '9ec40a3bec5a496d',
+  'compute:qc-metrics': '15b0971d0e89ab18',
+  /** What the method tsne computes. */
+  'compute:tsne': '32b04d04be51ea02',
   /** What the method umap computes. */
-  'compute:umap': 'dfb09ba7b83067bc',
+  'compute:umap': '6a325276a6027a5c',
 });

@@ -32,11 +32,11 @@ const VELOCITY_OVERLAY_CONTROL_ID = 'velocity-overlay-enabled';
 const CONNECTIVITY_CONTROL_ID = 'toggle-connectivity';
 
 /**
- * Read whether the velocity vector-field overlay is currently rendering.
- *
- * `ui/modules/velocity-overlay-controls.js` is the single publisher: it clears
- * and disables this checkbox whenever the overlay stops rendering, including
- * every failure path, so the control tracks the viewer exactly.
+ * Read the velocity overlay's switch, `Show overlay`: the setting, which
+ * `ui/modules/velocity-overlay-controls.js` publishes and never changes by
+ * itself. On, it draws the chosen field in a view of an embedding the field
+ * is bound to; a view of another embedding, or a draw that failed, draws
+ * nothing and leaves the switch on.
  *
  * @param {{ getElementById: (id: string) => any }|null} documentRef
  * @returns {boolean|null} Null when the control cannot be read.
@@ -97,9 +97,10 @@ export function pagaDrawnText(record) {
 const PAGA_OVERLAY_CONTROL_ID = 'paga-overlay-enabled';
 
 /**
- * Read whether the PAGA graph is shown. `ui/modules/paga-overlay-controls.js`
- * is its one publisher: the switch is cleared whenever the graph stops being
- * drawn, a failure included.
+ * Read the PAGA graph's switch: the setting, which
+ * `ui/modules/paga-overlay-controls.js` publishes and never changes by
+ * itself. A read or a draw that failed leaves it on and draws nothing; what
+ * each view draws is the plan the controls handed the viewer for it.
  *
  * @param {{ getElementById: (id: string) => any }|null} documentRef
  * @returns {boolean|null} Null when the control cannot be read.
@@ -111,15 +112,17 @@ export function readPagaOverlayEnabled(documentRef) {
   return control.checked;
 }
 
-/** Element id of the select that names the vector field shown. */
+/** Element id of the select that names the vector field chosen. */
 const VELOCITY_FIELD_CONTROL_ID = 'velocity-field';
 /** Element id of the overlay's color scheme. */
 const VELOCITY_COLORMAP_CONTROL_ID = 'velocity-colormap';
 
 /**
- * What a figure draws of the vector field: the field the overlay shows and
- * its color scheme, or null when no field is shown
- * (`app/ui/modules/figure-export/components/vector-field-figure.js` draws it as arrows on a grid).
+ * What a figure draws of the vector field: the field the overlay is set to
+ * draw and its color scheme, or null when none is (the switch off, or no
+ * field chosen). The figure draws it, as arrows on a grid, only in a view of
+ * an embedding it is bound to
+ * (`app/ui/modules/figure-export/components/vector-field-figure.js`).
  *
  * @param {{ getElementById: (id: string) => any }|null} documentRef
  * @returns {{fieldId: string, colormapId: string}|null}
@@ -135,10 +138,10 @@ export function readShownVectorFieldOverlay(documentRef) {
 }
 
 /**
- * The vector field the overlay shows now (the id `Vector field` names while
- * `Show overlay` is on), or null when none is shown or the controls cannot be
+ * The vector field the overlay is set to draw (the id `Vector field` names
+ * while `Show overlay` is on), or null when none is or the controls cannot be
  * read. What `vector-field.summary` reads when it is not told a field: the
- * one the person is looking at.
+ * one the person chose to look at.
  *
  * @param {{ getElementById: (id: string) => any }|null} documentRef
  * @returns {string|null}

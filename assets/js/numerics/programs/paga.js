@@ -35,7 +35,9 @@
  *    its connectivity. A graph of several parts gives a forest.
  * 4. `layout`: the groups placed by `force-layout.js` over the pairs whose
  *    connectivity reaches `threshold` (scanpy's `pl.paga` draws and lays out
- *    those as solid edges), each pulled by its connectivity.
+ *    those as solid edges), each pulled by its connectivity, both read as
+ *    the float32 the record holds (`layoutConnectivity`), so a start that
+ *    lays the written record out places its groups where this does.
  *
  * Every category is a group, one with no cell too (no edge, size 0, placed
  * as any group with no edge), so row `i` of every output is category `i`.
@@ -55,16 +57,13 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { forceLayoutIterate, forceLayoutStart } from '../force-layout.js';
+import { forceLayoutStep, layoutEdges, reachesThreshold, requireGroupsLayout } from '../force-layout.js';
 import { AGAIN, defineProgram } from '../program.js';
 import { unionFindJoin, unionFindReset } from '../union-find.js';
 import { graphBuffers, graphShapeOf } from './graph-input.js';
 
 /** The connectivity at or above which a pair is laid out and counted as an edge: scanpy's `pl.paga` threshold. */
 export const PAGA_THRESHOLD = 0.01;
-
-/** Node pairs a step of the layout walks at most between two checkpoints. */
-const LAYOUT_STEP_PAIRS = 1 << 20;
 
 /** The numbers each phase hands the plan. */
 const COUNT_PARTS = 4;
@@ -137,23 +136,17 @@ export const PAGA = defineProgram({
   id: 'paga',
   wasm: false,
   shape: (params, lengths) => {
-    const { groups, dimensions, iterations, threshold, seed } = params;
+    const { groups, dimensions, iterations } = params;
     if (!Number.isSafeInteger(groups) || groups < 0) refuse(`groups is how many categories the labeling has, a whole number of 0 or more, not ${String(groups)}.`);
-    if (dimensions !== 2 && dimensions !== 3) refuse(`dimensions is 2 or 3, not ${String(dimensions)}.`);
-    if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(`iterations is a whole number of 1 or more, not ${String(iterations)}.`);
-    if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 1)) refuse(`threshold is a connectivity above 0 and at most 1, not ${String(threshold)}.`);
-    if (!Number.isSafeInteger(seed) || seed < 0) refuse(`seed is a whole number of 0 or more, not ${String(seed)}.`);
+    requireGroupsLayout(params, refuse);
     const { n, entriesMost } = graphShapeOf('paga', lengths);
     if (lengths.codes !== n) refuse(`the graph is of ${formatCountOf(n, 'cell')} and the labeling of ${formatCountOf(lengths.codes, 'cell')}.`);
     const pairs = pairsOf(entriesMost, groups);
-    const S = {
+    return {
       n, entriesMost, groups, dimensions, iterations,
       directed: pairs.directed, symmetric: pairs.symmetric, unordered: pairs.unordered,
       treeMost: Math.max(groups - 1, 0),
-      // Iterations a step of the layout runs: about LAYOUT_STEP_PAIRS pairs of groups, one at least.
-      span: Math.max(1, Math.floor(LAYOUT_STEP_PAIRS / Math.max(1, groups * groups))),
     };
-    return S;
   },
   buffers: S => ({
     codes: { type: 'i32', length: S.n, role: 'input' },
@@ -300,7 +293,7 @@ export const PAGA = defineProgram({
             const connectivity = scaled < 1 ? scaled : 1;
             symCol[entries] = j;
             symVal[entries++] = connectivity;
-            if (j > i && connectivity >= threshold) reaching++;
+            if (j > i && reachesThreshold(connectivity, threshold)) reaching++;
           }
           symPtr[i + 1] = entries;
         }
@@ -362,27 +355,24 @@ export const PAGA = defineProgram({
       sends: (S, b) => bytesOf(b, LAYOUT_WRITES),
       writes: (S, a, u, P, into) => declareWhole(S, LAYOUT_WRITES, into),
       run(c) {
-        const { groups: K, dimensions, iterations, span } = c.S;
+        const { groups: K, dimensions, iterations } = c.S;
         const { symPtr, symCol, symVal, place, layoutA, layoutB, layoutW, displacement } = c.v;
         if (c.step === 0) {
-          // Its edges, in the order of the connectivities' upper triangle, and where each group starts.
-          let count = 0;
+          // The pairs of the connectivities' upper triangle, in its order; then, in place, its edges.
+          let pairs = 0;
           for (let i = 0; i < K; i++) {
             for (let e = symPtr[i]; e < symPtr[i + 1]; e++) {
-              if (symCol[e] <= i || symVal[e] < c.params.threshold) continue;
-              layoutA[count] = i;
-              layoutB[count] = symCol[e];
-              layoutW[count++] = symVal[e];
+              if (symCol[e] <= i) continue;
+              layoutA[pairs] = i;
+              layoutB[pairs] = symCol[e];
+              layoutW[pairs++] = symVal[e];
             }
           }
           // Kept through the unit's steps (`c.part` is the unit's until it ends).
-          c.part[0] = count;
-          forceLayoutStart(place, K, dimensions, c.params.seed);
+          c.part[0] = layoutEdges(layoutA, layoutB, layoutW, pairs, c.params.threshold, layoutA, layoutB, layoutW);
         }
-        const from = c.step * span;
-        const to = Math.min(iterations, from + span);
-        forceLayoutIterate(place, displacement, K, dimensions, layoutA, layoutB, layoutW, c.part[0], from, to, iterations);
-        return to < iterations ? AGAIN : undefined;
+        const left = forceLayoutStep(place, displacement, K, dimensions, layoutA, layoutB, layoutW, c.part[0], c.step, iterations, c.params.seed);
+        return left ? AGAIN : undefined;
       },
       partial: 1,
     },
@@ -405,10 +395,11 @@ export const PAGA = defineProgram({
   // In the entries walked, the pairs of groups visited, the pairs sorted (as many as the largest sort's comparisons)
   // and the node pairs of the layout's iterations.
   work: S => [
-    { phase: 'count', count: S.n + S.entriesMost + 4 * S.directed },
-    { phase: 'connect', count: S.directed + S.groups },
-    { phase: 'tree', count: S.unordered * Math.max(1, Math.ceil(Math.log2(S.unordered + 1))) },
-    { phase: 'layout', count: S.iterations * ((S.groups * (S.groups - 1)) / 2 + S.unordered) },
+    { phase: 'count', count: S.n + S.entriesMost + 4 * S.directed, calls: 1 },
+    { phase: 'connect', count: S.directed + S.groups, calls: 1 },
+    { phase: 'tree', count: S.unordered * Math.max(1, Math.ceil(Math.log2(S.unordered + 1))), calls: 1 },
+    { phase: 'layout', count: S.iterations * ((S.groups * (S.groups - 1)) / 2 + S.unordered), calls: S.groups > 0 ? 1 : 0 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the

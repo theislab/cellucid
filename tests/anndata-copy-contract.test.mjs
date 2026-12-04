@@ -648,7 +648,8 @@ test('changes are written where they belong: obs columns by original position, u
         { name: firstColumn, column: { kind: 'booleans', values: Uint8Array.from({ length: nObs }, (_, position) => position & 1) } },
       ],
       var: [{ name: 'in_set', column: { kind: 'booleans', values: Uint8Array.from({ length: shape[1] }, (_, gene) => gene < 3) } }],
-      uns: { note: 'written by a test', removed_nothing: null },
+      // A key given null is left out; a null inside a record is anndata's null element, as anndata writes `None`.
+      uns: { note: 'written by a test', removed_nothing: null, params: { covariate: null, components: [1, 2] } },
       cellucid: {
         history_applied: '[{"tracker":"t"}]',
         gene_sets: { first: { genes: ['a', 'b'], description: '', origin: 'session' } },
@@ -675,6 +676,8 @@ test('changes are written where they belong: obs columns by original position, u
   assert.deepEqual([...await copy.root.get('var/in_set').read()], Array.from({ length: shape[1] }, (_, gene) => (gene < 3 ? 1 : 0)));
   assert.equal(await copy.root.get('uns/note').read(), 'written by a test');
   assert.equal(copy.root.get('uns/removed_nothing'), null);
+  assert.deepEqual(copy.root.get('uns/params/covariate').attrs, { 'encoding-type': 'null', 'encoding-version': '0.1.0' });
+  assert.deepEqual(copy.root.get('uns/params/covariate').shape, []);
   assert.equal(await copy.root.get('uns/cellucid/history_applied').read(), '[{"tracker":"t"}]');
   assert.deepEqual(await copy.root.get('uns/cellucid/gene_sets/first/genes').read(), ['a', 'b']);
   assert.equal(await copy.root.get('uns/cellucid/description').read(), 'Typed by hand.');
@@ -945,7 +948,7 @@ test('a change a copy cannot make as asked is refused, in one sentence, before a
   await refused({ uns: { mixed: [1, 'a'] } }, /list of number and string/);
   await refused({ uns: { nested: [[1], [2]] } }, /list of list/);
   await refused({ uns: { holes: ['a', null] } }, /list of string and null/);
-  await refused({ uns: { deep: { inner: null } } }, /is null/);
+  await refused({ uns: { deep: { inner: undefined } } }, /is undefined/);
   await refused({ uns: { when: new Date(0) } }, /is a Date/);
   await refused({ uns: { 'a/b': 1 } }, /The uns key 'a\/b'/);
   await refused({ uns: { deep: { 'x.': 1 } } }, /ends with a space or a dot/);

@@ -161,8 +161,9 @@ export const DIFFUSION_PSEUDOTIME = defineProgram({
   },
   work: S => [
     ...rootWork(S),
-    { phase: 'distance', count: S.n * S.dcs },
-    { phase: 'scale', count: S.n },
+    { phase: 'distance', count: S.n * S.dcs, calls: 1 },
+    { phase: 'scale', count: S.n, calls: 1 },
+
   ],
   // One worker's nanoseconds for one count, as one of a gang of every worker the pool runs takes it, for a price
   // before this machine has run the program: measured in one thread on Pancreas and Suo (developer doc 40, the

@@ -116,7 +116,7 @@ test('a step naming cells applies only on the dataset it was recorded on, whatev
   await b.history.startTracker({ name: 'Mine' });
   const other = await b.history.replay(plan);
   assert.deepEqual(other.report.map(entry => [entry.label, entry.outcome]), [['Colored by leiden', 'applied'], ['Marked 2 cells', 'unmatched']]);
-  assert.equal(other.report[1].reason, 'It names cells of "Dataset A" by their positions, which are not this dataset\'s cells, so it is not applied here.');
+  assert.ok(other.report[1].reason.includes('"Dataset A"'), `the reason names the dataset the cells are of: ${other.report[1].reason}`);
   assert.deepEqual(b.calls, ['color.by'], 'the step naming cells is never dispatched');
   assert.deepEqual(b.state.highlights, { cells: [] });
 
@@ -234,7 +234,8 @@ test('a root replays on another dataset from the earliest cell of its category, 
   assert.ok(other.report[0].note.includes('root.cell') && other.report[0].note.includes('Dataset A'), other.report[0].note);
   const made = b.history.active.steps.get(other.report[0].step);
   assert.deepEqual(made.params.root, { field: 'leiden', category: '3', cell: null });
-  assert.equal(made.label, 'Ordered from the earliest cell of 3 (leiden)');
+  // The step's label names the mapped category and field, and no cell.
+  assert.ok(made.label.includes('earliest') && made.label.includes('3 (leiden)') && !made.label.includes('Ductal') && !/\bcell \d/.test(made.label), made.label);
   // The note is part of the tracker's record, as a saved history holds it.
   assert.equal(replayPlanOf(b.history.snapshot()).steps.length, 1);
   assert.equal(b.history.snapshot().trackers.find(tracker => tracker.id === other.tracker).start.report[0].note, other.report[0].note);

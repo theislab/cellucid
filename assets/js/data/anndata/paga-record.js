@@ -165,8 +165,19 @@ function shapeOfValue(value) {
     connectivities: matrixShape(value[ABSTRACTION_MEMBERS.connectivities]),
     tree: matrixShape(value[ABSTRACTION_MEMBERS.tree]),
     transitions: matrixShape(value[ABSTRACTION_MEMBERS.transitions]),
-    pos: pos === undefined ? null : { shape: Array.isArray(pos?.shape) ? [...pos.shape] : ArrayBuffer.isView(pos) ? [pos.length] : [] },
+    pos: pos === undefined ? null : { shape: Array.isArray(pos?.shape) ? [...pos.shape] : isNumberList(pos) ? [pos.length] : [] },
   };
+}
+
+/**
+ * Whether a leaf of `readUns` is a one-dimensional array of numbers: a typed
+ * array as read. A `DataView` is a view of bytes, not of numbers.
+ *
+ * @param {unknown} value
+ * @returns {value is ArrayLike<number> & ArrayBufferView}
+ */
+function isNumberList(value) {
+  return ArrayBuffer.isView(value) && !(value instanceof DataView);
 }
 
 /** A weight of a record, checked: finite and not negative. */
@@ -186,6 +197,7 @@ function requireWeight(weight, label) {
  * @returns {Array<[number, number, number]>}
  */
 function entriesOf({ format, indptr, indices, data }, n, label) {
+  /** @type {Array<[number, number, number]>} */
   const entries = [];
   const seen = new Set();
   for (let line = 0; line < n; line++) {

@@ -16,7 +16,10 @@
  *   its pass waits for a block, and failed in a worker, in a read and in the
  *   store: no step, nothing kept, the chain's memory given back, one
  *   sentence; the cells a run told the reader let go;
- * - the reads and the removal as the actions answer.
+ * - the reads and the removal as the actions answer;
+ * - a method in two parts priced at tens of thousands of cells, where its
+ *   second part, planned as the run opens it, holds more than the whole
+ *   chain.
  *
  * These run in `npm test`; the core run holds the central path (the
  * decision record of testing says which moved and why).
@@ -41,7 +44,8 @@ import { flavorWords } from '../assets/js/app/compute/methods/highly-variable-ge
 import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { inputsRead } from '../assets/js/app/compute/methods/lines.js';
-import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
+import { chainOf } from '../assets/js/app/compute/price.js';
+import { COMPUTE_PART, priceChain } from '../assets/js/app/worker-pool/kernel-run.js';
 import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { EXACT_BELOW_CELLS } from '../assets/js/numerics/programs/neighbor-search.js';
 import { KRYLOV_STEPS } from '../assets/js/numerics/programs/pca-krylov.js';
@@ -54,7 +58,7 @@ import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { cellSetDigest } from '../assets/js/data/cell-identity.js';
 import {
-  DATASET_KEY, GROUPS, LATENT, adtMeasured, heard, keptIds, openComputePage, readElement, stepsOf,
+  DATASET_KEY, GROUPS, LATENT, adtMeasured, heard, keptIds, openComputePage, palantirPricedTightest, readElement, stepsOf,
 } from './helpers/compute-page.mjs';
 import {
   PASS_GENES, countsHeld, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts,
@@ -833,4 +837,23 @@ test('a run asked while the catalog is completed reads the data mapping the comp
   assert.deepEqual(state.getDataMapping().log1p, {}, 'read as stored once its values refute the record');
   assert.equal(outcome.resolved.log_base, undefined, 'no log1p undone');
   assert.ok(outcome.followed.split(' ').includes('log1p'), 'and the run is compared by the mapping\'s log1p');
+});
+
+test('a method in two parts is priced with its second part planned as the run opens it: where that holds more than the whole chain, the price says what it may need and keep aside, at most', async t => {
+  // Handed over, the second part holds what it is handed of the first in each worker's arena: more than the whole
+  // chain, where it is linked in one, at this many cells.
+  const { page, params, room, held, low, tight } = await palantirPricedTightest(t, 40_000);
+  assert.equal(held.limit, null);
+  // In the most room the run does not fit, the second part is what does not, and the price says it at most.
+  // Memory is the limit, said as a bound: the second part's lengths are known only once the first part ran.
+  assert.equal(tight.limit.what, 'memory');
+  assert.ok(tight.limit.words.includes('may need up to'), tight.limit.words);
+  assert.match(tight.words, /may keep up to [\d.]+ [KMG]?B aside in this browser's storage/);
+  assert.ok(tight.peakBytes > held.peakBytes, 'the peak is the second part\'s, as the run opens it');
+  // The chain planned as one fits that room, and keeps nothing aside: what the price said before it planned the part.
+  const plans = await createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' })
+    .runPlans(methodOf('palantir'), { ...methodOf('palantir').options.defaults(), ...params }, { pricing: true });
+  room(low);
+  const whole = priceChain(chainOf(plans).steps, { bounded: true });
+  assert.deepEqual([whole.limit, whole.spilledBytes], [null, 0]);
 });

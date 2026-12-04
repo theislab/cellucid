@@ -51,7 +51,7 @@ import { LEIDEN as LEIDEN_PROGRAM } from '../assets/js/numerics/programs/leiden.
 import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { RESERVED_ELEMENT_NAMES } from '../assets/js/data/anndata/reserved-names.js';
 import { computedKeyRefusal, folderKey } from '../assets/js/data/anndata/write/names.js';
-import { EXAMPLE_SPEC, EXAMPLE_TRAJECTORY_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
 import { layoutOfferOf } from '../assets/js/app/compute/no-embedding.js';
 
@@ -77,6 +77,7 @@ test('the option kinds of a computation: the values each takes, how each reads, 
       { key: 'mask', kind: 'genes', label: 'Genes', tip: 't', group: 'essentials', default: null },
       { key: 'metrics', kind: 'result', label: 'Metrics', tip: 't', group: 'essentials', default: null },
       { key: 'time', kind: 'pseudotime', label: 'Pseudotime', tip: 't', group: 'essentials', default: null },
+      { key: 'basis', kind: 'embedding', label: 'Embedding', tip: 't', group: 'essentials', default: null },
       {
         key: 'flavor', kind: 'select', label: 'Flavor', tip: 't', group: 'essentials', default: 'auto',
         choices: [{ value: 'auto', label: 'Automatic' }, { value: 'counted', label: 'Counted', unusable: context => (context.holdsCounts ? null : 'needs counts') }],
@@ -123,6 +124,10 @@ test('the option kinds of a computation: the values each takes, how each reads, 
   for (const value of [null, 'dpt_pseudotime', 'latent_time']) assert.equal(refuse('time', value), null, String(value));
   assert.match(refuse('time', ''), /^Pseudotime must be a numeric field \(an obs key\), or left to Automatic$/);
   assert.equal(refuse('time', 'leiden', { pseudotimeRefusal: key => `${key} is not numeric` }), 'Pseudotime: leiden is not numeric');
+  // An embedding: an obsm key of 2 or 3 columns, stored or computed, or Automatic (the one the view in focus shows).
+  for (const value of [null, 'X_umap', 'X_umap_3d']) assert.equal(refuse('basis', value), null, String(value));
+  assert.ok(refuse('basis', '')?.startsWith('Embedding '), 'an empty embedding is refused, in its option\'s name');
+  assert.equal(refuse('basis', 'X_pca', { embeddingRefusal: key => `${key} has 50 columns` }), 'Embedding: X_pca has 50 columns');
   assert.equal(refuse('mask', 'highly_variable', { genesRefusal: () => null }), null);
   for (const value of ['obs/total_counts', 'obs/rna:total_counts', 'rna:var/highly_variable', 'raw.var/highly_variable']) assert.equal(refuse('metrics', value), null, value);
   for (const value of ['total_counts', 'cells/x', 'var/']) assert.match(refuse('metrics', value), /Metrics must be a computed result as slot\/key/, value);
@@ -364,11 +369,14 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   const recipe = params => ({ ...params, ...method.kernel.resolve(params, {}).params });
 
   // Inputs: each kind with its slot and its words; what reads a result says of which method and which roles.
-  assert.deepEqual(method.inputs.map(input => [input.role, input.kind, input.slot]), [['matrix', 'expression', null], ['groups', 'labeling', 'obs'], ['genes', 'genes', 'var'], ['families', 'families', 'var'], ['metrics', 'result', null]]);
-  assert.deepEqual(Object.keys(INPUT_KINDS), ['latent', 'graph', 'labeling', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'expression', 'result']);
+  assert.deepEqual(method.inputs.map(input => [input.role, input.kind, input.slot]), [
+    ['matrix', 'expression', null], ['groups', 'labeling', 'obs'], ['genes', 'genes', 'var'], ['families', 'families', 'var'], ['metrics', 'result', null],
+    ['root', 'cell', 'obs'], ['states', 'categories', 'obs'], ['time', 'pseudotime', 'obs'],
+  ]);
+  assert.deepEqual(Object.keys(INPUT_KINDS), ['latent', 'embedding', 'graph', 'labeling', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'expression', 'result']);
   // A root and terminal states name their field inside the option's value; each is read as that field's codes.
   assert.deepEqual(Object.entries(INPUT_KINDS).filter(([, kind]) => kind.key !== undefined).map(([id, kind]) => [id, kind.slot, kind.key]), [['cell', 'obs', 'field'], ['categories', 'obs', 'field']]);
-  const metrics = method.inputs.at(-1);
+  const metrics = method.inputs.find(input => input.role === 'metrics');
   assert.deepEqual([metrics.of, metrics.reads(defaults), metrics.makes], ['leiden', { required: ['labels'], optional: [] }, { method: 'leiden', output: 'labels', pass: ['cells'] }]);
   assert.equal(method.inputs[2].orAll, true);
   const without = role => EXAMPLE_SPEC.inputs.filter(input => input.role !== role);
@@ -378,21 +386,26 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', orAll: true }] }, /only as an input of kind genes/);
   refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', distances: true }] }, /only as an input of kind graph/);
   refused({ inputs: [...without('matrix'), { role: 'matrix', kind: 'expression', option: 'matrix', makes: { method: 'pca', output: 'latent', pass: [] } }] }, /which no method makes/);
+  // A maker's options set from the method's (a t-SNE's own neighbors) are a function, of a graph's maker alone.
+  const setting = sets => ({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], sets } }] });
+  refused(setting(() => ({ resolution: 2 })), /only a graph input does/);
+  refused(setting({ resolution: 2 }), /only a graph input does/);
+  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], given: 1 } }] }, /makes it as \{ method, output, pass, sets\? \}/);
+  const own = methodOf('tsne').inputs.find(input => input.kind === 'graph').makes;
+  assert.deepEqual(own.sets({ perplexity: 30 }, 10_000), { n_neighbors: 91, key_added: 'tsne_neighbors' });
   // A root, terminal states and a pseudotime are fields of the cells, each named by an option of its own kind; clusters
   // are made for a method that groups the cells when the dataset has no categorical field. A root, terminal states and
   // a pseudotime are the person's or the data's: nothing makes one with its defaults.
-  const trajectory = defineMethod(EXAMPLE_TRAJECTORY_SPEC);
-  assert.deepEqual(trajectory.inputs.slice(-4).map(input => [input.role, input.kind, input.slot, input.option, input.makes]), [
-    ['groups', 'labeling', 'obs', 'groupby', { method: 'leiden', output: 'labels', pass: ['cells'] }],
-    ['root', 'cell', 'obs', 'root', null], ['states', 'categories', 'obs', 'terminal_states', null], ['time', 'pseudotime', 'obs', 'pseudotime', null],
-  ]);
-  const trajectoryRefused = (inputs, words) => assert.throws(() => defineMethod({ ...EXAMPLE_TRAJECTORY_SPEC, inputs: [...EXAMPLE_TRAJECTORY_SPEC.inputs.filter(input => !inputs.some(other => other.role === input.role)), ...inputs] }), words);
+  assert.deepEqual(method.inputs.slice(-3).map(input => [input.role, input.option, input.makes]), [['root', 'root', null], ['states', 'terminal_states', null], ['time', 'pseudotime', null]]);
+  const grouped = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'] } };
+  assert.deepEqual(defineMethod({ ...EXAMPLE_SPEC, inputs: [...without('groups'), grouped] }).inputs.at(-1).makes, grouped.makes);
+  const replaced = (inputs, words) => refused({ inputs: [...EXAMPLE_SPEC.inputs.filter(input => !inputs.some(other => other.role === input.role)), ...inputs] }, words);
   for (const [role, kind, option] of [['root', 'cell', 'root'], ['states', 'categories', 'terminal_states'], ['time', 'pseudotime', 'pseudotime']]) {
-    trajectoryRefused([{ role, kind, option, makes: { method: 'leiden', output: 'labels', pass: [] } }], new RegExp(`input '${role}' is a ${kind}, which no method makes`));
+    replaced([{ role, kind, option, makes: { method: 'leiden', output: 'labels', pass: [] } }], new RegExp(`input '${role}' is a ${kind}, which no method makes`));
   }
-  trajectoryRefused([{ role: 'root', kind: 'cell', option: 'terminal_states' }], /input 'root' is a cell, named by an option of kind cell, and its option 'terminal_states' is a categories/);
-  trajectoryRefused([{ role: 'time', kind: 'pseudotime', option: 'groupby' }], /input 'time' is a pseudotime, named by an option of kind pseudotime, and its option 'groupby' is a labeling/);
-  refused({ inputs: [...without('metrics'), { ...EXAMPLE_SPEC.inputs.at(-1), makes: { method: 'neighbors', output: 'connectivities', pass: [] } }] }, /reads a result of 'leiden', so that is what makes it/);
+  replaced([{ role: 'root', kind: 'cell', option: 'terminal_states' }], /input 'root' is a cell, named by an option of kind cell, and its option 'terminal_states' is a categories/);
+  replaced([{ role: 'time', kind: 'pseudotime', option: 'groupby' }], /input 'time' is a pseudotime, named by an option of kind pseudotime, and its option 'groupby' is a labeling/);
+  refused({ inputs: [...without('metrics'), { ...EXAMPLE_SPEC.inputs.find(input => input.role === 'metrics'), makes: { method: 'neighbors', output: 'connectivities', pass: [] } }] }, /reads a result of 'leiden', so that is what makes it/);
   refused({ inputs: [...without('genes'), { role: 'genes', kind: 'genes', option: 'groupby' }] }, /is a genes, named by an option of kind genes, and its option 'groupby' is a labeling/);
   refused({ inputs: [...EXAMPLE_SPEC.inputs, { role: 'rep', kind: 'labeling', from: 'groups' }] }, /the one input that does is the latent space a graph was made from/);
   const many = Array.from({ length: 9 }, (_, at) => ({ value: `f${at}`, label: `F ${at}` }));
@@ -534,6 +547,18 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   ]), [
     'layers[\'counts\'] (stored in the file)', 'raw.X (stored in the file)', 'var[\'highly_variable\'] (computed)',
     'gene families mt, ribo by var_names', 'obs/total_counts_2 (computed)',
+  ]);
+  // An input named by an option the recipe records is said in that option's row, after the option's value: one row
+  // for the groups, and the graph, whose option the recipe does not record, a row of its own.
+  const groups = recipeRows({
+    method: 'paga', params: { groups: 'clusters' }, scope: { cells: null, n: 3 }, seed: null, keys: {},
+    inputs: [
+      { role: 'groups', slot: 'obs', key: 'clusters', modality: null, from: { file: 'f' }, columns: null },
+      { role: 'graph', slot: 'obsp', key: 'connectivities', modality: null, from: { result: 'r' }, columns: null },
+    ],
+  });
+  assert.deepEqual(groups.slice(1, 3), [
+    { name: 'Groups', value: 'clusters; obs[\'clusters\'] (stored in the file)' }, { name: 'Neighbor graph', value: 'obsp[\'connectivities\'] (computed)' },
   ]);
   // An input that read nothing says what the run took instead, in the words of its kind: a gene selection of no
   // column every gene, a labeling of no field every cell together (QC flags with no sample field, its Per sample

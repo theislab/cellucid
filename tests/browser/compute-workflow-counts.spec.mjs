@@ -59,7 +59,7 @@
  * With `CELLUCID_WALK_DIR` set, each state `look` holds is also a picture
  * there (`helpers/walk.mjs`): the walk a first-time user takes.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -75,7 +75,7 @@ import { act, look } from './helpers/compute-rows.mjs';
 import { expectWithinPrice, loadNow, resultsOf, runFromRow, saveSession, valuesByCell } from './helpers/compute-workflow.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
+import { DATASETS, SAMPLES, serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { adjustedRand } from '../helpers/cluster-quality.mjs';
 import { runChild } from '../helpers/sync-child.mjs';
@@ -85,7 +85,7 @@ import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(HERE, '..', 'fixtures', 'compute');
 const SYNTHETIC_FILE = path.join(FIXTURES, 'synthetic-counts.h5');
-const PBMC_FILE = path.join(DATASETS, 'pbmc10k_v3_filtered_feature_bc_matrix.h5');
+const PBMC_FILE = path.join(DATASETS, SAMPLES.pbmc10k);
 /** The PBMC's name in the sample catalog, which a raw `.h5` that names itself nowhere opens under. */
 const PBMC_NAME = '10k PBMCs, healthy donor (10x Genomics)';
 const PYTHON = viewerInterpreter('CELLUCID_PYTHON');
@@ -188,8 +188,8 @@ async function openPbmc(page) {
 }
 
 const WORKFLOWS = [
-  { name: 'the synthetic counts', id: 'synthetic', open: pickSynthetic, reference: syntheticReference, present: true, minutes: 12 },
-  { name: 'the PBMC sample', id: 'pbmc10k', open: openPbmc, reference: pbmcReference, present: existsSync(PBMC_FILE), minutes: 30 },
+  { name: 'the synthetic counts', id: 'synthetic', open: pickSynthetic, reference: syntheticReference, sample: null, minutes: 12 },
+  { name: 'the PBMC sample', id: 'pbmc10k', open: openPbmc, reference: pbmcReference, sample: 'pbmc10k', minutes: 30 },
 ];
 
 /**
@@ -245,7 +245,7 @@ const cellsOf = (column, value) => new Set([...column].filter(([, held]) => held
 
 for (const workflow of WORKFLOWS) {
   test(`workflow 1 on ${workflow.name}: from counts with no embedding to clusters named after their markers, saved, read by scanpy and applied by the packages`, async ({ page, browserName }, testInfo) => {
-    test.skip(!workflow.present, `the datasets checkout has no PBMC sample at ${PBMC_FILE}`);
+    if (workflow.sample !== null) skipWithoutSample(test, workflow.sample);
     test.setTimeout(workflow.minutes * 60_000);
     const reference = workflow.reference();
     const opened = await workflow.open(page);
@@ -429,7 +429,7 @@ test.describe('the walk against its price', () => {
 
   for (const workflow of WORKFLOWS) {
     test(`workflow 1 on ${workflow.name}: each computed step lands within twice its price, timed from Run`, { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {
-      test.skip(!workflow.present, `the datasets checkout has no PBMC sample at ${PBMC_FILE}`);
+      if (workflow.sample !== null) skipWithoutSample(test, workflow.sample);
       test.setTimeout(workflow.minutes * 60_000);
       const reference = workflow.reference();
       const loadBefore = loadNow();

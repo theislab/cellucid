@@ -202,6 +202,7 @@ function optionParamShape(entry, description) {
         properties: { field: OBS_FIELD_KEY, categories: { type: 'array', minItems: 1, uniqueItems: true, items: CATEGORY_LABEL } },
       };
     case 'latent':
+    case 'embedding':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm', description };
     case 'graph':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsp', description };

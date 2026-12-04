@@ -138,11 +138,11 @@ test('Results decides the results a person asked for, Intermediates what was com
   const methodOf = new Map();
   for (const value of session.values.values()) for (const result of value?.results ?? []) methodOf.set(result.id, result.method);
   const carriedOf = shared => Object.fromEntries(shared.computed.results.map(result => [`${methodOf.get(result.id)}${result.elements.some(element => element.key.includes('r0.5')) ? ' 0.5' : ''}`, result.carry]));
-  // Save keeps both; a Share keeps the results and leaves the intermediates (the neighbor graph, PCA, the
-  // diffusion maps) to their recipes; either may be turned.
+  // Save keeps both; a Share keeps the results and leaves the intermediates (the neighbor graphs, t-SNE's own among
+  // them, PCA, the diffusion maps) to their recipes; either may be turned.
   const finals = carry => ({
     leiden: carry, umap: carry, 'leiden 0.5': carry, 'qc-metrics': carry, 'qc-flags': carry, 'highly-variable-genes': carry,
-    dpt: carry, paga: carry, palantir: carry, 'gene-trends': carry,
+    dpt: carry, paga: carry, palantir: carry, 'gene-trends': carry, tsne: carry, 'draw-graph': carry, 'embedding-density': carry,
   });
   const intermediates = carry => ({ neighbors: carry, pca: carry, diffmap: carry, 'palantir-diffmap': carry });
   assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), { ...intermediates(true), ...finals(true) });

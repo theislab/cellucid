@@ -145,7 +145,7 @@ export function installPassMethod(page, method, datasetKey) {
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => datasetKey, stateOf: () => 'ready' });
   const run = createComputeRun({
     actions: page.dispatcher, computed: page.computed, queue: page.compute.queue, resolver, getAdapter: () => page.adapter, getHistory: () => page.history,
-    pushes: null, landing: { attention: () => null, undisturbed: () => true }, showLater: () => {}, activeLayout: () => null,
+    pushes: null, landing: { attention: () => null, undisturbed: () => true }, showLater: () => {},
   });
   const { handler, ...stages } = run.implementationOf(method);
   const remove = page.dispatcher.provide(method.action, (params, ctx) => handler(params, /** @type {any} */ (ctx)), stages);

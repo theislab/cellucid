@@ -47,7 +47,7 @@ import { downloadBlob } from './utils/download.js';
 import { datasetFactsOf } from './ui/modules/state/dataset-facts.js';
 import { cellucidCitationReader } from './citation.js';
 import { getActions, getStateDomains } from './actions/index.js';
-import { memoryReport } from '../data/memory-budget.js';
+import { memoryReport, onMemoryChange } from '../data/memory-budget.js';
 import { createDatasetHistories } from './history/dataset-history.js';
 import { listSavedStates, onSavedStatesRemoved } from './history/autosave.js';
 import { createPublishedDatasetState } from './dataset/published-state.js';
@@ -476,6 +476,9 @@ void analytics.load();
     // nothing of this page.
     window._cellucidActions = getActions();
     window._cellucidMemory = memoryReport;
+    // Told at each change of what the memory model counts: a measurement of a run reads the model then, so a part held
+    // for less than any interval of a timer is counted too.
+    window._cellucidMemoryChanges = onMemoryChange;
 
     // Long reads of an AnnData file say how much is left while they run.
     actionOwners.push(showReadProgress({ notifications }));

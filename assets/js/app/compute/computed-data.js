@@ -59,7 +59,7 @@
 
 import { checkObsFields } from '../../data/data-loaders.js';
 import { mappingEmbeddingPath, mappingLatentOutlierPath, obsmIndexOf } from '../../data/data-mapping-candidates.js';
-import { DIMENSION_SLOTS, compareEmbeddingRefs, dimensionSlot } from '../../data/data-mapping.js';
+import { DIMENSION_SLOTS, canonicalEmbeddingId, compareEmbeddingRefs, defaultColumns, dimensionSlot } from '../../data/data-mapping.js';
 import { ComputedNotMade } from '../../data/kept/not-made.js';
 import { awaitWithSignal } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
@@ -69,6 +69,7 @@ import { mappedGeneSlot } from '../actions/param-names.js';
 import { readHandoff } from '../../numerics/engine/handoff.js';
 import { EMPTY_COMPUTED, elementKey, indexOf, mountRequestsOf, pageKey, unionOf, withResult, withoutResults } from './computed-value.js';
 import { RESULT_METHODS } from './methods/index.js';
+import { STRUCTURES } from './structures.js';
 
 const sameRef = (a, b) => a !== null && b !== null && compareEmbeddingRefs(a, b) === 0;
 
@@ -340,6 +341,29 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
     const now = current();
     if (now === null) throw new RangeError('Computed data belongs to a dataset, and none is open.');
     return now;
+  }
+
+  /**
+   * Whether the view in focus shows an embedding `result` wrote, at the
+   * columns a landed embedding is shown at (its first ones): false while it
+   * shows none, or no layout of it is published yet.
+   *
+   * @param {MountedResult} result
+   */
+  function showsEmbeddingOf(result) {
+    let layout;
+    try {
+      layout = state.getViewLayoutKey(state.getActiveViewId());
+    } catch (error) {
+      if (error instanceof RangeError) return false;
+      throw error;
+    }
+    if (layout === null) return false;
+    return result.elements.some(element => {
+      if (STRUCTURES[element.structure]?.lands !== 'embedding') return false;
+      const width = Number(element.about?.shape?.[1]);
+      return Number.isSafeInteger(width) && canonicalEmbeddingId(presentedRef(element).key, defaultColumns(width), { width }) === layout;
+    });
   }
 
   /**
@@ -644,11 +668,15 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      * any action that touches `computed`. Never computes: the result is
      * mounted as the reader finds it (made, or not made yet).
      *
+     * `shown` is whether it was shown as asked (`landing.js` `lands`), and
+     * true unasked when the view in focus shows an embedding it wrote (a
+     * view that showed none shows the first embedding landed): what every
+     * action that lands a result, a computation or a push, answers.
+     *
      * @param {{result: MountedResult}} prepared
      * @param {{show?: boolean, signal?: AbortSignal|null, heavy?: Function|null}} [options]
      * @returns {Promise<{result: string, replaced: string[], notes: string[], shown: boolean}>} The result, the keys it
-     *   took from another, why an element asked to be shown is not, and whether it was shown as asked (`landing.js`
-     *   `lands`)
+     *   took from another, why an element asked to be shown is not, and whether it is shown
      */
     async land(prepared, { show = false, signal = null, heavy = null } = {}) {
       requireAdapter();
@@ -678,7 +706,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
           if (state.getActiveField() !== colored) refreshView();
         }
       }
-      return { result: result.id, replaced, notes, shown };
+      return { result: result.id, replaced, notes, shown: shown || showsEmbeddingOf(result) };
     },
     /**
      * The results `ids` name leave the state's set: the data mapping and

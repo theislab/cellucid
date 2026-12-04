@@ -9,6 +9,10 @@
  *
  * - **latent**, **graph**: the obsm and obsp arrays; automatic, the mapped
  *   one, and for a latent space the best by its name.
+ * - **embedding**: the dense obsm arrays of 2 or 3 columns; automatic, the
+ *   one the view in focus shows, else the data mapping's first enabled one
+ *   of them, else the first (never one made first: which layout is the
+ *   person's choice).
  * - **expression**: the matrices of the mapped modality, each with whether
  *   it holds counts; automatic, the counts by the ranked rule, else the
  *   mapped matrix read as stored, with its counts (`matrixRead`).
@@ -61,6 +65,45 @@ export function automaticLatentKey(state) {
   if (mapped !== null) return mapped;
   const ranked = latentRepresentation(latentCandidates(state));
   return ranked === '' ? null : ranked;
+}
+
+/** The columns an embedding a density is of has: its 2 or 3 dimensions. */
+const EMBEDDING_WIDTHS = Object.freeze([2, 3]);
+
+/**
+ * The embeddings a computation can read: every dense obsm array of 2 or 3
+ * columns, stored or computed, each with its width.
+ *
+ * @param {any} state - The page's state (`getMappingCandidates`)
+ * @returns {Array<{key: string, width: number}>}
+ */
+export function embeddingCandidates(state) {
+  return (state.getMappingCandidates()?.obsm ?? [])
+    .filter(item => latentCandidateReason(item) === null && item.storage === 'dense' && EMBEDDING_WIDTHS.includes(/** @type {number} */ (obsmWidth(item))))
+    .map(item => ({ key: item.key, width: /** @type {number} */ (obsmWidth(item)) }));
+}
+
+/**
+ * The embedding a method reads when it is told none, with where it was
+ * found: the one the view in focus shows (`view`) where that is a whole
+ * candidate (every column of it), else the data mapping's first enabled
+ * embedding that is one (`mapping`), else the first candidate (`first`);
+ * null when the dataset has none.
+ *
+ * @param {any} state - The page's state (`getMappingCandidates`, `getDataMapping`, `getActiveViewId`, `getViewEmbeddingRef`)
+ * @returns {{key: string, width: number, from: 'view'|'mapping'|'first'}|null}
+ */
+export function automaticEmbedding(state) {
+  const candidates = embeddingCandidates(state);
+  const whole = ref => (ref === null || ref === undefined ? undefined : candidates.find(candidate => candidate.key === ref.key && ref.columns.length === candidate.width
+    && ref.columns.every((column, at) => column === at)));
+  const shown = whole(state.getViewEmbeddingRef(state.getActiveViewId()));
+  if (shown !== undefined) return { ...shown, from: 'view' };
+  for (const ref of state.getDataMapping()?.embeddings.enabled ?? []) {
+    const enabled = whole(ref);
+    if (enabled !== undefined) return { ...enabled, from: 'mapping' };
+  }
+  return candidates.length === 0 ? null : { ...candidates[0], from: 'first' };
 }
 
 /**
@@ -375,7 +418,11 @@ export function resultCandidates(value, input, params) {
  * components at least, a data frame of fates, a graph of groups drawn by
  * its column's categories: `adapter.storedElementFits`); null when the file
  * holds no such set. A set stored in part (a diffusion map without its
- * eigenvalues) is none: the run makes its own.
+ * eigenvalues) is none: the run makes its own. A set stored whole under the
+ * usual keys whose element is not its structure's shape (a graph of groups
+ * whose column has other categories now) is no set either, and is said:
+ * `keys` null, with the first such element and why (`refused`), where no
+ * other set is found.
  *
  * A set is the dataset's own, or one modality's whole, as scanpy writes a
  * result computed on a modality (`sc.tl.diffmap(mdata['rna'])`: its
@@ -388,7 +435,8 @@ export function resultCandidates(value, input, params) {
  * @param {ReturnType<typeof methodOf>} of - The method the input reads (`methodOf(input.of)`)
  * @param {{reads: Function}} input
  * @param {Object} params - The reading method's params (its `key_added` is passed on)
- * @returns {Promise<{keys: Record<string, {slot: string, key: string, modality: string|null}>, modality: string|null}|null>}
+ * @returns {Promise<{keys: Record<string, {slot: string, key: string, modality: string|null}>, modality: string|null}|
+ *   {keys: null, modality: string|null, refused: {ref: {slot: string, key: string, modality: string|null}, why: string}}|null>}
  */
 export async function storedResultKeys(file, of, input, params) {
   const { required, optional } = input.reads(params);
@@ -399,6 +447,8 @@ export async function storedResultKeys(file, of, input, params) {
   const defaults = { ...of.options.defaults(), ...Object.fromEntries(Object.entries(params).filter(([key]) => key === 'key_added')) };
   // A modality holds a set only where each of its groups is one a modality has of its own.
   const owners = [null, ...(slots.every(slot => ELEMENT_SLOTS[slot].modality) ? file.modalities ?? [] : [])];
+  /** The first set stored whole that is not its structures' shape: its modality, the element and why. */
+  let refused = null;
   for (const modality of owners) {
     /** @type {Map<string, Set<string>>} */
     const stored = new Map();
@@ -410,11 +460,27 @@ export async function storedResultKeys(file, of, input, params) {
       if (!required.every(role => present.includes(role))) continue;
       const fit = await Promise.all(present.map(async role => {
         const ref = { slot: slotOf(role), key: superset[role], modality };
-        return (await file.fits(ref, STRUCTURES[declared.get(role).structure])).fits ? [role, presentedRef(ref)] : null;
+        const { fits, why } = await file.fits(ref, STRUCTURES[declared.get(role).structure]);
+        return { role, ref, fits, why };
       }));
-      const keys = Object.fromEntries(/** @type {Array<[string, {slot: string, key: string, modality: string|null}]>} */ (fit.filter(entry => entry !== null)));
+      const keys = Object.fromEntries(fit.filter(each => each.fits).map(each => [each.role, presentedRef(each.ref)]));
       if (required.every(role => Object.hasOwn(keys, role))) return { keys, modality };
+      const unfit = fit.find(each => !each.fits && required.includes(each.role));
+      refused ??= { modality, refused: { ref: unfit.ref, why: unfit.why ?? '' } };
     }
   }
-  return null;
+  return refused === null ? null : { keys: null, ...refused };
+}
+
+/**
+ * The words of a set the file stores under the usual keys and that cannot be
+ * read (`storedResultKeys`' `refused`), the end of a sentence: the element,
+ * and why.
+ *
+ * @param {{ref: {slot: string, key: string, modality: string|null}, why: string}} refused
+ */
+export function storedRefusalWords({ ref, why }) {
+  const where = `${ref.modality === null ? '' : `mod['${ref.modality}'].`}${ref.slot}['${ref.key}']`;
+  const words = `the file's ${where} cannot be read${why === '' ? '' : `: ${why}`}`;
+  return /[.!?]$/.test(words) ? words : `${words}.`;
 }

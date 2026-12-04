@@ -8,12 +8,15 @@
  * the engine prices the chain of their programs (`worker-pool/kernel-run.js`
  * `priceChain`: time from what each phase costs on this machine, the bytes
  * held at the peak, the workers and the transport), and what a method's
- * reads, storing and landing take is added from what its earlier runs on
- * this page took a cell, with what its action spends of its own (its
- * stages, the same whatever its size: `actionMs`). A start of the pool's
- * workers under way is counted for what is left of it when the run opens
- * its chain, after its action's first stages: the two go on together. A
- * method whose result is here already costs nothing.
+ * reads, storing and landing take is added from what earlier runs on this
+ * page took (each size priced from the measurements nearest it:
+ * `sizedMs`), with what its action spends of its own (its stages, the same
+ * whatever its size: `actionMs`). A start of the pool's workers under way
+ * is counted for what is left of it when the run opens its chain, after its
+ * action's first stages: the two go on together; each chain the run opens
+ * after an earlier one closed (a later chain, a method's second part) waits
+ * for its gang to start again (`reopenMs`). A method whose result is here
+ * already costs nothing.
  *
  * **Never a refusal.** A run that may not finish here (its memory is more
  * than the page may use) is priced all the same, with why (`limit`) and
@@ -23,7 +26,10 @@
  *
  * **A share never costs more than a larger share:** every part of a price
  * is a count of the cells (or of the graph's entries) times a rate, with
- * the engine's own rule holding where the search changes kind. Its memory
+ * the engine's own rule holding where the search changes kind; the
+ * engine's time of a phase follows its stated time between the runs this
+ * page measured, each no less than a run stated cheaper (`kernel-run.js`
+ * `shapedMs`). Its memory
  * has the one exception the reader holds: a share of fewer than every cell
  * is read through a gather of its rows and the lookups of them, which every
  * cell is not (`fillsHeldOf`).
@@ -61,7 +67,8 @@
  * @module app/compute/price
  */
 
-import { chainTransport, passEntryNs, passIntakeNs, priceChain } from '../worker-pool/kernel-run.js';
+import { STATED_WORKER_START_MS, chainTransport, medianOf, passEntryNs, passIntakeNs, priceChain } from '../worker-pool/kernel-run.js';
+import { poolWorkerCount } from '../worker-pool/worker-pool.js';
 import { formatBytes, formatCountOf, formatDuration } from '../../utils/format-units.js';
 import { upperFirst } from '../../utils/text-case.js';
 import { matrixValue } from '../../data/anndata/element-slots.js';
@@ -72,9 +79,11 @@ import { expressionMatrixName } from '../../data/data-mapping.js';
 import { READ_AHEAD } from '../../numerics/engine/handoff.js';
 import { BY_CELLS, BY_GENES, passPlan } from '../../numerics/pass/cuts.js';
 import { grainsOf } from '../../numerics/pass/grain.js';
-import { passKey, runChain } from './chain.js';
+import { planChain } from '../../numerics/engine/chain.js';
+import { partSteps, passKey, runChain } from './chain.js';
 import { METHODS, methodOf } from './methods/index.js';
 import { shownElements } from './landing.js';
+import { outputPart } from './structures.js';
 
 /** The share of what the page may still use from which a price says its memory. */
 const MEMORY_SAID_FROM = 0.1;
@@ -161,6 +170,14 @@ export const STATED_LANDING = Object.freeze({ landingMs: 8, elementMs: 0.8, show
  */
 export const STATED_ACTION = Object.freeze({ ms: 25, beforeChainMs: 12 });
 
+/**
+ * What making a kernel's sizes from the values it reads takes besides a
+ * time a cell (`kernel.sizedBy.measured`'s `cellNs`), before this page
+ * measured one of its series: the plan's yields to the page between its
+ * steps.
+ */
+export const STATED_SIZING_MS = 1;
+
 /** How many of the latest measurements of one thing (fills of a kind, stores, landings) its price is fitted to. */
 const SAMPLES_FITTED = 16;
 /** The fills this page measured most recently, by what they read (`fillKindOf`), each `[elements, ms]`. @type {Map<string, Array<[number, number]>>} */
@@ -173,6 +190,10 @@ const landed = [];
 const landedShown = [];
 /** What the actions this page measured most recently spent of their own, each `[ms, beforeChainMs|null]`. @type {Array<[number, number|null]>} */
 const actions = [];
+/** What the chains this page opened after a run's earlier chain closed most recently waited, each in ms. @type {number[]} */
+const reopens = [];
+/** The sizings this page measured most recently, by method and series (`sizingSeries`), each `[cells, ms]`. @type {Map<string, Array<[number, number]>>} */
+const sizings = new Map();
 
 /** One measurement `[size, ms]` kept among the latest of its thing. */
 function keepSample(samples, size, ms) {
@@ -240,6 +261,63 @@ export function noteAction(ms, beforeChainMs = null) {
   if (actions.length > SAMPLES_FITTED) actions.shift();
 }
 
+/** The series a plan's sizing is measured in (`kernel.sizedBy.measured`): its method's, of sizings alike. */
+const sizingSeries = plan => `${plan.method.id}\u0000${plan.method.kernel.sizedBy.measured(plan.shape).series}`;
+
+/**
+ * A plan's kernel was sized (`resolve.js` `MethodPlan`'s `sizingMs`: its
+ * values read into the page and its sizes made there, whatever planned it):
+ * what its price counts of a sizing of its series, apart from its action's
+ * own stages. Nothing for a plan whose planning made no sizes.
+ *
+ * @param {import('./resolve.js').MethodPlan} plan
+ */
+export function noteSized(plan) {
+  if (plan.sizingMs === null || plan.sizingMs === undefined || plan.method.kernel.sizedBy === undefined) return;
+  const series = sizingSeries(plan);
+  let samples = sizings.get(series);
+  if (samples === undefined) sizings.set(series, samples = []);
+  keepSample(samples, plan.shape.cells, plan.sizingMs);
+}
+
+/**
+ * What a run of `plan` takes to size its kernel (`kernel.sizedBy`) before
+ * its chain opens: by the sizings of its series this page measured
+ * (`sizedMs` over the cells), its kernel's stated time a cell before any; 0
+ * for a kernel not sized by what it reads. A run sizes it once, whether its
+ * plan was sized for a price or not.
+ *
+ * @param {import('./resolve.js').MethodPlan} plan
+ */
+export function sizingMs(plan) {
+  const sizedBy = plan.method.kernel.sizedBy;
+  if (sizedBy === undefined) return 0;
+  return sizedMs(sizings.get(sizingSeries(plan)) ?? [], plan.shape.cells, STATED_SIZING_MS, sizedBy.measured(plan.shape).cellNs / 1e6);
+}
+
+/**
+ * A chain opened after the run's earlier chain closed (a later chain of the
+ * run, a method's second part: `run.js`) waited `ms` before its first step:
+ * what its gang's workers, ended at that close, took to start again, and
+ * what the run did between (the outputs the next chain is handed, read into
+ * the page).
+ */
+export function noteReopen(ms) {
+  if (!(ms >= 0) || !Number.isFinite(ms)) return;
+  reopens.push(ms);
+  if (reopens.length > SAMPLES_FITTED) reopens.shift();
+}
+
+/**
+ * What a chain opened after the run's earlier one closed waits: the median
+ * of what this page's latest such openings took (`noteReopen`), before any a
+ * start of every worker of the pool as the engine states one
+ * (`kernel-run.js` `STATED_WORKER_START_MS`).
+ */
+export function reopenMs() {
+  return reopens.length === 0 ? STATED_WORKER_START_MS * poolWorkerCount() : medianOf(reopens);
+}
+
 /**
  * What an action spends of its own, and of that before it opens its chain:
  * the median of what this page's latest actions measured (each is one
@@ -250,60 +328,53 @@ export function noteAction(ms, beforeChainMs = null) {
  * @returns {{ms: number, beforeChainMs: number}}
  */
 export function actionMs() {
-  const median = values => {
-    const sorted = [...values].sort((left, right) => left - right);
-    const half = sorted.length >> 1;
-    return sorted.length % 2 === 1 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2;
-  };
   const before = actions.map(([, ms]) => ms).filter(ms => ms !== null);
   return {
-    ms: actions.length === 0 ? STATED_ACTION.ms : median(actions.map(([ms]) => ms)),
-    beforeChainMs: before.length === 0 ? STATED_ACTION.beforeChainMs : median(before),
+    ms: actions.length === 0 ? STATED_ACTION.ms : medianOf(actions.map(([ms]) => ms)),
+    beforeChainMs: before.length === 0 ? STATED_ACTION.beforeChainMs : medianOf(before),
   };
 }
 
 /**
  * The time of something of `size` that takes a fixed time and a time a
- * unit of its size, fitted to `samples` (each `[size, ms]`, as this page
- * measured them; least squares, neither part below 0); from one size
- * measured, the stated parts (`fixedMs`, `perUnitMs`) scaled to its time,
- * so a measurement of one size says how fast this page is at both; before
- * any, as stated.
+ * unit of its size, from what this page measured of it (`samples`, each
+ * `[size, ms]`): each size measured by the median of its measurements, a
+ * larger size never less than a smaller one; a size between two measured
+ * by the line between them; one below the least measured, or above the
+ * most, by the nearest measured, scaled by the stated parts (`fixedMs`,
+ * `perUnitMs`), so a measurement says how fast this page is at both; before
+ * any, as stated. A size is priced from the measurements nearest it: a
+ * small run's fixed part is what small runs took, never what a line through
+ * larger ones leaves at its start.
  */
-function fittedMs(samples, size, fixedMs, perUnitMs) {
+function sizedMs(samples, size, fixedMs, perUnitMs) {
   const stated = count => fixedMs + count * perUnitMs;
-  const sizes = new Set(samples.map(([count]) => count));
-  if (sizes.size < 2) {
-    if (samples.length === 0) return stated(size);
-    const [count, ms] = samples[samples.length - 1];
-    return (ms * stated(size)) / stated(count);
-  }
-  const n = samples.length;
-  const meanX = samples.reduce((sum, [count]) => sum + count, 0) / n;
-  const meanY = samples.reduce((sum, [, ms]) => sum + ms, 0) / n;
-  let over = 0;
-  let under = 0;
+  if (samples.length === 0) return stated(size);
+  /** @type {Map<number, number[]>} */
+  const bySize = new Map();
   for (const [count, ms] of samples) {
-    over += (count - meanX) * (ms - meanY);
-    under += (count - meanX) * (count - meanX);
+    if (!bySize.has(count)) bySize.set(count, []);
+    bySize.get(count).push(ms);
   }
-  let perUnit = Math.max(0, over / under);
-  let fixed = meanY - perUnit * meanX;
-  if (fixed < 0) {
-    fixed = 0;
-    perUnit = samples.reduce((sum, [count, ms]) => sum + count * ms, 0) / samples.reduce((sum, [count]) => sum + count * count, 0);
-  }
-  return fixed + perUnit * size;
+  const sizes = [...bySize.keys()].sort((left, right) => left - right);
+  const times = [];
+  for (const count of sizes) times.push(Math.max(times.at(-1) ?? 0, medianOf(bySize.get(count))));
+  const scaled = at => (stated(at) > 0 ? (times[sizes.indexOf(at)] * stated(size)) / stated(at) : times[sizes.indexOf(at)]);
+  if (size <= sizes[0]) return scaled(sizes[0]);
+  if (size >= sizes[sizes.length - 1]) return scaled(sizes[sizes.length - 1]);
+  const above = sizes.findIndex(count => count >= size);
+  const [low, high] = [sizes[above - 1], sizes[above]];
+  return times[above - 1] + ((times[above] - times[above - 1]) * (size - low)) / (high - low);
 }
 
 /**
  * What the reader takes to hand over inputs of `elements` of the kind
- * `kind` together (`fittedMs` over the fills of that kind this page
+ * `kind` together (`sizedMs` over the fills of that kind this page
  * measured, as stated before any).
  */
 function fillMs(kind, elements) {
   const stated = statedFill(kind);
-  return fittedMs(filled.get(kind) ?? [], elements, stated.readMs, stated.elementNs / 1e6);
+  return sizedMs(filled.get(kind) ?? [], elements, stated.readMs, stated.elementNs / 1e6);
 }
 
 /**
@@ -311,8 +382,7 @@ function fillMs(kind, elements) {
  * time an element and a time a byte, fitted to the stores this page
  * measured (least squares through no fixed part, neither below 0); from
  * stores all of one shape (one store, or each the same elements to the
- * byte), the stated parts scaled to the latest, as `fittedMs` does; before
- * any, as stated.
+ * byte), the stated parts scaled to the latest; before any, as stated.
  */
 function storeMs(elements, bytes) {
   const stated = (count, size) => count * STATED_STORE.elementMs + size / STATED_STORE.bytesPerMs;
@@ -351,7 +421,7 @@ function storeMs(elements, bytes) {
 /**
  * What landing a result of `elements` elements costs, `shown` of them
  * shown (`shownElements`, for a result asked to be shown; else 0): its mount,
- * fitted to the landings of results not shown this page measured (`fittedMs`,
+ * by the landings of results not shown this page measured (`sizedMs`,
  * as stated before any), and a time an element shown, what this page's
  * shown landings took beyond their mount, an element shown (as stated
  * before any). Also what applying a recorded Compute step again in its
@@ -363,7 +433,7 @@ function storeMs(elements, bytes) {
  * @returns {number} Milliseconds
  */
 export function landingMs(elements, shown = 0) {
-  const mounted = count => fittedMs(landed, count, STATED_LANDING.landingMs, STATED_LANDING.elementMs);
+  const mounted = count => sizedMs(landed, count, STATED_LANDING.landingMs, STATED_LANDING.elementMs);
   if (shown === 0) return mounted(elements);
   let shownMs = STATED_LANDING.shownElementMs;
   if (landedShown.length > 0) {
@@ -379,6 +449,8 @@ export function forgetMeasured() {
   landed.length = 0;
   landedShown.length = 0;
   actions.length = 0;
+  reopens.length = 0;
+  sizings.clear();
 }
 
 /**
@@ -575,9 +647,126 @@ function unknownPassPace(plan) {
   return false;
 }
 
-/** The engine chain of a run's plans (`chain.js`). */
+/**
+ * Where one engine chain of a run's plans stops: before the first plan
+ * whose pass reads the genes of a selection an earlier plan of the chain
+ * makes (its cut needs that selection's genes, which are known once it is
+ * stored), before one that reads an array of rows whose columns an earlier
+ * plan of the chain knows once it is made (`resolve.js`: a width null in
+ * `shape.result.widths`; Palantir's multiscale space), before one that reads
+ * what an earlier plan of the chain makes stored (`feeds[role].stored`: an
+ * element read as parts, an array of cells made on other cells), before
+ * one sized by what it reads whose sizes are not made yet (its turn plans it
+ * again, sized, and opens a chain from it: a run sizes it once), and after
+ * one whose chain is in two parts (it opens a chain of its own for its
+ * second). The plans from there on wait for a chain of their own (`later`),
+ * a feed from a plan before it read from the store instead.
+ *
+ * @template {import('./resolve.js').MethodPlan} P
+ * @param {Array<P>} plans - Of one chain, in order; a feed names an earlier one by its index
+ * @returns {{now: Array<P>, later: Array<P>}}
+ */
+export function chainSplit(plans) {
+  const passFed = plan => matrixRoleOf(plan) !== null && [...passGenesOf(plan).values()].some(({ genes }) => genes !== null && plan.feeds[genes] !== undefined);
+  const unsized = plan => Object.keys(plan.feeds).length > 0 && Object.values(plan.shape.result?.widths ?? {}).some(width => width === null);
+  const parted = plan => plan.method.kernel.chain(plan.resolved, plan.shape).part !== undefined;
+  const storedFed = plan => Object.values(plan.feeds).some(feed => feed.stored === true);
+  const notSized = plan => plan.method.kernel.sizedBy !== undefined && plan.shape.sized === null;
+  const cut = plans.findIndex((plan, at) => at > 0 && (passFed(plan) || unsized(plan) || storedFed(plan) || notSized(plan) || parted(plans[at - 1])));
+  if (cut < 0) return { now: plans, later: [] };
+  return {
+    now: plans.slice(0, cut),
+    later: plans.slice(cut).map(plan => ({
+      ...plan,
+      feeds: Object.fromEntries(Object.entries(plan.feeds).filter(([, feed]) => feed.method >= cut).map(([role, feed]) => [role, { ...feed, method: feed.method - cut }])),
+    })),
+  };
+}
+
+/**
+ * The feeds the run's chain links (`chain.js`): every one but those read
+ * stored once their maker has landed (`resolve.js` `feeds[role].stored`),
+ * which the reader fills like any stored array.
+ *
+ * @param {Record<string, {method: number, output: string, stored?: boolean}>} feeds
+ * @returns {Record<string, {method: number, output: string}>}
+ */
+export function linkedFeeds(feeds) {
+  return Object.fromEntries(Object.entries(feeds).filter(([, feed]) => feed.stored !== true));
+}
+
+/** One plan as `runChain` takes it: its links, and the passes its streams read. */
+const runMethodOf = plan => ({ method: plan.method, resolved: plan.resolved, shape: plan.shape, reuse: plan.reuse, feeds: linkedFeeds(plan.feeds), passes: plan.reuse ? {} : passesOf(plan) });
+
+/**
+ * By output role and part, the elements each part of an output of plan
+ * `at` holds at most, as its programs declare them on the chain of the
+ * plans up to it (`runChain`, the engine's `planChain`): what a plan that
+ * reads it stored is priced by before it is made. Null for a plan that
+ * computes nothing.
+ *
+ * @param {import('./resolve.js').MethodPlan[]} plans
+ * @param {number} at
+ * @returns {Record<string, Record<string, number>>|null}
+ */
+function declaredOutputs(plans, at) {
+  if (plans[at].reuse || plans[at].kept === true) return null;
+  const chain = runChain(plans.slice(0, at + 1).map(runMethodOf));
+  const planned = planChain(chain.steps, { transport: chainTransport(), workers: 1 });
+  return Object.fromEntries(Object.entries(chain.methods[at].gives).map(([role, { step, parts }]) => [
+    role, Object.fromEntries(Object.entries(parts).map(([part, output]) => [part, planned.steps[step].specs[output].length])),
+  ]));
+}
+
+/**
+ * `plans` with what each reads stored of an earlier plan's result sized at
+ * most, before it is made (`resolve.js`: a graph read stored names no
+ * entries, a graph of groups read as parts no size): a graph by the entries
+ * its maker's rows declare (`indices`); a graph of groups by its maker's
+ * connectivities in rows (`indptr`: a group a row; `indices`, each edge
+ * of its upper triangle twice) and its places (`pos`, a group's in each
+ * dimension). The run sizes each once its maker has landed
+ * (`run.js`).
+ *
+ * @param {import('./resolve.js').MethodPlan[]} plans
+ * @returns {import('./resolve.js').MethodPlan[]}
+ */
+function boundedPlans(plans) {
+  const bounded = [];
+  plans.forEach(plan => {
+    const stored = Object.entries(plan.feeds).filter(([, feed]) => feed.stored === true);
+    if (stored.length === 0) {
+      bounded.push(plan);
+      return;
+    }
+    const shape = { ...plan.shape };
+    for (const [role, feed] of stored) {
+      const declared = declaredOutputs(bounded, feed.method);
+      if (declared === null) continue;
+      const kind = plan.method.inputs.find(input => input.role === role)?.kind;
+      if (kind === 'graph') shape.entriesMost = declared[feed.output].indices;
+      const abstractions = shape.result?.abstractions;
+      if (kind === 'result' && abstractions !== undefined) {
+        shape.result = {
+          ...shape.result,
+          abstractions: Object.fromEntries(Object.entries(abstractions).map(([of, size]) => {
+            if (size !== null) return [of, size];
+            const { indptr, indices, pos } = declared[of];
+            const groups = indptr - 1;
+            // Its rows hold each edge both ways: half of them at most, and no more than the pairs of its groups.
+            return [of, { groups, edges: Math.min(Math.floor(indices / 2), (groups * (groups - 1)) / 2), dimensions: groups === 0 ? null : pos / groups }];
+          })),
+        };
+      }
+    }
+    bounded.push({ ...plan, shape });
+  });
+  return bounded;
+}
+
+/** The engine chain of a run's plans (`chain.js`), what a plan reads stored bounded before it is made (`boundedPlans`). */
 export function chainOf(plans) {
-  return runChain(plans.map(plan => ({ method: plan.method, resolved: plan.resolved, shape: plan.shape, reuse: plan.reuse, feeds: plan.feeds, passes: plan.reuse ? {} : passesOf(plan) })));
+  return runChain(boundedPlans(plans).map(runMethodOf));
 }
 
 /**
@@ -615,25 +804,32 @@ function readsOf(plan, fill) {
     case 'labeling':
     case 'categories': return input.key !== null;
     case 'genes': return fill.part !== 'positions' && input.key !== null;
-    case 'result': return input.keys?.[fill.part] !== undefined || (input.abstraction !== undefined && Object.hasOwn(ABSTRACTION_PARTS, fill.part));
+    case 'result': return input.keys?.[fill.part] !== undefined || (input.abstraction !== undefined && partOfResult(plan.method, fill.role, fill.part) !== null);
     default: return true;
   }
 }
 
 /**
- * The parts a graph of groups read as a result (a PAGA, `uns.abstraction`)
- * is handed over as (`run.js`), each with the slot it is read from: each
- * cell's group, the codes of the record's groups field; and the record's
- * connectivities as `paga-record.js` lists them (the upper triangle's
- * groups and weights) and its places, read whole.
+ * The output of the result an input of `method` reads that a step reads as
+ * parts (`structures.js` `Structure.parts`: a graph of groups), one of
+ * which is `part`, with the slot that part is read from; null where the
+ * part is none of a structure read as parts.
+ *
+ * @param {{id: string, inputs: ReadonlyArray<{role: string, of: string|null}>}} method - The method that reads it
+ * @param {string} role - Its input's role
+ * @param {string} part
+ * @returns {{role: string, slot: string}|null}
  */
-export const ABSTRACTION_PARTS = Object.freeze({ codes: 'obs', edgeA: 'uns', edgeB: 'uns', edgeW: 'uns', pos: 'uns' });
+export function partOfResult(method, role, part) {
+  const of = method.inputs.find(input => input.role === role)?.of;
+  return of === null || of === undefined ? null : outputPart(methodOf(of).superset, part);
+}
 
 /**
  * The slot of the element a fill of a `result` input hands over: its part
  * is a role of the method whose result is read (`resolve.js`), whose
- * output says where it is, or a part of a graph of groups it reads
- * (`ABSTRACTION_PARTS`).
+ * output says where it is, or a part of an element of it read as parts
+ * (`partOfResult`).
  *
  * @param {{id: string, inputs: ReadonlyArray<{role: string, of: string|null}>}} method - The method that reads it
  * @param {string} role - Its input's role
@@ -644,15 +840,16 @@ export function resultPartSlot(method, role, part) {
   const of = method.inputs.find(input => input.role === role)?.of;
   const superset = of === null || of === undefined ? [] : methodOf(of).superset;
   const output = superset.find(each => each.role === part);
-  if (output === undefined && Object.hasOwn(ABSTRACTION_PARTS, part) && superset.some(each => each.structure === 'uns.abstraction')) return ABSTRACTION_PARTS[part];
-  if (output === undefined) throw new TypeError(`Method '${method.id}': its input '${role}' reads no role '${part}' of a result.`);
-  return output.slot;
+  if (output !== undefined) return output.slot;
+  const read = partOfResult(method, role, part);
+  if (read === null) throw new TypeError(`Method '${method.id}': its input '${role}' reads no role '${part}' of a result.`);
+  return read.slot;
 }
 
 /**
  * Whether a fill hands over rows of an `obsm` element, one a cell: a latent
- * space, the fates that weigh a pseudotime's lineages, or a result's
- * element held there. The reader hands those over as whole rows, named by
+ * space, an embedding, the fates that weigh a pseudotime's lineages, or a
+ * result's element held there. The reader hands those over as whole rows, named by
  * the cells they are of where it meets them in another order than the
  * scope's (`compute-reads.js` `fillObsmRows`).
  *
@@ -662,7 +859,7 @@ export function resultPartSlot(method, role, part) {
  */
 export function readsObsmRows(method, { role, part }) {
   const kind = method.inputs.find(input => input.role === role)?.kind;
-  return kind === 'latent' || (kind === 'pseudotime' && part === 'weights') || (kind === 'result' && resultPartSlot(method, role, part) === 'obsm');
+  return kind === 'latent' || kind === 'embedding' || (kind === 'pseudotime' && part === 'weights') || (kind === 'result' && resultPartSlot(method, role, part) === 'obsm');
 }
 
 /** The kind of the input a fill of `plan` hands over. */
@@ -693,7 +890,8 @@ function fillPartsOf(plan, fill, kind, handedBytes, length) {
   }
   const input = plan.inputs[fill.role];
   const fromResult = 'result' in input.from;
-  const codes = kind === 'labeling' || kind === 'cell' || kind === 'categories' || (kind === 'result' && fill.part === 'codes' && input.abstraction !== undefined);
+  // Each cell's group, a part read from obs of an element read as parts, is read as the codes of its labeling.
+  const codes = kind === 'labeling' || kind === 'cell' || kind === 'categories' || (kind === 'result' && partOfResult(plan.method, fill.role, fill.part)?.slot === 'obs');
   const rows = readsObsmRows(plan.method, fill);
   const { rows: scopeRows, ...parts } = fillPartsMost({
     cells, every, storedRows: plan.scope.datasetCells,
@@ -798,15 +996,20 @@ function besideMs(plan, own, chain, engine) {
  *   open: `kernel-run.js` `priceChain`)
  * @returns {{chain: ReturnType<typeof chainOf>, engine: (import('../worker-pool/kernel-run.js').ChainPrice|null),
  *   methodMs: Array<number|null>, ms: number|null}} `methodMs`: by plan, its programs' time with what the
- *   reader takes to hand it its inputs, storing its result and landing it (`besideMs`) and what its action spends of
- *   its own (`actionMs`; null: a program has no rate yet)
+ *   reader takes to hand it its inputs, storing its result and landing it (`besideMs`), what its action spends of
+ *   its own (`actionMs`) and its kernel's sizing (`sizingMs`; null: a program has no rate yet)
  */
 export function pricePlans(plans, { ownBytes = 0 } = {}) {
-  const chain = chainOf(plans);
+  const bounded = boundedPlans(plans);
+  const chain = runChain(bounded.map(runMethodOf));
   const action = actionMs();
-  // A start of the pool's workers under way goes on while the run's first action makes its way to its chain: the run
-  // waits for what is left of it then, not for both.
-  const engine = chain.steps.length === 0 ? null : priceChain(chain.steps, { ownBytes, opensAfterMs: action.beforeChainMs });
+  const reopened = reopenedBy(bounded);
+  const sized = plans.map(plan => (plan.reuse || plan.kept === true ? 0 : sizingMs(plan)));
+  // A start of the pool's workers under way goes on while the run's first action makes its way to its chain, its
+  // sizing among it: the run waits for what is left of it then, not for both.
+  const first = plans.findIndex(plan => !plan.reuse && plan.kept !== true);
+  const opensAfterMs = action.beforeChainMs + (first < 0 ? 0 : sized[first]);
+  const engine = chain.steps.length === 0 ? null : withSecondParts(priceChain(chain.steps, { ownBytes, opensAfterMs, bounded: spillBounded(chain) }), chain, { ownBytes });
   const methodMs = plans.map((plan, at) => {
     // A result the state shows, or one kept in this browser that its turn finds, is not computed.
     if (plan.reuse || plan.kept === true) return 0;
@@ -816,9 +1019,38 @@ export function pricePlans(plans, { ownBytes = 0 } = {}) {
       if (priced === null) return null;
       ms += priced;
     }
-    return ms + besideMs(plan, chain.methods[at], chain, engine) + action.ms;
+    return ms + besideMs(plan, chain.methods[at], chain, engine) + action.ms + sized[at] + reopened[at] * reopenMs();
   });
   return { chain, engine, methodMs, ms: methodMs.some(ms => ms === null) ? null : methodMs.reduce((sum, ms) => sum + ms, 0) };
+}
+
+/**
+ * By plan, the chains its computation opens after the run's earlier chain
+ * closed, as the run opens them (`chainSplit`, `run.js` `openSecondPart`):
+ * one where it is the first of a later chain, one more for a second part.
+ * Each waits for its gang's workers to start again (`reopenMs`); the run's
+ * first chain is the engine's price (`startMs`).
+ *
+ * @param {import('./resolve.js').MethodPlan[]} bounded - The run's plans, what each reads stored bounded (`boundedPlans`)
+ * @returns {number[]}
+ */
+function reopenedBy(bounded) {
+  const reopened = bounded.map(() => 0);
+  const computing = bounded.map((plan, at) => ({ plan, at })).filter(({ plan }) => !plan.reuse && plan.kept !== true);
+  const position = new Map(computing.map(({ at }, index) => [at, index]));
+  // The run's chains hold the plans that compute, a feed from one that does not read from the store.
+  let chain = computing.map(({ plan, at }) => ({
+    ...plan,
+    runAt: at,
+    feeds: Object.fromEntries(Object.entries(plan.feeds).filter(([, feed]) => position.has(feed.method)).map(([role, feed]) => [role, { ...feed, method: position.get(feed.method) }])),
+  }));
+  for (let first = true; chain.length > 0; first = false) {
+    const { now, later } = chainSplit(chain);
+    if (!first) reopened[now[0].runAt]++;
+    for (const plan of now) if (plan.method.kernel.chain(plan.resolved, plan.shape).part !== undefined) reopened[plan.runAt]++;
+    chain = later;
+  }
+  return reopened;
 }
 
 /** The reader's facts of a matrix as a pass over `cells` of its rows would have them: its entries by their share (its cost, `costOf`). */
@@ -1026,6 +1258,39 @@ function wordsOf(plans, price, fewestReads, spill) {
 const spillBounded = chain => chain.methods.some(method => method.part !== null);
 
 /**
+ * The price of a run's chain with the second part of each method in two
+ * parts planned as the run plans it: on a chain of its own (`chain.js`
+ * `partSteps`, `run.js` `openSecondPart`), handed what its first part made
+ * (here the most it can make), on as many workers as the room allows it
+ * alone. That chain may hold more than the whole one did (handed over,
+ * what it is handed is in each worker's arena), keep aside what the whole
+ * chain held, or not fit where the whole did: the price says the most of
+ * each, and the first limit met.
+ *
+ * @param {import('../worker-pool/kernel-run.js').ChainPrice} whole - The chain planned as one
+ * @param {ReturnType<typeof chainOf>} chain
+ * @param {{ownBytes?: number}} [options]
+ * @returns {import('../worker-pool/kernel-run.js').ChainPrice}
+ */
+function withSecondParts(whole, chain, { ownBytes = 0 } = {}) {
+  const parted = chain.methods.filter(method => !method.reuse && method.part !== null);
+  if (parted.length === 0) return whole;
+  const planned = planChain(chain.steps, { transport: chainTransport(), workers: 1 });
+  let price = whole;
+  for (const method of parted) {
+    const { steps } = partSteps(chain.steps, method, from => planned.steps[from.step].specs[from.output].length);
+    const part = priceChain(steps, { ownBytes, bounded: true });
+    price = {
+      ...price,
+      peakBytes: Math.max(price.peakBytes, part.peakBytes),
+      spilledBytes: Math.max(price.spilledBytes, part.spilledBytes),
+      limit: price.limit ?? part.limit,
+    };
+  }
+  return price;
+}
+
+/**
  * What the passes of a run's plans that compute read, as a price says it:
  * the traversals, those that read the matrix from its source (the rest
  * read what the run holds of it), the bytes fetched over those, what kept
@@ -1171,5 +1436,8 @@ export function priceOfPlans(plans) {
 export async function priceRun(resolver, type, params = {}, { signal = null } = {}) {
   const method = METHODS.find(each => each.action === type);
   if (method === undefined) throw new RangeError(`"${type}" is no method's action.`);
-  return priceOfPlans(await resolver.runPlans(method, { ...method.options.defaults(), ...params }, { signal, pricing: true }));
+  const plans = await resolver.runPlans(method, { ...method.options.defaults(), ...params }, { signal, pricing: true });
+  // A price sizes its kernel as a run does: a measurement of the sizing as good as a run's.
+  for (const plan of plans) noteSized(plan);
+  return priceOfPlans(plans);
 }

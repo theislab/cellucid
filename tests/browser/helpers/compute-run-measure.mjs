@@ -24,13 +24,13 @@
  * did besides would be script inside the very frames it measures: reading
  * the memory model there (`_cellucidMemory`, which sums every holder of
  * every thread) added its own milliseconds to each frame. The memory model
- * is sampled apart from the frames instead: on a timer, and at every event
- * of the queue; the longest one sample took is in the result (`sampledMs`),
- * so a record says what its own sampling cost the page. A run's computations are counted from the moment its chain
- * opens until it closes, and the queue says something within that time
- * whatever its length (the step's start, what it reads, "Storing the
- * result", its end), so a run shorter than the timer's interval is counted
- * too.
+ * is read instead each time what it counts changes (`_cellucidMemoryChanges`,
+ * the model's own `onMemoryChange`): a computation's part is set and let go
+ * through the model, so its most is seen however briefly it is held, where
+ * a timer misses a part held between two of its ticks. The longest one read
+ * took is in the
+ * result (`sampledMs`), so a record says what its own sampling cost the
+ * page.
  *
  * `measureRun` and `endFrames` run in the page (`page.evaluate`), so they
  * use nothing from this module's scope: everything of the page they reach
@@ -39,18 +39,15 @@
  */
 import { waitForPageAtRest } from './dataset-ready.mjs';
 
-/** How often the memory model is sampled besides at the queue's events, in milliseconds. */
-export const MEMORY_SAMPLE_MS = 250;
-
 /**
  * Dispatch the Compute action `type` with `params` in the page and measure
  * it, its frames watched on until `endFrames`. It waits for the run before
  * to have left the queue, so none of that run's events count in this one.
  *
- * @param {{type: string, params: Object, sampleEveryMs: number}} request
+ * @param {{type: string, params: Object}} request
  * @param {any} [scope] - The page's global object (a stand-in in tests)
  */
-export async function measureRun({ type, params, sampleEveryMs }, scope = globalThis) {
+export async function measureRun({ type, params }, scope = globalThis) {
   if (scope.__computeRunFrames !== undefined) throw new Error('A run\'s frames are still watched: end them first.');
   const compute = scope._cellucidCompute;
   await compute.queue.whenIdle();
@@ -79,7 +76,6 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
   const frames = {};
   const watch = { doing: 'before the run', frames, watching: true };
   const off = compute.queue.subscribe(event => {
-    sampleMemory();
     const now = scope.performance.now();
     if (event.run.step !== null) watch.doing = event.run.steps[event.run.step].method;
     else if (event.kind === 'ended') watch.doing = 'after the run';
@@ -94,7 +90,7 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
       steps.set(at, seen);
     }
   });
-  const sampler = scope.setInterval(sampleMemory, sampleEveryMs);
+  const offMemory = scope._cellucidMemoryChanges(sampleMemory);
   let last = scope.performance.now();
   const frame = now => {
     frames[watch.doing] = Math.max(frames[watch.doing] ?? 0, now - last);
@@ -108,7 +104,6 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
     const { outcome } = await scope._cellucidActions.dispatch(type, params);
     const ms = scope.performance.now() - startedAt;
     await compute.queue.whenIdle();
-    sampleMemory();
     return {
       price: { ms: price.ms, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, words: price.words, steps: price.steps },
       ms, countedBytes, countedParts, sampledMs, outcome,
@@ -119,7 +114,7 @@ export async function measureRun({ type, params, sampleEveryMs }, scope = global
     delete scope.__computeRunFrames;
     throw error;
   } finally {
-    scope.clearInterval(sampler);
+    offMemory();
     off();
   }
 }
@@ -150,7 +145,7 @@ export function endFrames(_, scope = globalThis) {
  */
 export async function runMeasured(page, type, params) {
   await waitForPageAtRest(page, { timeout: 240_000 });
-  const run = await page.evaluate(measureRun, { type, params, sampleEveryMs: MEMORY_SAMPLE_MS });
+  const run = await page.evaluate(measureRun, { type, params });
   await waitForPageAtRest(page, { timeout: 240_000 });
   return { ...run, ...await page.evaluate(endFrames, null) };
 }

@@ -3,6 +3,7 @@ import { isFirefoxSafeResolveReorderingWarning } from './helpers/engine-console.
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 import {
   VECTOR_DATASET,
   expectVelocityBuilt,
@@ -445,15 +446,13 @@ test(
       };
     });
 
-    // A click, not `check()`: the failed allocation takes the box back
-    // off, in the frame the overlay first draws, which `check()` reads as a
-    // click that did nothing where that frame comes before its own look at
-    // the box.
-    await page.locator('#velocity-overlay-enabled').click();
-    await expect(page.locator('#velocity-overlay-enabled')).not.toBeChecked();
+    // The switch is the setting, and a failed allocation leaves it on: nothing
+    // is drawn, and the line says why.
+    await page.locator('#velocity-overlay-enabled').check();
     await expect(page.locator('#velocity-overlay-info')).toHaveText(
-      'Velocity rendering unavailable.',
+      'Not drawn: velocity rendering stopped.',
     );
+    await expect(page.locator('#velocity-overlay-enabled')).toBeChecked();
     await expect(page.locator('.notification-error')).toContainText(
       'Velocity rendering stopped:',
     );
@@ -529,20 +528,26 @@ test(
       };
     });
 
+    // The switch is the setting: the failed build leaves it on, draws
+    // nothing and says why, and records no change outside the history.
+    await waitForHistory(page);
     const checkbox = page.locator('#velocity-overlay-enabled');
-    await checkbox.click();
-    await expect(checkbox).not.toBeChecked();
+    await checkbox.check();
     await expect(page.locator('#velocity-overlay-info')).toHaveText(
-      'The vector field could not be shown.',
+      'Not drawn: the vector field could not be shown.',
     );
     await expect(page.locator('.notification-error')).toContainText(
       'transform-feedback',
     );
-
-    await watchVelocityBuild(page);
-    await checkbox.click();
     await expect(checkbox).toBeChecked();
+
+    // Off and on again tries again, on the same overlay.
+    await checkbox.uncheck();
+    await watchVelocityBuild(page);
+    await checkbox.check();
     await expectVelocityBuilt(page);
+    await expect(page.locator('#velocity-overlay-info')).toHaveText(/^Available on /);
+    expect(await outsideSteps(page)).toEqual([]);
     await advanceFrames(page, 2);
 
     const glError = await page.locator('#glcanvas').evaluate(canvas => (
@@ -550,5 +555,63 @@ test(
     ));
     expect(glError).toBe(0);
     expect(productErrors).toEqual([]);
+  },
+);
+
+test(
+  'the switch and the field are settings: an embedding the field is not bound to draws nothing and changes neither, and the field\'s embedding draws it again',
+  PROCESS_INTENSIVE,
+  async ({ page }) => {
+    await listVectorDataset(page);
+    await page.goto(
+      `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui-vector&acceptance=velocity-settings-across-embeddings`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await dismissWelcome(page);
+    await openCollapsedPanels(page);
+    await expect(page.locator('#dataset-name')).toHaveText(VECTOR_DATASET.name);
+    await waitForHistory(page);
+    const checkbox = page.locator('#velocity-overlay-enabled');
+    const field = page.locator('#velocity-field');
+    const info = page.locator('#velocity-overlay-info');
+    const embedding = key => page.evaluate(async ref => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('view.embedding.set', { view: 'View 1', embedding: ref });
+    }, { key, columns: [0, 1] });
+
+    // The latent space turned on in Data mapping, as an embedding a view can show (its default stays the UMAP).
+    await page.evaluate(async () => {
+      const { compareEmbeddingRefs } = await import('/assets/js/data/data-mapping.js');
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      const { enabled, defaults } = window._cellucidState.getDataMapping().embeddings;
+      const latent = { key: 'latent_space', columns: [0, 1] };
+      await getActions().dispatch('mapping.set', { embeddings: { enabled: [...enabled, latent].sort(compareEmbeddingRefs), defaults } });
+    });
+
+    await watchVelocityBuild(page);
+    await checkbox.check();
+    await expectVelocityBuilt(page);
+    const chosen = await field.inputValue();
+    expect(chosen).not.toBe('');
+
+    // The latent space has no vector field bound to it: nothing is drawn there, and the line says why.
+    await embedding('latent_space');
+    // What the line names is held by velocity-overlay-supersede-contract; here, that it is not drawn here.
+    await expect(info).toHaveText(/^Not drawn here/);
+    await expect(checkbox).toBeChecked();
+    await expect(field).toHaveValue(chosen);
+    // A setting changed now is one step of its own: nothing was changed outside the history before it.
+    await page.evaluate(async () => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      await getActions().dispatch('setting.set', { setting: 'velocity-opacity', value: 50 });
+    });
+    expect(await outsideSteps(page)).toEqual([]);
+
+    // Back on the embedding it is bound to: drawn again, with no setting changed.
+    await embedding('X_umap_2d');
+    await expect(info).toHaveText(/^Available on /);
+    await expect(checkbox).toBeChecked();
+    await expect(field).toHaveValue(chosen);
+    expect(await outsideSteps(page)).toEqual([]);
   },
 );

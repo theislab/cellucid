@@ -33,14 +33,14 @@ function sliceOf(values, from, to, label) {
 /**
  * The encoding attributes anndata writes for one encoding:
  * `{'encoding-type', 'encoding-version'}` (the root `anndata`, `dict`, the
- * sparse matrices and the nullable arrays are 0.1.0, every other element
- * 0.2.0).
+ * sparse matrices, the nullable arrays and the null element are 0.1.0,
+ * every other element 0.2.0).
  *
  * @param {string} encoding
  * @returns {{'encoding-type': string, 'encoding-version': string}}
  */
 export function encodingAttrs(encoding) {
-  const version = encoding === 'anndata' || encoding === 'dict' || encoding.endsWith('_matrix') ||
+  const version = encoding === 'anndata' || encoding === 'dict' || encoding === 'null' || encoding.endsWith('_matrix') ||
     encoding.startsWith('nullable-') ? '0.1.0' : '0.2.0';
   return { 'encoding-type': encoding, 'encoding-version': version };
 }

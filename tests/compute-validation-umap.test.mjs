@@ -42,6 +42,8 @@ import { elementOf, resolvedMethod, runOnLatent } from './helpers/compute-run.mj
 import { datasetReader, readGraph, readRows } from './helpers/dataset-folder.mjs';
 import { trustworthiness } from './helpers/layout-quality.mjs';
 import { graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
+import { subspaceSine } from './helpers/statistics.mjs';
+import { TRAJECTORY_REFERENCE, referenceArray, referenceGraph } from './helpers/trajectory-reference.mjs';
 
 const REFERENCE = graphReference().layout;
 const RECORDS = JSON.parse(readFileSync(new URL('./fixtures/compute/scanpy-records.json', import.meta.url), 'utf8'));
@@ -164,14 +166,6 @@ test('umap: a step recorded at version 1 starts from the principal components, a
   assert.deepEqual(upgradeParams(definition, 1, recorded), { ...recorded, init_pos: 'pca', init_paga: null });
 });
 
-/** A fixture array of the trajectory references, by its entry in the index. */
-const TRAJECTORY = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const TRAJECTORY_INDEX = JSON.parse(readFileSync(new URL('trajectory.json', TRAJECTORY), 'utf8'));
-function typed({ file, type }) {
-  const bytes = readFileSync(new URL(file, TRAJECTORY));
-  const Type = { f32: Float32Array, i32: Int32Array, u16: Uint16Array }[type];
-  return new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-}
 /** The bar of a spectral start's eigenvectors against umap-learn's (developer doc 40, the trajectory's numerics). */
 const SPECTRAL_SUBSPACE_BAR = 1e-3;
 
@@ -195,43 +189,6 @@ function spectralVectors(graph, dim) {
   return { vectors: run.outputs.vectors, label: order.label, k, summary: run.summary };
 }
 
-/** The sine of the largest principal angle between two subspaces of `rows`, each spanned by the columns given. */
-function subspaceSine(rows, mine, theirs, columns) {
-  const basis = columnsOf => {
-    // Gram-Schmidt, twice, in float64.
-    const vectors = columnsOf.map(column => Float64Array.from(rows, row => column(row)));
-    for (let pass = 0; pass < 2; pass++) {
-      for (let j = 0; j < vectors.length; j++) {
-        for (let i = 0; i < j; i++) {
-          let dot = 0;
-          for (let r = 0; r < rows.length; r++) dot += vectors[i][r] * vectors[j][r];
-          for (let r = 0; r < rows.length; r++) vectors[j][r] -= dot * vectors[i][r];
-        }
-        let norm = 0;
-        for (let r = 0; r < rows.length; r++) norm += vectors[j][r] ** 2;
-        for (let r = 0; r < rows.length; r++) vectors[j][r] /= Math.sqrt(norm);
-      }
-    }
-    return vectors;
-  };
-  const Q = basis(mine);
-  const U = basis(theirs);
-  // The residual of each of U's columns off Q's span: its largest is the sine of the largest angle, for equal dimensions.
-  let largest = 0;
-  for (let j = 0; j < columns; j++) {
-    const residual = Float64Array.from(U[j]);
-    for (let i = 0; i < columns; i++) {
-      let dot = 0;
-      for (let r = 0; r < rows.length; r++) dot += Q[i][r] * U[j][r];
-      for (let r = 0; r < rows.length; r++) residual[r] -= dot * Q[i][r];
-    }
-    let norm = 0;
-    for (let r = 0; r < rows.length; r++) norm += residual[r] ** 2;
-    largest = Math.max(largest, Math.sqrt(norm));
-  }
-  return largest;
-}
-
 /** Each column's subspace sine of a spectral start's eigenvectors against umap-learn's, in 2 and 3 dimensions. */
 function assertSpectralAgainstUmapLearn(graph, dataset, what) {
   const reference = dataset.spectral;
@@ -245,35 +202,24 @@ function assertSpectralAgainstUmapLearn(graph, dataset, what) {
     // umap-learn's rows are the largest part's cells in order; Cellucid's part 0 is that part.
     const at = new Map(rows.map((cell, row) => [cell, row]));
     for (const cell of rows) assert.equal(label[cell], 0, `${what}: cell ${cell} is of the largest part`);
-    const theirs = typed(reference[`dim${dim}`]);
+    const theirs = referenceArray(reference[`dim${dim}`]);
     const sine = subspaceSine(
-      rows,
-      Array.from({ length: dim }, (_, j) => cell => vectors[cell * k + j + 1]),
-      Array.from({ length: dim }, (_, j) => cell => theirs[at.get(cell) * dim + j]),
-      dim,
+      Array.from({ length: dim }, (_, j) => Float64Array.from(rows, cell => vectors[cell * k + j + 1])),
+      Array.from({ length: dim }, (_, j) => Float64Array.from(rows, cell => theirs[at.get(cell) * dim + j])),
     );
     assert.ok(sine <= SPECTRAL_SUBSPACE_BAR, `${what}, ${dim}D: the sine of the largest angle to umap-learn's is ${sine}`);
     assert.ok(summary.residual < 1e-3, `${what}, ${dim}D: residual ${summary.residual}`);
   }
 }
 
-/** The PBMC's graph (`generate-trajectory-reference.py`): scanpy's chain, one connected part. */
-function pbmcGraph() {
-  const { connectivities } = TRAJECTORY_INDEX.datasets.pbmc.graph;
-  return { indptr: typed(connectivities.indptr), indices: Int32Array.from(typed(connectivities.indices)), data: typed(connectivities.data) };
-}
-
 test('umap: a spectral start of the PBMC is umap-learn\'s spectral layout, to the bar', () => {
-  assertSpectralAgainstUmapLearn(pbmcGraph(), TRAJECTORY_INDEX.datasets.pbmc, 'PBMC');
+  assertSpectralAgainstUmapLearn(referenceGraph(TRAJECTORY_REFERENCE.datasets.pbmc.graph.connectivities), TRAJECTORY_REFERENCE.datasets.pbmc, 'PBMC');
 });
 
 test('umap: on Pancreas\'s stored graph, a spectral start is umap-learn\'s, and its layout keeps the latent\'s neighbours as well as umap-learn\'s from its own', async t => {
   const reader = await datasetReader(t, 'pancreas.zarr');
-  if (reader === null) {
-    t.skip('cellucid-datasets is not checked out beside this repository');
-    return;
-  }
-  const dataset = TRAJECTORY_INDEX.datasets.pancreas;
+  if (reader === null) return;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pancreas;
   const graph = await readGraph(reader, dataset.graph.key);
   assertSpectralAgainstUmapLearn(graph, dataset, 'Pancreas');
   const cells = dataset.cells;

@@ -22,6 +22,7 @@ const LOADERS = Object.freeze({
   'neighbor-search': () => import('./neighbor-search.js').then(module => module.NEIGHBOR_SEARCH),
   'neighbor-exact': () => import('./neighbor-exact.js').then(module => module.NEIGHBOR_EXACT),
   'neighbor-weights': () => import('./neighbor-weights.js').then(module => module.NEIGHBOR_WEIGHTS),
+  'neighbor-graph-weights': () => import('./neighbor-weights.js').then(module => module.NEIGHBOR_GRAPH_WEIGHTS),
   'graph-order': () => import('./graph-order.js').then(module => module.GRAPH_ORDER),
   'ordered-graph': () => import('./ordered-graph.js').then(module => module.ORDERED_GRAPH),
   'graph-eigen': () => import('./graph-eigen.js').then(module => module.GRAPH_EIGEN),
@@ -48,6 +49,12 @@ const LOADERS = Object.freeze({
   'palantir-cells': () => import('./palantir-cells.js').then(module => module.PALANTIR_CELLS),
   'codes-at': () => import('./codes-at.js').then(module => module.CODES_AT),
   'gene-trends-pass': () => import('./gene-trends-pass.js').then(module => module.GENE_TRENDS_PASS),
+  'grid-convolution': () => import('./grid-convolution.js').then(module => module.GRID_CONVOLUTION),
+  'space-tree': () => import('./space-tree.js').then(module => module.SPACE_TREE),
+  'tsne-layout': () => import('./tsne-layout.js').then(module => module.TSNE_LAYOUT),
+  'kept-share': () => import('./kept-share.js').then(module => module.KEPT_SHARE),
+  forceatlas2: () => import('./forceatlas2.js').then(module => module.FORCEATLAS2),
+  'embedding-density': () => import('./embedding-density.js').then(module => module.EMBEDDING_DENSITY),
 });
 
 /**

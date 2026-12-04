@@ -136,9 +136,10 @@ export function* orderGraph() {
  * @param {{n: number, entriesMost: number}} S
  */
 export const orderedGraphWork = S => [
-  { phase: 'offsets', count: S.n + 1 },
-  { phase: 'permute', count: S.entriesMost + S.n },
+  { phase: 'offsets', count: S.n + 1, calls: 1 },
+  { phase: 'permute', count: S.entriesMost + S.n, calls: 1 },
 ];
+
 
 /**
  * A graph and an order laid out in one go, for an example or a test of a

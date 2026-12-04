@@ -209,7 +209,7 @@ test('renderer accepts every endpoint exposed by the visible velocity sliders', 
   }
 });
 
-test('minimum flow speed is displayed and published without rounding away its value', (t) => {
+test('minimum flow speed is displayed and published without rounding away its value', async (t) => {
   // Slider work is coalesced to one animation frame; the test owns the frame.
   const frames = [];
   const previousRequestAnimationFrame = globalThis.requestAnimationFrame;
@@ -225,11 +225,20 @@ test('minimum flow speed is displayed and published without rounding away its va
   speedInput.addEventListener = (event, handler) => {
     if (event === 'input') onSpeedInput = handler;
   };
-  const dom = makeDom({ velocitySpeedInput: speedInput });
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => makeElement() };
+  undoLater(t, () => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  const dom = makeDom({ velocitySpeedInput: speedInput, velocityFieldSelect: makeSelectElement() });
   const updates = [];
   const controls = initVelocityOverlayControls({
     dom,
-    state: makeState(),
+    state: makeState({
+      getAvailableVectorFields: () => [{ id: 'velocity', label: 'velocity', layoutKeys: ['X_umap'] }],
+      getDefaultVectorFieldId: () => 'velocity',
+    }),
     viewer: makeViewer({
       setVectorFieldConfig(key, value) {
         updates.push([key, value]);
@@ -237,7 +246,10 @@ test('minimum flow speed is displayed and published without rounding away its va
     }),
   });
 
+  // Drawn: a slider's setting reaches the viewer.
   dom.velocityEnabledCheckbox.checked = true;
+  await dom.velocityEnabledCheckbox.dispatch('change');
+  updates.length = 0;
   assert.equal(typeof onSpeedInput, 'function');
   onSpeedInput();
   onSpeedInput();
@@ -417,7 +429,7 @@ test('dataset replacement clears the prior vector-field select inventory', () =>
   }
 });
 
-test('velocity enable failure settles visibly without an unhandled event rejection', async t => {
+test('a field that cannot be shown says so, draws nothing and leaves the switch on as it is set, without an unhandled event rejection', async t => {
   const previousDocument = globalThis.document;
   globalThis.document = {
     createElement() {
@@ -474,9 +486,12 @@ test('velocity enable failure settles visibly without an unhandled event rejecti
   enabledCheckbox.checked = true;
   await assert.doesNotReject(onEnabledChange());
 
-  assert.equal(enabledCheckbox.checked, false);
-  assert.equal(dom.velocitySettings.hidden, true);
-  assert.equal(dom.velocityInfo.textContent, 'The vector field could not be shown.');
+  // The switch and the field are the settings, as they were set: a draw that did not happen changes neither.
+  assert.equal(enabledCheckbox.checked, true);
+  assert.equal(fieldSelect.value, 'velocity_umap');
+  assert.equal(enabledCheckbox.disabled, false, 'on, it can be turned off');
+  assert.equal(dom.velocitySettings.hidden, false);
+  assert.ok(dom.velocityInfo.textContent.startsWith('Not drawn'), dom.velocityInfo.textContent);
   assert.deepEqual(notificationEvents, [[
     `The vector field could not be shown: ${initializationFailure.message}`,
     { category: 'render' },
@@ -597,7 +612,7 @@ test('dataset replacement releases an invalidated in-flight velocity enable owne
     state: makeState({
       ensureVectorField: () => fieldLoad,
       getAvailableVectorFields: () => fields,
-      getDefaultVectorFieldId: () => 'velocity_umap',
+      getDefaultVectorFieldId: () => (fields.length === 0 ? null : 'velocity_umap'),
       on(name, listener) {
         listeners.set(name, listener);
       },
@@ -629,14 +644,23 @@ test('dataset replacement releases an invalidated in-flight velocity enable owne
   assert.deepEqual(viewerCalls, [['enabled', false]]);
 });
 
-test('runtime velocity failure settlement remains coherent when cleanup retry fails', t => {
+test('a runtime velocity failure draws nothing and says why, the switch left on as it is set, even when the cleanup retry fails', t => {
+  const previousDocument = globalThis.document;
+  globalThis.document = { createElement: () => makeElement() };
+  undoLater(t, () => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
   const cleanupFailure = new Error('synthetic retained GPU deletion');
   let cleanupCalls = 0;
   let failCleanup = false;
-  const dom = makeDom();
+  const dom = makeDom({ velocityFieldSelect: makeSelectElement() });
   const controls = initVelocityOverlayControls({
     dom,
-    state: makeState(),
+    state: makeState({
+      getAvailableVectorFields: () => [{ id: 'velocity', label: 'velocity', layoutKeys: ['X_umap'] }],
+      getDefaultVectorFieldId: () => 'velocity',
+    }),
     viewer: makeViewer({
       setVectorFieldOverlayEnabled(enabled) {
         assert.equal(enabled, false);
@@ -664,8 +688,8 @@ test('runtime velocity failure settlement remains coherent when cleanup retry fa
     console.error = originalConsoleError;
   });
 
+  // As a restore or a person left it: on, drawing the field.
   dom.velocityEnabledCheckbox.checked = true;
-  dom.velocitySettings.hidden = false;
   failCleanup = true;
   const renderFailure = new AggregateError(
     [new Error('draw failed'), new Error('initial cleanup failed')],
@@ -678,9 +702,10 @@ test('runtime velocity failure settlement remains coherent when cleanup retry fa
   });
 
   assert.equal(cleanupCalls, 1);
-  assert.equal(dom.velocityEnabledCheckbox.checked, false);
-  assert.equal(dom.velocitySettings.hidden, true);
-  assert.equal(dom.velocityInfo.textContent, 'Velocity rendering unavailable.');
+  assert.equal(dom.velocityEnabledCheckbox.checked, true, 'the setting stays as it is set');
+  assert.equal(dom.velocityFieldSelect.value, 'velocity');
+  assert.equal(dom.velocitySettings.hidden, false);
+  assert.ok(dom.velocityInfo.textContent.startsWith('Not drawn'), dom.velocityInfo.textContent);
   assert.deepEqual(notificationEvents, [[
     'Velocity rendering stopped: Velocity rendering failed and shutdown was incomplete.',
     { category: 'render' },

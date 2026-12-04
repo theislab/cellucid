@@ -55,7 +55,7 @@
  * test would hold the page's side alone.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,7 +71,7 @@ import { waitForHistory } from './helpers/state-history.mjs';
 import { PREPARE_CELLS, PREPARE_FIXTURE } from './helpers/compute-rows.mjs';
 import { readsKept, serveVersioned } from './helpers/versioned-host.mjs';
 import { openZarrFolder } from './helpers/dataset-drop.mjs';
-import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
+import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
 
 // A file a person picks (300 cells, a latent space of 10 columns, three graphs): its results are kept for later visits.
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'data-mapping-full.h5ad');
@@ -689,7 +689,7 @@ const computing = async page => {
 };
 
 test('a Palantir run whose shortest paths are kept aside: one stopped while it keeps them and one run whole leave no scratch in the browser\'s storage', async ({ page }) => {
-  test.skip(!existsSync(path.join(DATASETS, 'he.zarr')), `the datasets repository is not at ${DATASETS}`);
+  skipWithoutSample(test, 'he');
   test.setTimeout(240_000);
   const server = await serveDatasets();
   try {

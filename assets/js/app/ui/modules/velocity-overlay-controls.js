@@ -7,8 +7,21 @@
  * - We do NOT load vector field data until the user enables it (or keeps it on
  *   while switching embedding dimensions).
  *
- * Vector fields are bound to embeddings: the overlay is enabled only while the
- * active view shows an embedding the dataset provides a field for.
+ * Vector fields are bound to embeddings: the field chosen is drawn only while
+ * the active view shows an embedding it is bound to.
+ *
+ * **The settings are the person's.** `Show overlay` and the Vector field
+ * select are settings (the `settings` domain records them), so only the
+ * person, an agent or a restore changes them. What they draw is decided
+ * again whenever the embedding shown, the open cells or the fields change,
+ * and where they draw nothing (no field chosen, one bound to another
+ * embedding, a read or the viewer's drawing that failed) the line says why,
+ * and the switch stays as it is set: a draw that did not happen is no step,
+ * and the next change of what is drawn tries again. The select lists every
+ * field of the dataset whatever the view shows, so showing another
+ * embedding changes no setting. Only other fields change the select (its
+ * choice stays while it is still a field); a dataset with none turns the
+ * switch off, so the next dataset starts with it off.
  *
  * @module ui/modules/velocity-overlay-controls
  */
@@ -41,6 +54,7 @@ export const SWITCH_UNAVAILABLE = Object.freeze({
   noField: 'this dataset has no vector field (a per-cell vector array in obsm, '
     + 'bound to an embedding); open a dataset with one',
   notShown: embeddings => `no vector field is bound to the embedding this view shows; show ${embeddings} in it`,
+  chosenNotShown: field => `the vector field ${field} is not bound to the embedding this view shows; choose one that is under ${PLACES.vectorField.name}`,
   noneSelected: `no vector field is selected; choose one under ${PLACES.vectorField.name}`,
   loading: 'the vector field is loading; try again once it has loaded',
 });
@@ -414,6 +428,14 @@ export function initVelocityOverlayControls(options) {
   // load takes the loading state over with it, so a load can never be left
   // "loading" by an operation that no longer owns it.
   let loadingOwner = null;
+  // Whether the viewer draws the chosen field now: the switch is the setting,
+  // and what it asks for is drawn only where it can be. Its other settings go
+  // to the viewer only while it draws.
+  let drawn = false;
+  // What the line says of the last try that failed (a read, or the viewer's
+  // drawing), until what is drawn is decided again; null while none failed.
+  /** @type {string|null} */
+  let failure = null;
   let destructionPromise = null;
   const activeOperations = new Set();
   const domLifecycle = new AbortController();
@@ -530,25 +552,16 @@ export function initVelocityOverlayControls(options) {
   // shows one of them: the active view's layout, not its dimension, decides.
   const getActiveLayoutKey = () => state.getViewLayoutKey(state.getActiveViewId());
 
-  const getFieldsForActiveLayout = () => {
-    const fields = getAllFields();
-    // Without vector fields there is nothing to match, and no dataset layout
-    // need be published yet.
-    if (fields.length === 0) return [];
-    const layoutKey = getActiveLayoutKey();
-    return fields.filter((field) => field.layoutKeys.includes(layoutKey));
-  };
-
   /**
-   * The names of every embedding some vector field is bound to, as the
-   * **View N shows** picker names them ("UMAP · 2D", "t-SNE · 2D"): the place
-   * the person shows one. Two embeddings named alike there ("UMAP · 2D" of
-   * two arrays) add their array key ("UMAP · 2D (X_umap_raw)").
+   * The embeddings of `layoutKeys` as the **View N shows** picker names them
+   * ("UMAP · 2D", "t-SNE · 2D"), higher dimensions first: the place the
+   * person shows one. Two embeddings named alike there ("UMAP · 2D" of two
+   * arrays) add their array key ("UMAP · 2D (X_umap_raw)").
+   * @param {Iterable<string>} layoutKeys
    */
-  const getBoundEmbeddingLabels = () => {
+  const embeddingNames = (layoutKeys) => {
     const dimensionManager = state.getDimensionManager();
-    // As the picker lists them: higher dimensions first.
-    const layouts = [...new Set(getAllFields().flatMap(field => field.layoutKeys))]
+    const layouts = [...new Set(layoutKeys)]
       .map(layoutKey => dimensionManager.getLayout(layoutKey))
       .sort((left, right) => right.dimension - left.dimension);
     const names = new Map();
@@ -577,6 +590,15 @@ export function initVelocityOverlayControls(options) {
     return id;
   };
 
+  /** The field the Vector field select names (the setting), or null while none is chosen. */
+  function chosenField() {
+    const id = fieldSelect.value;
+    return id.length === 0 ? null : (getAllFields().find(field => field.id === id) ?? null);
+  }
+
+  /** Whether `field` is drawn in the active view: it is bound to the embedding that view shows. */
+  const boundHere = field => field.layoutKeys.includes(getActiveLayoutKey());
+
   /**
    * Whether `Show overlay` can be turned on now, and if not why
    * (`app/utils/control-availability.js`: the tooltip on the dimmed control,
@@ -599,18 +621,10 @@ export function initVelocityOverlayControls(options) {
     infoEl.textContent = message;
   }
 
-  function syncDisabledOverlayUi() {
-    enabledCheckbox.checked = false;
-    settings.hidden = true;
-  }
-
-  function disableOverlayUi() {
-    syncDisabledOverlayUi();
+  /** Stop drawing: the overlay is off in the viewer, and the settings stay as they are set. */
+  function stopDrawing() {
+    drawn = false;
     viewer.setVectorFieldOverlayEnabled(false);
-  }
-
-  function updateSettingsVisibility() {
-    settings.hidden = !enabledCheckbox.checked;
   }
 
   /** Read one slider, print its readout, and return its viewer value. */
@@ -621,7 +635,6 @@ export function initVelocityOverlayControls(options) {
   }
 
   function applyConfigFromUi() {
-    if (!enabledCheckbox.checked) return;
     for (const slider of VELOCITY_SLIDERS) {
       viewer.setVectorFieldConfig(slider.config, readSlider(slider));
     }
@@ -629,158 +642,137 @@ export function initVelocityOverlayControls(options) {
     viewer.setVectorFieldConfig('syncWithLOD', syncLodCheckbox.checked);
   }
 
-  function getSelectedFieldId() {
-    const fieldsForDim = getFieldsForActiveLayout();
-    if (!fieldsForDim.length) return '';
-
-    const current = fieldSelect.value;
-    if (current.length > 0) {
-      if (!fieldsForDim.some((field) => field.id === current)) {
-        throw new Error(
-          `Selected vector field "${current}" is not bound to the embedding this view shows.`
-        );
-      }
-      return current;
-    }
-
-    const defaultId = getDefaultFieldId();
-    if (defaultId && fieldsForDim.some((f) => f.id === defaultId)) return defaultId;
-
-    // The only field bound to this embedding: there is nothing to choose.
-    // Among several, none is guessed; the person picks one.
-    if (fieldsForDim.length === 1) return fieldsForDim[0].id;
-
-    return '';
-  }
-
-  function renderFieldSelectForActiveDim() {
-    const fieldsForDim = getFieldsForActiveLayout();
-    const selectedId = getSelectedFieldId();
-
+  /**
+   * List every field of the dataset in the Vector field select, once its
+   * fields change (another dataset, a data mapping or a computed embedding
+   * that binds others): the choice stays while it is still a field, else the
+   * dataset's default is chosen. A dataset whose default is none (several
+   * fields, none named) has the placeholder too, so a state saved before the
+   * person chose one restores. The select lists every field whatever the view
+   * shows, so showing another embedding changes no setting: a field not bound
+   * to it is not drawn there, and the line says so.
+   */
+  function listFields() {
+    const fields = getAllFields();
+    const kept = fields.some(field => field.id === fieldSelect.value) ? fieldSelect.value : (getDefaultFieldId() ?? '');
     suppressFieldChange = true;
     try {
       fieldSelect.innerHTML = '';
-      if (!selectedId && fieldsForDim.length > 0) {
+      if (fields.length > 0 && getDefaultFieldId() === null) {
         const placeholder = document.createElement('option');
         placeholder.value = '';
         placeholder.textContent = 'Select vector field';
         placeholder.disabled = true;
         fieldSelect.appendChild(placeholder);
       }
-      for (const field of fieldsForDim) {
+      for (const field of fields) {
         const opt = document.createElement('option');
         opt.value = field.id;
         opt.textContent = field.label;
         fieldSelect.appendChild(opt);
       }
-      fieldSelect.value = selectedId;
+      fieldSelect.value = kept;
     } finally {
       suppressFieldChange = false;
     }
   }
 
+  /**
+   * Say what the settings draw here, and which controls can be used: the
+   * switch and the select are the settings, and only the person, an agent or
+   * a restore changes them. A field that cannot be drawn here (none chosen,
+   * one bound to another embedding, a failure) is said on the line, with the
+   * switch left as it is set.
+   */
   function syncAvailability() {
     if (destroyed) return;
-    const boundLabels = getBoundEmbeddingLabels();
-    const hasAny = boundLabels.length > 0;
-    const fieldsForDim = getFieldsForActiveLayout();
-    const hasForDim = fieldsForDim.length > 0;
-
-    controlBlock.hidden = !hasAny;
-    renderFieldSelectForActiveDim();
-
-    if (!hasAny) {
+    const fields = getAllFields();
+    controlBlock.hidden = fields.length === 0;
+    if (fields.length === 0) {
       setSwitchUnavailable(SWITCH_UNAVAILABLE.noField);
       setFieldSelectUnavailable(SWITCH_UNAVAILABLE.noField);
+      settings.hidden = true;
       setInfo('');
-      if (enabledCheckbox.checked) {
-        disableOverlayUi();
-      } else {
-        syncDisabledOverlayUi();
-      }
       return;
     }
-
-    const hasSelectedField = getSelectedFieldId().length > 0;
+    const boundLabels = embeddingNames(fields.flatMap(field => field.layoutKeys));
+    const embeddingList = boundLabels.join(', ');
+    const hasForDim = fields.some(boundHere);
+    const chosen = chosenField();
+    const on = enabledCheckbox.checked;
     const loading = isLoading();
 
+    // On, the switch can always be turned off.
     setSwitchUnavailable(
       loading ? SWITCH_UNAVAILABLE.loading
-        : !hasForDim ? SWITCH_UNAVAILABLE.notShown(oneOf(boundLabels))
-          : !hasSelectedField ? SWITCH_UNAVAILABLE.noneSelected
-            : null
+        : on ? null
+          : !hasForDim ? SWITCH_UNAVAILABLE.notShown(oneOf(boundLabels))
+            : chosen === null ? SWITCH_UNAVAILABLE.noneSelected
+              : !boundHere(chosen) ? SWITCH_UNAVAILABLE.chosenNotShown(chosen.label)
+                : null
     );
-    if (!hasForDim && enabledCheckbox.checked) {
-      disableOverlayUi();
-    }
+    setFieldSelectUnavailable(loading ? SWITCH_UNAVAILABLE.loading : null);
+    // The settings show while it is on, and while a field bound here waits to be chosen.
+    settings.hidden = !(on || (chosen === null && hasForDim));
 
-    setFieldSelectUnavailable(
-      loading ? SWITCH_UNAVAILABLE.loading
-        : !hasForDim ? SWITCH_UNAVAILABLE.notShown(oneOf(boundLabels))
-          : null
-    );
-
-    const embeddingList = boundLabels.join(', ');
-    if (!hasForDim) {
+    if (loading) return;
+    if (failure !== null) {
+      setInfo(failure);
+    } else if (on && chosen === null) {
+      setInfo('Not drawn: choose a vector field.');
+    } else if (on && !boundHere(chosen)) {
+      const names = embeddingNames(chosen.layoutKeys);
+      setInfo(`Not drawn here: ${chosen.label} is bound to ${oneOf(names)}; show ${names.length === 1 ? 'it' : 'one of them'} in this view.`);
+    } else if (!hasForDim) {
       setInfo(`Vector fields are bound to ${embeddingList}. Show one of them in this view to enable.`);
-      settings.hidden = true;
-      return;
-    }
-
-    if (!hasSelectedField) {
+    } else if (chosen === null) {
       setInfo(`Available on ${embeddingList}. Select a vector field before enabling the overlay.`);
-      settings.hidden = false;
-      return;
+    } else {
+      setInfo(`Available on ${embeddingList}.`);
     }
-
-    setInfo(`Available on ${embeddingList}.`);
-    updateSettingsVisibility();
   }
 
   /**
-   * Load the selected field for every representation an open view shows that
+   * Load the chosen field for every representation an open view shows that
    * the field is bound to: each representation's data is loaded once and
    * drawn by every view that shows it.
    */
-  async function ensureFieldForShownLayouts(owner) {
-    const fieldId = getSelectedFieldId();
-    if (fieldId.length === 0) {
-      throw new Error(
-        'A vector field must be selected before loading overlay data.'
-      );
-    }
-    const field = getAllFields().find(candidate => candidate.id === fieldId);
+  async function ensureFieldForShownLayouts(owner, field) {
     const shown = new Set(
       [...state.viewContexts.keys()].map(viewId => state.getViewLayoutKey(viewId))
     );
     for (const layoutKey of field.layoutKeys) {
       if (!shown.has(layoutKey)) continue;
-      await state.ensureVectorField(fieldId, layoutKey, { silent: false });
+      await state.ensureVectorField(field.id, layoutKey, { silent: false });
       if (!isOperationOwnerCurrent(owner)) return false;
     }
     if (!isOperationOwnerCurrent(owner)) return false;
-    viewer.setActiveVectorField(fieldId);
+    viewer.setActiveVectorField(field.id);
     return true;
   }
 
   /**
-   * Show the selected field: load it for every embedding an open view shows
-   * that it is bound to, then turn the overlay on with the sidebar's settings.
-   * The one path of turning the overlay on, choosing another field and showing
-   * another embedding. The newest operation owns the outcome: a newer one
-   * (another field, the switch turned off, another embedding, another dataset)
-   * takes the block over, and this one ends without touching it.
+   * Draw the chosen field: load it for every embedding an open view shows
+   * that it is bound to, then turn the overlay on with the sidebar's
+   * settings. The newest operation owns the outcome: a newer one (another
+   * field, the switch turned off, another embedding, another dataset) takes
+   * the block over, and this one ends without touching it. A failure is
+   * said (a notice, and the line) and nothing is drawn; the switch stays on,
+   * as it is set, and the next change of what is drawn tries again.
    * @param {number} owner
+   * @param {{id: string, label: string, layoutKeys: string[]}} field
    */
-  async function showSelectedField(owner) {
+  async function drawField(owner, field) {
     loadingOwner = owner;
+    failure = null;
     setSwitchUnavailable(SWITCH_UNAVAILABLE.loading);
     setFieldSelectUnavailable(SWITCH_UNAVAILABLE.loading);
     setInfo('Loading vector field…');
-    let failureInfo = null;
     try {
-      if (!(await ensureFieldForShownLayouts(owner))) return;
+      if (!(await ensureFieldForShownLayouts(owner, field))) return;
       viewer.setVectorFieldOverlayEnabled(true);
+      drawn = true;
+      failure = null;
       applyConfigFromUi();
     } catch (error) {
       if (!isOperationOwnerCurrent(owner)) return;
@@ -788,90 +780,67 @@ export function initVelocityOverlayControls(options) {
       // the field is read again for them) is not a failure.
       if (isCancellation(error)) return;
       notices.error(`${joinFailure(`The vector field could not be shown`, sayFailure(error))}`, { category: 'render', ...failureDetails(error) });
-      disableOverlayUi();
-      failureInfo = 'The vector field could not be shown.';
+      stopDrawing();
+      failure = 'Not drawn: the vector field could not be shown.';
     } finally {
       if (isOperationOwnerCurrent(owner)) {
         loadingOwner = null;
-        setSwitchUnavailable(null);
-        setFieldSelectUnavailable(null);
         syncAvailability();
-        if (failureInfo !== null) setInfo(failureInfo);
       }
     }
   }
 
   /**
-   * Show the selected field when the switch is on and the view shows an
-   * embedding it is bound to; otherwise switch the overlay off and say why.
+   * Draw what the settings say here: the chosen field while the switch is on
+   * and the active view shows an embedding it is bound to; otherwise nothing,
+   * and the line says why.
    * @param {number} owner
    */
-  async function showOrSwitchOff(owner) {
-    syncAvailability();
-    if (!enabledCheckbox.checked) {
-      disableOverlayUi();
+  async function drawAsSet(owner) {
+    const chosen = chosenField();
+    if (!enabledCheckbox.checked || chosen === null || !boundHere(chosen)) {
+      // Nothing is tried here, so no failure is the reason now.
+      failure = null;
+      stopDrawing();
       syncAvailability();
       return;
     }
-    // Nothing to show here: no field bound to this embedding, or none chosen.
-    if (getSelectedFieldId().length === 0) {
-      disableOverlayUi();
-      syncAvailability();
-      return;
-    }
-    await showSelectedField(owner);
+    await drawField(owner, chosen);
   }
 
-  async function handleEnabledChange() {
+  /** What is drawn is decided again: a setting, the embedding shown or the open cells changed. */
+  async function redrawAsSet() {
     const owner = acquireOperationOwner();
     if (owner === null) return;
-    await showOrSwitchOff(owner);
-  }
-
-  async function handleDimensionChanged() {
-    const owner = acquireOperationOwner();
-    if (owner === null) return;
-    const selectedFieldId = fieldSelect.value;
-    if (
-      selectedFieldId.length > 0 &&
-      !getFieldsForActiveLayout().some(
-        (field) => field.id === selectedFieldId
-      )
-    ) {
-      fieldSelect.value = '';
-    }
-    // Keep the overlay on across layout switches, but only while the view
-    // shows an embedding some field is bound to.
-    await showOrSwitchOff(owner);
+    await drawAsSet(owner);
   }
 
   async function handleFieldChanged() {
     if (suppressFieldChange) return;
     const owner = acquireOperationOwner();
     if (owner === null) return;
-    syncAvailability();
-    // With the switch off, the choice waits for it.
-    if (!enabledCheckbox.checked) return;
-    await showOrSwitchOff(owner);
+    // Another field is another try: a failure said of the one before is past.
+    failure = null;
+    await drawAsSet(owner);
   }
 
+  /** Other fields (another dataset, another data mapping): listed again, and drawn as the settings say. */
   function handleVectorFieldsChanged() {
     if (destroyed) return;
     operationGeneration += 1;
     loadingOwner = null;
-    setSwitchUnavailable(null);
-    setFieldSelectUnavailable(null);
-    // Dataset swap: reset toggle state so we don’t keep an overlay enabled across datasets.
-    fieldSelect.value = '';
-    disableOverlayUi();
-    syncAvailability();
+    failure = null;
+    // A dataset with no field shows no overlay: its next fields start off (a dataset opened, `initScene`).
+    if (getAllFields().length === 0) enabledCheckbox.checked = false;
+    listFields();
+    void observeEventOperation(trackOperation(redrawAsSet()), 'vectorFields:changed');
   }
 
   // ---------------------------------------------------------------------------
   // DOM wiring
   // ---------------------------------------------------------------------------
 
-  listen(enabledCheckbox, 'change', handleEnabledChange);
+  listen(enabledCheckbox, 'change', redrawAsSet);
   listen(fieldSelect, 'change', handleFieldChanged);
 
   const sliderFrames = [];
@@ -881,9 +850,7 @@ export function initVelocityOverlayControls(options) {
     defineControlReadout(input, raw => slider.format(slider.read(Number(raw))));
     const apply = () => {
       const value = readSlider(slider);
-      if (enabledCheckbox.checked && !isLoading()) {
-        viewer.setVectorFieldConfig(slider.config, value);
-      }
+      if (drawn) viewer.setVectorFieldConfig(slider.config, value);
     };
     if (slider.commit === 'change') {
       const paint = coalesceToFrame(() => readSlider(slider));
@@ -901,12 +868,10 @@ export function initVelocityOverlayControls(options) {
     }
   }
   listen(colormapSelect, 'change', () => {
-    if (enabledCheckbox.checked && !isLoading()) viewer.setVectorFieldConfig('colormapId', colormapSelect.value);
+    if (drawn) viewer.setVectorFieldConfig('colormapId', colormapSelect.value);
   });
   listen(syncLodCheckbox, 'change', () => {
-    if (enabledCheckbox.checked && !isLoading()) {
-      viewer.setVectorFieldConfig('syncWithLOD', syncLodCheckbox.checked);
-    }
+    if (drawn) viewer.setVectorFieldConfig('syncWithLOD', syncLodCheckbox.checked);
   });
 
   // ---------------------------------------------------------------------------
@@ -914,10 +879,11 @@ export function initVelocityOverlayControls(options) {
   // ---------------------------------------------------------------------------
 
   const onVectorFieldsChanged = () => handleVectorFieldsChanged();
+  // Another embedding shown: the same settings, drawn as they say there.
   const onDimChanged = () => {
     if (destroyed) return undefined;
     return observeEventOperation(
-      trackOperation(handleDimensionChanged()),
+      trackOperation(redrawAsSet()),
       'view:representation-changed'
     );
   };
@@ -930,7 +896,7 @@ export function initVelocityOverlayControls(options) {
 
   // Initialize UI state.
   for (const slider of VELOCITY_SLIDERS) readSlider(slider);
-  updateSettingsVisibility();
+  listFields();
   syncAvailability();
 
   function destroy() {
@@ -977,10 +943,16 @@ export function initVelocityOverlayControls(options) {
     redraw() {
       if (destroyed) return undefined;
       return observeEventOperation(
-        trackOperation(handleDimensionChanged()),
+        trackOperation(redrawAsSet()),
         'graphics restored'
       );
     },
+    /**
+     * The viewer stopped drawing the field (it switched the overlay off
+     * before it reported the failure): nothing is drawn, the line and a
+     * notice say why, and the switch stays on, as it is set (a failed draw
+     * is no step). The next change of what is drawn tries again.
+     */
     settleRenderFailure(error) {
       if (!(error instanceof Error) || error.message.length === 0) {
         throw new TypeError(
@@ -995,11 +967,11 @@ export function initVelocityOverlayControls(options) {
         );
       };
 
-      // The renderer has already switched the overlay off before reporting a
-      // runtime failure. Retry its pending cleanup once, but keep every UI and
+      // Retry the renderer's pending cleanup once, but keep every UI and
       // notification step independent so a repeated WebGL deletion failure
-      // cannot strand checked controls or suppress the terminal notice.
-      syncDisabledOverlayUi();
+      // cannot leave the line unsaid or suppress the terminal notice.
+      drawn = false;
+      failure = 'Not drawn: velocity rendering stopped.';
       try {
         viewer.setVectorFieldOverlayEnabled(false);
       } catch (cleanupError) {
@@ -1015,17 +987,14 @@ export function initVelocityOverlayControls(options) {
           syncError,
           'Velocity overlay availability sync failed with a non-Error value.'
         );
-      }
-      // A failed availability sync must not be allowed to undo the terminal
-      // state owned by this settlement.
-      syncDisabledOverlayUi();
-      try {
-        setInfo('Velocity rendering unavailable.');
-      } catch (infoError) {
-        collectFailure(
-          infoError,
-          'Velocity overlay status update failed with a non-Error value.'
-        );
+        try {
+          setInfo(failure);
+        } catch (infoError) {
+          collectFailure(
+            infoError,
+            'Velocity overlay status update failed with a non-Error value.'
+          );
+        }
       }
       try {
         notices.error(

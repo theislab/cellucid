@@ -305,11 +305,14 @@ export function* chooseRoot(S) {
 
 /** What the root's calls cost, in the counts their rates are of: a pass over the cells each, the part's scan a column. */
 export function rootWork(S) {
+  // A root a person picked is found by none of them.
+  const found = S.cell >= 0 ? 0 : 1;
   return [
-    { phase: 'rootSegment', count: 2 * S.n },
-    { phase: 'rootExtremes', count: S.n },
-    { phase: 'rootMedian', count: S.n },
+    { phase: 'rootSegment', count: found * 2 * S.n, calls: found },
+    { phase: 'rootExtremes', count: found * S.n, calls: found },
+    { phase: 'rootMedian', count: found * S.n, calls: found },
   ];
+
 }
 
 /**
@@ -392,7 +395,8 @@ export const ROOT_OF_CATEGORY = defineProgram({
     yield ['place', root];
     return { summary: { cells: S.n, root, rule, column, candidates } };
   },
-  work: S => [...rootWork(S), { phase: 'place', count: 1 }],
+  work: S => [...rootWork(S), { phase: 'place', count: 1, calls: 1 }],
+
   rates: {
     shared: { ...ROOT_RATES, place: 1000 },
     handed: { ...ROOT_RATES, place: 1000 },

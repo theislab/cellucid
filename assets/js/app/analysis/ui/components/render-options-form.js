@@ -51,12 +51,13 @@ import { choiceUnusable, choicesOf, describeValue, reconcileChoices, sameOptionV
 
 /**
  * The context call that lists the choices of each kind whose value names
- * something the data holds (a latent space, a graph, a matrix, a labeling,
- * a pseudotime, a gene column, a result): one native select a kind,
+ * something the data holds (a latent space, an embedding, a graph, a
+ * matrix, a labeling, a pseudotime, a gene column, a result): one native select a kind,
  * Automatic first.
  */
 export const DATA_CHOICES = Object.freeze({
   latent: 'arrayChoices',
+  embedding: 'embeddingChoices',
   graph: 'arrayChoices',
   expression: 'matrixChoices',
   labeling: 'labelingChoices',
@@ -184,7 +185,7 @@ function labelBlock(entry, control) {
  *   `pickCellUnavailable()` → why no cell can be picked on the plot, or
  *   null (`cell-control.js`). For each kind
  *   whose value names what the data holds, the call of `DATA_CHOICES`
- *   (`arrayChoices` for `latent` and `graph`, `matrixChoices`,
+ *   (`arrayChoices` for `latent` and `graph`, `embeddingChoices`, `matrixChoices`,
  *   `labelingChoices`, `pseudotimeChoices`, `genesChoices`, `resultChoices`), each
  *   `(entry, record)` → `{automatic, choices: [{value, label, unusable?, group?}]}`:
  *   what the data offers (`group`: the heading a choice is listed under,
@@ -383,6 +384,7 @@ export function renderOptionsForm({
         return { block, set: v => { input.value = v ?? ''; markInvalid(null); }, markInvalid };
       }
       case 'latent':
+      case 'embedding':
       case 'graph':
       case 'expression':
       case 'labeling':

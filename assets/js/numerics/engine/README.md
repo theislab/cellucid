@@ -89,8 +89,9 @@ export const EXAMPLE = defineProgram({
   },
 
   workers: (transport, poolSize, S) => poolSize,   // optional: the most workers the program uses for this shape
-  work: (S, params) => [{ phase: 'join', count: S.n * S.k }],   // what a price multiplies by a measured time
+  work: (S, params) => [{ phase: 'join', count: S.n * S.k, calls: 1 }],   // what a price prices a measured run by
   rates: { shared: { join: 0.3 }, handed: { join: 0.4 } },   // optional: nanoseconds of one worker for one count, until this machine has measured it
+  warmup: { join: 2_000_000 },   // optional: nanoseconds a run of a phase takes for its code to come up to speed
   examples: [{ name: 'two clusters', params: {…}, inputs: rng => ({ latent: … }) }],
 });
 ```
@@ -113,9 +114,10 @@ buffers or plan are first used), naming the program and the part.
 | `scratch` | The scratch buffers its units use, each once; an empty list where they use none. A unit is handed these and no other; a worker makes one only where a unit of a phase that names it runs, and is counted for it there (`scratch.js`) |
 | `partial`, `merge` | A unit's numbers in `c.part` (zero when the unit starts). A call answers the plan their column sums in unit order, or what `merge(parts, units, out)` makes of them (`parts` holds `units × partial` numbers in unit order; `out` has `merged` numbers, zero at the start) |
 | `plan` | Reads `S`, `params` and the answers of its calls, nothing else: it runs once in every worker and must make the same calls in each. A call's arguments are finite numbers; they reach `run`, `writes` and `weight` as `a`. A call's answer is the plan's until its next call, which writes the same memory: read what you keep of it before you yield again, and keep it in plain numbers (a guarded run fills each answer with NaN once the plan has stepped past it, so the comparison shows a plan that kept one, `toy-keeps-answer`) |
-| `work` | For each phase that costs time, how much work the whole run does in it, in a unit of your choice that is the same for every run (distances, edge visits). Where one phase does another's work inside its calls in some runs and the other phase does it once in others (PCA's readers make each log1p value they read unless `values` made it once), the work says so: `{ phase: 'values', count, by: 'rows' }`. It is priced at `values`' rate on the workers `rows` runs on, and the time measured for `rows` less it is `rows`' own (`workWithinOf`, `worker-pool/kernel-run.js`), so each phase has one rate whichever way a run goes. The exchanges of owned state the plan makes are stated too (`exchangesOf`); a contract runs every program's examples and fails a phase called that its work does not state, and a guarded run in one thread an exchange it does not state. A member times a stream call from the moment the block it reads is whole (`phaseMs`), its waits for blocks apart (`waitMs`), and each exchange with its time (`exchanges`) |
-| `rates` | For each transport (`shared`, `handed`: `TRANSPORTS`) and each phase of `work`, the nanoseconds one worker takes for one count, as one of a gang of every worker the pool runs takes it (the gang's time a count, times its workers): what a price uses before a run has measured the phase on this machine, divided among the workers a run takes (the decision record holds where they were measured). The same phases under both; where the transport changes nothing the two rows are the same. A program without them has no price until its first run |
-| `examples` | At least one small case; inputs are made from the `rng` handed (`../rng.js` `makeStream`), so they are the same on every run. Include the awkward ones: fewer cells than a unit, a length that is no multiple of a unit, duplicates, empty rows |
+| `work` | For each phase that costs time, how much work the whole run does in it, in a unit of your choice that is the same for every run (distances, edge visits), and how many times the plan calls it at most (`calls`: each call costs its barrier and what its workers are handed, beside its count). Where one phase does another's work inside its calls in some runs and the other phase does it once in others (PCA's readers make each log1p value they read unless `values` made it once), the work says so: `{ phase: 'values', count, by: 'rows' }`. It makes no call of its own: it is priced as `values`' count on the workers `rows` runs on, and the time measured for `rows` less it is `rows`' own (`workWithinOf`, `worker-pool/kernel-run.js`), so each phase's runs are its own whichever way a run goes. The exchanges of owned state the plan makes are stated too (`exchangesOf`); a contract runs every program's examples and fails a phase called that its work does not state, or called more often than it states, and a guarded run in one thread a stated phase called more often, or an exchange it does not state. A member times a stream call from the moment the block it reads is whole (`phaseMs`), its waits for blocks apart (`waitMs`), and each exchange with its time (`exchanges`) |
+| `rates` | For each transport (`shared`, `handed`: `TRANSPORTS`) and each phase of `work`, the nanoseconds one worker takes for one count, as one of a gang of every worker the pool runs takes it (the gang's time a count, times the workers the phase ran on: its units, at most the gang's; a phase of one unit, that unit's time), measured in the page beside the engine's parts a run, a call and a member (`STATED_PHASE_NS`, taken out of the time first): what a price uses before a run has measured the phase on this machine, divided among the workers a run takes (the decision record holds where they were measured). The same phases under both; where the transport changes nothing the two rows are the same. A program without them has no price until its first run |
+| `warmup` | Optional, by phase: the nanoseconds a run of the phase takes beside its calls and its count, once a run: its code coming up to speed on the workers of a fresh gang (each chain starts its workers anew), measured in the page. A price adds it to the engine's part a run (`STATED_PHASE_NS`); a phase it does not name has the engine's part alone |
+| `examples` | At least one small case; inputs are made from the `rng` handed (`../rng.js` `makeStream`), so they are the same on every run. Include the awkward ones: fewer cells than a unit, a length that is no multiple of a unit, duplicates, empty rows. The first is the program's representative case: `npm run test:core` compares it alone, and `npm test` every one |
 
 ### A stream: an input read in blocks while the program runs
 
@@ -378,6 +380,14 @@ engine then compiles the whole function, loop included, far worse (measured
 on the layout's epoch: developer doc 40), and the destructuring makes an
 iterator a run.
 
+Make an integer a unit is handed an integer once, at the entry of the
+function that loops on it (`const root = a[1] | 0`): a node, a position, a
+bound or a count that reaches a unit as a call's argument, or is read from a
+`Float64Array` (a plan's answers are), is a double, and an argument list that
+also holds a coordinate keeps every element a double. A loop that indexes with
+doubles ran 2 to 3 times slower in V8 (the space tree's walk: developer doc
+40).
+
 A long unit runs in **steps**: it does a piece of work that takes
 milliseconds and answers `AGAIN` (`../program.js`), and is run again with
 `c.step` one more; between two steps its worker reaches a checkpoint, where
@@ -412,8 +422,8 @@ memory what its plan counts. `runInline` with `guard: true` and with
    there are.
 5. **Exact arithmetic only**: `+ − × ÷`, `Math.sqrt`, `Math.fround`, `Math.abs`,
    `Math.floor` and integer operations. `exp`, `log`, `log1p`, `expm1`, `log2`,
-   `log10`, `pow`, `cbrt`, the exponent of a double (`exponentOf`) and a power of
-   two (`powerOfTwo`) are the library's own (`numerics/det-math.js`), never
+   `log10`, `pow`, `cbrt`, `sin`, `cos`, the exponent of a double (`exponentOf`)
+   and a power of two (`powerOfTwo`) are the library's own (`numerics/det-math.js`), never
    `Math`'s; a power is its `tablePow`, written out where a call
    would cost more than the arithmetic (`POW_TABLE`). Random numbers from `../rng.js`: `draw(key3(seed, a, b), i)`
    for a draw that belongs to a position, never a generator shared by units.
@@ -478,7 +488,8 @@ const { outputs, summary } = runInline(PROGRAM, { params: { d: 8, k: 5 }, inputs
   genes })`, and a program's example gives `streamOfMatrix(matrix, options)`,
   which the comparison cuts.
 - Once the program's line is in `../programs/index.js`,
-  `tests/numerics-programs.test.mjs` runs every example in one thread,
+  `tests/numerics-programs.test.mjs` (its first example) and
+  `tests/numerics-programs-sweep.test.mjs` (every other) run each example in one thread,
   reversed, and on gangs of 2 and 3 threads on shared memory and 3 on
   handed-over buffers (and the twin against the binary), and compares all of
   them byte for byte. An example gives a stream as a matrix the comparison
@@ -511,7 +522,8 @@ weights take each distance as `Math.fround(Math.sqrt(d))`.
 Both neighbour programs give these outputs, and the same summary:
 `neighborProgramFor(cells)` (`../programs/neighbor-search.js`) says which
 one searches a latent of a size, `neighborSearchParams` the approximate
-search's parameters. A row with a value that is not finite is no cell: its
+search's parameters (the columns searched `kappa`, the columns a round joins
+`join`, the trees). A row with a value that is not finite is no cell: its
 own row is empty and no row lists it (`summary.nonFinite` counts them). A
 cell of the approximate search can have fewer than k entries where its lists
 met fewer cells. The summary's `recallMean` and `recallP1` are the mean and
@@ -534,6 +546,18 @@ sparse matrix in rows, and for `umap` a second:
 | `indptr`, `indices`, `data` | `i32` n + 1, `i32`, `f32` | `obsp['connectivities']` for `umap`: UMAP's fuzzy simplicial set (`adaptive`: Palantir's kernel, `W + Wᵀ`; `distance`: the distances, a distance of 0 an edge). Row i is `indices[indptr[i] … indptr[i + 1])`, columns ascending; an entry and its mirror hold the same bits; no row holds itself; no weight is 0 but a distance of 0 in `distance` |
 | `distancesIndptr`, `distancesIndices`, `distancesData` | the same | (`umap` only) `obsp['distances']` as scanpy writes it: row i is cell i's list, nearest first (so its columns do not ascend), distances not squared, a neighbour at distance 0 as a stored zero |
 
+`neighbor-graph-weights` (the same module; parameters `kernel` (`perplexity`)
+and `perplexity`) reads a graph of distances, `neighborsIndptr`,
+`neighborsIndices`, `neighborsDistances` (`i32` n + 1, `i32`, `f32`: a row a
+cell of its neighbours and their distances, not squared, in any order, no
+cell twice and not the cell itself), as `neighbor-weights` writes
+`distancesIndptr`, `distancesIndices`, `distancesData` and as the reader hands
+a stored `obsp['distances']` over, and writes `indptr`, `indices`, `data` as
+above: t-SNE's joint affinities P, summing to 1. Its summary: `cells`,
+`entries`, `listed`, `perplexitySteps`, and the cells whose perplexity is out of
+reach, by side: `cellsFewNeighbors` (fewer neighbours than it asks) and `cellsTiedNearest` (more tied at the
+nearest distance than it asks, or a perplexity under 1).
+
 `indices` and `data` are declared at the most entries the lists can make
 (two an entry of the lists); the run's `lengths` and its summary's `entries`
 say how many were made, and `indptr[n]` holds the same number.
@@ -554,6 +578,7 @@ its declared length; `ordered-graph` reads the graph and `perm`, `inv`, and
 | Program | Parameters | Other inputs | Output | Summary |
 | --- | --- | --- | --- | --- |
 | `umap-layout` | `dim` (2 or 3), `epochs`, `a`, `b` (`umapCurve(spread, minDist)`), `alpha` (the learning rate the epochs start at), `gamma`, `negatives`, `seed` | `start` (`f32`, n·dim: `latent-start`, `spectral-start` or `paga-start` makes it; each dimension stretched to [0, 10]) | `positions` (`f32`, n·dim; NaN for a row of the start that is not finite) | `vertices`, `placed`, `nonFinite`, `epochs`, `firings`, `weightMost` |
+| `forceatlas2` | `dim` (2 or 3), `iterations`, `scaling` (k_r), `gravity` (k_g), `tolerance` (τ), `theta`, `levels`, `leafPoints` (`TREE_LEVELS[dim]`, `TREE_LEAF_POINTS`) | `start` (`f32`, n·dim: `latent-start`, `spectral-start` or `paga-start`, in its own units) | `positions` (`f32`, n·dim; NaN for a row with no place), `movement` (`f64`, one an iteration) | `vertices`, `placed`, `nonFinite`, `iterations`, `movement`, `speed`, `visits` |
 | `leiden` | `resolutions` (one or more), `iterations`, `randomness`, `seed`, `subset` (whether the input of that name says which vertices are clustered) | `selfWeight` (`f32`, n, or none: the graph's diagonal), `subset` (`i32`: vertices, ascending) | `labels` (`i32`, one a vertex of the scope for each resolution in turn: 0, 1, … by falling size; −1 for a vertex with no edge inside the scope) | `vertices`, `iterations`, `resolutions`, `edgeless`, and for resolution i `clusters<i>`, `quality<i>` |
 
 A resolution's clusters are the same alone and in a ladder, and a subset's

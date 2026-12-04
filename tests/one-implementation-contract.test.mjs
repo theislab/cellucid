@@ -22,7 +22,7 @@ import { onNextMacrotask, yieldToMacrotask } from '../assets/js/utils/yield-macr
 import { yieldToFrame } from '../assets/js/utils/next-frame.js';
 import { formatCompactCount, formatPValue, formatRemaining } from '../assets/js/utils/format-units.js';
 import * as geneReadPlan from '../assets/js/data/gene-read-plan.js';
-import { lowerFirst, upperFirst } from '../assets/js/utils/text-case.js';
+import { camelJoined, lowerFirst, upperFirst } from '../assets/js/utils/text-case.js';
 import * as displayFormat from '../assets/js/app/ui/components/display-format.js';
 import { backoffDelayMs } from '../assets/js/utils/backoff.js';
 import { createListenerSet } from '../assets/js/utils/listener-set.js';
@@ -391,6 +391,13 @@ test('one p-value: two significant figures, "< 1e-300" where the double underflo
 test('one first-letter case: a name in capitals keeps them inside a sentence', () => {
   assert.equal(upperFirst('colored by x'), 'Colored by x');
   assert.equal(upperFirst(''), '');
+  // A name with a capital after its first letter is written as its field writes it, at a sentence's start too.
+  assert.equal(upperFirst('t-SNE computed'), 't-SNE computed');
+  assert.equal(upperFirst('scVelo velocities'), 'scVelo velocities');
+  assert.equal(upperFirst('obsm/X_umap shown'), 'obsm/X_umap shown');
+  assert.equal(upperFirst('density computed'), 'Density computed');
+  // An identifier joined in camel case is no sentence: its parts keep their letters.
+  assert.equal(camelJoined('conv', 'kernelRows'), 'convKernelRows');
   assert.equal(lowerFirst('Colored by x'), 'colored by x');
   assert.equal(lowerFirst('PCA computed on 2,000 genes'), 'PCA computed on 2,000 genes');
   assert.equal(lowerFirst('HTTP 404 from the host'), 'HTTP 404 from the host');

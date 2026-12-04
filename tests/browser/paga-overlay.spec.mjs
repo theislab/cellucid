@@ -19,8 +19,10 @@
  * (computed here, or stored in the file), drawn by Show when done, each
  * knob a setting with one step and an exact Undo, the result's departure
  * taking the graph with it; a stored velocity PAGA's transitions; a PAGA
- * whose groups changed drawn nowhere, with why; a failed draw turning the
- * switch off with the reason; every view drawing its own centroids; and a
+ * whose groups changed drawn nowhere, with why; a failed draw drawing
+ * nothing and saying why, the switch left on as it is set (no change outside
+ * the history), until a knob tries again; a result removed leaving the
+ * overlay's choice in its own step; every view drawing its own centroids; and a
  * saved session reopening with the graph as it was.
  */
 import { readFile } from 'node:fs/promises';
@@ -38,7 +40,7 @@ import { whenActionsDone, waitForPageAtRest } from './helpers/dataset-ready.mjs'
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
-import { waitForHistory } from './helpers/state-history.mjs';
+import { outsideSteps, waitForHistory } from './helpers/state-history.mjs';
 import { clickLoadSession } from './helpers/session-buttons.mjs';
 import { lookAt } from './helpers/walk.mjs';
 
@@ -351,6 +353,18 @@ test('a computed PAGA is offered beside the file\'s once it lands, drawn by Show
   await settle(page);
   await expect(page.locator('#paga-overlay-edges')).toHaveValue('connectivities');
 
+  // Removing the result the overlay names takes it out of the choice, in the removal's own step: Automatic draws the
+  // file's PAGA, nothing changed outside the history, and Undo puts the choice back.
+  await act(page, 'compute.remove', { result: 'uns/paga_2' });
+  await settle(page);
+  await expect(page.locator('#paga-overlay-result')).toHaveValue('');
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
+  expect(await outsideSteps(page)).toEqual([]);
+  await act(page, 'history.undo');
+  await settle(page);
+  await expect(page.locator('#paga-overlay-result')).toHaveValue('uns/paga_2');
+  await expect.poll(() => counted(page)).toEqual(atDefault);
+
   // Undo of the computation: its result leaves, the choice with it, and the switch is off as it was.
   await act(page, 'history.undo');
   await settle(page);
@@ -361,7 +375,7 @@ test('a computed PAGA is offered beside the file\'s once it lands, drawn by Show
   expect(await nodesDrawn(page, colors)).toBe(0);
 });
 
-test('a stored PAGA is offered at opening, its transitions are arrows, and a draw that fails turns the switch off and says why', async ({ page }) => {
+test('a stored PAGA is offered at opening, its transitions are arrows, and a draw that fails draws nothing and says why, the switch left as it is set', async ({ page }) => {
   test.setTimeout(180_000);
   await openPicked(page, VELOCITY_FILE);
   await expect(block(page), 'the file stores uns[\'paga\']').toBeVisible();
@@ -376,7 +390,7 @@ test('a stored PAGA is offered at opening, its transitions are arrows, and a dra
   expect(transitions.edges).toBeGreaterThan(0);
   expect(await nodesDrawn(page, await legendColors(page, 'clusters'))).toBeGreaterThan(2);
 
-  // A draw the GPU refuses: the graph goes, the switch with it, and the line says why.
+  // A draw the GPU refuses: the graph goes and the line says why; the switch is the setting, and stays on.
   await page.evaluate(() => {
     const draw = WebGL2RenderingContext.prototype.drawArraysInstanced;
     window.__restoreDraw = () => { WebGL2RenderingContext.prototype.drawArraysInstanced = draw; };
@@ -386,16 +400,17 @@ test('a stored PAGA is offered at opening, its transitions are arrows, and a dra
     };
   });
   await act(page, 'setting.set', { setting: 'paga-overlay-opacity', value: 50 });
-  await expect(page.locator('#paga-overlay-enabled')).not.toBeChecked();
-  await page.evaluate(() => window.__restoreDraw());
   await expect(statusLine(page)).toHaveText('Not drawn: see (i)');
+  await page.evaluate(() => window.__restoreDraw());
   await expect(statusDetail(page)).toContainText('planted edge draw failure');
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
   await settle(page);
   expect(await nodesDrawn(page, await legendColors(page, 'clusters'))).toBe(0);
-  // On again, it is drawn again.
-  await act(page, 'setting.set', { setting: 'paga-overlay-enabled', value: true });
+  // A knob of the graph tries again, and it is drawn; the failure changed nothing outside the history.
+  await act(page, 'setting.set', { setting: 'paga-overlay-opacity', value: 60 });
   await settle(page);
   await expect(statusLine(page)).toHaveText(COUNTS);
+  expect(await outsideSteps(page)).toEqual([]);
 });
 
 test('a PAGA computed on some cells places its groups at those cells\' centroids; a group with none of them has no node', async ({ page }) => {

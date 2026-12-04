@@ -9,7 +9,9 @@
 # fixtures compare numpy's percentile, median and linspace exactly:
 #   scanpy==1.11.5 anndata==0.12.19 scikit-misc==0.5.2 scipy==1.16.3
 #   scikit-learn==1.9.0 statsmodels==0.14.6 pandas==2.3.3
-#   numpy h5py mudata networkx umap-learn
+#   numpy h5py mudata networkx umap-learn openTSNE==1.0.4
+# openTSNE (BSD-3, scripts/generate-embedding-reference.py) needs only numpy,
+# scipy and scikit-learn: adding it moved no other version.
 # To move a version: change the request, install it into a fresh venv,
 # replace the list below with its `pip freeze`, rebuild, and regenerate every
 # fixture whose generator runs here.
@@ -36,6 +38,7 @@ networkx==3.7
 numba==0.68.1
 numcodecs==0.17.1
 numpy==2.5.5
+openTSNE==1.0.4
 packaging==26.3
 pandas==2.3.3
 patsy==1.0.3

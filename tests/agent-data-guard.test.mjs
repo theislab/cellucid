@@ -233,8 +233,11 @@ test('names and summaries only: a computed result\'s medians, their deviations a
 /** The text a tool result sends, every part of it. */
 const sentText = result => result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
 
-/** Whether `text` holds the number `value` in any of its writings (grouped thousands, any decimals). */
-const holdsNumber = (text, value) => text.replaceAll(',', '').includes(String(Math.trunc(value)));
+/**
+ * Whether `text` holds the number `value` in any of its writings (grouped thousands, any decimals): its whole part as a
+ * number of its own, never digits inside a longer one (a time, an id) or after a decimal point.
+ */
+const holdsNumber = (text, value) => new RegExp(`(?<![\\d.])${String(Math.trunc(value)).replace(/\B(?=(\d{3})+$)/g, ',?')}(?!\\d)`).test(text);
 
 /** A median target no other number of these steps holds. */
 const MEDIAN_TARGET = Object.freeze({ rule: 'median', sum: 2471.5, cells: 40000 });
@@ -258,7 +261,7 @@ test('names and summaries only: a number the guard withholds reaches an agent by
   const gaps = [];
   // Every recipe of every method on counts normalized to the median target, as a run resolves one.
   const shape = {
-    cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
+    cells: 800, width: 20, embedding: { key: 'X_umap', dims: 2 }, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
     labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   for (const [method, asked] of METHODS.flatMap(each => parameterGrid(each).map(point => [each, point]))) {
@@ -355,7 +358,7 @@ async function historyPage() {
     return transformOutcome(transform, transform);
   });
   const shape = {
-    cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
+    cells: 800, width: 20, embedding: { key: 'X_umap', dims: 2 }, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
     labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   let made = 0;
@@ -373,9 +376,13 @@ async function historyPage() {
     }, { plan: () => ({}), prepare: () => ({}) });
   }
   let n = 0;
+  // A clock whose times hold the digits of both withheld numbers (…7777 2471…): the history says when each step ran,
+  // so a number found inside a longer one would be a number the guard let out.
+  let tick = CLOCK_START;
   const history = createHistory({
     dispatcher, domains, dataset: { id: 'demo', name: 'Demo', cellOrder: null },
     newTrackerId: () => `t-00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`,
+    now: () => tick++,
   });
   const stop = providePersistenceActions({
     dispatcher, histories: { current: () => history }, serializer: null, datasetFacts: () => ({ name: 'Demo', id: 'demo', cells: 800, genes: 200 }),
@@ -398,6 +405,9 @@ async function historyPage() {
 /** A summary number a computation declares one cell's own value (QC metrics' median total). */
 const ONE_CELL = 7777.25;
 
+/** A time of the history's clock in which the digits of `ONE_CELL` and of the median target stand inside a longer number. */
+const CLOCK_START = 1_777_724_710_000;
+
 test('names and summaries only: the history said to an agent says each step as the guard lets it out: no read, text, report, replay or name holds a number the guard withholds, which each holds with the switch off', async () => {
   const { dispatcher, history, call, stop } = await historyPage();
   const act = (type, params = {}) => dispatcher.dispatch(type, params);
@@ -415,6 +425,8 @@ test('names and summaries only: the history said to an agent says each step as t
   assert.equal((await call('compute.qc-metrics', {}, false)).isError, false);
   await act('history.jump', { step: main });
   const withheld = [ONE_CELL, MEDIAN_TARGET.sum];
+  for (const text of ['2,471.5', '2471.5', '[2471,100]', '[120,2471.5]']) assert.ok(holdsNumber(text, MEDIAN_TARGET.sum), text);
+  for (const text of [String(CLOCK_START), '0.2471', '12,471']) assert.ok(!holdsNumber(text, MEDIAN_TARGET.sum), text);
   const holdsAny = text => withheld.some(value => holdsNumber(text, value));
 
   const reads = [

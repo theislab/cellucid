@@ -9,7 +9,7 @@
  *
  * Each pass counts the keys by one digit, so it walks the keys and every
  * digit's count: the digit is as wide as costs least for the keys sorted
- * (`digitPlanOf`, 16 bits at most). A fixed 16-bit digit made every sort
+ * (`digitBitsOf`, 16 bits at most). A fixed 16-bit digit made every sort
  * walk 65,536 counts a pass whatever its keys: a gene's few hundred entries
  * put in open order cost two such walks a gene (`prefix-column-index.js`
  * `fileOrderedAccess`), 6 s of a 30,000-gene differential expression at 1M
@@ -28,10 +28,11 @@ import { sameKind } from './large-arrays.js';
 const MAX_DIGIT_BITS = 16;
 
 /**
- * How a sort of `keys` passes over them: the digit width (`bits`) and the
- * largest key (`largest`; no pass above its digits is made). A pass walks
- * the keys twice (counted, then moved) and every digit's count twice
- * (cleared, then summed), so `p` passes over keys of `b` bits cost about
+ * How a sort of `keys[from, to)` passes over them, in two numbers so that
+ * finding them makes nothing: the largest key (`largestKey`; no pass above
+ * its digits is made) and the digit width (`digitBitsOf`). A pass walks the
+ * keys twice (counted, then moved) and every digit's count twice (cleared,
+ * then summed), so `p` passes over keys of `b` bits cost about
  * `p × (2n + 2^ceil(b / p))`: the fewest-cost `p` is taken, its digit
  * `MAX_DIGIT_BITS` wide at most (a fixed 16-bit digit walked 65,536 counts
  * a pass for a few hundred keys). Keys too many for a digit of
@@ -40,15 +41,19 @@ const MAX_DIGIT_BITS = 16;
  * shares moves nothing and is skipped (`digitStarts`). The walk ends at the
  * first key of 32 bits, as no key can be wider (the keys of numbers,
  * `numerics/numeric-order.js`, are that wide wherever one number is not
- * negative). `bits` 0 when every key is 0.
+ * negative). The width is 0 when every key is 0.
  */
-function digitPlanOf(keys) {
-  const n = keys.length;
-  if (n >= 1 << MAX_DIGIT_BITS) return { bits: MAX_DIGIT_BITS, largest: 0xffffffff };
+function largestKey(keys, from, to) {
+  if (to - from >= 1 << MAX_DIGIT_BITS) return 0xffffffff;
   let largest = 0;
-  for (let i = 0; i < n && largest < 0x80000000; i++) if (keys[i] > largest) largest = keys[i];
+  for (let i = from; i < to && largest < 0x80000000; i++) if (keys[i] > largest) largest = keys[i];
+  return largest;
+}
+
+/** The digit width of a sort of `n` keys up to `largest` (`largestKey`). */
+function digitBitsOf(n, largest) {
   const keyBits = 32 - Math.clz32(largest);
-  if (keyBits === 0) return { bits: 0, largest };
+  if (keyBits === 0) return 0;
   let bits = Math.min(keyBits, MAX_DIGIT_BITS);
   let cost = Math.ceil(keyBits / bits) * (2 * n + 2 ** bits);
   for (let passes = Math.ceil(keyBits / bits) + 1; passes <= keyBits; passes++) {
@@ -59,7 +64,7 @@ function digitPlanOf(keys) {
       bits = width;
     }
   }
-  return { bits, largest };
+  return bits;
 }
 
 /**
@@ -74,20 +79,19 @@ const COUNTS = new Uint32Array(1 << MAX_DIGIT_BITS);
 const DIGIT_INDEX = (1 << MAX_DIGIT_BITS) - 1;
 
 /**
- * Each digit's count of `keys` at `shift` (`mask` wide, `digits` of them)
- * into `COUNTS`, then turned into each digit's first slot; false (and the
- * counts left) when every key has the same digit there, a pass that would
- * move nothing. Each long loop of a sort is a function of its own,
- * optimized on its own: a sort is not left running a later loop in a slower
- * tier when the first one was compiled mid-loop. Each loop runs to a length
- * read once before it.
+ * Each digit's count of `keys[from, to)` at `shift` (`mask` wide, `digits`
+ * of them) into `COUNTS`, then turned into each digit's first slot, counted
+ * from the range's start; false (and the counts left) when every key has
+ * the same digit there, a pass that would move nothing. Each long loop of a
+ * sort is a function of its own, optimized on its own: a sort is not left
+ * running a later loop in a slower tier when the first one was compiled
+ * mid-loop. Each loop runs to a bound read once before it.
  */
-function digitStarts(keys, shift, mask, digits) {
+function digitStarts(keys, from, to, shift, mask, digits) {
   const counts = COUNTS;
-  const n = keys.length;
   counts.fill(0, 0, digits);
-  for (let i = 0; i < n; i++) counts[((keys[i] >>> shift) & mask) & DIGIT_INDEX]++;
-  if (counts[((keys[0] >>> shift) & mask) & DIGIT_INDEX] === n) return false;
+  for (let i = from; i < to; i++) counts[((keys[i] >>> shift) & mask) & DIGIT_INDEX]++;
+  if (counts[((keys[from] >>> shift) & mask) & DIGIT_INDEX] === to - from) return false;
   let sum = 0;
   for (let digit = 0; digit < digits; digit++) {
     const count = counts[digit & DIGIT_INDEX];
@@ -131,13 +135,14 @@ export function orderByKey(keys) {
   let order = new Uint32Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
   if (n < 2) return order;
-  const { bits, largest } = digitPlanOf(keys);
+  const largest = largestKey(keys, 0, n);
+  const bits = digitBitsOf(n, largest);
   if (bits === 0) return order;
   const mask = (1 << bits) - 1;
   let next = null;
   const digits = 1 << bits;
   for (let shift = 0; shift < 32 && largest >>> shift !== 0; shift += bits) {
-    if (!digitStarts(keys, shift, mask, digits)) continue;
+    if (!digitStarts(keys, 0, n, shift, mask, digits)) continue;
     next ??= new Uint32Array(n);
     scatterOrder(keys, order, next, shift, mask);
     [order, next] = [next, order];
@@ -145,15 +150,18 @@ export function orderByKey(keys) {
   return order;
 }
 
-/** `keys` and their positions `order` moved into `toKeys`/`toOrder` by each key's digit at `shift` (`digitStarts`). */
-function scatterKeysWithOrder(keys, order, toKeys, toOrder, shift, mask) {
+/**
+ * `n` keys from `keys[keysAt]` and their positions from `order[orderAt]`
+ * moved into `toKeys` from `toKeysAt` and `toOrder` from `toOrderAt` by each
+ * key's digit at `shift` (`digitStarts`).
+ */
+function scatterKeysWithOrder(keys, keysAt, order, orderAt, n, toKeys, toKeysAt, toOrder, toOrderAt, shift, mask) {
   const starts = COUNTS;
-  const n = keys.length;
   for (let i = 0; i < n; i++) {
-    const key = keys[i];
+    const key = keys[keysAt + i];
     const at = starts[((key >>> shift) & mask) & DIGIT_INDEX]++;
-    toKeys[at] = key;
-    toOrder[at] = order[i];
+    toKeys[toKeysAt + at] = key;
+    toOrder[toOrderAt + at] = order[orderAt + i];
   }
 }
 
@@ -176,7 +184,8 @@ export function orderByKeyCarried(keys) {
   let order = new Uint32Array(n);
   for (let i = 0; i < n; i++) order[i] = i;
   if (n < 2) return order;
-  const { bits, largest } = digitPlanOf(keys);
+  const largest = largestKey(keys, 0, n);
+  const bits = digitBitsOf(n, largest);
   if (bits === 0) return order;
   const mask = (1 << bits) - 1;
   let from = keys;
@@ -184,14 +193,60 @@ export function orderByKeyCarried(keys) {
   let toOrder = null;
   const digits = 1 << bits;
   for (let shift = 0; shift < 32 && largest >>> shift !== 0; shift += bits) {
-    if (!digitStarts(from, shift, mask, digits)) continue;
+    if (!digitStarts(from, 0, n, shift, mask, digits)) continue;
     toKeys ??= new Uint32Array(n);
     toOrder ??= new Uint32Array(n);
-    scatterKeysWithOrder(from, order, toKeys, toOrder, shift, mask);
+    scatterKeysWithOrder(from, 0, order, 0, n, toKeys, 0, toOrder, 0, shift, mask);
     [from, toKeys] = [toKeys, from];
     [order, toOrder] = [toOrder, order];
   }
   return order;
+}
+
+/**
+ * Keys `keys[from, to)` sorted ascending in place, each of `order[from, to)`
+ * moved with its key, equal keys keeping their order: `orderByKeyCarried`'s
+ * passes over a range of arrays the caller holds, the other half of each
+ * pass in `spareKeys` from `spareKeysAt` and `spareOrder` from
+ * `spareOrderAt` (`to − from` values each, apart from the range), whose
+ * contents afterwards are not said. It makes nothing, so a unit of a kernel
+ * program sorts so as often as it runs (`numerics/engine/README.md`, the
+ * rules a unit obeys): the space tree's order (`numerics/programs/space-tree.js`).
+ *
+ * @param {Uint32Array} keys
+ * @param {Int32Array|Uint32Array} order
+ * @param {number} from
+ * @param {number} to
+ * @param {Uint32Array} spareKeys
+ * @param {number} spareKeysAt
+ * @param {Int32Array|Uint32Array} spareOrder
+ * @param {number} spareOrderAt
+ */
+export function sortRangeCarried(keys, order, from, to, spareKeys, spareKeysAt, spareOrder, spareOrderAt) {
+  const n = to - from;
+  if (n < 2) return;
+  const largest = largestKey(keys, from, to);
+  const bits = digitBitsOf(n, largest);
+  if (bits === 0) return;
+  const mask = (1 << bits) - 1;
+  const digits = 1 << bits;
+  // Where the keys are: true in the range, false in the spare halves.
+  let inRange = true;
+  for (let shift = 0; shift < 32 && largest >>> shift !== 0; shift += bits) {
+    if (inRange) {
+      if (!digitStarts(keys, from, to, shift, mask, digits)) continue;
+      scatterKeysWithOrder(keys, from, order, from, n, spareKeys, spareKeysAt, spareOrder, spareOrderAt, shift, mask);
+    } else {
+      if (!digitStarts(spareKeys, spareKeysAt, spareKeysAt + n, shift, mask, digits)) continue;
+      scatterKeysWithOrder(spareKeys, spareKeysAt, spareOrder, spareOrderAt, n, keys, from, order, from, shift, mask);
+    }
+    inRange = !inRange;
+  }
+  if (inRange) return;
+  for (let i = 0; i < n; i++) {
+    keys[from + i] = spareKeys[spareKeysAt + i];
+    order[from + i] = spareOrder[spareOrderAt + i];
+  }
 }
 
 /**
@@ -215,14 +270,15 @@ export function sortUint32(values, scratch = null) {
     throw new TypeError('sortUint32 scratch must be a Uint32Array of as many values, apart from them.');
   }
   if (n < 2) return values;
-  const { bits, largest } = digitPlanOf(values);
+  const largest = largestKey(values, 0, n);
+  const bits = digitBitsOf(n, largest);
   if (bits === 0) return values;
   const mask = (1 << bits) - 1;
   let from = values;
   let to = scratch === null ? new Uint32Array(n) : scratch.length === n ? scratch : scratch.subarray(0, n);
   const digits = 1 << bits;
   for (let shift = 0; shift < 32 && largest >>> shift !== 0; shift += bits) {
-    if (!digitStarts(from, shift, mask, digits)) continue;
+    if (!digitStarts(from, 0, n, shift, mask, digits)) continue;
     scatterValues(from, to, shift, mask);
     [from, to] = [to, from];
   }
@@ -260,7 +316,8 @@ export function sortByKeyWithValues(keys, values) {
   }
   const n = keys.length;
   if (n < 2) return { keys, values };
-  const { bits, largest } = digitPlanOf(keys);
+  const largest = largestKey(keys, 0, n);
+  const bits = digitBitsOf(n, largest);
   if (bits === 0) return { keys, values };
   const mask = (1 << bits) - 1;
   let fromKeys = keys;
@@ -269,7 +326,7 @@ export function sortByKeyWithValues(keys, values) {
   let toValues = null;
   const digits = 1 << bits;
   for (let shift = 0; shift < 32 && largest >>> shift !== 0; shift += bits) {
-    if (!digitStarts(fromKeys, shift, mask, digits)) continue;
+    if (!digitStarts(fromKeys, 0, n, shift, mask, digits)) continue;
     toKeys ??= new Uint32Array(n);
     toValues ??= sameKind(values, n);
     scatterPairs(fromKeys, fromValues, toKeys, toValues, shift, mask);

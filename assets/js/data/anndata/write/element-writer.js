@@ -137,18 +137,29 @@ export class AnnDataElementWriter {
   }
 
   /**
+   * anndata's null element (`encoding-type: null`): what anndata writes of
+   * `None`, a 0-dimensional boolean array as its Zarr writer makes one, read
+   * back as `None` (scanpy's `uns['<key>_params']['covariate']` of a density
+   * over every cell).
+   */
+  async nullElement(path) {
+    await this.array(path, { values: Uint8Array.of(0), dtype: '|b1', shape: [], attrs: encoding('null', '0.1.0') });
+  }
+
+  /**
    * A JSON-like value under `uns`: a record becomes a dict, a string or
    * number a scalar, a list of strings a string array, a list of numbers an
-   * array; two leaves name what JSON cannot: `{$recordBytes: {rows, dtype,
+   * array, `null` anndata's null element (`nullElement`), as anndata writes
+   * `None`; two leaves name what JSON cannot: `{$recordBytes: {rows, dtype,
    * bytes}}` a record array, its records packed (`records`; `write/changes.js`
    * packs a copy's `{$records}` so), `{$frame: {index, columns}}` a data frame
-   * of numeric columns (`dataframe`). `null` is no value (left out: a
-   * transcoder's optional key); anything else uns cannot hold (a mixed or
-   * nested list, a class instance, a BigInt) is refused, never left out
-   * unsaid.
+   * of numeric columns (`dataframe`). A key of `uns` its caller removes is
+   * left out by the caller (`copy.js`). Anything else uns cannot hold (a
+   * mixed or nested list, a class instance, a BigInt, `undefined`) is
+   * refused, never left out unsaid.
    */
   async unsValue(path, value) {
-    if (value === null || value === undefined) return;
+    if (value === null) return this.nullElement(path);
     if (isLeaf(value, '$recordBytes')) return this.records(path, value.$recordBytes);
     if (isLeaf(value, '$frame')) {
       const { index, columns } = value.$frame;
@@ -164,7 +175,7 @@ export class AnnDataElementWriter {
       throw new TypeError(`${path} is a list uns cannot hold: text, numbers or booleans, one kind of them.`);
     }
     if (ArrayBuffer.isView(value)) return this.array(path, { values: value });
-    if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) {
+    if (value === undefined || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) {
       throw new TypeError(`${path} is a ${typeof value === 'object' ? value.constructor?.name : typeof value}, which uns cannot hold.`);
     }
     this.dict(path);

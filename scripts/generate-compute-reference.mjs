@@ -63,14 +63,16 @@ const STATED_LATENT = 50;
 /**
  * What a plan hands a kernel of the data (`resolve.js`) at a stated shape:
  * a matrix by cells, every gene selected, normalised to 10,000 by totals
- * summed from it, a latent space, a graph with its distances, and a batch
- * field of two, read as the groups too.
+ * summed from it, a latent space, an embedding of 2 columns (its rows not
+ * read: no sizes), a graph with its distances, and a batch field of two,
+ * read as the groups too.
  *
  * @param {{holdsCounts: boolean}} stated - Of `STATED_SHAPES`
  */
 export function statedShape({ holdsCounts }) {
   return {
-    cells: STATED_CELLS, width: STATED_LATENT, entriesMost: STATED_CELLS * 15, distances: true, labeling: { key: 'clusters', categories: 2 }, log1p: null,
+    cells: STATED_CELLS, width: STATED_LATENT, embedding: { key: 'X_umap', dims: 2 }, sized: null, entriesMost: STATED_CELLS * 15, distances: true,
+    labeling: { key: 'clusters', categories: 2 }, log1p: null,
     target_sum: 10_000, totals: { source: 'summed' }, genesSelected: STATED_GENES,
     expression: { genes: STATED_GENES, selected: STATED_GENES, entries: STATED_CELLS * 2_000, orientation: 'cells', holdsCounts, varAxis: 'var' },
   };

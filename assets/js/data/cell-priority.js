@@ -113,6 +113,24 @@ export function requireCellPriority(priority, n) {
 }
 
 /**
+ * The original position of each open cell of an opening, in open order
+ * (what `cell-identity.js` `originalAt` names it by): the opening's own
+ * order where it has one, else its kept cells, which ascend; null where open
+ * cell `i` is position `i`. An opening that reads its order beside the rest
+ * (`openOrderRead`) has it once the open finishes, before anything reads
+ * this. It is here and not in `cell-identity.js`, whose every change makes
+ * the converted stores a browser keeps again.
+ *
+ * @template {ArrayLike<number>} Positions
+ * @param {{openOrder?: Positions|null, kept?: Positions|null}|null|undefined} subset - An opening
+ *   (`AnnDataReader.cellSubset`) or its cells' identity (`cell-identity.js`)
+ * @returns {Positions|null}
+ */
+export function openOriginalsOf(subset) {
+  return subset?.openOrder ?? subset?.kept ?? null;
+}
+
+/**
  * The priority of the cells an opening presents (`AnnDataReader.cellSubset`,
  * `anndata/subsample-plan.js`); `DEFAULT_CELL_PRIORITY` for a dataset opened
  * without one.
@@ -123,8 +141,7 @@ export function requireCellPriority(priority, n) {
  */
 export function cellPriorityOf(subset) {
   if (subset === null || subset === undefined) return DEFAULT_CELL_PRIORITY;
-  // Each open cell's identity: its original position (`cell-identity.js` `originalAt`).
-  const originals = subset.openOrder ?? subset.kept ?? null;
+  const originals = openOriginalsOf(subset);
   const spec = subset.spec ?? null;
   // Open in no priority order: every cell in file order (ranked by position
   // under the default seed), or a share's step grown from few chunks (its

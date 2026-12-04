@@ -23,12 +23,16 @@ test('every method\'s lines are the lines that ran, in every chain', () => {
     RAN.map(({ id, dataset, steps }) => ({ id, dataset, steps })),
     'run scripts/generate-method-lines.py: it runs the lines as they are now',
   );
-  for (const { id, ran } of RAN) assert.equal(typeof ran.scanpy, 'string', `${id} ran in scanpy`);
+  for (const { id, ran } of RAN) {
+    assert.equal(typeof ran.scanpy, 'string', `${id}: the chain ran in no scanpy; run python3 scripts/generate-method-lines.py --only ${id} --check, which says why`);
+  }
 });
 
 test('the chains run every method', () => {
   const run = new Set(RAN.flatMap(chain => chain.steps.map(step => step.method)));
-  assert.deepEqual(METHODS.map(method => method.id).filter(id => !run.has(id)), []);
+  const gaps = METHODS.map(method => method.id).filter(id => !run.has(id))
+    .map(id => `${id}: no chain runs its lines; add a chain to scripts/lib/method-line-cases.mjs and run python3 scripts/generate-method-lines.py`);
+  assert.deepEqual(gaps, [], `\n${gaps.join('\n')}`);
 });
 
 test('a graph is said by what the run read: its own record, one added where the file may have none, none where a neighbors result wrote it', () => {

@@ -71,6 +71,25 @@ import { realmHosts } from '../../../../formats/io/hosts.js';
 
 const CONSENSUS_SNAPSHOT_FILENAME = 'cellucid-consensus.json';
 
+/** A categorical column of obs that is not deleted: what "Manage annotation" may choose for the person. */
+const isObsCategory = field => field?.kind === 'category' && field._isDeleted !== true && (field.obsm ?? null) === null;
+
+/**
+ * The column "Manage annotation" starts on, by its key in the repository
+ * (`annotationFieldKey`), or null when the dataset has none to start on: the
+ * one the view is colored by when it is a categorical obs column, else the
+ * first categorical obs column. A column of an obsm frame is listed and can
+ * be chosen, never chosen for the person (`app/first-coloring.js` follows
+ * the same rule).
+ *
+ * @param {ReadonlyArray<object>} fields - The dataset's fields (`state.getFields()`)
+ * @param {object|null} active - The field the view is colored by
+ * @returns {string|null}
+ */
+export function manageAnnotationDefault(fields, active) {
+  if (isObsCategory(active) && active.key) return annotationFieldKey(active);
+  return fields.filter(isObsCategory).map(annotationFieldKey).find(Boolean) ?? null;
+}
 
 /**
  * Members the panel needs from the community annotation controls.
@@ -757,8 +776,7 @@ export function createControlsPanel(controller) {
     const shownNameOf = new Map(catFields.map((f) => [annotationFieldKey(f), f.key]));
     const allKeys = [...shownNameOf.keys()].filter(Boolean);
     if (!selectedFieldKey || !allKeys.includes(selectedFieldKey)) {
-      const active = state.getActiveField?.() || null;
-      selectedFieldKey = active?.kind === 'category' && active?.key ? annotationFieldKey(active) : (allKeys[0] || null);
+      selectedFieldKey = manageAnnotationDefault(catFields, state.getActiveField?.() || null);
     }
 
     const hasSelection = Boolean(selectedFieldKey);

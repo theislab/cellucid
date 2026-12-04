@@ -242,6 +242,22 @@ test('the walk\'s shares hold every part exactly once, and are filled by weight'
   assertPartition(walkShares(WALK_TESTS, {}, shares), WALK_TESTS, 'no record');
 });
 
+/**
+ * The browser specs that open a sample of the datasets' catalog, and whether each says so through the one helper
+ * (`helpers/datasets-host.mjs` `skipWithoutSample`, a failure where siblings are required): a spec reads the catalog
+ * through `datasets-host.mjs` or `pancreas-sample.mjs`.
+ */
+async function sampleSpecs() {
+  const files = (await readdir(new URL('./browser/', import.meta.url))).filter(file => file.endsWith('.spec.mjs')).sort();
+  const sources = await Promise.all(files.map(file => readFile(new URL(`./browser/${file}`, import.meta.url), 'utf8')));
+  const opening = files.map((file, index) => ({
+    file: `tests/browser/${file}`,
+    opens: /from '\.\/helpers\/(?:datasets-host|pancreas-sample)\.mjs'/.test(sources[index]),
+    skips: /\bskipWithoutSample\(test, /.test(sources[index]),
+  })).filter(spec => spec.opens);
+  return { specs: opening.map(spec => spec.file), unsaid: opening.filter(spec => !spec.skips).map(spec => spec.file) };
+}
+
 /** The browser specs that name an interpreter of the real Python or R package (`helpers/viewer-interpreters.mjs`), and the variables they name. */
 async function viewerSpecs() {
   const files = (await readdir(new URL('./browser/', import.meta.url))).filter(file => file.endsWith('.spec.mjs')).sort();
@@ -252,10 +268,13 @@ async function viewerSpecs() {
 }
 
 test('the viewer specs run in CI against the real packages, with every interpreter they ask for named and required', async () => {
-  const [workflow, { specs, variables }] = await Promise.all([
+  const [workflow, { specs, variables }, samples] = await Promise.all([
     readFile(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8'),
     viewerSpecs(),
+    sampleSpecs(),
   ]);
+  // A spec that opens a sample skips only through the helper that fails where siblings are required.
+  assert.deepEqual(samples.unsaid, [], 'specs that open a sample of the datasets\' catalog without skipWithoutSample');
   assert.ok(specs.length > 0, 'some specs run the viewer against the real packages');
 
   // A spec that skips where it is the gate checks nothing: each is named in the
@@ -279,7 +298,7 @@ test('the viewer specs run in CI against the real packages, with every interpret
   const browserRuns = runs.filter(run => /\bnpm run test:browser\b/.test(run));
   assert.equal(browserRuns.length, 1, 'the viewer job makes one browser run');
   const ran = browserRuns[0].match(/\btests\/browser\/[\w.-]+\.spec\.mjs\b/g) ?? [];
-  assert.deepEqual([...ran].sort(), specs, 'the viewer job runs exactly the specs that ask for an interpreter');
+  assert.deepEqual([...ran].sort(), [...new Set([...specs, ...samples.specs])].sort(), 'the viewer job runs exactly the specs that ask for an interpreter or open a sample');
   assert.doesNotMatch(browserRuns[0], /--shard|--retries/, 'the viewer specs run whole, never retried');
   const contracts = (await readdir(new URL('./', import.meta.url))).filter(file => file.endsWith('.test.mjs') && file !== 'browser-workflow-sharding-contract.test.mjs');
   for (const file of contracts) {

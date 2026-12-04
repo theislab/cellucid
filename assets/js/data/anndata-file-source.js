@@ -20,6 +20,7 @@
 
 import { DataSourceError, DataSourceErrorCode } from './data-source.js';
 import { createCellIdentity } from './cell-identity.js';
+import { openOriginalsOf } from './cell-priority.js';
 import { BaseAnnDataAdapter, requireAnnDataLaunchDefaults } from './base-anndata-adapter.js';
 import { AnnDataReaderClient } from './anndata-reader-client.js';
 import { stoppableOpening } from './opening-progress.js';
@@ -133,8 +134,8 @@ export function sharedOpenCells(a, b) {
   const limit = Math.min(a.n, b.n);
   // Each opening's original positions in open order, read directly (a
   // comparison of millions of cells): null when open cell `i` is `i`.
-  const first = a.openOrder ?? a.kept;
-  const second = b.openOrder ?? b.kept;
+  const first = openOriginalsOf(a);
+  const second = openOriginalsOf(b);
   if (first === null && second === null) return limit;
   let shared = 0;
   if (first === null) while (shared < limit && second[shared] === shared) shared++;

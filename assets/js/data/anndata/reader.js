@@ -52,6 +52,7 @@ import {
   requireMapping,
   shapeFromAttribute,
   shapeOf,
+  storedElement,
   validateArrayEncoding,
   validateDataFrame,
   valueKind,
@@ -463,7 +464,7 @@ export class AnnDataReader {
         cellNames: cells => this._cellNames(cells),
         generation: () => this._generation,
         // What the cell-order digest names each open cell by (`cell-identity.js` `originalAt`).
-        originals: () => this._cellSubset?.openOrder ?? this._cellSubset?.kept ?? null,
+        originals: () => this._openOriginals(),
       }
     );
   }
@@ -1106,11 +1107,11 @@ export class AnnDataReader {
     const obsSchema = validateDataFrame(obs, format, `${format.file} obs`);
     const varSchema = validateDataFrame(var_, format, `${format.file} var`);
 
-    const hasX = root.has('X');
+    const X = storedElement(root, 'X');
+    const hasX = X !== null;
     let nObs = 0;
     let nVars = 0;
     if (hasX) {
-      const X = root.get('X');
       if (isGroup(X)) {
         // A subsample's CSR X is checked as stored: its kept rows' arrays
         // are made when it is first read (`_readyRows`), and only its shape
@@ -1212,7 +1213,7 @@ export class AnnDataReader {
     const add = (group, frameLabel) => {
       const frame = child(group, 'var');
       if (!isGroup(frame)) return;
-      const matrix = child(group, 'X');
+      const matrix = storedElement(group, 'X');
       const shape = matrix === null ? null : (isGroup(matrix) ? attributeValue(matrix, 'shape') : matrix.shape);
       frames.push([frame, frameLabel, Array.isArray(shape) && shape.length === 2 ? Number(shape[1]) : null]);
     };
@@ -1257,7 +1258,7 @@ export class AnnDataReader {
   get obsKeys() { return [...this._obsKeys]; }
 
   /** Whether the dataset has an expression matrix (`X` may be absent). */
-  get hasExpressionMatrix() { return this._root?.has('X') === true; }
+  get hasExpressionMatrix() { return storedElement(this._root, 'X') !== null; }
 
   get isOpen() { return this._root !== null; }
 

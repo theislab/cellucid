@@ -1,13 +1,14 @@
 /**
  * @fileoverview Elementary functions that answer the same bits in every
- * engine: `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow` and `cbrt`;
+ * engine: `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow`, `cbrt`,
+ * `sin` and `cos`;
  * `expOfNonPositive`, `exp` for a hot loop whose argument is at or below 0;
  * `exponentOf` and `powerOfTwo` for the exponent of a double and the power
  * of two it names; and a table-driven power for a hot loop.
  *
  * An engine is free to compute `Math.exp`, `Math.log`, `Math.log1p`,
- * `Math.expm1`, `Math.log2`, `Math.log10`, `Math.pow`, `Math.cbrt` and `**`
- * its own way, and a build of one engine may fuse a multiplication and an
+ * `Math.expm1`, `Math.log2`, `Math.log10`, `Math.pow`, `Math.cbrt`,
+ * `Math.sin`, `Math.cos` and `**` its own way, and a build of one engine may fuse a multiplication and an
  * addition where another build cannot, so their last bit is not one value
  * everywhere. The functions here use only what IEEE 754 defines exactly
  * (`+ − × ÷`, `Math.sqrt`, `Math.abs`, comparisons, integer operations on the
@@ -16,15 +17,20 @@
  * here and never from `Math` (`engine/README.md`, rule 5), and so do the
  * app's statistics and every numeric decision whose result is data.
  *
- * `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow` and `cbrt` follow
- * FreeBSD's `msun` (`e_exp.c`, `e_log.c`, `s_log1p.c`, `s_expm1.c`,
- * `e_log2.c` and `e_log10.c` with `k_log.h`, `e_pow.c`, `s_cbrt.c`, of
- * release 14.1.0) statement for statement, each floating-point expression in
- * the order and grouping the C has, so each answers what that C answers when
- * it is built without fused operations: under one unit in the last place
- * from the true value (`pow` "nearly rounded", as its source says: within
- * one unit, and exact for an integer power of an integer that a double
- * holds). Their notice:
+ * `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow`, `cbrt`, `sin` and
+ * `cos` follow FreeBSD's `msun` (`e_exp.c`, `e_log.c`, `s_log1p.c`,
+ * `s_expm1.c`, `e_log2.c` and `e_log10.c` with `k_log.h`, `e_pow.c`,
+ * `s_cbrt.c`, `s_sin.c` and `s_cos.c` with `k_sin.c`, `k_cos.c`,
+ * `e_rem_pio2.c` and `k_rem_pio2.c`, of release 14.1.0) statement for
+ * statement, each floating-point expression in the order and grouping the
+ * C has, so each answers what that C answers when it is built without fused
+ * operations: under one unit in the last place from the true value (`pow`,
+ * `sin` and `cos` "nearly rounded", as their sources say: within one unit,
+ * and `pow` exact for an integer power of an integer that a double holds).
+ * `sin` and `cos` reduce an argument by π/2 in up to three parts below about
+ * 2^20 · π/2 and by Payne and Hanek's method above it, with the bits of 2/π
+ * a double's exponent reaches, so they are right for every double. Their
+ * notice:
  *
  *   Copyright (C) 1993, 2004 by Sun Microsystems, Inc. All rights reserved.
  *
@@ -32,7 +38,8 @@
  *   Permission to use, copy, modify, and distribute this software is freely
  *   granted, provided that this notice is preserved.
  *
- * (`s_cbrt.c` is SunPro's, optimized by Bruce D. Evans.)
+ * (`s_cbrt.c` is SunPro's, optimized by Bruce D. Evans; so is
+ * `e_rem_pio2.c`.)
  *
  * `exponentOf`, `powerOfTwo` and `tablePow` are the app's own. `tablePow` is
  * a logarithm and an exponential by table, in the manner of musl's `log` and
@@ -846,6 +853,421 @@ export function cbrt(x) {
   r = (r - t) / (w + r);
   t = t + t * r;
   return t;
+}
+
+// ---------------------------------------------------------------------------
+// sin and cos (msun s_sin.c, s_cos.c, k_sin.c, k_cos.c, e_rem_pio2.c,
+// k_rem_pio2.c)
+// ---------------------------------------------------------------------------
+
+// sin(x) ≈ x + S1 x³ + … + S6 x¹³ on [−π/4, π/4], within 2^−58 of sin(x)/x.
+const S1 = -1.66666666666666324348e-01;
+const S2 = 8.33333333332248946124e-03;
+const S3 = -1.98412698298579493134e-04;
+const S4 = 2.75573137070700676789e-06;
+const S5 = -2.50507602534068634195e-08;
+const S6 = 1.58969099521155010221e-10;
+// cos(x) ≈ 1 − x²/2 + C1 x⁴ + … + C6 x¹⁴ on [−π/4, π/4], within 2^−58.
+const C1 = 4.16666666666666019037e-02;
+const C2 = -1.38888888888741095749e-03;
+const C3 = 2.48015872894767294178e-05;
+const C4 = -2.75573143513906633035e-07;
+const C5 = 2.08757232129817482790e-09;
+const C6 = -1.13596475577881948265e-11;
+
+/**
+ * sin(x + y) for |x| ≤ π/4 and the tail `y` of a reduced argument
+ * (`__kernel_sin`); `hasTail` 0 says `y` is 0. Never called at −0.
+ *
+ * @param {number} x
+ * @param {number} y
+ * @param {number} hasTail
+ * @returns {number}
+ */
+function kernelSin(x, y, hasTail) {
+  const z = x * x;
+  const w = z * z;
+  const r = S2 + z * (S3 + z * S4) + z * w * (S5 + z * S6);
+  const v = z * x;
+  if (hasTail === 0) return x + v * (S1 + z * r);
+  return x - ((z * (0.5 * y - v * r) - y) - v * S1);
+}
+
+/**
+ * cos(x + y) for |x| ≤ π/4 and the tail `y` of a reduced argument (`__kernel_cos`).
+ *
+ * @param {number} x
+ * @param {number} y
+ * @returns {number}
+ */
+function kernelCos(x, y) {
+  const z = x * x;
+  let w = z * z;
+  const r = z * (C1 + z * (C2 + z * C3)) + w * w * (C4 + z * (C5 + z * C6));
+  const hz = 0.5 * z;
+  w = 1 - hz;
+  return w + (((1 - w) - hz) + (z * r - x * y));
+}
+
+// 2/π to 53 bits; π/2 in three parts of 33 bits, each with the tail of what precedes it.
+const INV_PIO2 = 6.36619772367581382433e-01;
+const PIO2_1 = 1.57079632673412561417e+00;
+const PIO2_1T = 6.07710050650619224932e-11;
+const PIO2_2 = 6.07710050630396597660e-11;
+const PIO2_2T = 2.02226624879595063154e-21;
+const PIO2_3 = 2.02226624871116645580e-21;
+const PIO2_3T = 8.47842766036889956997e-32;
+/** 1.5 · 2^52: added and taken away, it rounds a double below 2^51 to the nearest integer (`rnint`). */
+const ROUNDING = 6755399441055744.0;
+const TWO_24 = 1.67772160000000000000e+07;
+const TWO_M24 = 5.96046447753906250000e-08;
+
+/** The remainder of the last reduction, `x − n·π/2 = REMAINDER[0] + REMAINDER[1]`. */
+const REMAINDER = new Float64Array(2);
+
+/**
+ * `x − n·π/2` for the integer `n` nearest `x · 2/π`, into `REMAINDER` as a
+ * head and a tail, answering `n` (the large arguments' `n` modulo 8, which
+ * is all its callers read): `__ieee754_rem_pio2`, for a finite `x` with
+ * |x| above π/4.
+ */
+function remPio2(x) {
+  const hx = highWord(x);
+  const ix = hx & 0x7fffffff;
+  if (ix <= 0x400f6a7a) {
+    // |x| up to about 5π/4, unless it is close to π/2 or π, where the subtraction cancels.
+    if ((ix & 0xfffff) !== 0x921fb) {
+      if (ix <= 0x4002d97c) return remSmall(x, hx > 0 ? 1 : -1);
+      return remSmall(x, hx > 0 ? 2 : -2);
+    }
+  } else if (ix <= 0x401c463b) {
+    // |x| up to about 9π/4, unless it is close to 3π/2 or 2π.
+    if (ix <= 0x4015fdbc) {
+      if (ix !== 0x4012d97c) return remSmall(x, hx > 0 ? 3 : -3);
+    } else if (ix !== 0x401921fb) {
+      return remSmall(x, hx > 0 ? 4 : -4);
+    }
+  } else if (ix >= 0x413921fb) {
+    // |x| from about 2^20 · π/2: Payne and Hanek's reduction.
+    return remLarge(x, hx, ix);
+  }
+  // |x| below about 2^20 · π/2: x − n · π/2 with π/2 in up to three parts, as many as the cancellation needs.
+  const fn = (x * INV_PIO2 + ROUNDING) - ROUNDING;
+  const n = Math.trunc(fn);
+  let r = x - fn * PIO2_1;
+  let w = fn * PIO2_1T;
+  const j = ix >> 20;
+  let y0 = r - w;
+  let i = j - ((highWord(y0) >> 20) & 0x7ff);
+  if (i > 16) {
+    let t = r;
+    w = fn * PIO2_2;
+    r = t - w;
+    w = fn * PIO2_2T - ((t - r) - w);
+    y0 = r - w;
+    i = j - ((highWord(y0) >> 20) & 0x7ff);
+    if (i > 49) {
+      t = r;
+      w = fn * PIO2_3;
+      r = t - w;
+      w = fn * PIO2_3T - ((t - r) - w);
+      y0 = r - w;
+    }
+  }
+  REMAINDER[0] = y0;
+  REMAINDER[1] = (r - y0) - w;
+  return n;
+}
+
+/** `x − n·π/2` for `n` from −4 to 4 other than 0, by one subtraction of `n` times π/2's first part, good to 85 bits. */
+function remSmall(x, n) {
+  const z = x - n * PIO2_1;
+  const y0 = z - n * PIO2_1T;
+  REMAINDER[0] = y0;
+  REMAINDER[1] = (z - y0) - n * PIO2_1T;
+  return n;
+}
+
+/** The pieces of 24 bits of |x| for `kernelRemPio2`. */
+const PIECES = new Float64Array(3);
+/** Its answer: the remainder of |x| as a head and a tail. */
+const PIECES_REMAINDER = new Float64Array(2);
+
+/** `__ieee754_rem_pio2` for |x| from about 2^20 · π/2: |x| cut into pieces of 24 bits, reduced by `kernelRemPio2`. */
+function remLarge(x, hx, ix) {
+  // z = |x| · 2^−e0, with e0 = ilogb(|x|) − 23.
+  const e0 = (ix >> 20) - 1046;
+  let z = fromWords(ix - (e0 << 20), lowWord(x));
+  for (let i = 0; i < 2; i++) {
+    PIECES[i] = Math.trunc(z);
+    z = (z - PIECES[i]) * TWO_24;
+  }
+  PIECES[2] = z;
+  let count = 3;
+  while (PIECES[count - 1] === 0) count--;
+  const n = kernelRemPio2(e0, count);
+  if (hx < 0) {
+    REMAINDER[0] = -PIECES_REMAINDER[0];
+    REMAINDER[1] = -PIECES_REMAINDER[1];
+    return -n;
+  }
+  REMAINDER[0] = PIECES_REMAINDER[0];
+  REMAINDER[1] = PIECES_REMAINDER[1];
+  return n;
+}
+
+/**
+ * The bits of 2/π after the binary point, 24 a word (word `i` is bits
+ * `24i` to `24i + 23`): what a double's reduction reaches (`k_rem_pio2.c`'s
+ * `ipio2` as far as a double's exponent needs it).
+ */
+const IPIO2 = Int32Array.of(
+  0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62,
+  0x95993C, 0x439041, 0xFE5163, 0xABDEBB, 0xC561B7, 0x246E3A,
+  0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+  0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41,
+  0x3991D6, 0x398353, 0x39F49C, 0x845F8B, 0xBDF928, 0x3B1FF8,
+  0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+  0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5,
+  0xF17B3D, 0x0739F7, 0x8A5292, 0xEA6BFB, 0x5FB11F, 0x8D5D08,
+  0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3,
+  0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880,
+  0x4D7327, 0x310606, 0x1556CA, 0x73A8C9, 0x60E27B, 0xC08C6B,
+);
+
+/** π/2 cut into pieces of 24 bits. */
+const PIO2_PIECES = Float64Array.of(
+  1.57079625129699707031e+00,
+  7.54978941586159635335e-08,
+  5.39030252995776476554e-15,
+  3.28200341580791294123e-22,
+  1.27065575308067607349e-29,
+  1.22933308981111328932e-36,
+  2.73370053816464559624e-44,
+  2.16741683877804819444e-51,
+);
+
+/** Terms of `IPIO2` the reduction starts with, less one, for a double's 53 bits (`init_jk[1]`). */
+const JK = 4;
+// `kernelRemPio2`'s working arrays (`f`, `q`, `fq`, `iq` of the C, 20 each).
+const RF = new Float64Array(20);
+const RQ = new Float64Array(20);
+const RFQ = new Float64Array(20);
+const RIQ = new Int32Array(20);
+
+/**
+ * `__kernel_rem_pio2` at a double's precision (`prec` 1): |x| (`PIECES`,
+ * `count` pieces of 24 bits, the first scaled by 2^e0) times 2/π, its
+ * integer part modulo 8 answered, its fraction times π/2 written to
+ * `PIECES_REMAINDER` as a head and a tail.
+ */
+function kernelRemPio2(e0, count) {
+  const jp = JK;
+  const jx = count - 1;
+  let jv = Math.trunc((e0 - 3) / 24);
+  if (jv < 0) jv = 0;
+  let q0 = e0 - 24 * (jv + 1);
+
+  // f[0 … jx + JK] = IPIO2[jv − jx … jv + JK].
+  let j = jv - jx;
+  const m = jx + JK;
+  for (let i = 0; i <= m; i++, j++) RF[i] = j < 0 ? 0 : IPIO2[j];
+
+  // q[0 … JK].
+  for (let i = 0; i <= JK; i++) {
+    let fw = 0;
+    for (j = 0; j <= jx; j++) fw += PIECES[j] * RF[jx + i - j];
+    RQ[i] = fw;
+  }
+
+  let jz = JK;
+  let z = 0;
+  let n = 0;
+  let ih = 0;
+  for (;;) {
+    // q in pieces of 24 bits into iq, in reverse.
+    z = RQ[jz];
+    for (let i = 0, k = jz; k > 0; i++, k--) {
+      const fw = Math.trunc(TWO_M24 * z);
+      RIQ[i] = Math.trunc(z - TWO_24 * fw);
+      z = RQ[k - 1] + fw;
+    }
+
+    // n, the integer part modulo 8.
+    z *= powerOfTwo(q0);
+    z -= 8 * Math.floor(z * 0.125);
+    n = Math.trunc(z);
+    z -= n;
+    ih = 0;
+    if (q0 > 0) {
+      // n needs the bits of iq[jz − 1] above the point.
+      const i = RIQ[jz - 1] >> (24 - q0);
+      n += i;
+      RIQ[jz - 1] -= i << (24 - q0);
+      ih = RIQ[jz - 1] >> (23 - q0);
+    } else if (q0 === 0) {
+      ih = RIQ[jz - 1] >> 23;
+    } else if (z >= 0.5) {
+      ih = 2;
+    }
+
+    if (ih > 0) {
+      // The fraction is at or above one half: 1 − q, and n one more.
+      n += 1;
+      let carry = 0;
+      for (let i = 0; i < jz; i++) {
+        const word = RIQ[i];
+        if (carry === 0) {
+          if (word !== 0) {
+            carry = 1;
+            RIQ[i] = 0x1000000 - word;
+          }
+        } else {
+          RIQ[i] = 0xffffff - word;
+        }
+      }
+      if (q0 === 1) RIQ[jz - 1] &= 0x7fffff;
+      else if (q0 === 2) RIQ[jz - 1] &= 0x3fffff;
+      if (ih === 2) {
+        z = 1 - z;
+        if (carry !== 0) z -= powerOfTwo(q0);
+      }
+    }
+
+    // Too much cancelled: more terms of 2/π, and again.
+    if (z !== 0) break;
+    let any = 0;
+    for (let i = jz - 1; i >= JK; i--) any |= RIQ[i];
+    if (any !== 0) break;
+    let k = 1;
+    while (RIQ[JK - k] === 0) k++;
+    for (let i = jz + 1; i <= jz + k; i++) {
+      RF[jx + i] = IPIO2[jv + i];
+      let fw = 0;
+      for (j = 0; j <= jx; j++) fw += PIECES[j] * RF[jx + i - j];
+      RQ[i] = fw;
+    }
+    jz += k;
+  }
+
+  // The zero pieces cut off, or z cut into pieces of 24 bits.
+  if (z === 0) {
+    jz -= 1;
+    q0 -= 24;
+    while (RIQ[jz] === 0) {
+      jz--;
+      q0 -= 24;
+    }
+  } else {
+    z *= powerOfTwo(-q0);
+    if (z >= TWO_24) {
+      const fw = Math.trunc(TWO_M24 * z);
+      RIQ[jz] = Math.trunc(z - TWO_24 * fw);
+      jz += 1;
+      q0 += 24;
+      RIQ[jz] = fw;
+    } else {
+      RIQ[jz] = Math.trunc(z);
+    }
+  }
+
+  // The pieces as doubles.
+  let fw = powerOfTwo(q0);
+  for (let i = jz; i >= 0; i--) {
+    RQ[i] = fw * RIQ[i];
+    fw *= TWO_M24;
+  }
+
+  // π/2 times them.
+  for (let i = jz; i >= 0; i--) {
+    fw = 0;
+    for (let k = 0; k <= jp && k <= jz - i; k++) fw += PIO2_PIECES[k] * RQ[i + k];
+    RFQ[jz - i] = fw;
+  }
+
+  // Their sum as a head and a tail.
+  fw = 0;
+  for (let i = jz; i >= 0; i--) fw += RFQ[i];
+  PIECES_REMAINDER[0] = ih === 0 ? fw : -fw;
+  fw = RFQ[0] - fw;
+  for (let i = 1; i <= jz; i++) fw += RFQ[i];
+  PIECES_REMAINDER[1] = ih === 0 ? fw : -fw;
+  return n & 7;
+}
+
+/**
+ * sin(x + tail) for an angle already in [−π/4, π/4] held as a head `x` and
+ * a tail below half a unit in the last place of `x`: msun's kernel, which
+ * `sin` reduces every argument to, for a caller that knows its angle to
+ * more than a double (the FFT's twiddles, `fft.js`). Under one unit in the
+ * last place from the true sine of `x + tail`; with a tail of 0, `sin(x)`.
+ *
+ * @param {number} x - |x| ≤ π/4
+ * @param {number} tail
+ * @returns {number}
+ */
+export function sinOfReduced(x, tail) {
+  if (tail === 0) return sin(x);
+  return kernelSin(x, tail, 1);
+}
+
+/**
+ * cos(x + tail) for an angle in [−π/4, π/4] held as a head and a tail
+ * (`sinOfReduced`): msun's kernel. Under one unit in the last place; with
+ * a tail of 0, `cos(x)`.
+ *
+ * @param {number} x - |x| ≤ π/4
+ * @param {number} tail
+ * @returns {number}
+ */
+export function cosOfReduced(x, tail) {
+  if (tail === 0) return cos(x);
+  return kernelCos(x, tail);
+}
+
+/**
+ * The sine of `x` (radians), for every double: `sin(±0)` is ±0, of
+ * ±Infinity and of NaN NaN. "Nearly rounded", as msun says: under one unit
+ * in the last place.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+export function sin(x) {
+  const ix = highWord(x) & 0x7fffffff;
+  if (ix <= 0x3fe921fb) {
+    // |x| up to about π/4; below 2^−26 sin(x) rounds to x (and keeps the sign of −0).
+    if (ix < 0x3e500000) return x;
+    return kernelSin(x, 0, 0);
+  }
+  if (ix >= 0x7ff00000) return x - x;
+  const n = remPio2(x) & 3;
+  if (n === 0) return kernelSin(REMAINDER[0], REMAINDER[1], 1);
+  if (n === 1) return kernelCos(REMAINDER[0], REMAINDER[1]);
+  if (n === 2) return -kernelSin(REMAINDER[0], REMAINDER[1], 1);
+  return -kernelCos(REMAINDER[0], REMAINDER[1]);
+}
+
+/**
+ * The cosine of `x` (radians), for every double: `cos(±0)` is 1, of
+ * ±Infinity and of NaN NaN. Under one unit in the last place.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+export function cos(x) {
+  const ix = highWord(x) & 0x7fffffff;
+  if (ix <= 0x3fe921fb) {
+    // |x| up to about π/4; below 2^−27 · √2 cos(x) rounds to 1.
+    if (ix < 0x3e46a09e) return 1;
+    return kernelCos(x, 0);
+  }
+  if (ix >= 0x7ff00000) return x - x;
+  const n = remPio2(x) & 3;
+  if (n === 0) return kernelCos(REMAINDER[0], REMAINDER[1]);
+  if (n === 1) return -kernelSin(REMAINDER[0], REMAINDER[1], 1);
+  if (n === 2) return -kernelCos(REMAINDER[0], REMAINDER[1]);
+  return kernelSin(REMAINDER[0], REMAINDER[1], 1);
 }
 
 // ---------------------------------------------------------------------------

@@ -38,13 +38,16 @@
  *             while none is chosen) | 'categories' (some categories of one
  *             categorical field, `{field, categories}`, or null for what the
  *             method finds by itself) | 'pseudotime' (a numeric `obs` key,
- *             stored or computed, or null for the one the data offers). With a context,
+ *             stored or computed, or null for the one the data offers) |
+ *             'embedding' (an `obsm` key of 2 or 3 columns, stored or
+ *             computed, or null for the one the view in focus shows). With a context,
  *             `context.cellsRefusal(value)`, `context.latentRefusal(key)`,
  *             `context.graphRefusal(key)`, `context.matrixRefusal(value)`,
  *             `context.labelingRefusal(key)`, `context.genesRefusal(key)`,
  *             `context.resultRefusal(name)`, `context.cellRefusal(value,
- *             record)`, `context.categoriesRefusal(value, record)` and
- *             `context.pseudotimeRefusal(key)` say why the open dataset has
+ *             record)`, `context.categoriesRefusal(value, record)`,
+ *             `context.pseudotimeRefusal(key)` and
+ *             `context.embeddingRefusal(key)` say why the open dataset has
  *             none such, or null
  *   label     sentence case, no colon
  *   tip       the (i) tip registry key (`ui/components/info-tips.js`)
@@ -120,7 +123,7 @@ const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
 
 export const OPTION_KINDS = Object.freeze([
   'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
-  'cells', 'latent', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime',
+  'cells', 'latent', 'embedding', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime',
 ]);
 
 /**
@@ -140,6 +143,7 @@ const REQUIRABLE_KINDS = Object.freeze({
 const KEYED_KINDS = Object.freeze({
   labeling: Object.freeze({ what: 'a categorical field (an obs key)', refusal: 'labelingRefusal' }),
   pseudotime: Object.freeze({ what: 'a numeric field (an obs key)', refusal: 'pseudotimeRefusal' }),
+  embedding: Object.freeze({ what: 'an embedding of 2 or 3 columns (an obsm key)', refusal: 'embeddingRefusal' }),
   genes: Object.freeze({ what: 'a boolean column of the genes (a var key)', refusal: 'genesRefusal' }),
 });
 
@@ -445,6 +449,7 @@ function refuseValue(entry, value, record, context, draft = false) {
     }
     case 'labeling':
     case 'pseudotime':
+    case 'embedding':
     case 'genes': {
       if (value === null) break;
       const { what, refusal } = KEYED_KINDS[entry.kind];
@@ -822,6 +827,7 @@ export function describeValue(entry, value) {
     case 'categories':
       return value === null ? 'Found automatically' : `${value.categories.join(', ')} (${value.field})`;
     case 'latent':
+    case 'embedding':
     case 'graph':
     case 'genes':
     case 'result':
@@ -867,6 +873,7 @@ export function optionValuesWords(entry, { code = text => text, none = 'nothing'
     case 'flags': return `Any of ${entry.choices.map(choiceWords).join(', ')}`;
     case 'cells': return `${code('"all"')}, ${code('"visible"')}, ${code('"page:<page name>"')}, or ${code('{field, categories}')}`;
     case 'latent': return `An ${code('obsm')} key, or ${none}`;
+    case 'embedding': return `An ${code('obsm')} key of 2 or 3 columns, or ${none}`;
     case 'graph': return `An ${code('obsp')} key, or ${none}`;
     case 'expression': return `${code('"X"')}, ${code('"raw"')} or ${code('"layer:<name>"')}, or ${none}`;
     case 'labeling': return `A categorical ${code('obs')} key, or ${none}`;

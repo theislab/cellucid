@@ -72,8 +72,8 @@ const NOT_IMPORTED = Object.freeze([
   },
   {
     module: 'assets/js/app/worker-pool/kernel-run.js',
-    name: 'forgetKernelNs',
-    reason: "the kernels' measured rates are the module's own, one set a page; a test forgets them, or reads the kept ones again as a new visit does",
+    name: 'forgetKernelRuns',
+    reason: "the kernels' measured runs are the module's own, one set a page; a test forgets them, or reads the kept ones again as a new visit does",
   },
   {
     module: 'assets/js/data/anndata/reader/matrix-pass.js',

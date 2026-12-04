@@ -18,7 +18,12 @@
  *   Palantir, gene trends along its pseudotime) reads it of the modality and
  *   is the modality's; a modality's graph is read with its own record (the
  *   latent space it names); a method that reads only a graph stays the
- *   dataset's.
+ *   dataset's;
+ * - a layout of a stored graph starts from the latent space its record
+ *   names (scanpy's `X_pca` where it names none), and of a graph stored
+ *   with no record from the mapped one, else the best by its name, of the
+ *   graph's own modality: never from an `X_pca` of two columns a file
+ *   keeps as a picture.
  *
  * Without it a run would make a diffusion map, a PAGA or fates the file
  * already holds, or read a stored element as one it is not.
@@ -27,16 +32,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
-import { storedResultKeys } from '../assets/js/app/compute/candidates.js';
+import { storedRefusalWords, storedResultKeys } from '../assets/js/app/compute/candidates.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
-import { methodOf } from '../assets/js/app/compute/methods/index.js';
+import { METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
+import { chainOf, chainSplit, priceOfPlans } from '../assets/js/app/compute/price.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { array, categorical, dataFrame, dense, mapping, minimalAnnData, sparse, strings } from './helpers/anndata-store.mjs';
 import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
-import { DATASET_KEY, GROUPS, LATENT, loadFieldsOf, openComputePage, plantedDataset, plantedLatent, readElement, stepsOf } from './helpers/compute-page.mjs';
+import { DATASET_KEY, GROUPS, LATENT, keptIds, loadFieldsOf, openComputePage, plantedDataset, plantedLatent, readElement, stepsOf } from './helpers/compute-page.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import './helpers/anndata-reader-in-process.mjs';
@@ -159,16 +167,24 @@ test('the file\'s own set is found in every group its outputs are written in, ea
   });
 });
 
-test('a set stored in part, or of another shape, is none; one at a later number is found past it', async t => {
+test('a set stored in part is none, one of another shape is none and says why; one at a later number is found past either', async t => {
   const diffmap = reading(['components', 'eigenvalues']);
   // A diffusion map without its eigenvalues: the run makes its own.
   const { file: alone } = await openFile(t, planted({ obsm: { X_diffmap: rows(3) } }));
   assert.equal(await storedResultKeys(alone, TRAJECTORY, diffmap, {}), null);
-  // One component where the second on is read; a graph of groups whose column has other categories.
+  // One component where the second on is read; a graph of groups whose column has other categories: no set, with the
+  // first element that is not its structure's shape and why.
   const { file: flat } = await openFile(t, planted({ obsm: { X_diffmap: rows(1) }, uns: { diffmap_evals: array(Float32Array.of(1), { dtype: '<f4' }) } }));
-  assert.equal(await storedResultKeys(flat, TRAJECTORY, diffmap, {}), null);
+  const narrow = await storedResultKeys(flat, TRAJECTORY, diffmap, {});
+  assert.deepEqual({ ...narrow, refused: { ...narrow.refused, why: undefined } }, { keys: null, modality: null, refused: { ref: at('obsm', 'X_diffmap'), why: undefined } });
+  assert.match(narrow.refused.why, /1 column; it needs 2 at least/);
   const { file: misaligned } = await openFile(t, planted({ uns: { paga: groupGraph(1) } }));
-  assert.equal(await storedResultKeys(misaligned, TRAJECTORY, reading(['abstraction']), {}), null);
+  const unaligned = await storedResultKeys(misaligned, TRAJECTORY, reading(['abstraction']), {});
+  assert.deepEqual([unaligned.keys, unaligned.refused.ref], [null, at('uns', 'paga')]);
+  assert.ok(unaligned.refused.why.length > 0 && storedRefusalWords(unaligned.refused).includes("uns['paga']"), 'the element refused, and why');
+  // A set that fits after one that does not is the set.
+  const { file: later } = await openFile(t, planted(merged({ obsm: { X_diffmap: rows(1) }, uns: { diffmap_evals: array(Float32Array.of(1), { dtype: '<f4' }) } }, everyElement('_2'))));
+  assert.deepEqual(await storedResultKeys(later, TRAJECTORY, diffmap, {}), { keys: { components: at('obsm', 'X_diffmap_2'), eigenvalues: at('uns', 'diffmap_evals_2') }, modality: null });
   // Stored in part at 1, whole at 2: the set at 2.
   const { file: second } = await openFile(t, planted(merged({ obsm: { X_diffmap: rows(3) } }, everyElement('_2'))));
   assert.deepEqual(await storedResultKeys(second, TRAJECTORY, diffmap, {}), { keys: { components: at('obsm', 'X_diffmap_2'), eigenvalues: at('uns', 'diffmap_evals_2') }, modality: null });
@@ -371,8 +387,8 @@ test('a UMAP reads a PAGA only for a PAGA start: the record read whole when it i
   };
   // None is never made first: which groups it is by is the person's choice.
   await refused({ graph: true }, /^UMAP reads PAGA, and none was computed on this dataset\.$/, 'no-input');
-  // A stored one whose groups are no longer its column's is no PAGA a start can read (`storedElementFits`).
-  await refused({ graph: true, uns: { paga: pagaOfGroups({ groups: 3 }) } }, /^UMAP reads PAGA, and none was computed on this dataset\.$/, 'no-input');
+  // A stored one whose groups are no longer its column's is no PAGA a start can read (`storedElementFits`): said so.
+  await refused({ graph: true, uns: { paga: pagaOfGroups({ groups: 3 }) } }, /^UMAP reads PAGA, and the file's uns\['paga'\] cannot be read: uns\['paga'\] has 3 groups; .+\.$/, 'unusable');
 });
 
 test('a UMAP started from a stored PAGA runs, each cell near its group, and is planned again from its recipe', async t => {
@@ -387,6 +403,118 @@ test('a UMAP started from a stored PAGA runs, each cell near its group, and is p
   const [again] = await umapPlans(page).resolver.recipePlans({ id: result.id, recipe: result.recipe }, () => null);
   assert.deepEqual(again.shape.result.abstractions, { paga: { groups: 4, edges: 3, dimensions: 2 } });
   assert.deepEqual(again.inputs.paga.abstraction, { paga: 'cell_type' });
+});
+
+test('a ForceAtlas2 layout started from a stored PAGA runs through the page in 2 and 3 dimensions, each cell near its group, under scanpy\'s keys', async t => {
+  const page = await groupsPage(t, { graph: true, uns: { paga: pagaOfGroups() } });
+  const flat = await page.act('compute.draw-graph', { init_pos: 'paga', maxiter: 20 });
+  const deep = await page.act('compute.draw-graph', { init_pos: 'paga', maxiter: 20, n_components: 3 });
+  await page.compute.queue.whenIdle();
+  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(',')[0]), [
+    'Computed a ForceAtlas2 layout in 2D from PAGA: X_draw_graph_fa', 'Computed a ForceAtlas2 layout in 3D from PAGA: X_draw_graph_fa_3d',
+  ]);
+  // The record's places in 2D; laid out by the start in 3D, by the rule PAGA lays its own out with.
+  assert.deepEqual([flat.start_groups, flat.start_ungrouped, flat.start_laid_out, flat.iterations], [4, 0, false, 20]);
+  assert.deepEqual([deep.start_groups, deep.start_laid_out, deep.dimensions], [4, true, 3]);
+  for (const [outcome, key, dim] of [[flat, 'X_draw_graph_fa', 2], [deep, 'X_draw_graph_fa_3d', 3]]) {
+    const layout = (await readElement(page, outcome.result, 'obsm', key)).parts.values;
+    assert.equal(layout.length, outcome.cells * dim);
+    assert.ok(layout.every(Number.isFinite), key);
+    // Every tenth iteration's movement and the last's.
+    assert.deepEqual(outcome.movement_iterations, [10, 20]);
+    assert.equal(outcome.movement_by_iteration.length, 2);
+    assert.equal(outcome.movement_by_iteration[1], outcome.movement);
+  }
+  // Each result's record is its own key, so the 3D layout leaves the 2D one where it is.
+  assert.deepEqual(new Set(page.computed.value().results.flatMap(result => Object.values(result.recipe.keys))), new Set(['X_draw_graph_fa', 'draw_graph', 'X_draw_graph_fa_3d', 'draw_graph_3d']));
+});
+
+/** The recipes of every result computed on `page` so far, mounted or not: what a result made again is told. */
+function recipesOf(page) {
+  const known = new Map();
+  const note = () => { for (const result of page.computed.value().results) known.set(result.id, result.recipe); };
+  return { note, recipeOf: id => known.get(id) ?? null };
+}
+
+test('a UMAP started from a computed PAGA is made again after that PAGA was replaced: the PAGA made again first, read from what the run stored', async t => {
+  const page = await groupsPage(t, { graph: true });
+  const recipes = recipesOf(page);
+  const paga = await page.act('compute.paga', { groups: 'cell_type' });
+  const umap = await page.act('compute.umap', { init_pos: 'paga', maxiter: 20 });
+  recipes.note();
+  // Another PAGA under scanpy's key takes its place: the UMAP's is mounted no more.
+  await page.act('compute.paga', { groups: 'cell_type', random_state: 5 });
+  await page.compute.queue.whenIdle();
+  assert.equal(indexOf(page.computed.value()).byId.has(paga.result), false);
+  const made = (await readElement(page, umap.result, 'obsm', 'X_umap')).parts.values;
+
+  // Its plans: the PAGA again, then the UMAP, which reads the PAGA as parts once it is stored, its size known then and
+  // its groups the field the PAGA groups by.
+  const result = indexOf(page.computed.value()).byId.get(umap.result);
+  const plans = await umapPlans(page).resolver.recipePlans({ id: result.id, recipe: result.recipe }, recipes.recipeOf);
+  assert.deepEqual(plans.map(plan => [plan.method.id, plan.id]), [['paga', paga.result], ['umap', umap.result]]);
+  const [, again] = plans;
+  assert.deepEqual(again.feeds, { paga: { method: 0, output: 'paga', stored: true } });
+  assert.deepEqual(again.shape.result.abstractions, { paga: null });
+  assert.deepEqual(again.inputs.paga.abstraction, { paga: 'cell_type' });
+  // Priced before the PAGA is made: by the most its programs declare (4 groups, each pair joined at most once).
+  const price = priceOfPlans(plans);
+  assert.deepEqual(price.steps.map(step => step.method), ['paga', 'umap']);
+  assert.ok(Number.isFinite(price.peakBytes) && price.peakBytes > 0);
+
+  // Its bytes gone from this browser, and the PAGA's too: both made again in one run, the UMAP the same to the byte.
+  const { history } = page;
+  for (let step = 0; step < 3; step++) await history.undo();
+  const kept = await keptCatalog(page.disk.environment).list();
+  const removed = await removeComputedResults(kept.filter(record => [umap.result, paga.result].includes(record.id)).map(record => `result:${record.path}`), page.disk.environment);
+  assert.deepEqual(removed, { removed: 2, held: 0 });
+  for (let step = 0; step < 3; step++) await history.redo();
+  assert.equal(page.compute.results().find(row => row.result === 'obsm/X_umap').state, 'not-made');
+  await page.compute.make(umap.result);
+  await page.compute.queue.whenIdle();
+  assert.deepEqual((await readElement(page, umap.result, 'obsm', 'X_umap')).parts.values, made);
+  // The PAGA it started from is kept again, by its own recipe.
+  assert.ok((await keptIds(page)).includes(paga.result));
+});
+
+test('a UMAP whose PAGA and the groups that PAGA was computed by are both mounted no more is refused with why', async t => {
+  const page = await groupsPage(t, { graph: true });
+  const recipes = recipesOf(page);
+  await page.act('compute.leiden', {});
+  await page.act('compute.paga', { groups: 'leiden' });
+  const umap = await page.act('compute.umap', { init_pos: 'paga', maxiter: 20 });
+  recipes.note();
+  await page.act('compute.leiden', { resolution: 0.5, key_added: 'leiden' });
+  await page.act('compute.paga', { groups: 'leiden' });
+  await page.compute.queue.whenIdle();
+  const result = indexOf(page.computed.value()).byId.get(umap.result);
+  // Each cell's group is read from the field as the page shows it, which holds other clusters now.
+  await assert.rejects(umapPlans(page).resolver.recipePlans({ id: result.id, recipe: result.recipe }, recipes.recipeOf), error => {
+    assert.ok(error instanceof ActionRefused, String(error));
+    assert.equal(error.code, 'no-input');
+    assert.ok(error.message.includes("obs['leiden']"), `the refusal names the groups that are gone: ${error.message}`);
+    return true;
+  });
+});
+
+test('a method that makes its PAGA first reads it as parts once it is stored, on its own chain, sized by the PAGA\'s programs before', async t => {
+  const page = await groupsPage(t, { graph: true });
+  const umap = methodOf('umap');
+  // UMAP as a method whose PAGA is made first, by the groups the cells are of (UMAP's own never is).
+  const making = { ...umap, inputs: umap.inputs.map(input => (input.role === 'paga' ? { ...input, makes: { method: 'paga', output: 'paga', pass: ['cells'] } } : input)) };
+  const { resolver } = umapPlans(page);
+  const plans = await resolver.runPlans(making, { ...umap.options.defaults(), init_pos: 'paga' }, { pricing: true });
+  assert.deepEqual(plans.map(plan => [plan.method.id, plan.why]), [['paga', 'needs'], ['umap', 'asked']]);
+  const [, reader] = plans;
+  assert.deepEqual([reader.feeds.paga, reader.shape.result.abstractions, reader.inputs.paga.abstraction], [
+    { method: 0, output: 'paga', stored: true }, { paga: null }, { paga: 'cell_type' },
+  ]);
+  // The chain stops before it: the PAGA is stored first, and the reader reads it from the store.
+  assert.deepEqual(chainSplit(plans).now.map(plan => plan.method.id), ['paga']);
+  // The price plans both, the reader by the PAGA's declared size: 4 groups, 6 pairs at most, places in 2 dimensions.
+  const priced = chainOf(plans);
+  const start = priced.steps[priced.methods[1].steps[0]];
+  assert.deepEqual([start.params.groups, start.inputLengths.edgeA, start.inputLengths.pos], [4, 6, 8]);
 });
 
 // ---------------------------------------------------------------------------
@@ -407,8 +535,10 @@ test('a set a modality stores is found in the modality\'s groups, named as the p
   // The dataset's own first; a set in part in a modality (no eigenvalues there) is none.
   assert.deepEqual((await read({ ...modality, uns: { paga: pagaOfGroups() } }, reading(['abstraction'])))?.modality, null);
   assert.equal(await read({ adt: 40, modalityElements: { obsm: { X_diffmap: storedComponents(480) } }, uns: { diffmap_evals: evals } }, reading(['components', 'eigenvalues'])), null);
-  // A graph of groups by a column the modality does not have is none.
-  assert.equal(await read({ adt: 40, modalityElements: { uns: { paga: pagaOfGroups() } } }, reading(['abstraction'])), null);
+  // A graph of groups by a column the modality does not have is none, said of the modality's element.
+  const other = await read({ adt: 40, modalityElements: { uns: { paga: pagaOfGroups() } } }, reading(['abstraction']));
+  assert.deepEqual([other.keys, other.modality, other.refused.ref], [null, 'hto', { slot: 'uns', key: 'paga', modality: 'hto' }]);
+  assert.ok(other.refused.why.length > 0 && storedRefusalWords(other.refused).includes("mod['hto'].uns['paga']"), 'the modality\'s element refused, and why');
 });
 
 test('DPT from a diffusion map a modality stores reads it of the modality and is the modality\'s, made again alike from its recipe', async t => {
@@ -465,10 +595,107 @@ test('Palantir from diffusion maps a modality stores is the modality\'s, and gen
   assert.deepEqual(plan.shape.pseudotime, { key: 'hto:palantir_pseudotime', lineages: ['beta', 'gamma'], weights: 'hto:palantir_fate_probabilities' });
 });
 
-test('a UMAP of a modality\'s graph starts from the latent space the modality\'s neighbors record names, the modality\'s own', async t => {
-  const page = await groupsPage(t, { graph: true, adt: 40, modalityGraph: true, modalityElements: { obsm: { [LATENT.key]: dense(plantedLatent(), [480, LATENT.width]) } } });
-  const [plan] = await umapPlans(page).plan({ graph: 'hto:connectivities' });
-  assert.deepEqual([plan.inputs.graph.key, plan.inputs.rep.key], ['hto:connectivities', `hto:${LATENT.key}`]);
+/** The methods that lay a graph out in 2 or 3 dimensions from the latent space it was made from (UMAP, ForceAtlas2). */
+const LAYOUTS = METHODS.filter(method => method.inputs.some(input => input.from === 'graph') && method.options.entries.some(entry => entry.key === 'n_components'));
+
+/**
+ * Where each layout of a stored graph starts in each of its dimensions,
+ * from the principal components: the latent space its plan reads (key and
+ * columns) and whether the plan followed the data mapping's latent; or the
+ * code it is refused with.
+ */
+async function startsOf(page, params = {}) {
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const starts = [];
+  for (const method of LAYOUTS) {
+    for (const dimensions of [2, 3]) {
+      const asked = { ...method.options.defaults(), init_pos: 'pca', n_components: dimensions, ...params };
+      try {
+        const plan = (await resolver.runPlans(method, asked, { pricing: true })).at(-1);
+        starts.push({ method: method.id, dimensions, key: plan.inputs.rep.key, columns: plan.inputs.rep.columns, followed: plan.followed.includes('latent') });
+      } catch (error) {
+        if (!(error instanceof ActionRefused)) throw error;
+        starts.push({ method: method.id, dimensions, refused: error.code });
+      }
+    }
+  }
+  return starts;
+}
+
+/** What `startsOf` gives where every layout in every dimension reads `read`, and where `refused3d` the 3D ones are refused with that code. */
+const everyStart = (read, refused3d = null) => LAYOUTS.flatMap(method => [2, 3].map(dimensions => (
+  dimensions === 3 && refused3d !== null ? { method: method.id, dimensions, refused: refused3d } : { method: method.id, dimensions, ...read })));
+
+test('a layout of a stored graph starts from the latent its record names (X_pca where it names none), else from the mapped latent, else the best by its name, of the graph\'s own modality', async t => {
+  const n = 480;
+  assert.deepEqual(LAYOUTS.map(method => method.id), ['umap', 'draw-graph']);
+  const planted = plantedLatent({ n });
+  // A latent space named as scanpy's principal components, of `width` columns: two is a picture of the cells, not a latent space.
+  const pca = width => ({ X_pca: dense(Float32Array.from({ length: n * width }, (_, at) => planted[Math.floor(at / width) * LATENT.width + (at % width)]), [n, width]) });
+  const mapLatent = (page, key) => page.state.applyDataMapping({ ...page.state.getDataMapping(), latent: key }, { origin: 'user' });
+
+  // The record names the latent and its columns: read as it says, whatever the data mapping names.
+  const named = await groupsPage(t, { graph: true, obsm: pca(2) });
+  await mapLatent(named, 'X_pca');
+  assert.deepEqual(await startsOf(named), everyStart({ key: LATENT.key, columns: null, followed: false }));
+  const columns = await groupsPage(t, { graph: true, record: { use_rep: LATENT.key, n_pcs: 4 }, obsm: pca(2) });
+  assert.deepEqual(await startsOf(columns), everyStart({ key: LATENT.key, columns: [0, 4], followed: false }));
+  // A record that names no latent is scanpy's of X_pca, the one it reads when told none.
+  const usual = await groupsPage(t, { graph: true, record: {}, obsm: pca(5) });
+  await mapLatent(usual, LATENT.key);
+  assert.deepEqual(await startsOf(usual), everyStart({ key: 'X_pca', columns: null, followed: false }));
+
+  // A graph stored with no record (as every sample dataset stores its own) is of the mapped latent, not of an X_pca of two columns.
+  const bare = await groupsPage(t, { graph: true, record: false, obsm: pca(2) });
+  await mapLatent(bare, LATENT.key);
+  assert.deepEqual(await startsOf(bare), everyStart({ key: LATENT.key, columns: null, followed: true }));
+  // Mapped, the X_pca of two columns is read, and a PCA start in 3 dimensions is refused (a spectral start is not).
+  await mapLatent(bare, 'X_pca');
+  assert.deepEqual(await startsOf(bare), everyStart({ key: 'X_pca', columns: null, followed: true }, 'bad-params'));
+  assert.deepEqual((await startsOf(bare, { init_pos: 'spectral' })).map(start => start.key), LAYOUTS.flatMap(() => ['X_pca', 'X_pca']));
+  // Nothing mapped: the best latent space by its name, never the X_pca of two columns.
+  const unmapped = await groupsPage(t, { graph: true, record: false, obsm: pca(2) });
+  assert.equal(unmapped.state.getDataMapping().latent, null);
+  assert.deepEqual(await startsOf(unmapped), everyStart({ key: LATENT.key, columns: null, followed: true }));
+
+  // A modality's graph is of the modality's own latent spaces: the one its record names; else the mapped one where it is
+  // the modality's, else the modality's best by its name, never the dataset's mapped latent.
+  const modalLatents = { obsm: { ...pca(5), [LATENT.key]: dense(planted, [n, LATENT.width]) } };
+  const modal = await groupsPage(t, { graph: true, adt: 40, modalityGraph: true, modalityElements: modalLatents });
+  await mapLatent(modal, 'hto:X_pca');
+  assert.deepEqual(await startsOf(modal, { graph: 'hto:connectivities' }), everyStart({ key: `hto:${LATENT.key}`, columns: null, followed: false }));
+  const modalBare = await groupsPage(t, { graph: true, record: false, adt: 40, modalityGraph: true, modalityElements: modalLatents });
+  await mapLatent(modalBare, LATENT.key);
+  assert.deepEqual(await startsOf(modalBare, { graph: 'hto:connectivities' }), everyStart({ key: `hto:${LATENT.key}`, columns: null, followed: true }));
+  await mapLatent(modalBare, 'hto:X_pca');
+  assert.deepEqual(await startsOf(modalBare, { graph: 'hto:connectivities' }), everyStart({ key: 'hto:X_pca', columns: null, followed: true }));
+
+  // A record that names a latent space the file does not hold, and none recognized by its name: refused.
+  const unknown = await groupsPage(t, { graph: true, latent: 'X_custom' });
+  assert.deepEqual(await startsOf(unknown), LAYOUTS.flatMap(method => [2, 3].map(dimensions => ({ method: method.id, dimensions, refused: 'no-input' }))));
+});
+
+test('neighbors of every cell of a MuData whose mapped modality measured some, with no latent stored: PCA made first on the modality\'s cells, read stored through every cell', async t => {
+  const page = await openComputePage(t, { dataset: { n: 480, adt: 400, latent: false } });
+  const { resolver } = dptPlans(page);
+  const neighbors = methodOf('neighbors');
+  const plans = await resolver.runPlans(neighbors, neighbors.options.defaults(), { pricing: true });
+  assert.deepEqual(plans.map(plan => [plan.method.id, plan.scope.n]), [['highly-variable-genes', 400], ['pca', 400], ['neighbors', 480]]);
+  // The chain links rows of the same cells only: the PCA of 400 cells is read stored, as a latent the modality stores is.
+  const [, , reader] = plans;
+  assert.deepEqual(reader.feeds, { rep: { method: 1, output: 'latent', stored: true } });
+  // PCA's chain (after the gene selection it is cut by) stops before it.
+  const { now, later } = chainSplit(chainSplit(plans).later);
+  assert.deepEqual([now.map(plan => plan.method.id), later.map(plan => plan.method.id)], [['pca'], ['neighbors']]);
+  const outcome = await page.act('compute.neighbors', {});
+  await page.compute.queue.whenIdle();
+  // A cell the modality did not measure has no latent row: left out and said, as on a latent stored in that modality.
+  assert.equal(outcome.non_finite, 80);
+  assert.equal(outcome.notes.length, 1);
+  assert.ok(outcome.notes[0].startsWith('80 cells '), outcome.notes[0]);
+  const made = page.computed.value().results.find(result => result.method === 'neighbors');
+  assert.equal(made.recipe.scope.n, 480);
+  assert.deepEqual(made.recipe.inputs.find(input => input.role === 'rep').key, 'adt:X_pca');
 });
 
 test('a diffusion map of a modality\'s graph, and DPT from it, are the dataset\'s: they read the graph as the page names it', async t => {

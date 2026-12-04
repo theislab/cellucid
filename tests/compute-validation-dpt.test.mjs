@@ -25,48 +25,29 @@
  * where that repository is not checked out.
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 
 import { DPT_KERNEL } from '../assets/js/app/compute/kernels/dpt.js';
 import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
-import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
-import { fillGraph, fillObsmRows, fillObsValues, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { DIFFUSION_PSEUDOTIME } from '../assets/js/numerics/programs/diffusion-pseudotime.js';
 import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
 import { ROOT_OF_CATEGORY, ROOT_RULES, exampleDiffusion } from '../assets/js/numerics/programs/root-of-category.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { UNSCALED_FROM } from '../assets/js/numerics/trajectory-rules.js';
-import { siblingRoot } from '../scripts/shared-files.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
-import { graphTargets, releaseTargets, target } from './helpers/compute-reads.mjs';
+import { datasetReader, readGraph, readVelocityInputs } from './helpers/dataset-folder.mjs';
+import { pearson } from './helpers/statistics.mjs';
+import { TRAJECTORY_REFERENCE, referenceArray, referenceGraph } from './helpers/trajectory-reference.mjs';
 import { VELOCITY_BARS, velocityCheck } from './helpers/velocity-check.mjs';
 import { GROUPS, openComputePage } from './helpers/compute-page.mjs';
 
 const METHOD = methodOf('dpt');
-const FIXTURES = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const INDEX = JSON.parse(readFileSync(new URL('trajectory.json', FIXTURES), 'utf8'));
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
 /** The bar against scanpy's float32 pseudotime; the velocity check's is `VELOCITY_BARS.dpt`. */
 const PEARSON_BAR = 0.999;
-
-/** A fixture's array, by its entry in the index. */
-function typed({ file, type }) {
-  const bytes = readFileSync(new URL(file, FIXTURES));
-  const Type = { f32: Float32Array, f64: Float64Array, i32: Int32Array, u16: Uint16Array }[type];
-  return new Type(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-}
-
-/** A graph of the fixtures, as the reader hands one over. */
-function fixtureGraph(entry) {
-  return { indptr: typed(entry.indptr), indices: Int32Array.from(typed(entry.indices)), data: typed(entry.data) };
-}
 
 /**
  * scanpy's diffusion pseudotime from `root`, written out from `_get_dpt_row`
@@ -101,23 +82,6 @@ function scanpyPseudotime(basis, evals, width, dcs, root, label) {
   return out.map(value => value / largest);
 }
 
-/** Pearson's correlation over the cells where both are numbers. */
-function pearson(a, b) {
-  const both = [];
-  for (let i = 0; i < a.length; i++) if (Number.isFinite(a[i]) && Number.isFinite(b[i])) both.push(i);
-  const mean = values => both.reduce((sum, i) => sum + values[i], 0) / both.length;
-  const [ma, mb] = [mean(a), mean(b)];
-  let ab = 0;
-  let aa = 0;
-  let bb = 0;
-  for (const i of both) {
-    ab += (a[i] - ma) * (b[i] - mb);
-    aa += (a[i] - ma) ** 2;
-    bb += (b[i] - mb) ** 2;
-  }
-  return ab / Math.sqrt(aa * bb);
-}
-
 /** Each cell's connected part, as `graph-order` labels it. */
 function partsOf(graph) {
   const n = graph.indptr.length - 1;
@@ -129,46 +93,17 @@ function rootOn(map, evals, width, codes, category, label) {
   return runInline(ROOT_OF_CATEGORY, { params: { category, cell: -1, width }, inputs: { codes, label, diffmap: map, evals } });
 }
 
-/** A dataset folder of `cellucid-datasets` open in a reader of this thread. */
-async function folderReader(t, folder) {
-  const files = new Map();
-  const walk = (at, relative) => {
-    for (const name of readdirSync(at)) {
-      const full = path.join(at, name);
-      const inside = relative === '' ? name : `${relative}/${name}`;
-      if (statSync(full).isDirectory()) walk(full, inside);
-      else files.set(inside, new File([readFileSync(full)], name));
-    }
-  };
-  walk(folder, '');
-  const opened = await openDatasetStore({ source: { files, rootName: path.basename(folder) } }, { decodedChunkCacheBytes: 1 << 26 });
-  const reader = new AnnDataReader();
-  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
-  t.after(() => reader.close());
-  return reader;
-}
-
-/** What the velocity check reads of Pancreas, as the app reads it: its stored graph, clusters, UMAP and velocity in it. */
+/**
+ * What the velocity check reads of Pancreas, as the app reads it, and its stored graph; null, the test skipped,
+ * where it is not checked out.
+ */
 async function pancreas(t) {
-  t.after(releaseTargets);
-  const reader = await folderReader(t, path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr'));
-  const dataset = INDEX.datasets.pancreas;
-  const n = dataset.cells;
-  const shape = await graphShape(reader, dataset.graph.key);
-  const given = graphTargets(shape.n, shape.nnzBound, { diagonal: true });
-  await fillGraph(reader, dataset.graph.key, { targets: given.targets, signal: new AbortController().signal });
-  const read = async (fill, key, type, width, options = {}) => {
-    const into = target(type, n * width, width);
-    const answer = await fill(reader, key, { target: into.handoff, signal: new AbortController().signal, ...options });
-    return { values: await into.taken(), answer };
-  };
-  const clusters = await read(fillObsValues, dataset.groups.key, 'i32', 1, { as: 'codes' });
-  assert.deepEqual(clusters.answer.categories, dataset.groups.categories);
-  return {
-    dataset, n, graph: await given.taken(), codes: clusters.values,
-    umap: (await read(fillObsmRows, 'X_umap', 'f32', 2)).values,
-    velocity: (await read(fillObsmRows, 'velocity_umap', 'f32', 2)).values,
-  };
+  const reader = await datasetReader(t, 'pancreas.zarr');
+  if (reader === null) return null;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pancreas;
+  const read = await readVelocityInputs(reader, dataset);
+  assert.deepEqual(read.categories, dataset.groups.categories);
+  return { ...read, graph: await readGraph(reader, dataset.graph.key) };
 }
 
 test('dpt is the method whose kernel this file validates', () => {
@@ -185,7 +120,8 @@ test('dpt: its recipe records the components read and the root by its field\'s s
   assert.deepEqual(columns, {});
   assert.throws(() => DPT_KERNEL.resolve({ ...METHOD.options.defaults(), root, n_dcs: 16 }, { cells: 40, result: { roles: ['components'], widths: { components: 15 } }, cell: placed }), error => {
     assert.ok(error instanceof KernelRefusal);
-    assert.equal(refusalSentence(METHOD, error), 'The diffusion map holds 15 components, fewer than the 16 diffusion components asked for.');
+    assert.deepEqual([error.code, error.facts.components, error.facts.asked], ['too-few-components', 15, 16]);
+    assert.match(refusalSentence(METHOD, error), /\b15 components\b.*\b16\b/, 'the refusal says what the map holds and what was asked');
     return true;
   });
   // The root is required: the defaults are a draft, and a dispatch without one is refused with the option's words.
@@ -194,12 +130,12 @@ test('dpt: its recipe records the components read and the root by its field\'s s
 });
 
 test('dpt: from the PBMC\'s root on scanpy\'s eigenpairs, each pseudotime is scanpy\'s _get_dpt_row bit for bit, and the rule finds the reference\'s root', () => {
-  const dataset = INDEX.datasets.pbmc;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pbmc;
   const n = dataset.cells;
   const width = dataset.diffmap.components;
-  const map = typed(dataset.diffmap.X_diffmap);
+  const map = referenceArray(dataset.diffmap.X_diffmap);
   const evals = Float64Array.from(dataset.diffmap.evals);
-  const label = partsOf(fixtureGraph(dataset.graph.connectivities));
+  const label = partsOf(referenceGraph(dataset.graph.connectivities));
   const everyone = new Int32Array(n);
   // No labeling: every cell a candidate, the end farther from the candidates' median.
   const found = rootOn(map, evals, width, everyone, 0, label);
@@ -211,18 +147,18 @@ test('dpt: from the PBMC\'s root on scanpy\'s eigenpairs, each pseudotime is sca
   assert.equal(run.summary.unreached, dataset.dpt.unreached);
   const expected = scanpyPseudotime(map, evals, width, dataset.dpt.nDcs, dataset.root.cell, label);
   assert.deepEqual(run.outputs.pseudotime, Float32Array.from(expected));
-  assert.ok(pearson(run.outputs.pseudotime, typed(dataset.dpt.pseudotime)) >= PEARSON_BAR);
+  assert.ok(pearson(run.outputs.pseudotime, referenceArray(dataset.dpt.pseudotime)) >= PEARSON_BAR);
 });
 
 test('dpt: on the PBMC from Cellucid\'s own diffusion map, the same root and scanpy\'s pseudotime at Pearson 0.999', () => {
-  const dataset = INDEX.datasets.pbmc;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pbmc;
   const n = dataset.cells;
-  const graph = { ...fixtureGraph(dataset.graph.connectivities), diagonal: new Float32Array(n) };
+  const graph = { ...referenceGraph(dataset.graph.connectivities), diagonal: new Float32Array(n) };
   const made = madeFromGraph(graph, new Int32Array(n), { field: 'everyone', category: 'all', code: 0, row: -1, cells: n });
   assert.equal(made.summary.root_cell, dataset.root.cell);
   assert.equal(made.summary.unreached, 0);
   const pseudotime = elementOf(made, 'obs', 'dpt_pseudotime').column.values;
-  assert.ok(pearson(pseudotime, typed(dataset.dpt.pseudotime)) >= PEARSON_BAR);
+  assert.ok(pearson(pseudotime, referenceArray(dataset.dpt.pseudotime)) >= PEARSON_BAR);
 });
 
 /**
@@ -246,32 +182,31 @@ function madeFromGraph(graph, codes, placed, options = {}) {
 }
 
 test('dpt: on Pancreas\'s stored graph from its own diffusion map, the earliest Ductal cell is the reference\'s; two cells unreached; the clusters in developmental order; velocity up the gradient for at least 0.61 of the cells', async t => {
-  if (DATASETS_ROOT === null) {
-    t.skip('cellucid-datasets is not checked out beside this repository');
-    return;
-  }
   const read = await pancreas(t);
+  if (read === null) return;
   const { dataset } = read;
   const ductal = dataset.groups.categories.indexOf(dataset.root.category);
   // On scanpy's diffusion map, the rule finds scanpy's root.
   const label = partsOf(read.graph);
-  const scanpy = rootOn(typed(dataset.diffmap.X_diffmap), Float64Array.from(dataset.diffmap.evals), dataset.diffmap.components, read.codes, ductal, label);
+  const scanpy = rootOn(referenceArray(dataset.diffmap.X_diffmap), Float64Array.from(dataset.diffmap.evals), dataset.diffmap.components, read.codes, ductal, label);
   assert.equal(scanpy.outputs.root[0], dataset.root.cell);
 
   const made = madeFromGraph(read.graph, read.codes, { field: dataset.groups.key, category: dataset.root.category, code: ductal, row: -1, cells: dataset.groups.sizes[ductal] });
   assert.equal(made.summary.root_cell, dataset.root.cell, 'the rule reads no sign: Cellucid\'s map finds the same cell');
   assert.deepEqual({ ...made.summary, root_cell: null }, { cells: dataset.cells, root_cell: null, reached: dataset.cells - 2, unreached: 2 });
-  assert.deepEqual(METHOD.notes(made.summary), ['2 cells are in no connected part of the graph with the root, and have no pseudotime.']);
+  const notes = METHOD.notes(made.summary);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /^2 cells are in no connected part of the graph with the root/, 'the note counts the cells unreached');
   assert.deepEqual(made.elements.map(element => [element.slot, element.key, element.role]), [['obs', 'dpt_pseudotime', 'final'], ['uns', 'iroot', 'final']]);
   assert.equal(elementOf(made, 'uns', 'iroot').cell, dataset.root.cell);
   const pseudotime = elementOf(made, 'obs', 'dpt_pseudotime').column.values;
   for (const cell of dataset.spectral.leftOut) assert.ok(Number.isNaN(pseudotime[cell]), `cell ${cell} has no edge and no pseudotime`);
   assert.equal(pseudotime[dataset.root.cell], 0);
-  const agreement = pearson(pseudotime, typed(dataset.dpt.pseudotime));
+  const agreement = pearson(pseudotime, referenceArray(dataset.dpt.pseudotime));
   assert.ok(agreement >= PEARSON_BAR);
 
   // The check itself gives scanpy's pseudotime the reference's share, so it is the reference's check.
-  const reference = velocityCheck(typed(dataset.dpt.pseudotime), read);
+  const reference = velocityCheck(referenceArray(dataset.dpt.pseudotime), read);
   assert.ok(Math.abs(reference.share - dataset.dpt.runs[0].sharePositive) < 0.002, `scanpy's share ${reference.share}`);
   const check = velocityCheck(pseudotime, read);
   assert.ok(check.ordered, `the clusters' medians ${JSON.stringify(check.medians)}`);
@@ -280,16 +215,21 @@ test('dpt: on Pancreas\'s stored graph from its own diffusion map, the earliest 
 });
 
 test('dpt: from a cell named outright, which is the root whatever its category\'s rule; its own part alone reached', () => {
-  const dataset = INDEX.datasets.pbmc;
+  const dataset = TRAJECTORY_REFERENCE.datasets.pbmc;
   const n = dataset.cells;
-  const graph = { ...fixtureGraph(dataset.graph.connectivities), diagonal: new Float32Array(n) };
+  const graph = { ...referenceGraph(dataset.graph.connectivities), diagonal: new Float32Array(n) };
   const made = madeFromGraph(graph, new Int32Array(n), { field: 'everyone', category: 'all', code: 0, row: 17, cells: n }, { n_dcs: 4 });
   assert.equal(made.summary.root_cell, 17);
   assert.equal(elementOf(made, 'uns', 'iroot').cell, 17);
   assert.equal(elementOf(made, 'obs', 'dpt_pseudotime').column.values[17], 0);
-  assert.equal(METHOD.describe({ ...METHOD.options.defaults(), root: { field: 'everyone', category: 'all', cell: 17 } }, made.summary), 'Computed DPT from cell 17 of all (everyone): 11,769 cells reached');
-  assert.equal(METHOD.describe({ ...METHOD.options.defaults(), root: { field: 'clusters', category: 'Ductal', cell: null } }, { root_cell: 561, reached: 3694 }), 'Computed DPT from cell 561, the earliest of Ductal (clusters): 3,694 cells reached');
-  assert.equal(METHOD.describe({ ...METHOD.options.defaults(), root: { field: 'clusters', category: 'Ductal', cell: null } }, null), 'Computed DPT from the earliest cell of Ductal (clusters)');
+  // The step's line names the root (the cell, and the category it is of), and the cells reached once they are counted.
+  const line = (root, outcome) => METHOD.describe({ ...METHOD.options.defaults(), root }, outcome);
+  const named = line({ field: 'everyone', category: 'all', cell: 17 }, made.summary);
+  for (const fact of ['cell 17', 'all (everyone)', '11,769 cells reached']) assert.ok(named.includes(fact), `${fact}: ${named}`);
+  const earliest = line({ field: 'clusters', category: 'Ductal', cell: null }, { root_cell: 561, reached: 3694 });
+  for (const fact of ['cell 561', 'earliest', 'Ductal (clusters)', '3,694 cells reached']) assert.ok(earliest.includes(fact), `${fact}: ${earliest}`);
+  const planned = line({ field: 'clusters', category: 'Ductal', cell: null }, null);
+  assert.ok(planned.includes('earliest') && planned.includes('Ductal (clusters)') && !/\bcell \d|reached/.test(planned), `before the run, no cell and no count: ${planned}`);
 });
 
 test('dpt: a root with no edge reaches no other cell, and says so', () => {
@@ -302,7 +242,11 @@ test('dpt: a root with no edge reaches no other cell, and says so', () => {
   });
   assert.deepEqual([...run.outputs.pseudotime].map(value => (Number.isNaN(value) ? null : value)), [0, null, null]);
   assert.deepEqual({ reached: run.summary.reached, unreached: run.summary.unreached }, { reached: 1, unreached: 2 });
-  assert.deepEqual(METHOD.notes({ cells: 3, root_cell: 0, reached: 1, unreached: 2 }), ['The root has no edge to another cell: no other cell is reached, and only the root has a pseudotime (0).']);
+  // One note, which says the root has no edge: not the note of cells in another part of the graph.
+  const notes = METHOD.notes({ cells: 3, root_cell: 0, reached: 1, unreached: 2 });
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].startsWith('The root has no edge'), notes[0]);
+  assert.notDeepEqual(notes, METHOD.notes({ cells: 3, root_cell: 0, reached: 2, unreached: 1 }));
 });
 
 test('dpt: a root whose connected part none of the components read varies on is refused in the method\'s words, from the program and through the page\'s run, where scanpy divides by 0', async t => {

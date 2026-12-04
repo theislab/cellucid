@@ -73,7 +73,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -124,6 +125,78 @@
    ]
   },
   {
+   "id": "ForceAtlas2 of the stored graph from each start",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
+   },
+   "steps": [
+    {
+     "method": "draw-graph",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "latent = adata.obsm[\"X_pca\"]",
+      "latent = latent - latent.mean(axis=0)",
+      "vectors = np.linalg.eigh(latent.T @ latent)[1][:, ::-1][:, :2]",
+      "vectors *= np.sign(vectors[np.abs(vectors).argmax(axis=0), range(2)])",
+      "adata.obsm[\"X_draw_graph_start\"] = latent @ vectors",
+      "# scanpy's call fixes barnesHutTheta=1.2; this layout used theta=0.7",
+      "sc.tl.draw_graph(adata, layout=\"fa\", init_pos=\"X_draw_graph_start\", maxiter=100, random_state=0)"
+     ]
+    },
+    {
+     "method": "draw-graph",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "# Cellucid lays each connected part out by its own eigenvectors at its principal components; umap-learn's spectral layout is the closest",
+      "from umap.spectral import spectral_layout",
+      "adata.obsm[\"X_draw_graph_start\"] = spectral_layout(None, adata.obsp[\"connectivities\"], 2, np.random.RandomState(0))",
+      "# scanpy lays ForceAtlas2 out in 2 dimensions: this is the closest call to a layout in 3",
+      "# scanpy's call fixes barnesHutTheta=1.2; this layout used theta=0.7",
+      "sc.tl.draw_graph(adata, layout=\"fa\", init_pos=\"X_draw_graph_start\", maxiter=50, random_state=0, key_added_ext=\"fa_3d\")",
+      "adata.uns[\"draw_graph_3d\"] = adata.uns.pop(\"draw_graph\")"
+     ]
+    },
+    {
+     "method": "draw-graph",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "latent = adata.obsm[\"X_pca\"][:, 0:30]",
+      "latent = latent - latent.mean(axis=0)",
+      "vectors = np.linalg.eigh(latent.T @ latent)[1][:, ::-1][:, :2]",
+      "vectors *= np.sign(vectors[np.abs(vectors).argmax(axis=0), range(2)])",
+      "adata.obsm[\"X_draw_graph_start\"] = latent @ vectors",
+      "sc.tl.draw_graph(adata, layout=\"fa\", init_pos=\"X_draw_graph_start\", maxiter=50, random_state=0, key_added_ext=\"mine\")",
+      "adata.obsm[\"mine\"] = adata.obsm.pop(\"X_draw_graph_mine\")",
+      "adata.uns[\"mine\"] = adata.uns.pop(\"draw_graph\")"
+     ]
+    },
+    {
+     "method": "paga",
+     "code": [
+      "adata.uns[\"connectivities\"] = {\"connectivities_key\": \"connectivities\", \"distances_key\": \"connectivities\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}}",
+      "sc.tl.paga(adata, groups=\"clusters\", neighbors_key=\"connectivities\")",
+      "sc.pl.paga(adata, threshold=0.01, layout=\"fr\", random_state=0, show=False)"
+     ]
+    },
+    {
+     "method": "draw-graph",
+     "code": [
+      "adata.uns.setdefault(\"neighbors\", {\"connectivities_key\": \"connectivities\", \"distances_key\": \"distances\", \"params\": {\"method\": \"umap\", \"n_neighbors\": int(adata.obsp[\"connectivities\"].nnz / adata.n_obs)}})",
+      "# sc.tl.paga first: it reads uns[\"paga\"]",
+      "if \"pos\" not in adata.uns[\"paga\"]: sc.pl.paga(adata, plot=False)",
+      "# scanpy's call fixes barnesHutTheta=1.2; this layout used theta=0.7",
+      "sc.tl.draw_graph(adata, layout=\"fa\", init_pos=\"paga\", maxiter=50, random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
    "id": "a stored graph of its own key",
    "dataset": "pancreas",
    "ran": {
@@ -167,7 +240,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -270,7 +344,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -421,7 +496,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -443,6 +519,90 @@
    ]
   },
   {
+   "id": "the density of cells in embeddings of 2 and 3 dimensions",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "embedding-density",
+     "code": [
+      "sc.tl.embedding_density(adata, basis=\"umap\")"
+     ]
+    },
+    {
+     "method": "embedding-density",
+     "code": [
+      "sc.tl.embedding_density(adata, basis=\"umap\", groupby=\"clusters\")"
+     ]
+    },
+    {
+     "method": "embedding-density",
+     "code": [
+      "import scipy.stats",
+      "density = np.full(adata.n_obs, np.nan)",
+      "for group in adata.obs[\"clusters\"].cat.categories:",
+      "    inside = (adata.obs[\"clusters\"] == group).to_numpy()",
+      "    points = adata.obsm[\"X_umap_3d\"][inside].T",
+      "    values = scipy.stats.gaussian_kde(points)(points)",
+      "    density[inside] = (values - values.min()) / (values.max() - values.min())",
+      "adata.obs[\"umap_3d_density_clusters\"] = density",
+      "adata.uns[\"umap_3d_density_clusters_params\"] = {\"covariate\": \"clusters\", \"components\": [1,2,3]}"
+     ]
+    },
+    {
+     "method": "embedding-density",
+     "code": [
+      "adata.obsm[\"X_flat\"] = adata.obsm[\"flat\"]",
+      "sc.tl.embedding_density(adata, basis=\"flat\")"
+     ]
+    },
+    {
+     "method": "embedding-density",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "sc.tl.embedding_density(subset, basis=\"umap\", key_added=\"crowding\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "t-SNE from neighbors of its own",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "tsne",
+     "code": [
+      "# scanpy runs scikit-learn's Barnes-Hut t-SNE for 1000 iterations; this one ran FIt-SNE for 250 exaggerated + 500 (750), from its own tsne_neighbors",
+      "sc.tl.tsne(adata, use_rep=\"X_pca\", perplexity=30, early_exaggeration=12, learning_rate=\"auto\", random_state=0)"
+     ]
+    },
+    {
+     "method": "tsne",
+     "code": [
+      "# scanpy runs scikit-learn's Barnes-Hut t-SNE for 1000 iterations; this one ran FIt-SNE for 250 exaggerated + 500 (750), from its own tsne_neighbors",
+      "sc.tl.tsne(adata, use_rep=\"X_pca\", n_pcs=30, perplexity=10, early_exaggeration=12, learning_rate=800, random_state=3, key_added=\"X_mine\")"
+     ]
+    },
+    {
+     "method": "tsne",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "# scanpy runs scikit-learn's Barnes-Hut t-SNE for 1000 iterations; this one ran FIt-SNE for 250 exaggerated + 500 (750), from its own tsne_neighbors",
+      "sc.tl.tsne(subset, use_rep=\"X_pca\", perplexity=30, early_exaggeration=12, learning_rate=\"auto\", random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
    "id": "Palantir, and gene trends along its lineages",
    "dataset": "pancreas",
    "ran": {
@@ -450,7 +610,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -507,7 +668,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -548,7 +710,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -603,7 +766,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {
@@ -796,7 +960,8 @@
     "anndata": "0.13.4",
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
-    "palantir": "1.4.6"
+    "palantir": "1.4.6",
+    "fa2_modified": "0.4"
    },
    "steps": [
     {

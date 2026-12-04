@@ -1,0 +1,1328 @@
+{
+ "about": "The references of Compute's t-SNE and embedding density (scripts/generate-embedding-reference.py): openTSNE, scikit-learn's t-SNE through scanpy and scanpy's density rule on Pancreas and a planted synthetic set. Cells are original positions; every array is little-endian, row-major, one row a cell.",
+ "environment": {
+  "python": "3.12.13",
+  "packages": {
+   "anndata": "0.12.19",
+   "numpy": "2.5.5",
+   "openTSNE": "1.0.4",
+   "scanpy": "1.11.5",
+   "scikit-learn": "1.9.0",
+   "scipy": "1.16.3"
+  }
+ },
+ "seeds": [
+  0,
+  1,
+  2,
+  3,
+  4
+ ],
+ "keptShare": {
+  "neighbors": 15,
+  "distance": "euclidean, squared, summed by column in float64",
+  "ties": "the smaller cell"
+ },
+ "tsne": {
+  "implementation": "openTSNE",
+  "perplexity": 30,
+  "earlyExaggerationIter": 250,
+  "earlyExaggeration": 12,
+  "iter": 500,
+  "exaggeration": 1,
+  "learningRate": "auto",
+  "initialMomentum": 0.8,
+  "finalMomentum": 0.8,
+  "maxStepNorm": 5,
+  "dof": 1,
+  "negativeGradientMethod": "fft",
+  "nInterpolationPoints": 3,
+  "minNumIntervals": 50,
+  "intsInInterval": 1,
+  "callbacksEveryIters": 50
+ },
+ "datasets": {
+  "pancreas": {
+   "source": "cellucid-datasets/anndata/pancreas.zarr",
+   "cells": 3696,
+   "latent": {
+    "key": "X_pca",
+    "columns": 50
+   },
+   "groups": {
+    "key": "clusters",
+    "categories": [
+     "Ductal",
+     "Ngn3 low EP",
+     "Ngn3 high EP",
+     "Pre-endocrine",
+     "Beta",
+     "Alpha",
+     "Delta",
+     "Epsilon"
+    ]
+   },
+   "graph": {
+    "key": "connectivities"
+   },
+   "latentNeighbors": {
+    "file": "pancreas.latent-neighbors.u16",
+    "type": "u16",
+    "shape": [
+     3696,
+     15
+    ]
+   },
+   "tsne": {
+    "perplexity": 30,
+    "effectivePerplexity": 30.0,
+    "k": 90,
+    "neighbors": {
+     "cells": 3696,
+     "entries": 332640,
+     "indptr": {
+      "file": "pancreas.tsne.neighbors.indptr.i32",
+      "type": "i32",
+      "shape": [
+       3697
+      ]
+     },
+     "indices": {
+      "file": "pancreas.tsne.neighbors.indices.u16",
+      "type": "u16",
+      "shape": [
+       332640
+      ]
+     },
+     "data": {
+      "file": "pancreas.tsne.neighbors.data.f32",
+      "type": "f32",
+      "shape": [
+       332640
+      ]
+     }
+    },
+    "P": {
+     "cells": 3696,
+     "entries": 456326,
+     "indptr": {
+      "file": "pancreas.tsne.P.indptr.i32",
+      "type": "i32",
+      "shape": [
+       3697
+      ]
+     },
+     "indices": {
+      "file": "pancreas.tsne.P.indices.u16",
+      "type": "u16",
+      "shape": [
+       456326
+      ]
+     },
+     "data": {
+      "file": "pancreas.tsne.P.data.f32",
+      "type": "f32",
+      "shape": [
+       456326
+      ]
+     }
+    },
+    "runs": [
+     {
+      "seed": 0,
+      "klEstimate": 1.3507932162784329,
+      "klEstimates": [
+       [
+        50,
+        3.2112722809834806
+       ],
+       [
+        100,
+        3.2117702783306474
+       ],
+       [
+        150,
+        3.194966792793261
+       ],
+       [
+        200,
+        3.1850998215250113
+       ],
+       [
+        250,
+        3.178468546777968
+       ],
+       [
+        300,
+        1.592289926062156
+       ],
+       [
+        350,
+        1.4790029418582016
+       ],
+       [
+        400,
+        1.43205649529202
+       ],
+       [
+        450,
+        1.4068486514642071
+       ],
+       [
+        500,
+        1.3900895109008058
+       ],
+       [
+        550,
+        1.3790889444134198
+       ],
+       [
+        600,
+        1.3691537913580287
+       ],
+       [
+        650,
+        1.3617105518831725
+       ],
+       [
+        700,
+        1.3562026938045548
+       ],
+       [
+        750,
+        1.3514684837465332
+       ]
+      ],
+      "klExact": 1.3464376307074275,
+      "keptShare": 0.42034632034632036,
+      "start": {
+       "file": "pancreas.tsne.seed0.start.f32",
+       "type": "f32",
+       "shape": [
+        3696,
+        2
+       ]
+      },
+      "layout": {
+       "file": "pancreas.tsne.seed0.layout.f32",
+       "type": "f32",
+       "shape": [
+        3696,
+        2
+       ]
+      }
+     },
+     {
+      "seed": 1,
+      "klEstimate": 1.3373009096903505,
+      "klEstimates": [
+       [
+        50,
+        3.199537979802327
+       ],
+       [
+        100,
+        3.214035609619169
+       ],
+       [
+        150,
+        3.1956311986064834
+       ],
+       [
+        200,
+        3.184625676076626
+       ],
+       [
+        250,
+        3.1768563710488
+       ],
+       [
+        300,
+        1.5826511009973352
+       ],
+       [
+        350,
+        1.4685467450515368
+       ],
+       [
+        400,
+        1.423314366793349
+       ],
+       [
+        450,
+        1.395224121997634
+       ],
+       [
+        500,
+        1.376872629538667
+       ],
+       [
+        550,
+        1.3651566820752752
+       ],
+       [
+        600,
+        1.355575165138518
+       ],
+       [
+        650,
+        1.3481974458074948
+       ],
+       [
+        700,
+        1.3427020603154816
+       ],
+       [
+        750,
+        1.3374038354985434
+       ]
+      ],
+      "klExact": 1.3327239081901965,
+      "keptShare": 0.4200577200577201
+     },
+     {
+      "seed": 2,
+      "klEstimate": 1.335888221487462,
+      "klEstimates": [
+       [
+        50,
+        3.2262579495861297
+       ],
+       [
+        100,
+        3.214459137491699
+       ],
+       [
+        150,
+        3.195779265298088
+       ],
+       [
+        200,
+        3.1846575360939275
+       ],
+       [
+        250,
+        3.176977158716267
+       ],
+       [
+        300,
+        1.579840137273722
+       ],
+       [
+        350,
+        1.4681374102949167
+       ],
+       [
+        400,
+        1.4223680028704884
+       ],
+       [
+        450,
+        1.3928263564049672
+       ],
+       [
+        500,
+        1.375524829455225
+       ],
+       [
+        550,
+        1.3638584988691562
+       ],
+       [
+        600,
+        1.3535955932226909
+       ],
+       [
+        650,
+        1.3471979749333212
+       ],
+       [
+        700,
+        1.3409871893212202
+       ],
+       [
+        750,
+        1.3359371678113696
+       ]
+      ],
+      "klExact": 1.331590850339687,
+      "keptShare": 0.42038239538239536
+     },
+     {
+      "seed": 3,
+      "klEstimate": 1.3428288037012237,
+      "klEstimates": [
+       [
+        50,
+        3.207596728303326
+       ],
+       [
+        100,
+        3.2106022330536708
+       ],
+       [
+        150,
+        3.195004174052596
+       ],
+       [
+        200,
+        3.1851555494597545
+       ],
+       [
+        250,
+        3.1782514178928065
+       ],
+       [
+        300,
+        1.597670406390698
+       ],
+       [
+        350,
+        1.4846573510590915
+       ],
+       [
+        400,
+        1.43713423951014
+       ],
+       [
+        450,
+        1.4086238700756208
+       ],
+       [
+        500,
+        1.3889053412649286
+       ],
+       [
+        550,
+        1.3741714842269666
+       ],
+       [
+        600,
+        1.3637343482377684
+       ],
+       [
+        650,
+        1.355645023158031
+       ],
+       [
+        700,
+        1.3486127562012324
+       ],
+       [
+        750,
+        1.343063691494942
+       ]
+      ],
+      "klExact": 1.338878892106818,
+      "keptShare": 0.4220598845598846
+     },
+     {
+      "seed": 4,
+      "klEstimate": 1.3290522666891302,
+      "klEstimates": [
+       [
+        50,
+        3.215771471937939
+       ],
+       [
+        100,
+        3.2137057374381937
+       ],
+       [
+        150,
+        3.1952025483858795
+       ],
+       [
+        200,
+        3.1842855325912125
+       ],
+       [
+        250,
+        3.1767634638009965
+       ],
+       [
+        300,
+        1.5838602248992757
+       ],
+       [
+        350,
+        1.466826418661661
+       ],
+       [
+        400,
+        1.4197397292502583
+       ],
+       [
+        450,
+        1.3900993162164923
+       ],
+       [
+        500,
+        1.3705303235612405
+       ],
+       [
+        550,
+        1.35781832216861
+       ],
+       [
+        600,
+        1.347351298727327
+       ],
+       [
+        650,
+        1.3395731180788477
+       ],
+       [
+        700,
+        1.3344103851063025
+       ],
+       [
+        750,
+        1.329219717722026
+       ]
+      ],
+      "klExact": 1.324248206255401,
+      "keptShare": 0.420959595959596
+     }
+    ],
+    "klExact": {
+     "mean": 1.334775897519906,
+     "sd": 0.00833693670701904,
+     "min": 1.324248206255401,
+     "max": 1.3464376307074275
+    },
+    "klEstimate": {
+     "mean": 1.3391726835693198,
+     "sd": 0.008141223208346201,
+     "min": 1.3290522666891302,
+     "max": 1.3507932162784329
+    },
+    "keptShare": {
+     "mean": 0.4207611832611833,
+     "sd": 0.0007963109687822624,
+     "min": 0.4200577200577201,
+     "max": 0.4220598845598846
+    },
+    "sklearn": {
+     "perplexity": 30,
+     "earlyExaggeration": 12,
+     "learningRate": 1000,
+     "maxIter": 1000,
+     "init": "pca",
+     "method": "barnes_hut",
+     "angle": 0.5,
+     "runs": [
+      {
+       "seed": 0,
+       "klExact": 1.3053608206255447,
+       "keptShare": 0.417965367965368
+      },
+      {
+       "seed": 1,
+       "klExact": 1.3053608206255447,
+       "keptShare": 0.417965367965368
+      },
+      {
+       "seed": 2,
+       "klExact": 1.3053608206255447,
+       "keptShare": 0.417965367965368
+      },
+      {
+       "seed": 3,
+       "klExact": 1.3053608206255447,
+       "keptShare": 0.417965367965368
+      },
+      {
+       "seed": 4,
+       "klExact": 1.3053608206255447,
+       "keptShare": 0.417965367965368
+      }
+     ],
+     "klExact": {
+      "mean": 1.3053608206255447,
+      "sd": 0.0,
+      "min": 1.3053608206255447,
+      "max": 1.3053608206255447
+     },
+     "keptShare": {
+      "mean": 0.417965367965368,
+      "sd": 0.0,
+      "min": 0.417965367965368,
+      "max": 0.417965367965368
+     }
+    }
+   },
+   "density": {
+    "umap": {
+     "key": "X_umap",
+     "components": [
+      1,
+      2
+     ],
+     "whole": {
+      "file": "pancreas.density.umap.whole.f32",
+      "type": "f32",
+      "shape": [
+       3696
+      ]
+     },
+     "byGroup": {
+      "file": "pancreas.density.umap.by-group.f32",
+      "type": "f32",
+      "shape": [
+       3696
+      ]
+     },
+     "scanpyRecord": {
+      "covariate": "clusters",
+      "components": [
+       1,
+       2
+      ]
+     }
+    },
+    "umap3d": {
+     "key": "X_umap_3d",
+     "components": [
+      1,
+      2,
+      3
+     ],
+     "whole": {
+      "file": "pancreas.density.umap3d.whole.f32",
+      "type": "f32",
+      "shape": [
+       3696
+      ]
+     },
+     "byGroup": {
+      "file": "pancreas.density.umap3d.by-group.f32",
+      "type": "f32",
+      "shape": [
+       3696
+      ]
+     }
+    }
+   }
+  },
+  "synthetic": {
+   "cells": 300,
+   "seed": 0,
+   "centreSpread": 4.0,
+   "groups": [
+    {
+     "cells": 150,
+     "spread": 1.0
+    },
+    {
+     "cells": 100,
+     "spread": 0.6
+    },
+    {
+     "cells": 50,
+     "spread": 0.3
+    }
+   ],
+   "pairAtDistance0": [
+    61,
+    246
+   ],
+   "latent": {
+    "file": "synthetic.latent.f32",
+    "type": "f32",
+    "shape": [
+     300,
+     10
+    ]
+   },
+   "labels": {
+    "file": "synthetic.labels.i32",
+    "type": "i32",
+    "shape": [
+     300
+    ]
+   },
+   "graph": {
+    "neighbors": 15,
+    "transformer": "sklearn",
+    "connectivities": {
+     "cells": 300,
+     "entries": 6008,
+     "indptr": {
+      "file": "synthetic.connectivities.indptr.i32",
+      "type": "i32",
+      "shape": [
+       301
+      ]
+     },
+     "indices": {
+      "file": "synthetic.connectivities.indices.u16",
+      "type": "u16",
+      "shape": [
+       6008
+      ]
+     },
+     "data": {
+      "file": "synthetic.connectivities.data.f32",
+      "type": "f32",
+      "shape": [
+       6008
+      ]
+     }
+    }
+   },
+   "latentNeighbors": {
+    "file": "synthetic.latent-neighbors.u16",
+    "type": "u16",
+    "shape": [
+     300,
+     15
+    ]
+   },
+   "tsne": {
+    "perplexity": 30,
+    "effectivePerplexity": 30.0,
+    "k": 90,
+    "neighbors": {
+     "cells": 300,
+     "entries": 27000,
+     "indptr": {
+      "file": "synthetic.tsne.neighbors.indptr.i32",
+      "type": "i32",
+      "shape": [
+       301
+      ]
+     },
+     "indices": {
+      "file": "synthetic.tsne.neighbors.indices.u16",
+      "type": "u16",
+      "shape": [
+       27000
+      ]
+     },
+     "data": {
+      "file": "synthetic.tsne.neighbors.data.f32",
+      "type": "f32",
+      "shape": [
+       27000
+      ]
+     }
+    },
+    "P": {
+     "cells": 300,
+     "entries": 32584,
+     "indptr": {
+      "file": "synthetic.tsne.P.indptr.i32",
+      "type": "i32",
+      "shape": [
+       301
+      ]
+     },
+     "indices": {
+      "file": "synthetic.tsne.P.indices.u16",
+      "type": "u16",
+      "shape": [
+       32584
+      ]
+     },
+     "data": {
+      "file": "synthetic.tsne.P.data.f32",
+      "type": "f32",
+      "shape": [
+       32584
+      ]
+     }
+    },
+    "runs": [
+     {
+      "seed": 0,
+      "klEstimate": 0.6965805020350784,
+      "klEstimates": [
+       [
+        50,
+        1.2807258927319167
+       ],
+       [
+        100,
+        1.2647197872554172
+       ],
+       [
+        150,
+        1.2530333700495424
+       ],
+       [
+        200,
+        1.2467868510542899
+       ],
+       [
+        250,
+        1.2427316079755264
+       ],
+       [
+        300,
+        0.7524120893500834
+       ],
+       [
+        350,
+        0.7175891423361689
+       ],
+       [
+        400,
+        0.7050077063956701
+       ],
+       [
+        450,
+        0.7025644283975199
+       ],
+       [
+        500,
+        0.7010092592823227
+       ],
+       [
+        550,
+        0.6987510545439815
+       ],
+       [
+        600,
+        0.6976954099356769
+       ],
+       [
+        650,
+        0.6967600907007272
+       ],
+       [
+        700,
+        0.6969422393902587
+       ],
+       [
+        750,
+        0.6965325368035877
+       ]
+      ],
+      "klExact": 0.6923591680035939,
+      "keptShare": 0.4817777777777778,
+      "start": {
+       "file": "synthetic.tsne.seed0.start.f32",
+       "type": "f32",
+       "shape": [
+        300,
+        2
+       ]
+      },
+      "layout": {
+       "file": "synthetic.tsne.seed0.layout.f32",
+       "type": "f32",
+       "shape": [
+        300,
+        2
+       ]
+      }
+     },
+     {
+      "seed": 1,
+      "klEstimate": 0.6846505816292119,
+      "klEstimates": [
+       [
+        50,
+        1.2803669986766315
+       ],
+       [
+        100,
+        1.2648445727267266
+       ],
+       [
+        150,
+        1.2529313122702694
+       ],
+       [
+        200,
+        1.2467809454072585
+       ],
+       [
+        250,
+        1.242855970912185
+       ],
+       [
+        300,
+        0.7366093462470946
+       ],
+       [
+        350,
+        0.7038689120221919
+       ],
+       [
+        400,
+        0.693033048362607
+       ],
+       [
+        450,
+        0.689121737310078
+       ],
+       [
+        500,
+        0.6878968726433019
+       ],
+       [
+        550,
+        0.686679707867607
+       ],
+       [
+        600,
+        0.6864277492810418
+       ],
+       [
+        650,
+        0.6857225148173773
+       ],
+       [
+        700,
+        0.6847853541078166
+       ],
+       [
+        750,
+        0.6846333813939056
+       ]
+      ],
+      "klExact": 0.6808531504708064,
+      "keptShare": 0.49
+     },
+     {
+      "seed": 2,
+      "klEstimate": 0.6810214705148887,
+      "klEstimates": [
+       [
+        50,
+        1.2809235461210617
+       ],
+       [
+        100,
+        1.264933130551011
+       ],
+       [
+        150,
+        1.2534697314366596
+       ],
+       [
+        200,
+        1.2469552395471672
+       ],
+       [
+        250,
+        1.2428864310004597
+       ],
+       [
+        300,
+        0.7614844794354045
+       ],
+       [
+        350,
+        0.716218505643579
+       ],
+       [
+        400,
+        0.7029709600478204
+       ],
+       [
+        450,
+        0.6949162421076496
+       ],
+       [
+        500,
+        0.6858293017687176
+       ],
+       [
+        550,
+        0.6851110066933197
+       ],
+       [
+        600,
+        0.6847547842711519
+       ],
+       [
+        650,
+        0.682966760492512
+       ],
+       [
+        700,
+        0.6825906607784127
+       ],
+       [
+        750,
+        0.6812740982075587
+       ]
+      ],
+      "klExact": 0.6782078419951878,
+      "keptShare": 0.4948888888888889
+     },
+     {
+      "seed": 3,
+      "klEstimate": 0.6915135902383414,
+      "klEstimates": [
+       [
+        50,
+        1.2790944612305402
+       ],
+       [
+        100,
+        1.2626843715157938
+       ],
+       [
+        150,
+        1.252289878762761
+       ],
+       [
+        200,
+        1.246603410740748
+       ],
+       [
+        250,
+        1.242720070851559
+       ],
+       [
+        300,
+        0.7655368394480355
+       ],
+       [
+        350,
+        0.7216131747295034
+       ],
+       [
+        400,
+        0.7043904713170628
+       ],
+       [
+        450,
+        0.6980837843488237
+       ],
+       [
+        500,
+        0.6950100049951198
+       ],
+       [
+        550,
+        0.6941479211910879
+       ],
+       [
+        600,
+        0.6926870543324872
+       ],
+       [
+        650,
+        0.691633013124699
+       ],
+       [
+        700,
+        0.6916513327712623
+       ],
+       [
+        750,
+        0.6916011801625856
+       ]
+      ],
+      "klExact": 0.6873307608499912,
+      "keptShare": 0.48533333333333334
+     },
+     {
+      "seed": 4,
+      "klEstimate": 0.6910137867994335,
+      "klEstimates": [
+       [
+        50,
+        1.2806720339837532
+       ],
+       [
+        100,
+        1.2649034336287222
+       ],
+       [
+        150,
+        1.2534136988815305
+       ],
+       [
+        200,
+        1.2469872051562425
+       ],
+       [
+        250,
+        1.2432254575817216
+       ],
+       [
+        300,
+        0.75306679480029
+       ],
+       [
+        350,
+        0.7130647130803576
+       ],
+       [
+        400,
+        0.7004254143297342
+       ],
+       [
+        450,
+        0.695654751224752
+       ],
+       [
+        500,
+        0.6941855887181498
+       ],
+       [
+        550,
+        0.6930404269871415
+       ],
+       [
+        600,
+        0.6929270560477727
+       ],
+       [
+        650,
+        0.6923019124647594
+       ],
+       [
+        700,
+        0.6925897163494552
+       ],
+       [
+        750,
+        0.690730850853031
+       ]
+      ],
+      "klExact": 0.6871171259512687,
+      "keptShare": 0.4955555555555556
+     }
+    ],
+    "klExact": {
+     "mean": 0.6851736094541696,
+     "sd": 0.005640281294087409,
+     "min": 0.6782078419951878,
+     "max": 0.6923591680035939
+    },
+    "klEstimate": {
+     "mean": 0.6889559862433907,
+     "sd": 0.006131928145346495,
+     "min": 0.6810214705148887,
+     "max": 0.6965805020350784
+    },
+    "keptShare": {
+     "mean": 0.4895111111111111,
+     "sd": 0.005978149513431243,
+     "min": 0.4817777777777778,
+     "max": 0.4955555555555556
+    }
+   },
+   "density": {
+    "dims2": {
+     "components": [
+      1,
+      2
+     ],
+     "whole": {
+      "file": "synthetic.density.dims2.whole.f32",
+      "type": "f32",
+      "shape": [
+       300
+      ]
+     },
+     "byGroup": {
+      "file": "synthetic.density.dims2.by-group.f32",
+      "type": "f32",
+      "shape": [
+       300
+      ]
+     },
+     "scanpyRecord": {
+      "covariate": "group",
+      "components": [
+       1,
+       2
+      ]
+     }
+    },
+    "dims3": {
+     "components": [
+      1,
+      2,
+      3
+     ],
+     "whole": {
+      "file": "synthetic.density.dims3.whole.f32",
+      "type": "f32",
+      "shape": [
+       300
+      ]
+     },
+     "byGroup": {
+      "file": "synthetic.density.dims3.by-group.f32",
+      "type": "f32",
+      "shape": [
+       300
+      ]
+     }
+    }
+   }
+  },
+  "synthetic25": {
+   "cells": 25,
+   "rows": "the first 25 cells of synthetic",
+   "tsne": {
+    "perplexity": 30,
+    "effectivePerplexity": 8.0,
+    "k": 24,
+    "neighbors": {
+     "cells": 25,
+     "entries": 600,
+     "indptr": {
+      "file": "synthetic25.tsne.neighbors.indptr.i32",
+      "type": "i32",
+      "shape": [
+       26
+      ]
+     },
+     "indices": {
+      "file": "synthetic25.tsne.neighbors.indices.u16",
+      "type": "u16",
+      "shape": [
+       600
+      ]
+     },
+     "data": {
+      "file": "synthetic25.tsne.neighbors.data.f32",
+      "type": "f32",
+      "shape": [
+       600
+      ]
+     }
+    },
+    "P": {
+     "cells": 25,
+     "entries": 600,
+     "indptr": {
+      "file": "synthetic25.tsne.P.indptr.i32",
+      "type": "i32",
+      "shape": [
+       26
+      ]
+     },
+     "indices": {
+      "file": "synthetic25.tsne.P.indices.u16",
+      "type": "u16",
+      "shape": [
+       600
+      ]
+     },
+     "data": {
+      "file": "synthetic25.tsne.P.data.f32",
+      "type": "f32",
+      "shape": [
+       600
+      ]
+     }
+    }
+   }
+  },
+  "synthetic40": {
+   "cells": 40,
+   "rows": "the first 40 cells of synthetic",
+   "tsne": {
+    "perplexity": 30,
+    "effectivePerplexity": 30.0,
+    "k": 39,
+    "neighbors": {
+     "cells": 40,
+     "entries": 1560,
+     "indptr": {
+      "file": "synthetic40.tsne.neighbors.indptr.i32",
+      "type": "i32",
+      "shape": [
+       41
+      ]
+     },
+     "indices": {
+      "file": "synthetic40.tsne.neighbors.indices.u16",
+      "type": "u16",
+      "shape": [
+       1560
+      ]
+     },
+     "data": {
+      "file": "synthetic40.tsne.neighbors.data.f32",
+      "type": "f32",
+      "shape": [
+       1560
+      ]
+     }
+    },
+    "P": {
+     "cells": 40,
+     "entries": 1560,
+     "indptr": {
+      "file": "synthetic40.tsne.P.indptr.i32",
+      "type": "i32",
+      "shape": [
+       41
+      ]
+     },
+     "indices": {
+      "file": "synthetic40.tsne.P.indices.u16",
+      "type": "u16",
+      "shape": [
+       1560
+      ]
+     },
+     "data": {
+      "file": "synthetic40.tsne.P.data.f32",
+      "type": "f32",
+      "shape": [
+       1560
+      ]
+     }
+    }
+   }
+  }
+ },
+ "files": [
+  "pancreas.density.umap.by-group.f32",
+  "pancreas.density.umap.whole.f32",
+  "pancreas.density.umap3d.by-group.f32",
+  "pancreas.density.umap3d.whole.f32",
+  "pancreas.latent-neighbors.u16",
+  "pancreas.tsne.P.data.f32",
+  "pancreas.tsne.P.indices.u16",
+  "pancreas.tsne.P.indptr.i32",
+  "pancreas.tsne.neighbors.data.f32",
+  "pancreas.tsne.neighbors.indices.u16",
+  "pancreas.tsne.neighbors.indptr.i32",
+  "pancreas.tsne.seed0.layout.f32",
+  "pancreas.tsne.seed0.start.f32",
+  "synthetic.connectivities.data.f32",
+  "synthetic.connectivities.indices.u16",
+  "synthetic.connectivities.indptr.i32",
+  "synthetic.density.dims2.by-group.f32",
+  "synthetic.density.dims2.whole.f32",
+  "synthetic.density.dims3.by-group.f32",
+  "synthetic.density.dims3.whole.f32",
+  "synthetic.labels.i32",
+  "synthetic.latent-neighbors.u16",
+  "synthetic.latent.f32",
+  "synthetic.tsne.P.data.f32",
+  "synthetic.tsne.P.indices.u16",
+  "synthetic.tsne.P.indptr.i32",
+  "synthetic.tsne.neighbors.data.f32",
+  "synthetic.tsne.neighbors.indices.u16",
+  "synthetic.tsne.neighbors.indptr.i32",
+  "synthetic.tsne.seed0.layout.f32",
+  "synthetic.tsne.seed0.start.f32",
+  "synthetic25.tsne.P.data.f32",
+  "synthetic25.tsne.P.indices.u16",
+  "synthetic25.tsne.P.indptr.i32",
+  "synthetic25.tsne.neighbors.data.f32",
+  "synthetic25.tsne.neighbors.indices.u16",
+  "synthetic25.tsne.neighbors.indptr.i32",
+  "synthetic40.tsne.P.data.f32",
+  "synthetic40.tsne.P.indices.u16",
+  "synthetic40.tsne.P.indptr.i32",
+  "synthetic40.tsne.neighbors.data.f32",
+  "synthetic40.tsne.neighbors.indices.u16",
+  "synthetic40.tsne.neighbors.indptr.i32"
+ ]
+}

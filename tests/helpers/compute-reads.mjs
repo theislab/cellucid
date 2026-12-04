@@ -7,7 +7,7 @@
  * mudata and scipy read from them (`tests/fixtures/graph-csr/`, made by its
  * `generate.py`).
  */
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MessageChannel } from 'node:worker_threads';
@@ -71,18 +71,31 @@ export async function openFixture(t, file, cellSubset = null, { post = () => {},
 }
 
 /**
- * One fixture store open in a reader of this thread, for what only the
- * reader itself shows of a read: where it pauses, and what is counted while
- * it does.
+ * A source (`openDatasetStore`'s: a file, or a folder of files as a person
+ * picks it) open in a reader of this thread, which the caller closes.
  *
- * @param {import('node:test').TestContext} t
- * @param {string} file
+ * @param {Object} source
+ * @param {{cacheBytes?: number}} [options] - The bytes of decoded chunks the store keeps at most
  * @returns {Promise<AnnDataReader>}
  */
-export async function readerOf(t, file) {
-  const opened = await openDatasetStore({ source: { file: picked(file) } }, { decodedChunkCacheBytes: 16 * 1024 * 1024 });
+export async function openReader(source, { cacheBytes = 1 << 26 } = {}) {
+  const opened = await openDatasetStore({ source }, { decodedChunkCacheBytes: cacheBytes });
   const reader = new AnnDataReader();
   await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
+  return reader;
+}
+
+/**
+ * A source open in a reader of this thread (`openReader`), closed when the
+ * test ends, with every array a fill left open.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Object} source
+ * @param {{cacheBytes?: number}} [options]
+ * @returns {Promise<AnnDataReader>}
+ */
+export async function sourceReader(t, source, options = {}) {
+  const reader = await openReader(source, options);
   t.after(() => {
     releaseTargets();
     reader.close();
@@ -91,32 +104,16 @@ export async function readerOf(t, file) {
 }
 
 /**
- * A dataset folder (a Zarr store of `cellucid-datasets`) open in a reader of
- * this thread, its files handed over as a person's folder pick hands them.
+ * One fixture store open in a reader of this thread, for what only the
+ * reader itself shows of a read: where it pauses, and what is counted while
+ * it does.
  *
  * @param {import('node:test').TestContext} t
- * @param {string} folder
+ * @param {string} file
  * @returns {Promise<AnnDataReader>}
  */
-export async function folderReaderOf(t, folder) {
-  const files = new Map();
-  const walk = (at, relative) => {
-    for (const name of readdirSync(at)) {
-      const full = path.join(at, name);
-      const inside = relative === '' ? name : `${relative}/${name}`;
-      if (statSync(full).isDirectory()) walk(full, inside);
-      else files.set(inside, new File([readFileSync(full)], name));
-    }
-  };
-  walk(folder, '');
-  const opened = await openDatasetStore({ source: { files, rootName: path.basename(folder) } }, { decodedChunkCacheBytes: 1 << 26 });
-  const reader = new AnnDataReader();
-  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
-  t.after(() => {
-    releaseTargets();
-    reader.close();
-  });
-  return reader;
+export function readerOf(t, file) {
+  return sourceReader(t, { file: picked(file) }, { cacheBytes: 16 * 1024 * 1024 });
 }
 
 /** The digest of a scope of a fixture (`expected.scopes[name]`: its cells, or null), defined on its reader. */

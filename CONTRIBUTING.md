@@ -353,10 +353,10 @@ too, so `playwright.config.mjs` leaves such a test out of every run but
 `CELLUCID_BROWSER_SET=alone`, which runs only them, and it says the machine's
 load beside its numbers. What a timed walk checks besides its times stays in
 a test of its own that every run holds (`compute-workflow-counts.spec.mjs`).
-The two workflow specs (`compute-workflow-counts.spec.mjs`,
-`compute-workflow-trajectory.spec.mjs`) share
-`tests/browser/helpers/compute-workflow.mjs`: a row run priced and timed,
-values read by original position, the session saved, the price rule.
+The three workflow specs (`compute-workflow-counts.spec.mjs`,
+`compute-workflow-trajectory.spec.mjs`, `compute-workflow-embeddings.spec.mjs`)
+share `tests/browser/helpers/compute-workflow.mjs`: a row run priced and
+timed, values read by original position, the session saved, the price rule.
 
 ### The type check
 
@@ -451,7 +451,8 @@ never-blocking specs of Compute always open the app as a deployed site
 (`DEPLOYED_APP_ORIGIN`): a bundled page's modules cannot be imported by
 their path, so they reach the page through the globals the app sets for dev
 tools (`window._cellucidActions`, `window._cellucidMemory()`,
-`window._cellucidCompute`, `window._cellucidState`).
+`window._cellucidMemoryChanges()`, `window._cellucidCompute`,
+`window._cellucidState`).
 
 The same run writes the **code fingerprints of kept data**,
 `assets/js/data/anndata/transcode/kept-code-fingerprints.js`. The app keeps
@@ -499,7 +500,8 @@ the same commands `.github/workflows/test.yml` runs, so a green local run is the
 same check CI applies:
 
 - `npm test` runs on Ubuntu, macOS, and Windows across Node 22/24/26, with
-  `cellucid-datasets` (its catalog and session presets) checked out beside the
+  `cellucid-datasets` (its catalog, its session presets and the dataset
+  folders the validation tests read, `DATASET_FOLDERS`) checked out beside the
   repository so the cross-repository session-preset contracts run, and
   `cellucid-python` and `cellucid-r` (the notebook widget's front end each
   ships) so the widget contract runs against both copies.

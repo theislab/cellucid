@@ -555,10 +555,11 @@ export const QC_PASS = defineProgram({
   },
   work: S => [
     // Each gene's families marked, counted by family.
-    { phase: 'census', count: S.F > 0 ? S.G * S.F : 0 },
-    { phase: S.orientation === BY_GENES ? 'cells' : 'rows', count: S.entries },
-    { phase: S.orientation === BY_GENES ? 'genes' : 'gsum', count: S.entries },
-    { phase: 'place', count: S.n * (1 + S.P + S.F) + S.G },
+    { phase: 'census', count: S.F > 0 ? S.G * S.F : 0, calls: S.F > 0 ? 1 : 0 },
+    { phase: S.orientation === BY_GENES ? 'cells' : 'rows', count: S.entries, calls: S.blocks },
+    { phase: S.orientation === BY_GENES ? 'genes' : 'gsum', count: S.entries, calls: S.blocks },
+    { phase: 'place', count: S.n * (1 + S.P + S.F) + S.G, calls: 1 },
+
     ...QC_GATHERED.map(buffer => ({ exchange: 'gather', buffer, count: 1 })),
   ],
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes

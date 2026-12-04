@@ -16,22 +16,10 @@ import { shapeOf } from '../../../numerics/program.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { GRAPH_EIGEN } from '../../../numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER } from '../../../numerics/programs/graph-order.js';
+import { DIFFUSION_EIGEN, SMALL_SEGMENT } from './eigen-recipe.js';
 
 /** The operator: scanpy's density-normalised transitions, made symmetric (the one choice this method has). */
 const NORMALISE = 'density';
-
-/**
- * The block's columns beyond the components asked for, the filter's degree
- * and the rounds of the iteration: a fixed amount of work at every size, so
- * a share never costs more than a larger share (developer doc 40, the
- * trajectory's numerics, has the measurements behind each).
- */
-const OVERSAMPLING = 9;
-const DEGREE = 20;
-const ROUNDS = 8;
-
-/** The rows at most of a connected part solved whole rather than by the iteration (developer doc 40). */
-const SMALL_SEGMENT = 160;
 
 /** The eigen program's own parameters from a recipe's (`resolve`). */
 function eigenOf(params, seed) {
@@ -48,8 +36,9 @@ export const DIFFMAP_KERNEL = Object.freeze({
    */
   resolve(params, shape) {
     const { n_comps, random_state } = params;
+    const { oversampling, degree, rounds } = DIFFUSION_EIGEN;
     const resolved = {
-      params: { n_comps, normalise: NORMALISE, block: n_comps + OVERSAMPLING, degree: DEGREE, rounds: ROUNDS, small_segment: SMALL_SEGMENT },
+      params: { n_comps, normalise: NORMALISE, block: n_comps + oversampling, degree, rounds, small_segment: SMALL_SEGMENT },
       seed: random_state,
       columns: {},
     };

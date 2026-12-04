@@ -10,6 +10,9 @@
  * reference, the options as asked) an input left to Automatic is scanpy's
  * own usual one.
  *
+ * A root is also said in words here (`rootWords`), beside its lines: both
+ * say the same three ways a root is named.
+ *
  * @module app/compute/methods/lines
  */
 
@@ -203,3 +206,20 @@ export function rootCode(root, data, components) {
 
 /** The column of a diffusion map a root's end is taken on: the first after the stationary one. */
 const FIRST_COMPONENT = 1;
+
+/**
+ * The root in words, as a step's label says it: the cell a run found as
+ * the earliest of its category once it ran (its outcome's `root_cell`,
+ * which the data guard may withhold), a cell named outright, or the rule.
+ *
+ * @param {{field: string, category: string, cell: number|null}|null} root
+ * @param {{root_cell?: number}|null} outcome
+ * @param {any} quote
+ * @returns {string}
+ */
+export function rootWords(root, outcome, quote) {
+  if (root === null || root === undefined) return '';
+  const of = `${quote.bare(root.category)} (${quote.bare(root.field)})`;
+  if (root.cell !== null && root.cell !== undefined) return ` from cell ${formatCount(root.cell)} of ${of}`;
+  return typeof outcome?.root_cell === 'number' ? ` from cell ${formatCount(outcome.root_cell)}, the earliest of ${of}` : ` from the earliest cell of ${of}`;
+}

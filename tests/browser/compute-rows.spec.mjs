@@ -1308,6 +1308,18 @@ test('a row drawn anew while its run is under way prices and runs the method cho
   const run = prepare.locator('.compute-run');
   await method.selectOption('highly-variable-genes');
   await expect(status).toHaveText(/^600 cells · about /);
+  // Another method chosen: the line says nothing of the one before while the new one is priced.
+  const lineBefore = await status.textContent();
+  const lineAtChange = await method.evaluate(select => {
+    select.value = 'pca';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    return select.closest('[id^="analysis-panel-"]').querySelector('.compute-status').textContent;
+  });
+  expect(lineAtChange, `the line as the method changes, the one before having said "${lineBefore}"`).toBe('');
+  // PCA priced: it needs the gene selection first.
+  await expect(status).toHaveText(/^Needs gene selection · about /);
+  await method.selectOption('highly-variable-genes');
+  await expect(status).toHaveText(/^600 cells · about /);
   // The run's claim in the computed store is held until the walk lets it through, so the run is under way meanwhile;
   // the prices asked are counted while they are out.
   await exposeAdapter(page);

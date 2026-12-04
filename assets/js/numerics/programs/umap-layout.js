@@ -429,10 +429,11 @@ export const UMAP_LAYOUT = defineProgram({
 
   // The start in its values; the epochs in entries scanned.
   work: S => [
-    { phase: 'extent', count: S.n * S.dim },
-    { phase: 'stretch', count: S.n * S.dim },
-    { phase: 'weightMost', count: S.entriesMost },
-    { phase: 'epoch', count: (S.epochs - 1) * S.entriesMost },
+    { phase: 'extent', count: S.n * S.dim, calls: 1 },
+    { phase: 'stretch', count: S.n * S.dim, calls: 1 },
+    { phase: 'weightMost', count: S.entriesMost, calls: 1 },
+    { phase: 'epoch', count: (S.epochs - 1) * S.entriesMost, calls: Math.max(0, S.epochs - 1) },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes

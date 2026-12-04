@@ -96,7 +96,7 @@ const isExchange = name => /** @type {ReadonlyArray<unknown>} */ (EXCHANGES).inc
  */
 const TRANSPORTS = Object.freeze(['shared', 'handed']);
 
-const PROGRAM_KEYS = new Set(['id', 'wasm', 'shape', 'buffers', 'phases', 'plan', 'streams', 'workers', 'work', 'rates', 'examples']);
+const PROGRAM_KEYS = new Set(['id', 'wasm', 'shape', 'buffers', 'phases', 'plan', 'streams', 'workers', 'work', 'rates', 'warmup', 'examples']);
 const PHASE_KEYS = new Set(['units', 'weight', 'writes', 'sends', 'scratch', 'reads', 'partial', 'merged', 'run', 'merge', 'stream', 'owns', 'overwrites', 'folds', 'tiles', 'tile']);
 const BUFFER_KEYS = new Set(['type', 'length', 'role', 'row', 'consumed', 'over', 'stream', 'owned']);
 const STREAM_KEYS = new Set(['traversals', 'fewest', 'output']);
@@ -334,12 +334,15 @@ export class FoldTile {
 
 /**
  * One entry of what a run states it costs (`Program.work`): a phase with its
- * count; a phase's work done inside the calls of another phase (`by`), with
- * its count (a reader of a stream that makes the values it reads where
- * another run has a phase make them once, `workWithinOf`); or an exchange
- * of an owned buffer with how many times the plan makes it.
+ * count and how many times the plan calls it (`calls`, at most: each call
+ * costs a part of its own beside its count, its barrier and what its
+ * workers are handed, `worker-pool/kernel-run.js`); a phase's work done
+ * inside the calls of another phase (`by`), with its count (a reader of a
+ * stream that makes the values it reads where another run has a phase make
+ * them once, `workWithinOf`), which makes no call of its own; or an
+ * exchange of an owned buffer with how many times the plan makes it.
  *
- * @typedef {{phase: string, count: number}|{phase: string, count: number, by: string}|{exchange: 'gather', buffer: string, count: number}} StatedWork
+ * @typedef {{phase: string, count: number, calls: number}|{phase: string, count: number, by: string}|{exchange: 'gather', buffer: string, count: number}} StatedWork
  */
 
 /**
@@ -358,11 +361,16 @@ export class FoldTile {
  *   `extent` says its rows, a row's elements and their type
  * @property {((transport: 'shared'|'handed', poolSize: number, S: Object) => number)} [workers]
  * @property {(S: Object, params: Object) => Array<StatedWork>} work -
- *   By phase, its count of what one call of it costs; the work of a phase its plan does inside another phase's calls
- *   (`workWithinOf`); and each exchange of owned state the plan makes, with how many times (`exchangesOf`)
+ *   By phase, its count of what the run's calls of it cost and how many calls it makes at most; the work of a phase
+ *   its plan does inside another phase's calls (`workWithinOf`); and each exchange of owned state the plan makes,
+ *   with how many times (`exchangesOf`)
  * @property {Readonly<Record<'shared'|'handed', Readonly<Record<string, number>>>>} rates - By transport, then by
  *   phase: the nanoseconds one worker takes for one count of `work` as one of a gang of every worker the pool runs
- *   (the gang's time a count times its workers), where none was measured on this machine yet
+ *   (the gang's time a count times the workers the phase ran on, its units at most the gang's), beside the engine's
+ *   parts a run and a call, where none was measured on this machine yet
+ * @property {Readonly<Record<string, number>>} warmup - By phase, the nanoseconds a run of it takes beside its calls
+ *   and its count, once a run: its code coming up to speed on the workers of a fresh gang (each chain starts its
+ *   workers anew), beside the engine's part a run; none for a phase it does not name
  * @property {ReadonlyArray<{name: string, params: Object, inputs: (rng: Object) => Record<string, any>}>} examples
  */
 
@@ -551,6 +559,12 @@ export function defineProgram(definition) {
     }
   }
   const rates = Object.freeze({ shared: Object.freeze({ ...stated.shared }), handed: Object.freeze({ ...stated.handed }) });
+  const warmup = definition.warmup ?? {};
+  if (!isRecord(warmup)) refuse(id, 'warmup says, by phase, the nanoseconds a run of it takes for its code to come up to speed.');
+  for (const [name, ns] of Object.entries(warmup)) {
+    if (!Object.hasOwn(phases, name)) refuse(id, `warmup names '${name}', which is not one of its phases.`);
+    if (typeof ns !== 'number' || !(ns > 0) || !Number.isFinite(ns)) refuse(id, `warmup: '${name}' takes ${String(ns)}, not a number of nanoseconds above 0.`);
+  }
   const examples = definition.examples ?? [];
   if (!Array.isArray(examples)) refuse(id, 'examples must be a list of small cases.');
   const names = new Set();
@@ -573,6 +587,7 @@ export function defineProgram(definition) {
     workers: definition.workers,
     work: definition.work,
     rates,
+    warmup: Object.freeze({ ...warmup }),
     examples: Object.freeze(examples.map(example => Object.freeze({ ...example }))),
   });
 }
@@ -1458,8 +1473,8 @@ export function outputLengths(program, specs, lengths) {
  */
 function statedWork(program, S, params) {
   const work = program.work(S, params);
-  if (!Array.isArray(work)) refuse(program.id, 'work must answer a list of { phase, count }, { phase, count, by } and { exchange, buffer, count }.');
-  /** @type {Array<{phase: string, count: number}>} */
+  if (!Array.isArray(work)) refuse(program.id, 'work must answer a list of { phase, count, calls }, { phase, count, by } and { exchange, buffer, count }.');
+  /** @type {Array<{phase: string, count: number, calls: number}>} */
   const phases = [];
   /** @type {Array<{phase: string, count: number, by: string}>} */
   const within = [];
@@ -1470,18 +1485,21 @@ function statedWork(program, S, params) {
   /** @type {(name: unknown) => name is string} */
   const isPhase = name => typeof name === 'string' && Object.hasOwn(program.phases, name);
   for (const stated of work) {
-    if (!isRecord(stated)) refuse(program.id, `work holds ${String(stated)}, not a { phase, count }, a { phase, count, by } or an { exchange, buffer, count }.`);
-    const { phase, by, exchange, buffer, count } = /** @type {{phase?: unknown, by?: unknown, exchange?: unknown, buffer?: unknown, count?: unknown}} */ (stated);
+    if (!isRecord(stated)) refuse(program.id, `work holds ${String(stated)}, not a { phase, count, calls }, a { phase, count, by } or an { exchange, buffer, count }.`);
+    const { phase, by, exchange, buffer, count, calls } = /** @type {{phase?: unknown, by?: unknown, exchange?: unknown, buffer?: unknown, count?: unknown, calls?: unknown}} */ (stated);
     const name = exchange === undefined ? phase : exchange;
     if (typeof count !== 'number' || !(count >= 0)) refuse(program.id, `work: the count of '${String(name)}' is ${String(count)}, not a number of 0 or more.`);
     if (exchange === undefined) {
       if (!isPhase(phase)) refuse(program.id, `work names '${String(phase)}', which is not one of its phases.`);
       if (by === undefined) {
-        phases.push({ phase, count });
+        // A price counts each call of a phase beside its count: a phase says how many times its plan calls it at most.
+        if (!isCount(calls)) refuse(program.id, `work: the calls of '${phase}' are ${String(calls)}, not a whole number of 0 or more (how many times the plan calls it at most).`);
+        phases.push({ phase, count, calls: /** @type {number} */ (calls) });
         continue;
       }
       // Work done inside the calls of another phase is that phase's time: it is priced at the workers that phase runs on.
       if (!isPhase(by) || by === phase) refuse(program.id, `work: '${phase}' is done by '${String(by)}', which is not another of its phases.`);
+      if (calls !== undefined) refuse(program.id, `work: '${phase}' is done inside the calls of '${by}', so it makes no calls of its own.`);
       within.push({ phase, count, by });
       continue;
     }
@@ -1494,13 +1512,14 @@ function statedWork(program, S, params) {
 }
 
 /**
- * The work a run is made of, by phase, checked: what a price multiplies by
- * the measured time of one count.
+ * The work a run is made of, by phase, checked: its count and the calls of
+ * it the plan makes at most, which a price multiplies by the measured time
+ * of one count and of one call.
  *
  * @param {Readonly<Program>} program
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
- * @returns {Array<{phase: string, count: number}>}
+ * @returns {Array<{phase: string, count: number, calls: number}>}
  */
 export function workOf(program, S, params) {
   return statedWork(program, S, params).phases;

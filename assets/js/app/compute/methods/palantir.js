@@ -13,27 +13,11 @@ import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
 import { countNoun, formatCount, formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { PALANTIR_KERNEL } from '../kernels/palantir.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
-import { cellsCode, firstCode, rootCode } from './lines.js';
+import { cellsCode, firstCode, rootCode, rootWords } from './lines.js';
 import { SEED_OPTION } from './shared.js';
 
 /** What it stands for: Palantir's own run. */
 const REFERENCE = Object.freeze({ package: 'palantir', function: 'core.run_palantir' });
-
-/**
- * The root in words, as a step's label says it: the cell a run found as
- * the earliest of its category once it ran (its outcome's `root_cell`,
- * which the data guard may withhold), a cell named outright, or the rule.
- *
- * @param {{field: string, category: string, cell: number|null}|null} root
- * @param {{root_cell?: number}|null} outcome
- * @param {any} quote
- */
-function rootWords(root, outcome, quote) {
-  if (root === null || root === undefined) return '';
-  const of = `${quote.bare(root.category)} (${quote.bare(root.field)})`;
-  if (root.cell !== null && root.cell !== undefined) return ` from cell ${formatCount(root.cell)} of ${of}`;
-  return typeof outcome?.root_cell === 'number' ? ` from cell ${formatCount(outcome.root_cell)}, the earliest of ${of}` : ` from the earliest cell of ${of}`;
-}
 
 /** Palantir's keys of its diffusion maps. */
 const DIFFUSION_KEYS = Object.freeze({ components: 'DM_EigenVectors', multiscaled: 'DM_EigenVectors_multiscaled' });
@@ -120,15 +104,16 @@ export const PALANTIR = defineMethod({
   kernel: PALANTIR_KERNEL,
   refusals: {
     'terminal-is-root': ({ category, field }) => `${category} (${field}) is the root's category, where the process starts: it is no terminal state of it.`,
-    'root-unplaced': () => 'The root has no coordinates in Palantir\'s diffusion maps: its row of them is not a number, or the maps hold no component of its connected part. Choose another root, or make the maps with more components (Components).',
+    'root-unplaced': () => 'The root has no coordinates in Palantir\'s diffusion maps: it has no edge in their graph (its row of them is not a number), or the maps hold no component of its connected part. Choose another root; for the second, make the maps with more components (Components).',
     'root-part-at-one-point': ({ cells }) => `The root's connected part of the diffusion maps (${formatCountOf(cells, 'cell')}) lies at one point of the multiscale space: the maps hold none of its diffusion components. Make Palantir's diffusion maps with more components (Components).`,
-    'no-space': ({ components }) => `Palantir's diffusion maps here (${formatCountOf(components, 'component')}) hold no diffusion component, only the stationary one of each connected part of their graph: their multiscale space has no column to order the cells in. Make them with more components (Components) than the graph has connected parts.`,
+    'no-space': ({ components }) => `Palantir's diffusion maps here (${formatCountOf(components, 'component')}) hold no diffusion component: their multiscale space has no column to order the cells in. Either their graph has no edge (a scope of one cell, or of copies of one cell), or it holds only the stationary component of each of its connected parts; for the second, make them with more components (Components) than the graph has connected parts.`,
   },
   recorded: {
     metric: 'Distance',
     exact: 'Exact search',
     trees: 'Trees',
     columns_searched: 'Neighbors searched',
+    columns_joined: 'Neighbors joined a round',
     leaf_size: 'Leaf size',
     rounds: 'Rounds at most',
     delta: 'Stops under this share of entries changed',

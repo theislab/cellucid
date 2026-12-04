@@ -75,6 +75,7 @@ export const PALANTIR_DIFFMAP = defineMethod({
     exact: 'Exact search',
     trees: 'Trees',
     columns_searched: 'Neighbors searched',
+    columns_joined: 'Neighbors joined a round',
     leaf_size: 'Leaf size',
     rounds: 'Rounds at most',
     delta: 'Stops under this share of entries changed',

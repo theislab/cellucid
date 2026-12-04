@@ -91,7 +91,7 @@ function program(parts = {}, phase = {}) {
       yield ['fill'];
       return { summary: {} };
     },
-    work: () => [{ phase: 'fill', count: 8 }],
+    work: () => [{ phase: 'fill', count: 8, calls: 1 }],
     ...parts,
   });
 }
@@ -128,6 +128,12 @@ test('a malformed program is refused, naming the program and the part', () => {
   refusedNaming(() => program({ rates: { shared: { fill: 1 }, handed: {} } }), "'fill'");
   assert.deepEqual(program({ rates: { shared: { fill: 1 }, handed: { fill: 2 } } }).rates, { shared: { fill: 1 }, handed: { fill: 2 } });
   assert.deepEqual(program({}).rates, { shared: {}, handed: {} });
+  // A part a run a phase's code takes to come up to speed is stated of a phase the program has, in nanoseconds above 0.
+  refusedNaming(() => program({ warmup: [5] }), 'warmup');
+  refusedNaming(() => program({ warmup: { mill: 5 } }), "'mill'");
+  refusedNaming(() => program({ warmup: { fill: 0 } }), "'fill'");
+  assert.deepEqual(program({ warmup: { fill: 5 } }).warmup, { fill: 5 });
+  assert.deepEqual(program({}).warmup, {});
   refusedNaming(() => program({ examples: [{ name: 'one', params: {}, inputs: () => ({}) }, { name: 'one', params: {}, inputs: () => ({}) }] }), 'one');
 });
 
@@ -208,24 +214,34 @@ test('a member makes a phase\'s scratch only where a unit of it runs, and gives 
   }
 });
 
-test('a plan calls its own phases with numbers and ends with a summary; its work names its phases and the exchanges of owned state it makes', () => {
+test('a plan calls its own phases with numbers and ends with a summary; its work names its phases, the calls of each and the exchanges of owned state it makes', () => {
   const run = parts => () => runInline(program(parts), { params: {}, inputs: {} });
   refusedNaming(run({ *plan() { yield ['mill']; return { summary: {} }; } }), "'mill'");
   refusedNaming(run({ *plan() { yield ['fill', 'twice']; return { summary: {} }; } }), "'fill'");
   refusedNaming(run({ *plan() { yield ['fill']; } }), 'summary');
   refusedNaming(run({ *plan() { yield ['fill']; return { summary: { text: 'no' } }; } }), "'text'");
   refusedNaming(run({ *plan() { yield ['fill']; return { summary: {}, lengths: { out: 9 } }; } }), "'out'");
-  refusedNaming(() => workOf(program({ work: () => [{ phase: 'mill', count: 1 }] }), {}, {}), "'mill'");
-  assert.deepEqual(workOf(program(), {}, {}), [{ phase: 'fill', count: 8 }]);
+  refusedNaming(() => workOf(program({ work: () => [{ phase: 'mill', count: 1, calls: 1 }] }), {}, {}), "'mill'");
+  assert.deepEqual(workOf(program(), {}, {}), [{ phase: 'fill', count: 8, calls: 1 }]);
+  // A phase says how many times its plan calls it (a price counts each call), and work done inside another phase's
+  // calls makes none of its own.
+  for (const calls of [undefined, -1, 1.5]) refusedNaming(() => workOf(program({ work: () => [{ phase: 'fill', count: 8, calls }] }), {}, {}), "calls of 'fill'");
+  const base = program();
+  const twoPhases = { ...base, phases: { ...base.phases, more: base.phases.fill } };
+  refusedNaming(() => workOf({ ...twoPhases, work: () => [{ phase: 'fill', count: 8, calls: 1 }, { phase: 'more', count: 2, by: 'fill', calls: 1 }] }, {}, {}), "'more'");
   // An exchange is of an owned state buffer, and apart from the phases' work.
   refusedNaming(() => exchangesOf(program({ work: () => [{ exchange: 'swap', buffer: 'out', count: 1 }] }), {}, {}), "'swap'");
   refusedNaming(() => exchangesOf(program({ work: () => [{ exchange: 'gather', buffer: 'out', count: 1 }] }), {}, {}), "'out'");
   const S = shapeOf(TOY_OWNED_LATE, {}, { seed: 24 });
   assert.deepEqual(exchangesOf(TOY_OWNED_LATE, S, {}), [{ exchange: 'gather', buffer: 'acc', count: 1 }]);
-  assert.deepEqual(workOf(TOY_OWNED_LATE, S, {}), [{ phase: 'fill', count: 6 }]);
-  // A guarded run in one thread fails a plan that makes an exchange its work does not state: no price would count it.
-  const unstated = Object.freeze({ ...TOY_OWNED_LATE, id: 'toy-owned-unstated', work: S => [{ phase: 'fill', count: S.units }] });
-  assert.throws(() => runInline(unstated, { params: {}, inputs: TOY_OWNED_LATE.examples[0].inputs(makeStream(1)), guard: true }), /'toy-owned-unstated'.*'gather:acc'/);
+  assert.deepEqual(workOf(TOY_OWNED_LATE, S, {}), [{ phase: 'fill', count: 6, calls: 2 }]);
+  // A guarded run in one thread fails a plan that makes an exchange its work does not state, or calls a phase more
+  // often than it states: no price would count it.
+  const inputs = TOY_OWNED_LATE.examples[0].inputs(makeStream(1));
+  const unstated = Object.freeze({ ...TOY_OWNED_LATE, id: 'toy-owned-unstated', work: S => [{ phase: 'fill', count: S.units, calls: 2 }] });
+  assert.throws(() => runInline(unstated, { params: {}, inputs, guard: true }), /'toy-owned-unstated'.*'gather:acc'/);
+  const fewer = Object.freeze({ ...TOY_OWNED_LATE, id: 'toy-owned-fewer', work: S => [{ phase: 'fill', count: S.units, calls: 1 }, { exchange: 'gather', buffer: 'acc', count: 1 }] });
+  assert.throws(() => runInline(fewer, { params: {}, inputs, guard: true }), /'toy-owned-fewer'.*'fill' 2 times, more than the 1/);
 });
 
 test('an input is given whole and of its type', () => {
@@ -951,7 +967,7 @@ test('a plan names a stream\'s blocks in order and no further than its last; a g
       yield ['read'];
       return { summary: {} };
     },
-    work: S => [{ phase: 'fill', count: S.units }, { exchange: 'gather', buffer: 'acc', count: 2 }],
+    work: S => [{ phase: 'fill', count: S.units, calls: 1 }, { exchange: 'gather', buffer: 'acc', count: 2 }],
   });
   refusedNaming(() => runInline(twice, { params: {}, inputs: {} }), "follows an exchange of 'acc'");
   // The same block again, and a plan that ends before the last block, are a plan's to make.

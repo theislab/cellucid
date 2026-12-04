@@ -29,6 +29,11 @@
  * the labeling its result read (a graph of groups, each group's size) holds
  * its values by that labeling's categories in order, so it is written only
  * where the object's column, as the apply leaves it, has those categories.
+ * An element read as **parts** (a graph of groups) is handed to a step that
+ * reads it not whole but as the arrays its `parts` name, each with the slot
+ * it is read from: its record's lists from `uns`, and each cell's group from
+ * the `obs` column it follows. The price, the plan and the run read a
+ * result's element by its structure's parts, never by its name.
  *
  * Pure: importable in Node, where the shared file is made.
  *
@@ -131,16 +136,34 @@ export const STRUCTURE_SLOTS = Object.freeze(Object.keys(ELEMENT_SLOTS).filter(s
  * @property {string|null} lands - What landing does with it (`LANDINGS`)
  * @property {string|null} with - The structure of the same result it is written only with, an array of the cells; null for none
  * @property {string|null} follows - What its values are by besides its rows (`FOLLOWS_RULES`); only in `uns`; null for none
+ * @property {Readonly<Record<string, string>>|null} parts - Of an element a step reads as parts (`PARTS_SLOTS`): by
+ *   part, the slot it is read from; null for an element read whole or element by element
  */
+
+/**
+ * The slots a part of an element read as parts is read from, each in
+ * words: its record's arrays from the element itself, in `uns`; each cell's
+ * category of the labeling the element follows, from that `obs` column.
+ */
+const PARTS_SLOTS = Object.freeze({
+  uns: 'An array of the record, read whole from the element.',
+  obs: 'Each cell\'s category of the labeling the element follows, read as its code from that obs column at the cells of the run.',
+});
 
 /**
  * Every structure a method writes. The shared golden history holds an
  * element of each, so every writer runs on real values
  * (`tests/computed-copy-contract.test.mjs`, the packages' structure-table
- * tests). A form, `with` and `follows` are said only where a structure has
- * them.
+ * tests). A form, `with`, `follows` and `parts` are said only where a
+ * structure has them.
  *
- * @type {Record<string, Omit<Structure, 'form'|'with'|'follows'> & {form?: string|null, with?: string|null, follows?: string|null}>}
+ * A graph of groups is read by a PAGA start as each cell's group (`codes`),
+ * its connectivities' upper triangle as lists of the groups and weights
+ * (`edgeA`, `edgeB`, `edgeW`: `data/anndata/paga-record.js`) and its
+ * places (`pos`).
+ *
+ * @type {Record<string, Omit<Structure, 'form'|'with'|'follows'|'parts'> & {form?: string|null, with?: string|null, follows?: string|null,
+ *   parts?: Record<string, string>|null}>}
  */
 const TABLE = {
   'obs.labels': { slot: 'obs', encoding: 'categorical', outside: 'missing', unused: null, lands: 'color' },
@@ -164,7 +187,10 @@ const TABLE = {
   'uns.eigenvalues': { slot: 'uns', encoding: 'array', outside: null, unused: null, lands: null, with: 'obsm.components' },
   'uns.cell': { slot: 'uns', form: 'cell', encoding: 'numeric-scalar', outside: null, unused: null, lands: null },
   'uns.cells': { slot: 'uns', form: 'cells', encoding: 'string-array', outside: null, unused: null, lands: null },
-  'uns.abstraction': { slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: 'overlay', follows: 'labeling' },
+  'uns.abstraction': {
+    slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: 'overlay', follows: 'labeling',
+    parts: { codes: 'obs', edgeA: 'uns', edgeB: 'uns', edgeW: 'uns', pos: 'uns' },
+  },
   'uns.sizes': { slot: 'uns', encoding: 'array', outside: null, unused: null, lands: null, follows: 'labeling' },
 };
 
@@ -183,6 +209,7 @@ export function checkStructure(id, structure, table) {
   const { slot, encoding, outside, unused, lands } = structure;
   const joined = structure.with ?? null;
   const follows = structure.follows ?? null;
+  const parts = structure.parts ?? null;
   if (!STRUCTURE_SLOTS.includes(slot) || !id.startsWith(`${slot}.`)) fail(`is named by its slot, one of ${STRUCTURE_SLOTS.join(', ')}.`);
   const { axis, forms } = ELEMENT_SLOTS[slot];
   // A form is said only where it is not the slot's first, so a structure's form has one spelling.
@@ -201,13 +228,47 @@ export function checkStructure(id, structure, table) {
   if (unused !== null && axis !== 'genes') fail('says what an unused gene holds, and is not on the genes.');
   // An element on an axis is placed by its rows; only an uns value can be by the categories of another column.
   if (follows !== null && slot !== 'uns') fail(`follows the ${follows} of its result, and is not in uns.`);
+  if (parts !== null) {
+    // Read as parts, a record of uns: its arrays from itself, each cell's group from the labeling it follows.
+    if (formOf(structure) !== 'value' || encoding !== 'dict') fail('is read as parts, and is not a record of uns.');
+    const slots = Object.values(parts);
+    if (slots.length === 0) fail('is read as parts, and names none.');
+    for (const [part, partSlot] of Object.entries(parts)) {
+      if (!Object.hasOwn(PARTS_SLOTS, partSlot)) fail(`reads its part '${part}' from ${String(partSlot)}, not one of ${Object.keys(PARTS_SLOTS).join(', ')}.`);
+    }
+    if (slots.includes('obs') && follows !== 'labeling') fail('reads each cell\'s group as a part, and follows no labeling.');
+  }
   if (joined !== null) {
     const other = table[joined];
     if (other === undefined || other === structure) fail(`is written with '${joined}', which is not another structure.`);
     if (!STRUCTURE_SLOTS.includes(other.slot) || ELEMENT_SLOTS[other.slot].axis !== 'cells' || formOf(other) !== 'array') fail(`is written with '${joined}', which is not an array of the cells.`);
   }
-  return Object.freeze({ slot, form, encoding, outside, unused, lands, with: joined, follows });
+  return Object.freeze({ slot, form, encoding, outside, unused, lands, with: joined, follows, parts: parts === null ? null : Object.freeze({ ...parts }) });
 }
+
+/**
+ * The output among `outputs` (a method's) that a step reads as parts, one
+ * of which is `part`, with the slot that part is read from: null where no
+ * output is read as parts or none has that part.
+ *
+ * @param {ReadonlyArray<{role: string, structure: string}>} outputs
+ * @param {string} part
+ * @returns {{role: string, slot: string}|null}
+ */
+export function outputPart(outputs, part) {
+  for (const output of outputs) {
+    const slot = STRUCTURES[output.structure]?.parts?.[part];
+    if (slot !== undefined) return { role: output.role, slot };
+  }
+  return null;
+}
+
+/**
+ * Whether a step reads the element of `structure` as parts (`Structure.parts`).
+ *
+ * @param {string} structure
+ */
+export const readAsParts = structure => (STRUCTURES[structure]?.parts ?? null) !== null;
 
 /**
  * Every structure a method may write: `<slot>.<what it is>`.
@@ -235,7 +296,8 @@ export function namingElement(elements) {
  * The table as the document the packages read: each structure with its form
  * and its slot's axis written beside it, so a writer keys by them and keeps
  * no slot table of its own. Schema 3: a structure's form is its own (a slot
- * takes several), and `follows` is written.
+ * takes several), and `follows` is written. A structure's `parts` are how a
+ * step of this app reads it, which no writer needs: not written.
  */
 export function structuresDocument() {
   return {

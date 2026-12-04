@@ -51,6 +51,7 @@ const HOLDS = Object.freeze({
   paga: 'adata.uns["paga"]["pos"].shape[1] == 2 and "clusters_sizes" in adata.uns',
   leiden: 'adata.obs["leiden"].nunique() > 2',
   palantir: 'adata.obs["palantir_pseudotime"].max() == 1 and adata.obs["palantir_pseudotime"].min() == 0',
+  'draw-graph': 'adata.obsm["X_draw_graph_fa"].shape == (adata.n_obs, 2) and adata.uns["draw_graph"]["params"]["layout"] == "fa"',
 });
 
 /** The file holds no neighbors record, no result of this session: what a chain takes away so a step meets a file as it opens. */
@@ -73,6 +74,14 @@ const palantirMaps = () => step('palantir-diffmap', {}, { rep: read('obsm', 'X_p
 const trends = (asked, inputs, lineage, before = []) => step(
   'gene-trends', { values: 'lognorm', target_sum: 10000, ...asked }, { ...matrix(), ...inputs },
   `trends_of.varm["gene_trends_${lineage}"].shape[0] == trends_of.n_vars`, before,
+);
+/** The density of `basis`, by `groupby` where given: the recipe's embedding, its groups and its dimensions (2 unless asked). */
+const density = (asked, basis, groupby, holds, before = []) => step(
+  'embedding-density', { dimensions: 2, ...asked, basis, groupby }, { embedding: read('obsm', basis), groups: read('obs', groupby) }, holds, before,
+);
+/** A t-SNE from its own neighbors, made in the run (their distances), of the latent `rep` at its `columns`. */
+const tsne = (asked, rep, holds, before = [], columns = null) => step(
+  'tsne', asked, { graph: read('obsp', 'tsne_neighbors_distances', MADE, { directed: true }), rep: read('obsm', rep, FILE, { columns }) }, holds, before,
 );
 const marked = 'adata.var["highly_variable"] = np.arange(adata.n_vars) < 60';
 const selected = { genes: read('var', 'highly_variable', MADE) };
@@ -114,6 +123,15 @@ export const CHAINS = Object.freeze([
       step('umap', { init_pos: 'paga' }, { ...graph('connectivities'), paga: read('uns', 'paga', MADE, { keys: { paga: 'paga' } }) }, HOLDS.umap, noRecord()),
       step('umap', { init_pos: 'paga', n_components: 3 }, { ...graph('connectivities'), paga: read('uns', 'paga', MADE, { keys: { paga: 'paga' } }) }, 'adata.obsm["X_umap"].shape[1] == 3', noRecord()),
       step('umap', { init_pos: 'paga' }, { ...graph('connectivities'), paga: read('uns', 'paga_2', FILE, { keys: { paga: 'paga_2' } }) }, HOLDS.umap, [...noRecord(), 'adata.uns["paga_2"] = adata.uns.pop("paga")', 'del adata.uns["paga_2"]["pos"]']),
+    ],
+  },
+  {
+    id: 'ForceAtlas2 of the stored graph from each start', dataset: 'pancreas', needs: ['igraph', 'fa2_modified'], steps: [
+      step('draw-graph', { maxiter: 100 }, { ...graph('connectivities'), rep: read('obsm', 'X_pca') }, HOLDS['draw-graph'], noRecord()),
+      step('draw-graph', { init_pos: 'spectral', n_components: 3, maxiter: 50 }, graph('connectivities'), 'adata.obsm["X_draw_graph_fa_3d"].shape[0] == adata.n_obs and "draw_graph_3d" in adata.uns', noRecord()),
+      step('draw-graph', { key_added: 'mine', theta: 1.2, maxiter: 50 }, { ...graph('connectivities'), rep: read('obsm', 'X_pca', FILE, { columns: [0, 30] }) }, '"mine" in adata.obsm and "mine" in adata.uns', noRecord()),
+      step('paga', CLUSTERS, { ...groups, ...graph('connectivities') }, HOLDS.paga),
+      step('draw-graph', { init_pos: 'paga', maxiter: 50 }, { ...graph('connectivities'), paga: read('uns', 'paga', MADE, { keys: { paga: 'paga' } }) }, HOLDS['draw-graph'], noRecord()),
     ],
   },
   {
@@ -174,6 +192,22 @@ export const CHAINS = Object.freeze([
     id: 'groups of some of the cells', dataset: 'pancreas', needs: ['igraph'], steps: [
       step('leiden', { cells: SOME }, graph('connectivities'), subset(HOLDS.leiden)),
       step('paga', { ...CLUSTERS, cells: SOME }, { ...groups, ...graph('connectivities') }, subset(HOLDS.paga)),
+    ],
+  },
+  {
+    id: 'the density of cells in embeddings of 2 and 3 dimensions', dataset: 'pancreas', needs: [], steps: [
+      density({}, 'X_umap', null, 'adata.obs["umap_density"].min() == 0 and adata.uns["umap_density_params"]["covariate"] is None'),
+      density({ groupby: 'clusters' }, 'X_umap', 'clusters', 'adata.uns["umap_density_clusters_params"] == {"covariate": "clusters", "components": [1, 2]}'),
+      density({ dimensions: 3, groupby: 'clusters' }, 'X_umap_3d', 'clusters', 'adata.uns["umap_3d_density_clusters_params"]["components"] == [1, 2, 3] and adata.obs["umap_3d_density_clusters"].between(0, 1).all()'),
+      density({}, 'flat', null, '"flat_density" in adata.obs', ['adata.obsm["flat"] = adata.obsm["X_umap"].copy()']),
+      density({ key_added: 'crowding', cells: SOME }, 'X_umap', null, 'subset.obs["crowding"].max() == 1 and "crowding_params" in subset.uns'),
+    ],
+  },
+  {
+    id: 't-SNE from neighbors of its own', dataset: 'pancreas', needs: [], steps: [
+      tsne({}, 'X_pca', 'adata.obsm["X_tsne"].shape == (adata.n_obs, 2) and adata.uns["tsne"]["params"]["perplexity"] == 30'),
+      tsne({ perplexity: 10, learning_rate: 800, random_state: 3, key_added: 'X_mine' }, 'X_pca', 'adata.obsm["X_mine"].shape == (adata.n_obs, 2) and adata.uns["X_mine"]["params"]["learning_rate"] == 800', [], [0, 30]),
+      tsne({ cells: SOME }, 'X_pca', subset('adata.obsm["X_tsne"].shape == (adata.n_obs, 2)')),
     ],
   },
   {

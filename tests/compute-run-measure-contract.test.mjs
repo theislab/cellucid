@@ -1,20 +1,21 @@
 /**
  * The scale spec's measurement of a Compute run (`browser/helpers/compute-run-measure.mjs`), run against a page
- * stand-in whose clock, frames, timers, queue and memory model the test drives: the memory model is never read
- * inside a frame the measurement times, a run shorter than the sampling interval is still counted, and the run's
- * frames are watched until they are ended.
+ * stand-in whose clock, frames, queue and memory model the test drives: the memory model is never read inside a
+ * frame the measurement times, it is read at each change of what it counts (a part held for an instant is counted),
+ * and the run's frames are watched until they are ended.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MEMORY_SAMPLE_MS, endFrames, measureRun } from './browser/helpers/compute-run-measure.mjs';
+import { endFrames, measureRun } from './browser/helpers/compute-run-measure.mjs';
 
 const FRAME_MS = 16;
 
 /**
  * A page for `measureRun`: `script` is what the run does once dispatched, each item one task of the page given the
- * page's controls (`frameAt`, `emit`, `setComputeBytes`); `readMs`: what one read of its memory model takes.
+ * page's controls (`frameAt`, `emit`, `setComputeBytes`, which the memory model announces as its pages' does);
+ * `readMs`: what one read of its memory model takes.
  */
 function standInPage(script, { readMs = 0 } = {}) {
   let now = 0;
@@ -23,6 +24,7 @@ function standInPage(script, { readMs = 0 } = {}) {
   const timers = new Map();
   let nextTimer = 1;
   const listeners = new Set();
+  const memoryListeners = new Set();
   let computeBytes = 0;
   const reads = { all: 0, inFrame: 0 };
 
@@ -56,6 +58,7 @@ function standInPage(script, { readMs = 0 } = {}) {
     },
     setComputeBytes(bytes) {
       computeBytes = bytes;
+      for (const listener of memoryListeners) listener('working set');
     },
     advanceTo,
   };
@@ -70,6 +73,10 @@ function standInPage(script, { readMs = 0 } = {}) {
     },
     clearInterval(id) {
       timers.delete(id);
+    },
+    _cellucidMemoryChanges(listener) {
+      memoryListeners.add(listener);
+      return () => memoryListeners.delete(listener);
     },
     _cellucidMemory() {
       reads.all += 1;
@@ -97,7 +104,7 @@ function standInPage(script, { readMs = 0 } = {}) {
       },
     },
   };
-  return { scope, reads, timers, listeners, page: controls };
+  return { scope, reads, timers, listeners, memoryListeners, page: controls };
 }
 
 const running = state => [{ method: 'qc-flags', state }];
@@ -131,7 +138,7 @@ const shortRun = [
 
 test('the memory model is read only outside the frames the measurement times, which last until they are ended', async () => {
   const { scope, reads, page } = standInPage(shortRun);
-  await measureRun({ type: 'compute.qc-flags', params: {}, sampleEveryMs: MEMORY_SAMPLE_MS }, scope);
+  await measureRun({ type: 'compute.qc-flags', params: {} }, scope);
   // What the landing draws after the run has left the queue is the run's too: a frame of 40 ms then.
   page.frameAt(8 * FRAME_MS + 40);
   page.frameAt(9 * FRAME_MS + 40);
@@ -149,10 +156,9 @@ test('the memory model is read only outside the frames the measurement times, wh
   assert.throws(() => endFrames(null, scope), /No run's frames are watched/);
 });
 
-test('a run shorter than the sampling interval is counted from the queue\'s events, and nothing is left running', async () => {
-  assert.ok(100 < MEMORY_SAMPLE_MS, 'the chain is open for less than one interval');
-  const { scope, timers, listeners } = standInPage(shortRun);
-  const measured = await measureRun({ type: 'compute.qc-flags', params: {}, sampleEveryMs: MEMORY_SAMPLE_MS }, scope);
+test('a run\'s computations are counted at each change of the memory model, and nothing is left listened to', async () => {
+  const { scope, timers, listeners, memoryListeners } = standInPage(shortRun);
+  const measured = await measureRun({ type: 'compute.qc-flags', params: {} }, scope);
   // Only the parts of computations count, a worker's (its reads) too: the open cells, the results a worker holds
   // (`computed maps`) and its other parts are not the run's. Each part is said at its own most, under its name without its worker or its number.
   assert.equal(measured.countedBytes, 4_096 + 1_024);
@@ -160,28 +166,26 @@ test('a run shorter than the sampling interval is counted from the queue\'s even
   assert.deepEqual(measured.steps, [{ method: 'qc-flags', reused: false, ms: 70 }]);
   assert.equal(measured.ms, 7 * FRAME_MS);
   assert.deepEqual(measured.outcome, { cells: 3 });
-  assert.equal(timers.size, 0, 'the sampling timer is cleared');
+  assert.equal(timers.size, 0, 'no timer is left');
   assert.equal(listeners.size, 0, 'the queue is no longer listened to');
-  await assert.rejects(measureRun({ type: 'compute.qc-flags', params: {}, sampleEveryMs: MEMORY_SAMPLE_MS }, scope), /still watched/);
+  assert.equal(memoryListeners.size, 0, 'the memory model is no longer listened to');
+  await assert.rejects(measureRun({ type: 'compute.qc-flags', params: {} }, scope), /still watched/);
   endFrames(null, scope);
 });
 
-test('a long run is sampled on the timer between the queue\'s events, and what a sample cost is said', async () => {
-  // The chain holds more for a while between two events of the queue (a stand-in for a part the model counts
-  // without an event of the queue): the timer sees it.
+test('a part held for an instant between two of the queue\'s events is counted, and what a read cost is said', async () => {
+  // The chain holds more for no time at all between two events of the queue: only the model's own change sees it.
   const { scope } = standInPage([
     page => page.emit('started', 0, running('running')),
     page => {
       page.setComputeBytes(1_000);
-      page.advanceTo(MEMORY_SAMPLE_MS - 1);
       page.setComputeBytes(8_000);
-      page.advanceTo(MEMORY_SAMPLE_MS + 1);
       page.setComputeBytes(1_000);
     },
     page => page.emit('progress', 0, running('done')),
     page => page.emit('ended', null, running('done')),
   ], { readMs: 0.25 });
-  const measured = await measureRun({ type: 'compute.qc-flags', params: {}, sampleEveryMs: MEMORY_SAMPLE_MS }, scope);
+  const measured = await measureRun({ type: 'compute.qc-flags', params: {} }, scope);
   assert.equal(measured.countedBytes, 10_000);
   assert.equal(measured.sampledMs, 0.25, 'what one read of the memory model cost the page is said');
 });

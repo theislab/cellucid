@@ -10,8 +10,16 @@
  * part, added in range order on one unit, so the latent is read in place
  * and never copied and the bits are the same on any gang. A row of the
  * latent with a value that is not finite is left out of the sums and has no
- * start: its row is NaN. A latent of fewer columns than `dim` leaves the
- * start's last dimensions at 0.
+ * start: its row is NaN.
+ *
+ * A latent of fewer columns than `dim` has no `dim` principal components,
+ * and a start along an axis it has none for would be one value for every
+ * cell, a plane no layout's forces leave: it is refused
+ * (`latent-too-narrow`, with the latent's columns and the start's
+ * dimensions), as scikit-learn's PCA refuses more components than
+ * features, and so umap-learn's, openTSNE's and scanpy's PCA starts. A
+ * spectral start takes the components the latent has (`spectral-start.js`
+ * places a part along the others), so `dim` may be 1.
  *
  * Inputs: `latent` (f32, n rows of `d`). Output: `start` (f32, n rows of
  * `dim`), in the latent's own units (not stretched). Summary: `placed`, the
@@ -23,6 +31,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { symmetricEigen, symmetricEigenWorkLength } from '../linalg/sym-eigen.js';
 import { defineProgram } from '../program.js';
+import { KernelRefusal } from '../refusal.js';
 import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
 
 /** @returns {never} */
@@ -37,8 +46,9 @@ export const LATENT_START = defineProgram({
   shape(params, lengths) {
     const { d, dim } = params;
     if (!Number.isSafeInteger(d) || d < 1) refuse(`d is ${String(d)}, not a whole number of 1 or more.`);
-    if (dim !== 2 && dim !== 3) refuse(`a start has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (dim !== 1 && dim !== 2 && dim !== 3) refuse(`a start has 1, 2 or 3 dimensions, not ${String(dim)}.`);
     if (!Number.isSafeInteger(lengths.latent) || lengths.latent % d !== 0) refuse(`the latent holds ${formatCountOf(lengths.latent ?? 0, 'value')}, not whole rows of ${d}.`);
+    if (d < dim) throw new KernelRefusal('latent-too-narrow', { columns: d, dimensions: dim });
     const n = lengths.latent / d;
     const rowUnit = rowUnitOf(n);
     return {
@@ -119,8 +129,7 @@ export const LATENT_START = defineProgram({
           }
         }
         symmetricEigen(eigen, d, eigen);
-        // A latent of fewer dimensions than the start leaves the start's last ones flat.
-        for (let x = 0; x < Math.min(dim, d) * d; x++) basis[d + x] = eigen[x];
+        for (let x = 0; x < dim * d; x++) basis[d + x] = eigen[x];
       },
     },
 
@@ -161,10 +170,11 @@ export const LATENT_START = defineProgram({
 
   // In latent values: each read with its row's others, then once more.
   work: S => [
-    { phase: 'moments', count: (S.n * S.d * (S.d + 1)) / 2 },
+    { phase: 'moments', count: (S.n * S.d * (S.d + 1)) / 2, calls: 1 },
     // The spread's eigenvectors, of a d × d matrix.
-    { phase: 'solve', count: S.d * S.d * S.d },
-    { phase: 'project', count: S.n * S.d * S.dim },
+    { phase: 'solve', count: S.d * S.d * S.d, calls: 1 },
+    { phase: 'project', count: S.n * S.d * S.dim, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
@@ -192,9 +202,9 @@ export const LATENT_START = defineProgram({
       },
     },
     {
-      name: 'a latent of fewer columns than the start',
-      params: { d: 2, dim: 3 },
-      inputs: rng => ({ latent: exampleLatent(rng, 90, 2) }),
+      name: 'one component, of a latent of one column',
+      params: { d: 1, dim: 1 },
+      inputs: rng => ({ latent: exampleLatent(rng, 90, 1) }),
     },
     {
       name: 'every cell at one place',

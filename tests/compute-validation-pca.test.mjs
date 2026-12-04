@@ -33,18 +33,13 @@
  * (`numerics-programs.test.mjs`, the program's examples).
  */
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { keysAt } from '../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { PCA_KERNEL, elbowOf } from '../assets/js/app/compute/kernels/pca.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
-import { openDatasetStore } from '../assets/js/data/anndata/open.js';
-import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
-import { fillPassOrder, matrixPassMajors, streamFree, streamMatrix } from '../assets/js/data/anndata/reader/matrix-pass.js';
-import { readHandoff } from '../assets/js/numerics/engine/handoff.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
 import { blocksOf, exampleCounts, inMemoryMatrix, passOrderOf } from '../assets/js/numerics/pass/blocks.js';
@@ -54,13 +49,13 @@ import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
 import { KRYLOV_STEPS, PCA_KRYLOV, krylovSizes } from '../assets/js/numerics/programs/pca-krylov.js';
 import { transformValue } from '../assets/js/numerics/expression-values.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { siblingRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
-import { cutOf, passMatrixOf, streamReader, wireOf } from './helpers/matrix-pass.mjs';
+import { openReader } from './helpers/compute-reads.mjs';
+import { datasetSource, readPass, skipAbsentDataset } from './helpers/dataset-folder.mjs';
+import { passMatrixOf } from './helpers/matrix-pass.mjs';
 
 const REFERENCES = new URL('./fixtures/compute/pca-reference/', import.meta.url);
 const INDEX = JSON.parse(readFileSync(new URL('index.json', REFERENCES), 'utf8'));
-const DATASETS_ROOT = siblingRoot('cellucid-datasets');
 
 const bitsOf = values => Buffer.from(values.buffer, values.byteOffset, values.byteLength);
 const typed = (file, Type) => {
@@ -80,9 +75,6 @@ function paramsOf(caseOf, { k, cells, genes }) {
     ...(caseOf.values === 'pearson_residuals' ? { theta: caseOf.theta, clip: caseOf.clip } : {}),
   };
 }
-
-/** A pass's blocks as a block source of the cut they were read under. */
-const sourceOf = (cut, blocks) => ({ stream: true, integers: cut.integers, plan: cut.plan, block: j => blocks[j] });
 
 // ---------------------------------------------------------------------------
 // Exact cases
@@ -333,48 +325,10 @@ test('pca-krylov: on counts an entry that is not a count ends the run after one 
 // scanpy's ARPACK
 // ---------------------------------------------------------------------------
 
-/** A folder on this disk as a person picks it. */
-function pickedFolder(dir) {
-  const files = new Map();
-  const walk = (at, relative) => {
-    for (const name of readdirSync(at)) {
-      const full = path.join(at, name);
-      const inside = relative === '' ? name : `${relative}/${name}`;
-      if (statSync(full).isDirectory()) walk(full, inside);
-      else files.set(inside, new File([readFileSync(full)], name));
-    }
-  };
-  walk(dir, '');
-  return { files, rootName: path.basename(dir) };
-}
-
-/** A dataset of the references open in a reader of this thread, or null where cellucid-datasets is not checked out. */
-async function readerOf(t, dataset) {
-  let source;
-  if (dataset === 'pancreas') {
-    if (DATASETS_ROOT === null) return null;
-    source = pickedFolder(path.join(DATASETS_ROOT, 'anndata', 'pancreas.zarr'));
-  } else {
-    source = { file: new File([readFileSync(new URL('./fixtures/compute/synthetic-counts.h5', import.meta.url))], 'synthetic-counts.h5') };
-  }
-  const opened = await openDatasetStore({ source }, { decodedChunkCacheBytes: 1 << 26 });
-  const reader = new AnnDataReader();
-  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link ?? null });
-  t.after(() => reader.close());
-  return reader;
-}
-
-/** One traversal of X over `genes` (null: every gene) as the reader delivers it: its cut, its blocks, its pass order. */
-async function passOf(reader, genes) {
-  const majors = await matrixPassMajors(reader, 'X', { genes });
-  const cut = cutOf(majors, 2 ** 21);
-  const wire = wireOf(cut, 1);
-  const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
-  await streamMatrix(reader, 'X', { genes, plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
-  const { port1, port2 } = new MessageChannel();
-  const shape = { type: 'u32', length: majors.rows, row: 1 };
-  const [order] = await Promise.all([readHandoff({ ...shape, port: port2 }), fillPassOrder(reader, 'X', { target: { ...shape, port: port1 }, signal: new AbortController().signal })]);
-  return { cut, blocks: read.blocks, majors, scopeRow: majors.permuted ? order : new Uint32Array(0) };
+/** A dataset of the references as a source to open: Pancreas's folder (null where it is not checked out), or a file of the fixtures. */
+function sourceOfDataset(dataset) {
+  if (dataset === 'pancreas') return datasetSource('pancreas.zarr');
+  return { file: new File([readFileSync(new URL('./fixtures/compute/synthetic-counts.h5', import.meta.url))], 'synthetic-counts.h5') };
 }
 
 /** The same pass read the other way: its blocks transposed, the same pass rows. */
@@ -452,17 +406,17 @@ const readings = new Map();
 function readingOf(dataset) {
   if (!readings.has(dataset)) {
     readings.set(dataset, (async () => {
-      const cleanups = [];
-      const reader = await readerOf({ after: cleanup => cleanups.push(cleanup) }, dataset);
-      if (reader === null) return null;
+      const source = sourceOfDataset(dataset);
+      if (source === null) return null;
+      const reader = await openReader(source);
       try {
         const facts = INDEX.datasets[dataset];
         const selected = Int32Array.from(facts.genes ?? Array.from({ length: facts.vars }, (_, gene) => gene));
-        const every = await passOf(reader, null);
-        const totals = runInline(MATRIX_TOTALS, { params: {}, inputs: { X: sourceOf(every.cut, every.blocks), scopeRow: every.scopeRow, genes: selected } }).outputs;
-        return { facts, selected, totals, pass: await passOf(reader, facts.genes) };
+        const every = await readPass(reader, null);
+        const totals = runInline(MATRIX_TOTALS, { params: {}, inputs: { X: every.source, scopeRow: every.scopeRow, genes: selected } }).outputs;
+        return { facts, selected, totals, pass: await readPass(reader, facts.genes) };
       } finally {
-        for (const cleanup of cleanups) cleanup();
+        reader.close();
       }
     })());
   }
@@ -475,8 +429,8 @@ for (const reference of INDEX.cases) {
   // genes is read by cells too, once.
   const otherWayToo = reference === INDEX.cases[0];
   test(`pca-krylov on ${reference.name}, read by the app's reader${otherWayToo ? ' and the other way in the same bytes' : ''}, meets the bars against scanpy's ARPACK`, async t => {
+    if (dataset === 'pancreas' && skipAbsentDataset(t, 'pancreas.zarr')) return;
     const reading = await readingOf(dataset);
-    if (skipAbsentSibling(t, reading !== null, 'cellucid-datasets is not checked out beside this repository')) return;
     const { facts, selected, totals, pass } = reading;
     assert.equal(pass.majors.rows, facts.cells);
     const params = paramsOf(reference, { k: INDEX.components, cells: facts.cells, genes: selected.length });
@@ -486,7 +440,7 @@ for (const reference of INDEX.cases) {
       genes: selected,
       scopeRow: pass.scopeRow,
     };
-    const run = runInline(PCA_KRYLOV, { params, inputs: { ...inputs, X: sourceOf(pass.cut, pass.blocks) } });
+    const run = runInline(PCA_KRYLOV, { params, inputs: { ...inputs, X: pass.source } });
     if (otherWayToo) {
       const other = runInline(PCA_KRYLOV, { params, inputs: { ...inputs, X: otherWay(pass) } });
       for (const output of Object.keys(run.outputs)) assert.ok(bitsOf(other.outputs[output]).equals(bitsOf(run.outputs[output])), `${reference.name}: ${output}, read the other way`);

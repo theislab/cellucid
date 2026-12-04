@@ -22,9 +22,9 @@
  *   does, writes,          // what it computes, and the keys it writes, one clause each (the tool's description)
  *   tip,                   // its (i) tip: what it computes and when to reach for it
  *   options,               // its own options, in form order (below); the four every method has are added
- *   inputs,                // [{role, kind, option | from, makes?, of?, reads?, orAll?, distances?}] (below)
+ *   inputs,                // [{role, kind, option | from, makes?: {method, output, pass, sets?}, of?, reads?, orAll?, distances?}] (below)
  *   outputs,               // [{role, structure, final, when?, writtenWhen?, each?, cellTotals?}] (below)
- *   name,                  // {form: 'named', base(params), keys(base, given)} | {form: 'set', keys: {[role]: key | {from: params => key} | (value => key)}}
+ *   name,                  // {form: 'named', base(params), keys(base, given), argument?} | {form: 'set', keys: {[role]: key | {from: params => key} | (value => key)}}
  *   version?, upgrade?,    // its action's parameters' version and the upgrader of each earlier one (`actions/catalog.js`)
  *   kernel,                // kernels/<id>.js
  *   refusals?,             // {[code]: facts => sentence}: the words of each refusal its kernel throws (below)
@@ -83,9 +83,18 @@
  * another). An option of kind `cell` or `categories` names a field and
  * something of it (a root: its category and a cell; terminal states: some
  * categories); the element read is the field (`INPUT_KINDS[kind].key`).
- * `makes: {method, output, pass}` says which method makes it when
+ * `makes: {method, output, pass, sets?}` says which method makes it when
  * there is none: `output` is that method's output it reads, `pass` the
- * options handed on as they are (the cells). An input of kind `result`
+ * options handed on as they are (the cells), and `sets(params, cells)` the
+ * maker's options this method sets from its own and the scope's cells (a
+ * t-SNE's neighbors: three times its perplexity, under a name of their
+ * own). A graph whose maker's options a method sets is that maker's result
+ * at those options: Automatic reads the file's own graph under the key the
+ * maker writes there where its record says it was made at them (else the
+ * run is refused: a name the file holds is never replaced), else plans the
+ * maker, so a result of the same recipe kept here is read again and one of
+ * other options is made again in its place; never the mapped graph
+ * (`resolve.js`). An input of kind `result`
  * reads a result of the method `of`: `reads(params)` names the roles of its
  * outputs read, `{required, optional}`, and the method that makes it is `of`
  * itself. An input of kind `genes` with `orAll: true` reads every gene when
@@ -125,6 +134,8 @@
  * **A name** says the keys a result is written under, in one of two forms.
  * `named`: the method's scanpy function takes `key_added` and the keys follow
  * one name (`leiden`, `X_umap`); a number or a given name is that name's.
+ * A scanpy function that takes the name by another argument says which
+ * (`argument`: `tl.draw_graph`'s `key_added_ext`).
  * `set`: the scanpy function writes fixed keys (`total_counts`,
  * `highly_variable`); a number or a given name is a suffix every key takes
  * (`total_counts_2`, `total_counts_raw`), so a set of keys moves as one.
@@ -251,6 +262,7 @@ export const COMPUTED_HELP = 'Everything computed for this dataset, one row a re
  */
 export const INPUT_KINDS = Object.freeze({
   latent: Object.freeze({ slot: 'obsm', option: 'latent', words: 'latent space', groups: false }),
+  embedding: Object.freeze({ slot: 'obsm', option: 'embedding', words: 'embedding', groups: false }),
   graph: Object.freeze({ slot: 'obsp', option: 'graph', words: 'neighbor graph', groups: false }),
   labeling: Object.freeze({ slot: 'obs', option: 'labeling', words: 'labeling', none: 'every cell together', groups: true }),
   cell: Object.freeze({ slot: 'obs', option: 'cell', words: 'cell of a category', key: 'field', groups: true }),
@@ -457,15 +469,19 @@ function requireInputs(id, inputs, options) {
     if (input.distances !== undefined && (input.distances !== true || input.kind !== 'graph')) fail(id, `input '${input.role}' reads a graph's distances where it has them (distances: true) only as an input of kind graph.`);
     let makes = null;
     if (input.makes !== undefined) {
-      const { method, output, pass } = input.makes ?? {};
+      const { method, output, pass, sets } = input.makes ?? {};
       if (!named) fail(id, `input '${input.role}' follows another input, so nothing is made for it (makes).`);
       if (!MADE_KINDS.includes(input.kind)) fail(id, `input '${input.role}' is a ${input.kind}, which no method makes: what is made when missing is a ${MADE_KINDS.slice(0, -1).map(kind => INPUT_KINDS[kind].words).join(', ')} or a ${INPUT_KINDS[MADE_KINDS.at(-1)].words}.`);
       if (typeof method !== 'string' || !METHOD_ID.test(method) || typeof output !== 'string' || !ROLE.test(output) || !Array.isArray(pass)
-        || pass.some(key => !options.keys.includes(key))) {
-        fail(id, `input '${input.role}' says what makes it as { method, output, pass }: a method, the output of it that is read, and the options of this method handed on to it.`);
+        || pass.some(key => !options.keys.includes(key)) || Object.keys(input.makes).some(part => !['method', 'output', 'pass', 'sets'].includes(part))) {
+        fail(id, `input '${input.role}' says what makes it as { method, output, pass, sets? }: a method, the output of it that is read, the options of this method handed on to it, and the options of it this method sets.`);
       }
       if (ofResult && method !== input.of) fail(id, `input '${input.role}' reads a result of '${input.of}', so that is what makes it, not '${method}'.`);
-      makes = Object.freeze({ method, output, pass: Object.freeze([...pass]) });
+      // What the maker is made with beyond the defaults is found by the key it writes: so far, a graph's.
+      if (sets !== undefined && (typeof sets !== 'function' || input.kind !== 'graph')) {
+        fail(id, `input '${input.role}' sets options of its maker as sets(params, cells), a function, and only a graph input does: its own graph is found by the key its maker writes.`);
+      }
+      makes = Object.freeze({ method, output, pass: Object.freeze([...pass]), ...(sets === undefined ? {} : { sets }) });
     }
     return Object.freeze({
       role: input.role, kind: input.kind, slot: kind.slot, option: input.option ?? null, from: input.from ?? null, makes,
@@ -744,7 +760,10 @@ function requireName(id, method) {
   if (!isObjectRecord(name) || !NAME_FORMS.includes(/** @type {string} */ (name.form))) fail(id, `name is of the form 'named' (keys follow one name, as scanpy's key_added) or 'set' (scanpy's fixed keys), not ${JSON.stringify(name?.form)}.`);
   const families = new Set(method.outputs.filter(output => output.each !== null).map(output => output.role));
   if (name.form === 'named') {
-    if (typeof name.base !== 'function' || typeof name.keys !== 'function' || Object.keys(name).length !== 3) fail(id, 'a named form gives base(params), the usual name of a result, and keys(base, given), each output\'s key from a name.');
+    const argument = name.argument === undefined || (typeof name.argument === 'string' && FUNCTION_NAME.test(name.argument));
+    if (typeof name.base !== 'function' || typeof name.keys !== 'function' || !argument || Object.keys(name).length !== (name.argument === undefined ? 3 : 4)) {
+      fail(id, 'a named form gives base(params), the usual name of a result, and keys(base, given), each output\'s key from a name; and argument, the scanpy argument that takes the name, where it is not key_added.');
+    }
     if (families.size > 0) fail(id, `its outputs ${[...families].join(', ')} are written for each value of an option or a list, which only a set of fixed keys can name: its name is of the form 'set'.`);
     // Every key moves with the name, or numbering a key the file stores would never find a free one.
     for (const given of [false, true]) {
@@ -880,6 +899,7 @@ function requireAxes(id, diagnostic) {
 const REFERENCE_PACKAGES = Object.freeze({
   scanpy: Object.freeze({ language: 'python', prefix: 'sc.' }),
   palantir: Object.freeze({ language: 'python', prefix: 'palantir.' }),
+  scipy: Object.freeze({ language: 'python', prefix: 'scipy.' }),
   scry: Object.freeze({ language: 'r', prefix: 'scry::' }),
 });
 
@@ -1033,8 +1053,9 @@ export function defineMethod(spec) {
   const taken = spec.options.find(option => SHARED_KEYS.has(option?.key));
   if (taken !== undefined) fail(id, `every method has the option '${taken.key}': it is not declared again.`);
   const form = spec.name?.form;
-  // key_added is scanpy's argument for a method whose keys follow one name; a set's fixed keys take it as a suffix scanpy has no argument for.
-  const shared = SHARED_OPTIONS.map(option => (option.key === 'key_added' ? { ...option, scanpy: form === 'named' ? 'key_added' : null } : option));
+  // key_added is scanpy's argument for a method whose keys follow one name (or the one it names); a set's fixed keys take
+  // it as a suffix scanpy has no argument for.
+  const shared = SHARED_OPTIONS.map(option => (option.key === 'key_added' ? { ...option, scanpy: form === 'named' ? spec.name.argument ?? 'key_added' : null } : option));
   const entries = [...spec.options, ...shared].map(option => optionEntry(id, option));
   const options = defineOptions({ id: actionTypeOf(id), groups: entries.some(entry => entry.group === ADVANCED_GROUP.id) ? [ADVANCED_GROUP] : [], options: entries });
   for (const entry of options.entries) {

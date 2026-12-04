@@ -2,8 +2,14 @@
  * The demo datasets (the datasets repository beside the checkout, or at
  * `CELLUCID_DATASETS_ROOT`) served from this machine as a host serves them:
  * byte ranges, and readable from any page, isolated or not. For the specs
- * that open a real dataset at its real size (Suo, 561,947 cells); each
- * skips where the folder is not there.
+ * that open a real dataset at its real size (Suo, 561,947 cells).
+ *
+ * A spec that opens one says so through `skipWithoutSample`, the one way
+ * such a spec skips: where the sample is not checked out it is a skip, and
+ * where siblings are required (`CELLUCID_REQUIRE_SIBLINGS=1`, CI's viewers
+ * job) a failure. Every spec that calls it runs in that job, whose checkout
+ * holds every sample of `SAMPLES` (`tests/browser-workflow-sharding-contract.test.mjs`,
+ * `tests/ci-sibling-checkouts-contract.test.mjs`).
  */
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
@@ -11,8 +17,39 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { absentSibling } from '../../../scripts/shared-files.mjs';
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DATASETS = path.join(process.env.CELLUCID_DATASETS_ROOT ?? path.resolve(HERE, '../../../../cellucid-datasets'), 'anndata');
+
+/**
+ * The samples of the datasets' catalog a spec opens, by catalog id: the
+ * folder or file of `anndata/` it reads. Its preset (`<id>.cellucid-session`)
+ * is checked out beside it, as the catalog serves both.
+ */
+export const SAMPLES = Object.freeze({
+  pancreas: 'pancreas.zarr',
+  suo: 'suo.zarr',
+  he: 'he.zarr',
+  pbmc10k: 'pbmc10k_v3_filtered_feature_bc_matrix.h5',
+});
+
+/**
+ * Skip the file, group or test it is called in where the datasets checkout
+ * has no sample `id` (one of `SAMPLES`); a failure where siblings are
+ * required. The browser twin of the Node tests' `skipAbsentDataset`.
+ *
+ * @param {{skip: (condition: boolean, reason: string) => void}} test - Playwright's `test`
+ * @param {keyof typeof SAMPLES} id
+ */
+export function skipWithoutSample(test, id) {
+  const sample = SAMPLES[id];
+  if (sample === undefined) throw new RangeError(`${id} is not a sample the specs open (SAMPLES), which CI checks out`);
+  const at = path.join(DATASETS, sample);
+  const present = existsSync(at);
+  absentSibling(present, `the datasets checkout has no ${id} at ${at}`);
+  test.skip(!present, `the datasets checkout has no ${id} at ${at}`);
+}
 
 /** Files read into memory at once, a host's way (a measured choice of the test: dozens at a time keep the disk busy). */
 const HELD_AT_ONCE = 64;

@@ -357,7 +357,7 @@ export function neighborsTwin(buffer) {
     }
   }
 
-  function join_range(x, d, cap, reverse, pi, sI, sD, sF, rI, rF, a, b, tI, tD, tF, set, slots, rowD, rowI, rowF, general, generalF, result) {
+  function join_range(x, d, cap, join, pi, sI, sD, sF, rI, rF, a, b, tI, tD, tF, set, slots, rowD, rowI, rowF, general, generalF, result) {
     const xq = x >> 2;
     const setAt = set >> 2;
     const dq = rowD >> 2;
@@ -372,7 +372,7 @@ export function neighborsTwin(buffer) {
     for (let i = a; i < b; i++) {
       const mark = i - a + 1;
       const o = i * cap;
-      const ro = i * reverse;
+      const ro = i * join;
       let count = 0;
       let generals = 0;
       met(setAt, slots, mark, i);
@@ -384,11 +384,12 @@ export function neighborsTwin(buffer) {
         u8[rowF + count] = 0;
         count++;
         met(setAt, slots, mark, u);
+        if (c >= join) continue;
         i32[gq + generals] = u;
         u8[generalF + generals] = u8[sF + o + c];
         generals++;
       }
-      for (let c = 0; c < reverse; c++) {
+      for (let c = 0; c < join; c++) {
         const u = i32[rIq + ro + c];
         if (u < 0) break;
         i32[gq + generals] = u;
@@ -399,8 +400,8 @@ export function neighborsTwin(buffer) {
         const u = i32[gq + g];
         const all = u8[generalF + g];
         const uo = u * cap;
-        const ur = u * reverse;
-        for (let c = 0; c < cap; c++) {
+        const ur = u * join;
+        for (let c = 0; c < join; c++) {
           const v = i32[sIq + uo + c];
           if (v < 0) break;
           if (!all && !u8[sF + uo + c]) continue;
@@ -408,7 +409,7 @@ export function neighborsTwin(buffer) {
           evaluations++;
           count = insert(dq, iq, rowF, count, cap, squaredDistance(xq + i * d, xq + v * d, d), v, 1, pi);
         }
-        for (let c = 0; c < reverse; c++) {
+        for (let c = 0; c < join; c++) {
           const v = i32[rIq + ur + c];
           if (v < 0) break;
           if (!all && !u8[rF + ur + c]) continue;

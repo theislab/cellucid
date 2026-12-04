@@ -15,8 +15,10 @@
  *   result when the same arrays are pushed again;
  * - its step names its arrays and the history's pool holds them; undo and
  *   redo present each state's arrays;
- * - shown when asked, by the landing every computed result has; listed as
- *   a row that offers no Run again;
+ * - shown when asked, by the landing every computed result has, and its
+ *   outcome says what that landing did (its notes, and with show whether
+ *   it was shown), as its action's result schema says; listed as a row that
+ *   offers no Run again;
  * - a pushed result the computed store let go is stored again from the
  *   step's parameters, read back from the pool's storage, by the page's one
  *   maker, at the first read of its values.
@@ -25,10 +27,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { computeActions } from '../assets/js/app/actions/definitions/compute.js';
+import { schemaProblem } from '../assets/js/app/actions/schema.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { PUSHED_METHOD, RESULT_METHODS, resultMethodOf } from '../assets/js/app/compute/methods/index.js';
 import { createPushes } from '../assets/js/app/compute/pushes.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
+import { canonicalEmbeddingId } from '../assets/js/data/data-mapping.js';
 import { createHistoryStore } from '../assets/js/app/history/autosave-store.js';
 import { poolStorage } from '../assets/js/app/history/autosave.js';
 import { createValuePool } from '../assets/js/app/history/value-pool.js';
@@ -45,6 +49,11 @@ async function pushPage(t) {
   const pool = createValuePool({ storage: poolStorage(createHistoryStore(memoryDatabase()), { locks: sharedLocks() }), budgetBytes: () => 0 });
   const page = await openComputePage(t, { pool });
   return { ...page, pool };
+}
+
+/** A push's outcome as its action's result schema says it (the catalog the packages and the agents read). */
+function answersAsDeclared(type, outcome) {
+  assert.equal(schemaProblem(computeActions.find(action => action.type === type).result, outcome, 'result'), null, type);
 }
 
 const presented = async page => (await page.client.mounted()).results.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`)).sort();
@@ -97,7 +106,8 @@ test('an embedding pushed for every cell is stored, presented and listed; pushed
   const before = obsmKeys(page);
   const values = coordinates(n);
   const first = await act('embedding.push', { key: 'X_tsne', n_obs: n, cells: null, dimensions: 2, values });
-  assert.deepEqual({ ...first, result: null }, { result: null, name: 'X_tsne', arrays: [{ slot: 'obsm', key: 'X_tsne' }], cells: n });
+  assert.deepEqual({ ...first, result: null }, { result: null, name: 'X_tsne', arrays: [{ slot: 'obsm', key: 'X_tsne' }], cells: n, notes: [] });
+  answersAsDeclared('embedding.push', first);
   assert.match(first.result, /^[0-9a-f]{64}$/);
   assert.deepEqual(await presented(page), ['obsm/X_tsne']);
   assert.deepEqual(obsmKeys(page).filter(key => !before.includes(key)), ['X_tsne'], 'the data mapping lists it as an array of the dataset');
@@ -165,7 +175,8 @@ test('a graph pushed in rows is checked as a stored graph is, stored among its c
   const before = obspKeys(page);
   const whole = ring(n);
   const pushed = await act('graph.push', { key: 'pushed_connectivities', n_obs: n, cells: null, ...whole });
-  assert.deepEqual({ ...pushed, result: null }, { result: null, name: 'pushed_connectivities', arrays: [{ slot: 'obsp', key: 'pushed_connectivities' }], cells: n, edges: n * 2 });
+  assert.deepEqual({ ...pushed, result: null }, { result: null, name: 'pushed_connectivities', arrays: [{ slot: 'obsp', key: 'pushed_connectivities' }], cells: n, edges: n * 2, notes: [] });
+  answersAsDeclared('graph.push', pushed);
   assert.deepEqual(obspKeys(page).filter(key => !before.includes(key)), ['pushed_connectivities']);
   const read = await page.adapter.computedRead(pushed.result, { slot: 'obsp', key: 'pushed_connectivities' });
   assert.equal(read.parts.indices.length, n * 2);
@@ -207,6 +218,10 @@ test('with Compute installed: a pushed array lands as a computed one, its row of
   // A pushed graph asked to be shown is the mapped neighbor graph.
   const graph = await act('graph.push', { key: 'pushed_graph', n_obs: n, cells: null, ...ring(n), show: true });
   assert.equal(page.state.getDataMapping().knn, 'pushed_graph');
+  // Its outcome says what the landing did with show, as a computation's does: shown as asked, nothing to note.
+  assert.deepEqual([graph.notes, graph.shown], [[], true]);
+  answersAsDeclared('graph.push', graph);
+  assert.equal(Object.hasOwn(pushed, 'shown'), false, 'not asked to show it, a push says nothing of showing');
 
   // Listed with the computed results: its method, its state, what shows it; nothing to run again.
   const rows = compute.results();
@@ -247,6 +262,31 @@ test('with Compute installed: a pushed array lands as a computed one, its row of
   assert.deepEqual(events, [], 'no run joined the queue: nothing is computed for a pushed array');
   assert.equal(page.history.active.steps.size, steps, 'and no step was made');
   assert.equal(graph.edges, n * 2);
+});
+
+test('a result whose embedding the view in focus shows is said to be shown, asked or not: a push and a computation alike', async t => {
+  const page = await pushPage(t);
+  const { act, n } = page;
+  // What the view in focus shows, by its layout key (this page draws nothing: the walk of a view that takes the
+  // first embedding landed is the browser's).
+  let shows = null;
+  page.state.getViewLayoutKey = () => shows;
+  const pushed = values => act('embedding.push', { key: 'X_tsne', n_obs: n, cells: null, dimensions: 2, values });
+
+  const unshown = await pushed(coordinates(n));
+  assert.equal(Object.hasOwn(unshown, 'shown'), false, 'the view shows no embedding of it');
+  shows = canonicalEmbeddingId('X_tsne', [0, 1], { width: 2 });
+  const shown = await pushed(coordinates(n, 2, 3));
+  assert.equal(shown.shown, true);
+  answersAsDeclared('embedding.push', shown);
+
+  const before = await act('compute.umap', { maxiter: 10 });
+  assert.equal(Object.hasOwn(before, 'shown'), false, 'the view shows the pushed embedding, not the UMAP');
+  shows = canonicalEmbeddingId('X_umap', [0, 1], { width: 2 });
+  assert.equal((await act('compute.umap', { maxiter: 12, if_exists: 'replace' })).shown, true);
+  // A view whose layout is not published yet shows nothing.
+  page.state.getViewLayoutKey = () => { throw new RangeError('Layout state is not published for view "live".'); };
+  assert.equal(Object.hasOwn(await pushed(coordinates(n)), 'shown'), false);
 });
 
 test('a pushed result no step of the open history names cannot be made again, and says to push it again', async () => {

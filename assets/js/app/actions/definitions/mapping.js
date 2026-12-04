@@ -149,8 +149,12 @@ export const mappingActions = Object.freeze([
       },
     },
     // A mapping change can close analysis windows, drop a gene's coloring,
-    // change what views show and reset their cameras.
-    touches: ['mapping', 'views', 'active-field', 'filters', 'colors', 'camera', 'analysis'],
+    // change what views show and reset their cameras. Other vector fields
+    // set the overlay's settings in the same step: a chosen field the
+    // mapping binds to no embedding any more gives way in the Vector field
+    // select to the dataset's default, and with no field left the overlay
+    // is off (`velocity-overlay-controls.js` `listFields`).
+    touches: ['mapping', 'views', 'active-field', 'filters', 'colors', 'camera', 'settings', 'analysis'],
     reads: [],
     effect: 'state',
     describe: p => {

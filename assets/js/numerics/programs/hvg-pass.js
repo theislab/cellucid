@@ -676,7 +676,7 @@ export const HVG_PASS = defineProgram({
   work: (S, params) => {
     const [first, second] = S.orientation === BY_CELLS ? ['gsum', 'secondRows'] : ['genes', 'secondGenes'];
     // Each pass row's factor and slot, and the census of the slots' distinct totals; each gene's moments finished.
-    const work = [{ phase: 'rows', count: S.n }, { phase: 'census', count: S.n }, { phase: first, count: S.entries }, { phase: 'finish', count: S.G * S.slots }];
+    const work = [{ phase: 'rows', count: S.n, calls: 1 }, { phase: 'census', count: S.n, calls: 1 }, { phase: first, count: S.entries, calls: S.blocks }, { phase: 'finish', count: S.G * S.slots, calls: 1 }];
     // A gene with no entry in a batch has nothing to fit or share there: what follows the moments works over the genes
     // that hold one, at most those the reader knows of (`genesWithEntries`).
     const covered = S.genesWithEntries;
@@ -684,14 +684,15 @@ export const HVG_PASS = defineProgram({
       // Each batch's genes ordered by mean; the loess fit over the genes that vary, each point's local fit over its
       // window of them; each gene's clip found.
       const window = loessWindowOf(covered, params.span, FIT_DEGREE);
-      work.push({ phase: 'order', count: S.B * S.G }, { phase: 'fit', count: S.B * covered * window }, { phase: 'clip', count: S.B * S.G });
+      work.push({ phase: 'order', count: S.B * S.G, calls: 1 }, { phase: 'fit', count: S.B * covered * window, calls: 1 }, { phase: 'clip', count: S.B * S.G, calls: 1 });
     } else if (S.mode !== MOMENTS) {
       // The slots' totals; each gene's share of them. The residuals of no count are summed over a batch's distinct
       // totals, which the census counts once the run is under way: priced before at most its cells and as many as
       // the shipped datasets hold.
-      work.push({ phase: 'totalsOfSlots', count: S.slots * S.G }, { phase: 'shares', count: S.B * covered * (S.mode === RESIDUALS ? Math.min(S.n, DISTINCT_PRICED) : 1) });
+      work.push({ phase: 'totalsOfSlots', count: S.slots * S.G, calls: 1 }, { phase: 'shares', count: S.B * covered * (S.mode === RESIDUALS ? Math.min(S.n, DISTINCT_PRICED) : 1), calls: 1 });
     }
-    if (S.mode !== MOMENTS) work.push({ phase: second, count: S.entries }, { phase: 'batchStats', count: S.G * S.slots });
+    if (S.mode !== MOMENTS) work.push({ phase: second, count: S.entries, calls: S.blocks }, { phase: 'batchStats', count: S.G * S.slots, calls: 1 });
+
     return work;
   },
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes

@@ -229,11 +229,19 @@ function exampleRun(rng, matrix, { selected, totals, missing = 9, lineages = nul
   };
 }
 
-/** A fates frame's values for an example: each cell's share of each of `lineages`, the first cell with none (NaN). */
+/**
+ * A fates frame's values for an example: each cell's share of each of
+ * `lineages`, the first cell with none (NaN). A share is a draw cubed by
+ * multiplication, which IEEE 754 rounds exactly, so the input is the same
+ * bits in every engine (`**` is not).
+ */
 function exampleFates(rng, cells, lineages) {
   const fates = new Float32Array(cells * lineages);
   for (let cell = 0; cell < cells; cell++) {
-    const drawn = Array.from({ length: lineages }, () => rng.unit() ** 3);
+    const drawn = Array.from({ length: lineages }, () => {
+      const draw = rng.unit();
+      return draw * draw * draw;
+    });
     const sum = drawn.reduce((total, share) => total + share, 0);
     for (let l = 0; l < lineages; l++) fates[cell * lineages + l] = cell === 0 ? NaN : drawn[l] / sum;
   }

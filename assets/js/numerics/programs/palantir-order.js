@@ -395,13 +395,14 @@ export const PALANTIR_ORDER = defineProgram({
   // In entries of D and cells: the first traversal and each refinement's read every entry once, the folds over the
   // cells one a cell. The refinements are priced at their most, `maxIterations − 1`.
   work: (S, params) => [
-    { phase: 'scan', count: S.rows * S.n },
-    { phase: 'moments', count: S.n },
-    { phase: 'update', count: (params.maxIterations - 1) * S.rows * S.n },
-    { phase: 'step', count: (params.maxIterations - 1) * S.n },
-    { phase: 'correlate', count: (params.maxIterations - 1) * S.n },
-    { phase: 'range', count: S.n },
-    { phase: 'finish', count: S.n },
+    { phase: 'scan', count: S.rows * S.n, calls: S.blocks },
+    { phase: 'moments', count: S.n, calls: 1 },
+    { phase: 'update', count: (params.maxIterations - 1) * S.rows * S.n, calls: Math.max(0, params.maxIterations - 1) * S.blocks },
+    { phase: 'step', count: (params.maxIterations - 1) * S.n, calls: Math.max(0, params.maxIterations - 1) },
+    { phase: 'correlate', count: (params.maxIterations - 1) * S.n, calls: Math.max(0, params.maxIterations - 1) },
+    { phase: 'range', count: S.n, calls: 1 },
+    { phase: 'finish', count: S.n, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of the pool, for a price before this

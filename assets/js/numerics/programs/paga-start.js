@@ -7,10 +7,10 @@
  * - **The groups' places** are the record's own (`pos`) where it has them
  *   in the layout's dimensions. Otherwise (a record `sc.pl.paga` never laid
  *   out, or a layout in 3 dimensions of a record laid out in 2) they are
- *   laid out here as `paga.js` lays a record out: `force-layout.js` over the
- *   pairs whose connectivity reaches `threshold`, each pulled by it, from
- *   the seed, in the layout's dimensions. The record itself is never
- *   changed.
+ *   laid out here as `paga.js` lays a record out, by the one rule of
+ *   `force-layout.js`: over the pairs whose connectivity reaches
+ *   `threshold`, each pulled by it, from the seed, in the layout's
+ *   dimensions. The record itself is never changed.
  * - **A group's nearest group** is the one it is joined to most strongly;
  *   of equal connectivities, the smaller group.
  * - **A cell** of group `i` whose nearest group is `j` lies at
@@ -36,13 +36,10 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { forceLayoutIterate, forceLayoutStart } from '../force-layout.js';
+import { forceLayoutStep, layoutEdges, requireGroupsLayout } from '../force-layout.js';
 import { AGAIN, defineProgram } from '../program.js';
 import { draw, key3, unit } from '../rng.js';
 import { rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
-
-/** Node pairs a step of the layout walks at most between two checkpoints (as `paga.js`'s). */
-const LAYOUT_STEP_PAIRS = 1 << 20;
 
 /** @returns {never} */
 function refuse(words) {
@@ -57,11 +54,8 @@ export const PAGA_START = defineProgram({
 
   shape(params, lengths) {
     const { dim, groups, iterations, threshold, seed } = params;
-    if (dim !== 2 && dim !== 3) refuse(`a start has 2 or 3 dimensions, not ${String(dim)}.`);
+    requireGroupsLayout({ dimensions: dim, iterations, threshold, seed }, refuse);
     if (!Number.isSafeInteger(groups) || groups < 0) refuse(`groups is how many groups the record has, a whole number of 0 or more, not ${String(groups)}.`);
-    if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(`iterations is a whole number of 1 or more, not ${String(iterations)}.`);
-    if (typeof threshold !== 'number' || !(threshold > 0 && threshold <= 1)) refuse(`threshold is a connectivity above 0 and at most 1, not ${String(threshold)}.`);
-    if (!Number.isSafeInteger(seed) || seed < 0) refuse(`seed is a whole number of 0 or more, not ${String(seed)}.`);
     const n = lengths.codes;
     if (!Number.isSafeInteger(n) || n < 0) refuse(`codes holds ${formatCountOf(n ?? 0, 'value')}: one a cell.`);
     const edges = lengths.edgeA;
@@ -74,8 +68,6 @@ export const PAGA_START = defineProgram({
     return {
       n, dim, groups, edges, iterations, given: lengths.pos === 0 ? 0 : 1,
       rowUnit, rowUnits: Math.ceil(n / rowUnit),
-      // Iterations a step of the layout runs: about LAYOUT_STEP_PAIRS pairs of groups, one at least.
-      span: Math.max(1, Math.floor(LAYOUT_STEP_PAIRS / Math.max(1, groups * groups))),
     };
   },
 
@@ -117,7 +109,7 @@ export const PAGA_START = defineProgram({
       },
       partial: 1,
       run(c) {
-        const { groups: K, dim, edges, iterations, span, given } = c.S;
+        const { groups: K, dim, edges, iterations, given } = c.S;
         const { edgeA, edgeB, edgeW, pos, place, nearest, centre, layoutA, layoutB, layoutW, strongest, displacement } = c.v;
         if (c.step === 0) {
           nearest.fill(-1);
@@ -138,25 +130,11 @@ export const PAGA_START = defineProgram({
           if (given === 1) {
             for (let at = 0; at < K * dim; at++) place[at] = pos[at];
           } else {
-            // The pairs `paga.js` lays a record out over, in the record's order.
-            let count = 0;
-            for (let e = 0; e < edges; e++) {
-              if (edgeW[e] < c.params.threshold) continue;
-              layoutA[count] = edgeA[e];
-              layoutB[count] = edgeB[e];
-              layoutW[count++] = edgeW[e];
-            }
             // Kept through the unit's steps (`c.part` is the unit's until it ends).
-            c.part[0] = count;
-            forceLayoutStart(place, K, dim, c.params.seed);
+            c.part[0] = layoutEdges(edgeA, edgeB, edgeW, edges, c.params.threshold, layoutA, layoutB, layoutW);
           }
         }
-        if (given === 0) {
-          const from = c.step * span;
-          const to = Math.min(iterations, from + span);
-          forceLayoutIterate(place, displacement, K, dim, layoutA, layoutB, layoutW, c.part[0], from, to, iterations);
-          if (to < iterations) return AGAIN;
-        }
+        if (given === 0 && forceLayoutStep(place, displacement, K, dim, layoutA, layoutB, layoutW, c.part[0], c.step, iterations, c.params.seed)) return AGAIN;
         for (let axis = 0; axis < dim; axis++) {
           let sum = 0;
           for (let group = 0; group < K; group++) sum += place[group * dim + axis];
@@ -211,8 +189,9 @@ export const PAGA_START = defineProgram({
 
   // In the edges read and the node pairs of the layout's iterations, and the values placed.
   work: S => [
-    { phase: 'groups', count: S.edges + S.groups * S.dim + (1 - S.given) * S.iterations * ((S.groups * (S.groups - 1)) / 2 + S.edges) },
-    { phase: 'place', count: S.n * S.dim },
+    { phase: 'groups', count: S.edges + S.groups * S.dim + (1 - S.given) * S.iterations * ((S.groups * (S.groups - 1)) / 2 + S.edges), calls: 1 },
+    { phase: 'place', count: S.n * S.dim, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the program:

@@ -13,8 +13,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { beforeInvariantBreaks, deferred, historyProblem, makePage, slowGate } from './history-fake-page.mjs';
+import { beforeInvariantBreaks, deferred, historyProblem, makePage, NONE, NUMBER, slowGate } from './history-fake-page.mjs';
 import { valuesAt } from '../assets/js/app/history/tree.js';
+import { defineAction } from '../assets/js/app/actions/catalog.js';
 
 for (const cancel of [false, true]) {
   test(`a change observed while a delete applies its dependants again is recorded after it (${cancel ? 'cancelled' : 'completed'})`, async () => {
@@ -146,3 +147,69 @@ test('an action queued while "Branch here" runs starts the named branch', async 
   const tracker = history.active;
   assert.equal(tracker.branches.get(tracker.steps.get(tracker.headId).branch).name, 'Idea');
 });
+
+for (const how of ['dispatched', 'observed']) {
+  test(`a value ${how === 'dispatched' ? 'an action' : 'an observed change'} captured stays in the pool when other work ends while the rest of its state is captured`, async () => {
+    // `ab.set` changes two domains; the capture of its second one, `colors`, is held open once the
+    // value of the first is taken (a dispatched action's capture after it, an observed change's at its turn).
+    const both = defineAction({ type: 'ab.set', title: 'Set a and b', summary: 'a, and b a hundred more.', group: 'T', params: NUMBER, touches: ['filters', 'colors'], reads: [], effect: 'state', describe: p => `a = ${p.v}`, code: p => `ab(${p.v})` });
+    // Other work under way on another domain: it ends while that capture is held.
+    const theme = defineAction({ type: 'theme.set', title: 'Theme', summary: 'The theme.', group: 'T', params: NONE, touches: ['layout'], reads: [], effect: 'view', describe: () => 'dark', code: () => 'dark()' });
+    const themeRuns = deferred();
+    const themeEnds = deferred();
+    let gate = null;
+    const arm = skip => { gate = { skip, entered: deferred(), open: deferred() }; return gate; };
+    const { page, history, dispatcher } = await makePage({
+      extra: [both, theme],
+      owners: state => ({
+        colors: {
+          capture: async () => {
+            if (gate !== null && gate.skip-- === 0) {
+              const held = gate;
+              gate = null;
+              held.entered.resolve();
+              await held.open.promise;
+            }
+            return state.b;
+          },
+        },
+      }),
+      provide: (actions, fake) => {
+        actions.provide('ab.set', ({ v }) => {
+          fake.state.a = v;
+          fake.state.b = v + 100;
+          arm(0);
+        });
+        actions.provide('theme.set', async () => {
+          themeRuns.resolve();
+          await themeEnds.promise;
+          fake.state.theme = 'dark';
+        });
+      },
+    });
+    const theming = dispatcher.dispatch('theme.set', {});
+    await themeRuns.promise;
+    let setting;
+    if (how === 'dispatched') {
+      setting = dispatcher.dispatch('ab.set', { v: 4 }).then(result => result.step);
+      while (gate === null) await new Promise(resolve => setImmediate(resolve));
+    } else {
+      page.state.a = 4;
+      page.state.b = 104;
+      // Its first reading, as its event ends, passes; the one at its turn is held.
+      arm(1);
+      setting = dispatcher.recordObserved('ab.set', { v: 4 }, {}, null, { person: true });
+    }
+    const held = gate;
+    await held.entered.promise;
+    // The other work ends meanwhile, recorded with its sweep of what nothing names.
+    themeEnds.resolve();
+    assert.notEqual((await theming).step, null);
+    held.open.resolve();
+    const step = await setting;
+    for (const [domain, hash] of Object.entries(step.after)) assert.equal(history.pool.has(hash), true, `the after-value of ${domain} is in the pool`);
+    assert.equal(history.pool.get(step.after.filters), 4);
+    assert.equal(history.pool.get(step.after.colors), 104);
+    assert.equal(historyProblem(history), null);
+  });
+}

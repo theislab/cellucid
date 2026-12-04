@@ -7,7 +7,9 @@
  * `mudata.read`): the format found, the cells and their names, the obs
  * columns, the embeddings and graphs, every value of the default feature
  * space and of each modality (NaN where a modality did not measure a cell),
- * an empty obsm where the file holds no embedding, and the refusal a file
+ * no matrix where a modality has none (anndata's null element: no `X`, at
+ * the root either where it is the modality the file opens with), an empty
+ * obsm where the file holds no embedding, and the refusal a file
  * Cellucid does not show must give.
  *
  * Files are read as a local file and as a remote one (HTTP ranges); MuData
@@ -229,6 +231,10 @@ async function checkOpened(opened, expected, where) {
         const modality = probe.modalities.find(entry => entry.name === name);
         assert.equal(modality.nVars, item.varNames.length, `${where}: ${name} features`);
         assert.equal(modality.nCells, item.nCells, `${where}: ${name} cells measured`);
+        if (item.X === null) {
+          assert.equal(modality.X, null, `${where}: ${name} has no matrix`);
+          continue;
+        }
         const dense = await readDense(reader, `mod/${name}/X`, reader.nObs, item.varNames.length);
         assertNumbers(dense, item.X, Math.fround, `${where}: X of ${name}`);
         await checkAccessPaths(reader, `mod/${name}/X`, dense, reader.nObs, item.varNames.length, `${where}: ${name}`);
@@ -236,7 +242,8 @@ async function checkOpened(opened, expected, where) {
       // The default modality is presented at the root when it measured every cell.
       if (items[chosen].nCells === reader.nObs) {
         assert.deepEqual((await reader.readVarNames('X', null)).index, expected.varNames, `${where}: root var is the default modality's`);
-        assertNumbers(await readDense(reader, 'X', reader.nObs, nVars), expected.X, Math.fround, `${where}: root X`);
+        assert.equal(reader.hasExpressionMatrix, expected.X !== null, `${where}: the root has the default modality's matrix, or none`);
+        if (expected.X !== null) assertNumbers(await readDense(reader, 'X', reader.nObs, nVars), expected.X, Math.fround, `${where}: root X`);
       }
     }
   } finally {

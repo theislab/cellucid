@@ -13,8 +13,18 @@
  *   its cells' principal-component starts span. A part whose eigenvector is
  *   one value along an axis sits at its box's middle there; a part none of
  *   whose cells has a finite start has none.
+ * - **An axis the latent has no component for** (a latent of fewer columns
+ *   than the layout's dimensions: `components < dim`): a part laid out
+ *   spectrally spans a box about the latent's centre (0, where every
+ *   principal component is centred) as deep as its widest box along the
+ *   axes it has, so its eigenvector along that axis spreads it as far as
+ *   along the others, as umap-learn sizes a part by its largest extent.
+ *   A start of the latent's components alone would put every cell in one
+ *   plane, which no layout's forces leave; umap-learn's spectral layout
+ *   reads the graph alone, whatever the latent's width.
  * - **Every other cell** (of a smaller part, or with no edge) keeps its
- *   principal-component start.
+ *   principal-component start, at the latent's centre along an axis the
+ *   latent has none for.
  *
  * For a connected graph this is umap-learn's start up to an affine map of
  * each axis, which the layout's stretch to [0, 10] (`umap-layout.js`)
@@ -30,8 +40,10 @@
  * Inputs: `vectors` (f32, n rows of `dim + 1`: each vertex its own segment's
  * pairs, the trivial one first), `label` and `segStart` (`graph-order.js`:
  * each vertex's segment, −1 for none; where each segment starts, the
- * segments ranked by size, largest first), `start` (f32, n rows of `dim`:
- * the principal-component start). Output: `placed` (f32, n rows of `dim`).
+ * segments ranked by size, largest first), `start` (f32, n rows of
+ * `components`, 1 to `dim`: the principal-component start, of as many
+ * components as the latent has up to `dim`). Output: `placed` (f32, n rows
+ * of `dim`).
  * Summary: `parts` (laid out spectrally), `spectral` (their cells), `kept`
  * (cells that keep their principal-component start).
  *
@@ -53,6 +65,23 @@ function refuse(words) {
   throw new RangeError(`Program 'spectral-start': ${words}`);
 }
 
+/**
+ * A part's widest box along the `components` axes of the start, from its
+ * boxes at `at`: its depth along an axis the latent has no component for.
+ * NaN where none of its cells has a start (a cell's start is finite along
+ * every axis or none, so the first axis's box says it).
+ *
+ * @param {Float64Array} box
+ * @param {number} at
+ * @param {number} components
+ */
+function widestBox(box, at, components) {
+  if (!(box[at + 1] >= box[at])) return NaN;
+  let widest = 0;
+  for (let axis = 0; axis < components; axis++) widest = Math.max(widest, box[at + axis * BOX_AXIS + 1] - box[at + axis * BOX_AXIS]);
+  return widest;
+}
+
 /** The fewest vertices of a part laid out spectrally in `dim` dimensions (umap-learn's: fewer keep another start). */
 export const spectralLeast = dim => 2 * dim + 1;
 
@@ -61,16 +90,17 @@ export const SPECTRAL_START = defineProgram({
   wasm: false,
 
   shape(params, lengths) {
-    const { dim } = params;
+    const { dim, components } = params;
     if (dim !== 2 && dim !== 3) refuse(`a start has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (!Number.isSafeInteger(components) || components < 1 || components > dim) refuse(`components is ${String(components)}, not a whole number of 1 to dim (${dim}).`);
     const n = lengths.label;
     if (!Number.isSafeInteger(n) || n < 0) refuse(`label holds ${formatCountOf(n ?? 0, 'value')}: one a vertex.`);
     if (lengths.vectors !== n * (dim + 1)) refuse(`vectors holds ${formatCountOf(lengths.vectors, 'value')}, not ${dim + 1} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
-    if (lengths.start !== n * dim) refuse(`start holds ${formatCountOf(lengths.start, 'value')}, not ${dim} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    if (lengths.start !== n * components) refuse(`start holds ${formatCountOf(lengths.start, 'value')}, not ${components} for each of ${formatCountOf(n, 'vertex', 'vertices')}.`);
     if (!(lengths.segStart >= 1 && lengths.segStart <= n + 1)) refuse(`segStart holds ${formatCountOf(lengths.segStart ?? 0, 'value')}: one more than the segments, at most n + 1 (${n + 1}), as graph-order writes it.`);
     const rowUnit = rowUnitOf(n);
     return {
-      n, dim, starts: lengths.segStart, rowUnit, rowUnits: Math.ceil(n / rowUnit),
+      n, dim, components, starts: lengths.segStart, rowUnit, rowUnits: Math.ceil(n / rowUnit),
       // The most parts of a graph of n vertices that are laid out spectrally.
       boxes: Math.floor(n / spectralLeast(dim)),
     };
@@ -81,8 +111,9 @@ export const SPECTRAL_START = defineProgram({
     label: { type: 'i32', length: S.n, role: 'input' },
     // Read up to the segments only: past them, a linked array holds whatever its arena did.
     segStart: { type: 'i32', length: S.starts, role: 'input' },
-    start: { type: 'f32', length: S.n * S.dim, role: 'input', row: S.dim },
-    // Each part laid out spectrally: by axis, its starts' least and most and its eigenvector's least and most.
+    start: { type: 'f32', length: S.n * S.components, role: 'input', row: S.components },
+    // Each part laid out spectrally: by axis, its starts' least and most (along an axis of the start) and its
+    // eigenvector's least and most.
     box: { type: 'f64', length: S.boxes * S.dim * BOX_AXIS, role: 'state' },
     cursor: { type: 'i32', length: 1, role: 'scratch' },
     placed: { type: 'f32', length: S.n * S.dim, role: 'output', row: S.dim },
@@ -115,7 +146,7 @@ export const SPECTRAL_START = defineProgram({
       sends: (S, b) => b.box,
       writes: (S, a, u, P, into) => into.write('box', 0, a[0] * S.dim * BOX_AXIS),
       run(c, u, a) {
-        const { n, dim } = c.S;
+        const { n, dim, components } = c.S;
         const { vectors, label, start, box, cursor } = c.v;
         const parts = a[0];
         if (c.step === 0) {
@@ -132,11 +163,11 @@ export const SPECTRAL_START = defineProgram({
           if (part < 0 || part >= parts) continue;
           const at = part * dim * BOX_AXIS;
           let finite = 0;
-          for (let axis = 0; axis < dim; axis++) finite += start[v * dim + axis] - start[v * dim + axis];
+          for (let axis = 0; axis < components; axis++) finite += start[v * components + axis] - start[v * components + axis];
           for (let axis = 0; axis < dim; axis++) {
             const own = at + axis * BOX_AXIS;
-            if (finite === 0) {
-              const value = start[v * dim + axis];
+            if (finite === 0 && axis < components) {
+              const value = start[v * components + axis];
               if (value < box[own]) box[own] = value;
               if (value > box[own + 1]) box[own + 1] = value;
             }
@@ -158,22 +189,30 @@ export const SPECTRAL_START = defineProgram({
       writes: (S, a, u, P, into) => into.write('placed', unitRowFirst(S, u) * S.dim, unitRowEnd(S, u) * S.dim),
       partial: 1,
       run(c, u, a) {
-        const { dim } = c.S;
+        const { dim, components } = c.S;
         const { vectors, label, start, box, placed } = c.v;
         const parts = a[0];
         let spectral = 0;
         for (let v = unitRowFirst(c.S, u), to = unitRowEnd(c.S, u); v < to; v++) {
           const part = label[v];
           if (part < 0 || part >= parts) {
-            for (let axis = 0; axis < dim; axis++) placed[v * dim + axis] = start[v * dim + axis];
+            let finite = 0;
+            for (let axis = 0; axis < components; axis++) {
+              const value = start[v * components + axis];
+              finite += value - value;
+              placed[v * dim + axis] = value;
+            }
+            // The latent's centre along an axis it has no component for; a cell with no start has no place.
+            for (let axis = components; axis < dim; axis++) placed[v * dim + axis] = finite === 0 ? 0 : NaN;
             continue;
           }
           spectral++;
           const at = part * dim * BOX_AXIS;
+          const widest = components < dim ? widestBox(box, at, components) : 0;
           for (let axis = 0; axis < dim; axis++) {
             const own = at + axis * BOX_AXIS;
-            const least = box[own];
-            const most = box[own + 1];
+            const least = axis < components ? box[own] : -widest / 2;
+            const most = axis < components ? box[own + 1] : widest / 2;
             const low = box[own + 2];
             const high = box[own + 3];
             let value;
@@ -197,9 +236,10 @@ export const SPECTRAL_START = defineProgram({
 
   // In vertices read, and in values placed.
   work: S => [
-    { phase: 'count', count: S.n + 1 },
-    { phase: 'boxes', count: S.n * S.dim },
-    { phase: 'place', count: S.n * S.dim },
+    { phase: 'count', count: S.n + 1, calls: 1 },
+    { phase: 'boxes', count: S.n * S.dim, calls: 1 },
+    { phase: 'place', count: S.n * S.dim, calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of eight (a phase of one unit: one
@@ -213,12 +253,12 @@ export const SPECTRAL_START = defineProgram({
   examples: [
     {
       name: 'parts of 300, 40, 6 and 4 vertices and one with no edge, in two dimensions',
-      params: { dim: 2 },
+      params: { dim: 2, components: 2 },
       inputs: rng => exampleSpectral(rng, 2, [300, 40, 6, 4], 1),
     },
     {
       name: 'one part in three dimensions, cells with no finite start, an axis of one value',
-      params: { dim: 3 },
+      params: { dim: 3, components: 3 },
       inputs: rng => {
         const inputs = exampleSpectral(rng, 3, [500], 0);
         inputs.start[7 * 3 + 1] = NaN;
@@ -229,7 +269,7 @@ export const SPECTRAL_START = defineProgram({
     },
     {
       name: 'a part none of whose cells has a finite start',
-      params: { dim: 2 },
+      params: { dim: 2, components: 2 },
       inputs: rng => {
         const inputs = exampleSpectral(rng, 2, [30, 20], 2);
         for (let v = 0; v < 52; v++) if (inputs.label[v] === 1) inputs.start.fill(NaN, v * 2, v * 2 + 2);
@@ -238,12 +278,27 @@ export const SPECTRAL_START = defineProgram({
     },
     {
       name: 'every part too small',
-      params: { dim: 2 },
+      params: { dim: 2, components: 2 },
       inputs: rng => exampleSpectral(rng, 2, [4, 3, 2], 3),
     },
     {
+      name: 'a start of two components in three dimensions: parts about the centre along the third, a part and a cell of no edge with no finite start',
+      params: { dim: 3, components: 2 },
+      inputs: rng => {
+        const inputs = exampleSpectral(rng, 3, [200, 30, 7], 3, 2);
+        for (let v = 0; v < 240; v++) if (inputs.label[v] === 2) inputs.start.fill(NaN, v * 2, v * 2 + 2);
+        inputs.start[inputs.label.indexOf(-1) * 2 + 1] = -Infinity;
+        return inputs;
+      },
+    },
+    {
+      name: 'a start of one component in two dimensions',
+      params: { dim: 2, components: 1 },
+      inputs: rng => exampleSpectral(rng, 2, [120, 9], 1, 1),
+    },
+    {
       name: 'no vertex',
-      params: { dim: 2 },
+      params: { dim: 2, components: 2 },
       inputs: () => ({ vectors: new Float32Array(0), label: new Int32Array(0), segStart: Int32Array.of(0), start: new Float32Array(0) }),
     },
   ],
@@ -253,9 +308,9 @@ export const SPECTRAL_START = defineProgram({
  * The inputs of an example: parts of `sizes` vertices (largest first, as
  * `graph-order.js` ranks them) and `alone` vertices in none, the vertices
  * shuffled, each part's vectors drawn (NaN past the pairs a part holds, as
- * `graph-eigen.js` answers), the starts drawn.
+ * `graph-eigen.js` answers), the starts drawn, of `components` columns.
  */
-function exampleSpectral(rng, dim, sizes, alone) {
+function exampleSpectral(rng, dim, sizes, alone, components = dim) {
   const n = sizes.reduce((sum, size) => sum + size, 0) + alone;
   const order = Int32Array.from({ length: n }, (_, v) => v);
   for (let i = n - 1; i > 0; i--) {
@@ -276,5 +331,5 @@ function exampleSpectral(rng, dim, sizes, alone) {
     const pairs = Math.min(dim + 1, sizes[label[v]]);
     for (let j = 0; j < pairs; j++) vectors[v * (dim + 1) + j] = rng.unit() * 2 - 1;
   }
-  return { vectors, label, segStart: segStart.subarray(0, sizes.length + 1), start: exampleLatent(rng, n, dim) };
+  return { vectors, label, segStart: segStart.subarray(0, sizes.length + 1), start: exampleLatent(rng, n, components) };
 }

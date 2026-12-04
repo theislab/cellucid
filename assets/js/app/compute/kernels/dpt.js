@@ -38,6 +38,7 @@ import { shapeOf } from '../../../numerics/program.js';
 import { DIFFUSION_PSEUDOTIME } from '../../../numerics/programs/diffusion-pseudotime.js';
 import { GRAPH_ORDER } from '../../../numerics/programs/graph-order.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
+import { originalOf, rootRecipe } from './root.js';
 
 /**
  * The components a map read holds: as a step of the same run makes it
@@ -50,22 +51,6 @@ import { exampleGraph } from '../../../numerics/programs/graph-input.js';
  * @param {{diffmap?: {width: number|null}}} [fed]
  */
 const widthOf = (resolved, shape, fed = {}) => fed.diffmap?.width ?? shape.result?.widths?.components ?? resolved.params.n_dcs;
-
-/**
- * The root as the recipe records it: the option's value with the field's
- * stored key and the stored category the plan placed it as (`shape.cell`);
- * null while none is chosen (a recipe of the defaults).
- *
- * @param {{field: string, category: string, cell: number|null}|null} root
- * @param {{field: string, category: string}|undefined} placed
- */
-function rootRecipe(root, placed) {
-  if (root === null) return null;
-  return { field: placed?.field ?? root.field, category: placed?.category ?? root.category, cell: root.cell ?? null };
-}
-
-/** The original position of a scope row, by the scope's cells (`shape.originals`; null: every cell of the file, a row its own position). */
-const originalOf = (shape, row) => (shape.originals === null || shape.originals === undefined ? row : shape.originals[row]);
 
 /** The program's own parameters from a recipe's and the plan's placing of the root. */
 function programParams(resolved, shape, fed = {}) {

@@ -27,7 +27,7 @@ import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { schemaProblem } from '../assets/js/app/actions/schema.js';
 
 /** The most characters the Compute tools take, all together, as compact JSON: what they measure now. */
-const CEILING = 29095;
+const CEILING = 33836;
 
 const TOOLS = JSON.parse(readFileSync(new URL('./fixtures/mcp-tools.json', import.meta.url), 'utf8')).tools;
 const isComputeTool = name => name.startsWith('compute_') || name === 'embedding_push' || name === 'graph_push';

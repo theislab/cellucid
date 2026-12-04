@@ -1,7 +1,7 @@
 /**
  * @fileoverview What a landed result does to what is shown, by what each
- * of its elements is (`structures.js` `STRUCTURES[…].lands`), never by its
- * method:
+ * of its elements is (`structures.js` `STRUCTURES[…].lands`) and whether it
+ * was made for one method's own use, never by its method:
  *
  * - an **embedding** is enabled in the data mapping (a view's picker lists
  *   it; nothing shown changes), is the default of its dimension when the
@@ -9,7 +9,9 @@
  * - a **color** element (a labeling, a score) with `show` colors the view
  *   in focus;
  * - a **graph** is the data mapping's neighbor graph when it names none,
- *   or with `show`;
+ *   or with `show`; never one made for one method's own use (a name a
+ *   method sets for its own input, `methods/index.js` `isOwnResult`: t-SNE's
+ *   neighbors), which only Use as graph maps;
  * - a **latent** space is the data mapping's when it names none;
  * - a **genes** selection (a boolean column of the genes) is the data
  *   mapping's highly variable genes when it names none, or with `show`,
@@ -89,7 +91,7 @@ import { viewNameOf } from '../actions/targets/views.js';
 import { onMappedGenes } from './computed-data.js';
 import { elementKey } from './computed-value.js';
 import { presentedRef } from '../../data/anndata/element-slots.js';
-import { METHODS } from './methods/index.js';
+import { METHODS, isOwnResult } from './methods/index.js';
 import { STRUCTURES } from './structures.js';
 import { suffixedName } from '../history/model.js';
 
@@ -325,6 +327,7 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
         if (shows && shownOf.has(element)) notes.push(`obsm['${key}'] is not among the embeddings a view can show, so it is not shown.`);
       };
       let next = mapping;
+      const own = isOwnResult(result);
       const shown = [];
       /** The overlays asked to be drawn, as the page names them. */
       const drawn = [];
@@ -353,7 +356,8 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
           if (shows) drawn.push({ key: element.key, modality: element.modality ?? null });
           continue;
         } else if (as === 'graph') {
-          if (next.knn === null || (shows && next.knn !== key)) next = { ...next, knn: key };
+          // A graph made for one method's own use (t-SNE's neighbors) is never the dataset's: only Use as graph maps it.
+          if (!own && (next.knn === null || (shows && next.knn !== key))) next = { ...next, knn: key };
         } else if (as === 'latent') {
           if (next.latent === null) next = { ...next, latent: key };
         } else if (as === 'genes') {

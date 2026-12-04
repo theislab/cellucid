@@ -202,8 +202,9 @@ export const MULTISCALE_SPACE = defineProgram({
 
   // The choice compares every column with the ones before it; a value of the space is one product.
   work: S => [
-    { phase: 'choose', count: S.k * S.k },
-    { phase: 'scale', count: S.n * Math.max(0, S.k - 1) },
+    { phase: 'choose', count: S.k * S.k, calls: 1 },
+    { phase: 'scale', count: S.n * Math.max(0, S.k - 1), calls: S.units > 0 ? 1 : 0 },
+
   ],
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the

@@ -97,7 +97,7 @@ class FakeElement {
   }
 }
 
-function setUp() {
+async function setUp() {
   const dom = {};
   for (const key of OTHER_DOM_KEYS) dom[key] = new FakeElement();
   const inputs = [];
@@ -140,8 +140,9 @@ function setUp() {
   globalThis.document = { createElement: () => new FakeElement(), getElementById: () => null };
   globalThis.Event = class { constructor(type) { this.type = type; } };
   const controls = initVelocityOverlayControls({ dom, state, viewer });
-  // The overlay shown (as once its field has loaded): the sliders apply to the viewer.
+  // The overlay turned on and drawn, its field loaded: the sliders apply to the viewer.
   dom.velocityEnabledCheckbox.checked = true;
+  await Promise.all(dom.velocityEnabledCheckbox.listeners.get('change').map(listener => listener({ target: dom.velocityEnabledCheckbox, type: 'change' })));
   applied.length = 0;
   const sidebar = {
     querySelectorAll: selector => (selector === 'input[id]' ? inputs : []),
@@ -158,8 +159,8 @@ function setUp() {
   };
 }
 
-test('setting.set of a vector-field slider reads back the value it set, at once, and applies it once', () => {
-  const { applied, serializer, tearDown } = setUp();
+test('setting.set of a vector-field slider reads back the value it set, at once, and applies it once', async () => {
+  const { applied, serializer, tearDown } = await setUp();
   try {
     const intensity = serializer.setSetting('velocity-intensity', 0.9);
     assert.equal(intensity.value, 0.9);
@@ -174,8 +175,8 @@ test('setting.set of a vector-field slider reads back the value it set, at once,
   }
 });
 
-test('Particle density, applied on release only, reaches the viewer from setting.set and from a restore', () => {
-  const { applied, serializer, tearDown } = setUp();
+test('Particle density, applied on release only, reaches the viewer from setting.set and from a restore', async () => {
+  const { applied, serializer, tearDown } = await setUp();
   try {
     const density = serializer.setSetting('velocity-density', 60);
     assert.equal(density.shown, '60K');
@@ -191,8 +192,8 @@ test('Particle density, applied on release only, reaches the viewer from setting
   }
 });
 
-test('a setting its owner turned off is refused with the reason the owner gave, never a guess', () => {
-  const { dom, applied, serializer, tearDown } = setUp();
+test('a setting its owner turned off is refused with the reason the owner gave, never a guess', async () => {
+  const { dom, applied, serializer, tearDown } = await setUp();
   try {
     setControlAvailability(dom.velocityOpacityInput, 'the vector field is loading; try again once it has loaded');
     assert.throws(

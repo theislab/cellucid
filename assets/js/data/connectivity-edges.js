@@ -178,7 +178,12 @@ async function drain(walk, pause = yieldToMacrotask) {
  * @property {{positions: Uint32Array, nCells: number, wholeBuildBytes?: number}|null} [relabel] -
  *   `wholeBuildBytes`: what every stored line's edges take to build (`connectivityEdgeBytes`), which
  *   placing these lines' edges on the cells holds no more than
- * @property {AsyncIterable<{start: number, end: number, pointers: ArrayLike<number>, indices: ArrayLike<number>, data: ArrayLike<number>}>} slabs
+ * @property {AsyncIterable<ConnectivitySlab>|Iterable<ConnectivitySlab>} slabs - Read with `for await`: a
+ *   reader streams them, and lines held in memory (a graph of groups, a dense matrix) are handed as a list
+ */
+
+/**
+ * @typedef {{start: number, end: number, pointers: ArrayLike<number>, indices: ArrayLike<number>, data: ArrayLike<number>}} ConnectivitySlab
  */
 
 /**

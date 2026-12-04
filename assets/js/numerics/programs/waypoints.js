@@ -38,7 +38,12 @@
  *   at least `max(3, L)`), the first drawn at random, each next the cell
  *   farthest, along that column alone, from the column's cells chosen so
  *   far (the largest of the least distances, Gonzalez's farthest-point
- *   rule).
+ *   rule). Each round's farthest cell is the next round's input, so the
+ *   rounds follow one another: over several units a round is a call of the
+ *   gang (`pick`), the units' farthest cells merged in unit order; a sample
+ *   of one unit runs a column's rounds in one call (`sample`), whose round is
+ *   the same arithmetic over the same rows (`pickRound`), so it makes the
+ *   same bytes without a call of the gang a round.
  * - **A column of one value** over the cells places none of them: it has
  *   no boundary cells and samples none, and `L` counts only the columns
  *   that vary. Palantir's own space has none (each diffusion component of a
@@ -85,13 +90,14 @@ const ROWS_A_UNIT = 4096;
 const WAYPOINTS_FEWEST = 3;
 
 /**
- * What a round of max–min sampling costs beside its pass over the cells, as
- * the cells that pass reads in the same time: a round is a call of the gang
- * whose answer the next round needs, and a call's own time (the gang's ring,
- * each unit's least distances handed back) does not shrink with the cells.
- * Fitted with the pick's rates to the rounds of a sample of 3,696 cells and
- * one of 561,947 on handed-over buffers (developer doc 40), where it is the
- * most of a small sample's sampling.
+ * What a round of max–min sampling over several units costs beside its pass
+ * over the cells, as the cells that pass reads in the same time: such a
+ * round is a call of the gang whose answer the next round needs, and a
+ * call's own time (the gang's ring, each unit's least distances handed back)
+ * does not shrink with the cells. Fitted with the pick's rates to the rounds
+ * of a sample of 561,947 cells and one of 3,696 on handed-over buffers
+ * (developer doc 40); a sample of one unit makes a call a column instead
+ * (`sample`).
  */
 const ROUND_CELLS = 18_000;
 
@@ -135,6 +141,48 @@ function waypointsAColumn(waypoints, dims) {
   return Math.floor(Math.max(waypoints, WAYPOINTS_FEWEST, dims) / dims);
 }
 
+/**
+ * One round of max–min sampling along `column` over the rows `[first, end)`
+ * (module overview): cell `cell` chosen where it is one of them, and, unless
+ * the round is the column's `last`, each row's least distance to the
+ * column's chosen cells (its distance to `cell` alone where the round is the
+ * column's `opening`). Answers in `out` the farthest row's least distance
+ * and the row (the smaller row of equal distances), −∞ and −1 where the
+ * round measures none.
+ *
+ * @param {{scaled: Float32Array, least: Float64Array, chosen: Uint8Array}} v
+ * @param {number} dims
+ * @param {number} column
+ * @param {number} cell
+ * @param {boolean} opening
+ * @param {boolean} last
+ * @param {number} first
+ * @param {number} end
+ * @param {Float64Array} out
+ */
+function pickRound({ scaled, least, chosen }, dims, column, cell, opening, last, first, end, out) {
+  if (cell >= first && cell < end) chosen[cell] = 1;
+  out[0] = -Infinity;
+  out[1] = -1;
+  if (last) return;
+  const from = scaled[cell * dims + column];
+  for (let i = first; i < end; i++) {
+    // A row of the space is a cell's, every value a number, or none's, every value NaN (`scale`).
+    const value = scaled[i * dims + column];
+    let distance = NO_CELL;
+    if (value - value === 0) {
+      // The exact difference of two float32 values.
+      distance = Math.abs(value - from);
+      if (!opening && least[i] < distance) distance = least[i];
+    }
+    least[i] = distance;
+    if (distance > out[0]) {
+      out[0] = distance;
+      out[1] = i;
+    }
+  }
+}
+
 export const WAYPOINTS = defineProgram({
   id: 'waypoints',
   wasm: false,
@@ -154,8 +202,9 @@ export const WAYPOINTS = defineProgram({
       n,
       dims,
       named,
-      // A column's rounds where every column varies: what the work is stated by.
-      perColumn: waypointsAColumn(waypoints, dims),
+      // The rounds of every column together, at most (`L · ⌊max(W, 3, L) / L⌋` for the L columns that vary): what the
+      // work is stated by.
+      roundsMost: Math.max(waypoints, WAYPOINTS_FEWEST, dims),
       // The start, the sampled cells (`L · ⌊max(W, 3, L) / L⌋`, at most `max(W, 3, dims)` for the L columns that vary)
       // and the boundaries, each once: no more than the cells.
       capacity: Math.min(n, 1 + Math.max(waypoints, WAYPOINTS_FEWEST, dims) + 2 * dims),
@@ -372,31 +421,27 @@ export const WAYPOINTS = defineProgram({
         }
       },
       run(c, u, a) {
-        const { dims } = c.S;
-        const { scaled, least, chosen } = c.v;
-        const column = a[0];
-        const cell = a[1];
-        const first = unitFirst(u);
-        const end = unitEnd(c.S, u);
-        if (cell >= first && cell < end) chosen[cell] = 1;
-        c.part[0] = -Infinity;
-        c.part[1] = -1;
-        if (a[3] === 1) return;
-        const from = scaled[cell * dims + column];
-        for (let i = first; i < end; i++) {
-          // A row of the space is a cell's, every value a number, or none's, every value NaN (`scale`).
-          const value = scaled[i * dims + column];
-          let distance = NO_CELL;
-          if (value - value === 0) {
-            // The exact difference of two float32 values.
-            distance = Math.abs(value - from);
-            if (a[2] === 0 && least[i] < distance) distance = least[i];
-          }
-          least[i] = distance;
-          if (distance > c.part[0]) {
-            c.part[0] = distance;
-            c.part[1] = i;
-          }
+        pickRound(c.v, c.S.dims, a[0], a[1], a[2] === 1, a[3] === 1, unitFirst(u), unitEnd(c.S, u), c.part);
+      },
+    },
+
+    // A column's every round of max–min sampling, on a sample of one unit: column a[0] from its first cell a[1], a[2]
+    // rounds, each the next round of `pick` over every row. Answers the last round's (none: it measures no distance).
+    sample: {
+      units: S => (S.units === 1 ? 1 : 0),
+      scratch: [],
+      sends: (S, b) => b.least + b.chosen,
+      writes: (S, a, u, P, into) => {
+        into.write('chosen', 0, S.n);
+        into.write('least', 0, S.n);
+      },
+      partial: 2,
+      run(c, u, a) {
+        const rounds = a[2];
+        let cell = a[1];
+        for (let round = 0; round < rounds; round++) {
+          pickRound(c.v, c.S.dims, a[0], cell, round === 0, round === rounds - 1, 0, c.S.n, c.part);
+          cell = c.part[1];
         }
       },
     },
@@ -466,6 +511,10 @@ export const WAYPOINTS = defineProgram({
     for (let l = 0; l < dims; l++) {
       const [first, varies] = yield ['first', below(draw(key3(params.seed, l, 0), 0), n), l];
       if (varies === 0) continue;
+      if (S.units === 1) {
+        yield ['sample', l, first, perColumn];
+        continue;
+      }
       let cell = first;
       for (let round = 0; round < perColumn; round++) {
         cell = (yield ['pick', l, cell, round === 0 ? 1 : 0, round === perColumn - 1 ? 1 : 0])[1];
@@ -480,26 +529,34 @@ export const WAYPOINTS = defineProgram({
 
   // In values read: the bounds and the scaling one a value of the space, their folds one a unit's column with the
   // boundary cells compared pairwise, each named category's look at each boundary cell, each round of sampling one a
-  // cell and its call as `ROUND_CELLS` more, the start's distances, a column's first cell, the list one a cell.
-  work: S => [
-    { phase: 'bounds', count: S.n * S.dims },
-    { phase: 'scaling', count: S.units * S.dims + 4 * S.dims * S.dims },
-    { phase: 'scale', count: S.n * S.dims },
-    { phase: 'terminals', count: 2 * S.dims * S.named },
-    { phase: 'start', count: 2 * S.dims * S.dims },
-    { phase: 'first', count: S.dims },
-    { phase: 'pick', count: S.dims * S.perColumn * (S.n + ROUND_CELLS) },
-    { phase: 'list', count: S.n },
-  ],
+  // cell (over several units, and its call as `ROUND_CELLS` more), the start's distances, a column's first cell, the
+  // list one a cell. The sampling is one phase or the other, by the units.
+  work: S => {
+    // A run of no cell calls nothing; a column calls one sample on one worker, or a pick a round on more.
+    const once = S.n === 0 ? 0 : 1;
+    return [
+      { phase: 'bounds', count: S.n * S.dims, calls: once },
+      { phase: 'scaling', count: S.units * S.dims + 4 * S.dims * S.dims, calls: once },
+      { phase: 'scale', count: S.n * S.dims, calls: once },
+      { phase: 'terminals', count: 2 * S.dims * S.named, calls: S.named > 0 ? once : 0 },
+      { phase: 'start', count: 2 * S.dims * S.dims, calls: once },
+      { phase: 'first', count: S.dims, calls: once * S.dims },
+      { phase: 'pick', count: S.units === 1 ? 0 : S.roundsMost * (S.n + ROUND_CELLS), calls: S.units === 1 ? 0 : once * S.roundsMost },
+      { phase: 'sample', count: S.units === 1 ? S.roundsMost * S.n : 0, calls: S.units === 1 ? once * S.dims : 0 },
+
+      { phase: 'list', count: S.n, calls: once },
+    ];
+  },
+
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of the pool, for a price before this
   // machine has run the program: what 120,000 cells of 8 columns measured through the page's pool; `scaling` and
   // `terminals` a one-unit call's cost of the same measurement spread over their counts; the pick's, with its rounds'
-  // calls, what a sample of 3,696 cells and one of 561,947 measured on either transport (developer doc 40). The first
-  // run's own rates take their place.
+  // calls, what a sample of 3,696 cells and one of 561,947 measured on either transport; the sample's, what a sample of
+  // 3,696 cells measured on either transport (developer doc 40). The first run's own rates take their place.
   rates: {
-    shared: { bounds: 3.5, scaling: 715, scale: 7, terminals: 1550, start: 1610, first: 84900, pick: 13.7, list: 5 },
-    handed: { bounds: 6.2, scaling: 943, scale: 6.7, terminals: 1240, start: 2110, first: 337000, pick: 22.7, list: 10.2 },
+    shared: { bounds: 3.5, scaling: 715, scale: 7, terminals: 1550, start: 1610, first: 84900, pick: 13.7, sample: 2.8, list: 5 },
+    handed: { bounds: 6.2, scaling: 943, scale: 6.7, terminals: 1240, start: 2110, first: 337000, pick: 22.7, sample: 3.4, list: 10.2 },
   },
 
   examples: [
@@ -539,8 +596,29 @@ export const WAYPOINTS = defineProgram({
 });
 
 /**
- * An example's space: `n` cells along a curve with noise, `dims` columns,
- * the rows `empty` NaN, column `flat` one value (unless −1), the root given.
+ * The Chebyshev polynomial `T_degree(x)`, `degree` 1 or more, by its
+ * recurrence: on [−1, 1] a curve between −1 and 1 with `degree` zeros, from
+ * `+ − ×` alone, so an example built on it is the same bits in every engine.
+ *
+ * @param {number} degree
+ * @param {number} x
+ */
+function chebyshev(degree, x) {
+  let before = 1;
+  let at = x;
+  for (let d = 1; d < degree; d++) {
+    const next = 2 * x * at - before;
+    before = at;
+    at = next;
+  }
+  return at;
+}
+
+/**
+ * An example's space: `n` cells along a curve with noise, `dims` columns
+ * (column `l` the Chebyshev polynomial of degree `l + 2` over the cells,
+ * scaled so that with its noise it stays within [−0.95, 1)), the rows
+ * `empty` NaN, column `flat` one value (unless −1), the root given.
  *
  * @param {{unit: () => number}} rng
  * @param {{n: number, dims: number, empty?: number[], flat?: number, root: number}} of
@@ -549,7 +627,7 @@ function exampleSpace(rng, { n, dims, empty = [], flat = -1, root }) {
   const ms = new Float32Array(n * dims);
   for (let i = 0; i < n; i++) {
     const t = i / Math.max(1, n - 1);
-    for (let l = 0; l < dims; l++) ms[i * dims + l] = l === flat ? 0.25 : Math.fround(Math.sin((l + 1) * t * 3) + 0.05 * rng.unit());
+    for (let l = 0; l < dims; l++) ms[i * dims + l] = l === flat ? 0.25 : Math.fround(0.95 * chebyshev(l + 2, 2 * t - 1) + 0.05 * rng.unit());
   }
   for (const row of empty) ms.fill(NaN, row * dims, (row + 1) * dims);
   return { ms, early: Int32Array.of(root), terminal: new Int32Array(0) };

@@ -177,7 +177,8 @@ export const NEIGHBOR_EXACT = defineProgram({
     };
   },
 
-  work: S => [{ phase: 'finite', count: S.n * S.d }, { phase: 'search', count: S.n * S.n * S.d }],
+  work: S => [{ phase: 'finite', count: S.n * S.d, calls: 1 }, { phase: 'search', count: S.n * S.n * S.d, calls: 1 }],
+
 
   // One worker's nanoseconds for one count, as the slowest engine ran it (measured: developer doc 40); the few
   // cells it searches cross threads in no time on either transport.

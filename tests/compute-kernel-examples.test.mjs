@@ -21,7 +21,7 @@ import test from 'node:test';
 
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { forgetGangWorkers } from '../assets/js/app/worker-pool/frame-watch.js';
-import { chainTransport, forgetKernelNs } from '../assets/js/app/worker-pool/kernel-run.js';
+import { chainTransport, forgetKernelRuns } from '../assets/js/app/worker-pool/kernel-run.js';
 import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { resetMemoryModel } from '../assets/js/data/memory-budget.js';
 import { BY_GENES } from '../assets/js/numerics/pass/cuts.js';
@@ -95,7 +95,7 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
       for (const workers of [2, 3]) {
         // Five cores: a pool of three workers, each step on as many as asked where its units allow.
         holdMachine({ cores: 5, gangWorkers: workers });
-        forgetKernelNs();
+        forgetKernelRuns();
         forgetGangWorkers();
         resetMemoryModel();
         const made = await runOnChain(exampleEntry(method, example), workers === 3 && readsMatrix(method) ? { slotEntries: FEW_ENTRIES } : {});

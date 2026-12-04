@@ -559,7 +559,8 @@ export const HVG_SELECT = defineProgram({
     const [candidates, selected, tied, batches, leftOut, noBatch] = yield ['combine'];
     return { summary: { genes: S.G, candidates, selected, asked: S.nTop, tied, merged, batches, leftOut, noBatch }, lengths: { positions: selected } };
   },
-  work: S => [{ phase: 'batch', count: S.B * S.G }, { phase: 'combine', count: S.G * (S.B + 1) }],
+  work: S => [{ phase: 'batch', count: S.B * S.G, calls: S.moments === 0 && S.ranked === 0 ? 0 : 1 }, { phase: 'combine', count: S.G * (S.B + 1), calls: 1 }],
+
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in

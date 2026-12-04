@@ -42,7 +42,7 @@ TARGET = ROOT / "tests" / "fixtures" / "compute" / "method-lines.json"
 DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
 ENVIRONMENTS = ("datasets", "compute-references", "palantir-ref")
 #: What an environment says of itself: the packages a line's result may depend on.
-NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc")
+NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc", "fa2_modified")
 ABOUT = (
     "The lines of the methods of Compute that were run (scripts/generate-method-lines.py), in chains on Pancreas and "
     "the PBMC, each with the packages it ran on."

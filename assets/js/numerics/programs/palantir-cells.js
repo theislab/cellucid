@@ -4,12 +4,18 @@
  * the root's connected part of the multiscale space, and each cell's place
  * among the terminal categories a person named.
  *
+ * - **The columns read.** A column holds a pair where its eigenvalue is a
+ *   number; past the pairs a graph holds (a scope of fewer cells than the
+ *   components asked) `graph-eigen.js` writes the column NaN, eigenvalue and
+ *   values, and nothing here reads it. A cell has coordinates where every
+ *   column that holds a pair is a number in its row (a cell with no edge has
+ *   none); a map that holds no pair places no cell.
  * - **The connected parts.** A diffusion map of a kernel graph of several
  *   connected parts (`graph-eigen.js`, `multiscale-space.js`) holds each
  *   part's stationary column: eigenvalue 1, its values the same on the
  *   part's cells and 0 on every other cell. A cell's part is the first
  *   stationary column it has a value other than 0 in; a cell of no such
- *   column (a row that is not a number, a part whose stationary column the
+ *   column (a cell with no coordinates, a part whose stationary column the
  *   map does not hold) is in none. A map with no stationary column at all
  *   (one written by other software without it) is one part: every cell with
  *   coordinates.
@@ -28,7 +34,7 @@
  *   part of several cells that lies at one point of the space (its maps hold
  *   none of its components) is refused (`root-part-at-one-point`): a
  *   pseudotime there would be 0 throughout; so is a root of no part
- *   (`root-unplaced`: a row that is not a number).
+ *   (`root-unplaced`: a cell with no coordinates).
  * - **The named terminal categories** (`terminal`): each cell's place in the
  *   list of codes named (`named`, the stored codes of a field's categories,
  *   in the order a person named them), −1 for a cell of none of them; none
@@ -65,15 +71,35 @@ function refuse(words) {
 }
 
 /**
- * The stationary columns of a map: those whose eigenvalue is a connected
- * part's own 1 (`isDiffusionEigenvalue`), in order.
+ * Whether a column of a map holds a pair: its eigenvalue is a number
+ * (module overview).
+ *
+ * @param {number} value
+ */
+const holdsPair = value => value - value === 0;
+
+/**
+ * The stationary columns of a map: those that hold a pair whose eigenvalue
+ * is a connected part's own 1 (`isDiffusionEigenvalue`).
  *
  * @param {ArrayLike<number>} evals
  * @param {number} width
  */
 function stationaryCount(evals, width) {
   let count = 0;
-  for (let j = 0; j < width; j++) if (!isDiffusionEigenvalue(evals[j])) count++;
+  for (let j = 0; j < width; j++) if (holdsPair(evals[j]) && !isDiffusionEigenvalue(evals[j])) count++;
+  return count;
+}
+
+/**
+ * The columns of a map that hold a pair.
+ *
+ * @param {ArrayLike<number>} evals
+ * @param {number} width
+ */
+function pairCount(evals, width) {
+  let count = 0;
+  for (let j = 0; j < width; j++) if (holdsPair(evals[j])) count++;
   return count;
 }
 
@@ -120,17 +146,17 @@ export const PALANTIR_CELLS = defineProgram({
         const { width } = c.S;
         const { diffmap, evals, label } = c.v;
         const stationary = stationaryCount(evals, width);
+        // A map that holds no pair places no cell.
+        const pairs = pairCount(evals, width);
         for (let i = rowFirst(u), end = rowEnd(c.S, u); i < end; i++) {
           const at = i * width;
           let part = -1;
-          let placed = true;
-          for (let j = 0; j < width; j++) {
+          let placed = pairs > 0;
+          for (let j = 0; j < width && placed; j++) {
+            if (!holdsPair(evals[j])) continue;
             const x = diffmap[at + j];
-            if (!(x - x === 0)) {
-              placed = false;
-              break;
-            }
-            if (part < 0 && !isDiffusionEigenvalue(evals[j]) && x !== 0) part = j;
+            placed = x - x === 0;
+            if (placed && part < 0 && !isDiffusionEigenvalue(evals[j]) && x !== 0) part = j;
           }
           // With no stationary column, every cell with coordinates is of the one part.
           label[i] = !placed ? -1 : stationary === 0 ? 0 : part;
@@ -216,10 +242,11 @@ export const PALANTIR_CELLS = defineProgram({
   },
 
   work: S => [
-    { phase: 'parts', count: S.n * S.width },
+    { phase: 'parts', count: S.n * S.width, calls: 1 },
     ...rootWork(S),
-    { phase: 'place', count: 1 },
-    { phase: 'keep', count: S.n * (S.dims + S.named) },
+    { phase: 'place', count: 1, calls: 1 },
+    { phase: 'keep', count: S.n * (S.dims + S.named), calls: 1 },
+
   ],
 
   // One worker's nanoseconds for one count of each call, for a price before this machine has run them (developer doc
@@ -251,6 +278,16 @@ export const PALANTIR_CELLS = defineProgram({
       inputs: rng => {
         const made = exampleCells(rng, { n: 300, width: 5, dims: 3, apart: 40, alone: 0, terminal: false });
         made.codes.fill(0, 0, 300);
+        return made;
+      },
+    },
+    {
+      name: 'fewer cells than the components asked: the columns past the pairs not numbers, eigenvalue and values',
+      params: { category: 0, cell: -1, width: 6, dims: 2, named: [1] },
+      inputs: rng => {
+        const made = exampleCells(rng, { n: 5, width: 6, dims: 2, apart: 0, alone: 0, terminal: true });
+        made.evals.fill(NaN, 4);
+        for (let cell = 0; cell < 5; cell++) made.diffmap.fill(NaN, cell * 6 + 4, cell * 6 + 6);
         return made;
       },
     },

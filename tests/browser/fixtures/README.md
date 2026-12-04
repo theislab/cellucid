@@ -115,6 +115,18 @@ one value missing, `var['gene_name']`, `uns['cell_type_colors']`), and the categ
 `obs['cell_type']` in that encoding too. `tests/nullable-text-contract.test.mjs` and
 `history-anndata-copy.spec.mjs` hold it to its twin.
 
+`compute-embeddings-first-class.h5ad` is the first-class matrix's fixture of the
+embeddings (`scripts/generate-trajectory-fixtures.py` `embeddings_anndata`): the
+trajectory's planted path of 400 cells in their own order, with its counts,
+`obs['cell_type']` and `obs['leiden']`, `X_pca`, `X_umap` and scanpy's neighbors of
+`X_pca`, and scanpy's own twin of what Compute's layouts and density write:
+`sc.tl.tsne` of `X_pca` (`X_tsne`, `uns['tsne']`), `sc.tl.draw_graph` with
+`layout='fa'` from `X_umap` (`X_draw_graph_fa`, `uns['draw_graph']`), a layout in 3D
+(`X_umap_3d`: scanpy draws ForceAtlas2 in 2D only) and `sc.tl.embedding_density` of
+`X_umap` by `cell_type` (`umap_density_cell_type` with its record). It is
+regenerated with the trajectory's fixtures (`palantir-ref`: `sc.tl.draw_graph` needs
+`fa2_modified`).
+
 `outliers-stored.h5ad` and `outliers-stored.zarr.zip` are written by
 `cellucid.prepare(latent_key="X_scVI")` itself, so they hold the outlier
 quantiles the writer stores (`uns['cellucid']['outlierQuantiles']`);

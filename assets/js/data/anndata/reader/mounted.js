@@ -78,7 +78,7 @@ import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import {
   ELEMENT_SLOTS, elementGroupPath, elementPath, formOf, geneAxisOfSlot, isGeneColumnSlot, perCell, presentedRef, slotOf, slotOnGeneAxis,
 } from '../element-slots.js';
-import { attributeValue, child, frameRows } from '../elements.js';
+import { attributeValue, child, frameRows, storedElement } from '../elements.js';
 import { loadFrameStructure } from '../dataframe.js';
 import { frameIndex } from '../views/view-nodes.js';
 import { computedKeyRefusal, requireElementKey } from '../write/names.js';
@@ -112,7 +112,7 @@ const cellFrameOf = ({ modality = null }) => elementGroupPath({ slot: 'obs', mod
 const geneFrameOf = ({ slot, modality = null }) => elementGroupPath({ slot: slotOnGeneAxis('var', geneAxisOfSlot(slot)), modality });
 
 /** Whether the root presents a modality's gene-axis element of `slot` at its own paths (the default modality's, `views/mudata.js`). */
-const rootPresents = (slot, root) => (slot === 'var' ? true : slot === 'varm' ? root.has('varm') || root.has('X') : root.has('raw'));
+const rootPresents = (slot, root) => (slot === 'var' ? true : slot === 'varm' ? root.has('varm') || storedElement(root, 'X') !== null : root.has('raw'));
 
 /** A cell map read whole (`views/modalities.js` `cellMapOf`'s answer) as the function the placing functions read it through. */
 function resolvedCellMap(cells) {
@@ -348,9 +348,7 @@ export class AnnDataReaderMountedMethods {
       return { rows: nRows, originals };
     }
     if (which === 'stored') return { rows: this._cellSubset?.nObs ?? this._nObs, originals: this._storedOriginals };
-    // An open cell's original position: its place in the open order, else its file row (a file in its own order).
-    const subset = this._cellSubset;
-    return { rows: this._nObs, originals: subset.openOrder ?? subset.fileRows, cellRows: subset.rows };
+    return { rows: this._nObs, originals: this._openOriginals(), cellRows: this._cellSubset.rows };
   }
 
   /**
@@ -398,7 +396,7 @@ export class AnnDataReaderMountedMethods {
     if (held.open === null) {
       const subset = this._cellSubset;
       const nOpenRows = this._baseRoot.modalities.find(entry => entry.name === modality).nCells;
-      const { originals, cells } = openModalityRows(held.stored, subset.openOrder ?? subset.fileRows, subset.nObs, nOpenRows, modality);
+      const { originals, cells } = openModalityRows(held.stored, this._openOriginals(), subset.nObs, nOpenRows, modality);
       held.open = { originals, nRows: nOpenRows, cells };
       this._noteMapsHeld();
     }

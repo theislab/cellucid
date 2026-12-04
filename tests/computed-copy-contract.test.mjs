@@ -243,6 +243,8 @@ async function copiedElement(root, name, want) {
       for (const child of item.keys()) out[child] = await recordOfNode(item.get(child));
       return out;
     }
+    // anndata's null element, as it writes `None`.
+    if (item.attrs['encoding-type'] === 'null') return null;
     const read = await item.read();
     const values = read instanceof BigInt64Array || read instanceof BigUint64Array ? Float64Array.from(read, Number) : read;
     const kind = item.attrs['encoding-type'];
@@ -253,6 +255,26 @@ async function copiedElement(root, name, want) {
     return { shape: item.shape.map(Number), values: listed(values) };
   };
   return { structure: want.structure, value: await recordOfNode(node) };
+}
+
+/** A graph of the copy (`name`, `obsp/<key>`) as the shared expected values say: CSR over every cell, float32 weights. */
+async function assertCopiedGraph(root, name, want) {
+  const graph = root.get(name);
+  assert.equal(graph.attrs['encoding-type'], 'csr_matrix', name);
+  assert.deepEqual(graph.attrs.shape.map(Number), want.shape, name);
+  const [indptr, indices, data] = await Promise.all(['indptr', 'indices', 'data'].map(part => graph.get(part).read()));
+  assert.ok(data instanceof Float32Array, name);
+  assert.deepEqual(Array.from(indptr, Number), want.indptr, name);
+  assert.equal(indices.length, want.nnz, name);
+  assert.equal(indices.reduce((sum, column) => sum + Number(column), 0), want.index_sum, name);
+  assert.ok(close(data.reduce((sum, weight) => sum + weight, 0), want.data_sum), name);
+  for (const [cell, row] of Object.entries(want.rows)) {
+    const [from, to] = [Number(indptr[cell]), Number(indptr[Number(cell) + 1])];
+    // A row is its entries, whatever order a placement left them in.
+    const entries = Array.from({ length: to - from }, (_, i) => [Number(indices[from + i]), data[from + i]]).sort((a, b) => a[0] - b[0]);
+    const wanted = row.indices.map((column, i) => [column, row.data[i]]).sort((a, b) => a[0] - b[0]);
+    assert.deepEqual(entries, wanted, `${name} row ${cell}`);
+  }
 }
 
 test('the copy holds every structure a method writes, on the dataset\'s rows, as the shared expected values say; what is not here is left out and said', async t => {
@@ -295,25 +317,7 @@ test('the copy holds every structure a method writes, on the dataset\'s rows, as
     else assert.deepEqual([values[2 * cell], values[2 * cell + 1]], row, `cell ${cell}`);
   });
   // Each graph: CSR over every cell, float32 weights, no edge of a cell outside.
-  for (const key of ['connectivities', 'distances']) {
-    const graph = root.get(`obsp/${key}`);
-    const want = elements[`obsp/${key}`];
-    assert.equal(graph.attrs['encoding-type'], 'csr_matrix');
-    assert.deepEqual(graph.attrs.shape.map(Number), want.shape);
-    const [indptr, indices, data] = await Promise.all(['indptr', 'indices', 'data'].map(name => graph.get(name).read()));
-    assert.ok(data instanceof Float32Array);
-    assert.deepEqual(Array.from(indptr, Number), want.indptr);
-    assert.equal(indices.length, want.nnz);
-    assert.equal(indices.reduce((sum, column) => sum + Number(column), 0), want.index_sum);
-    assert.ok(close(data.reduce((sum, weight) => sum + weight, 0), want.data_sum));
-    for (const [cell, row] of Object.entries(want.rows)) {
-      const [from, to] = [Number(indptr[cell]), Number(indptr[Number(cell) + 1])];
-      // A row is its entries, whatever order a placement left them in.
-      const entries = Array.from({ length: to - from }, (_, i) => [Number(indices[from + i]), data[from + i]]).sort((a, b) => a[0] - b[0]);
-      const wanted = row.indices.map((column, i) => [column, row.data[i]]).sort((a, b) => a[0] - b[0]);
-      assert.deepEqual(entries, wanted, `${key} row ${cell}`);
-    }
-  }
+  for (const key of ['connectivities', 'distances']) await assertCopiedGraph(root, `obsp/${key}`, elements[`obsp/${key}`]);
   // Each record is there (anndata reads them below), and none of the result that was left out.
   for (const key of ['neighbors', 'leiden_2', 'umap_2']) assert.ok(root.get('uns').has(key), key);
   assert.ok(!root.get('uns').has('leiden_r0.5'));
@@ -404,6 +408,26 @@ test('the copy at the tip of the trajectory holds every element of its results a
     assert.ok(values instanceof Float32Array, field.key);
     assert.deepEqual(listed(values), listed(goldenCopyValues(expected, field).values), field.key);
   }
+});
+
+test('the copy at the tip of the embeddings holds every element of its results as the shared expected values say, a null leaf of a record as anndata\'s null element', async t => {
+  const at = await page(t, undefined, 'Embeddings');
+  const { outcome, bytes } = await save(t, at);
+  const copy = await openCopy(bytes);
+  t.after(() => copy.root.close?.());
+  await copy.root.load();
+  // The elements of the embeddings' own results: those the tip of the trajectory does not hold.
+  const trajectoryTip = new Set(expected.apply.sequence.find(entry => entry.name === 'trajectory').rows.map(row => row.name));
+  const names = expected.apply.sequence.find(entry => entry.name === 'embeddings').rows
+    .filter(row => row.kind === 'computed' && !trajectoryTip.has(row.name)).map(row => row.name);
+  assert.deepEqual(outcome.rows.filter(row => names.includes(row.name)).map(row => row.status), names.map(() => 'write'));
+  for (const name of names) {
+    const want = expected.computed.elements[name];
+    if (want.nnz !== undefined) await assertCopiedGraph(copy.root, name, want);
+    else assert.deepEqual(await copiedElement(copy.root, name, want), want, name);
+  }
+  // A density over every cell records no covariate, as scanpy writes `None`.
+  assert.equal(copy.root.get('uns/umap_density_params/covariate').attrs['encoding-type'], 'null');
 });
 
 test('a Marker genes result of the state is written as scanpy keeps it, and a copy of the copy writes it again unchanged', async t => {

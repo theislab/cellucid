@@ -20,13 +20,11 @@
  *   brings keeps the name: that column is not listed, and the Color by (i)
  *   names it first, with why.
  */
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import path from 'node:path';
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { act } from './helpers/compute-rows.mjs';
-import { DATASETS, serveDatasets } from './helpers/datasets-host.mjs';
+import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
@@ -38,7 +36,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 const CELLS = 3696;
 const NAME = 'Pancreatic endocrinogenesis (scVelo)';
 
-test.skip(!existsSync(path.join(DATASETS, 'pancreas.zarr')), `the datasets repository is not at ${DATASETS}`);
+skipWithoutSample(test, 'pancreas');
 
 /** Pancreas from the datasets' catalog, served from this machine, at rest with its panels open. */
 async function openPancreas(page, catalog) {

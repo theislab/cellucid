@@ -37,9 +37,17 @@
  * changes (`createPagaPlacements`), so a slider moved makes no read and no
  * pass over the cells, and nothing kept holds an array of the cells the
  * memory model lets go. The newest draw owns the outcome: one superseded
- * ends without touching anything. A source that cannot be read turns the switch off
- * with the reason, and so does a draw the viewer could not make
- * (`setPagaOverlayFailureHandler`).
+ * ends without touching anything.
+ *
+ * **The settings are the person's.** The switch, the result, the edges and
+ * the sliders are settings (the `settings` domain records them), so only
+ * the person, an agent, a restore or a computation's Show when done changes
+ * them. A source that cannot be read, and a draw the viewer could not make
+ * (`setPagaOverlayFailureHandler`), draw nothing and say why on the status
+ * line and in a notice; the switch stays on, as it is set (a draw that did
+ * not happen is no step). That failure holds until a control of the graph
+ * or the results change, which try again: what only moves the graph (a view,
+ * the coloring, the visible cells) does not, so one failure is said once.
  *
  * **Figures.** A figure draws the plans the screen draws: `planFor(viewId)`
  * answers a view's plan as it was handed to the viewer, once the draw under
@@ -357,6 +365,8 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   let generation = 0;
   /** The draw under way, which a newer one aborts. @type {AbortController|null} */
   let drawing = null;
+  /** A read or a draw failed: nothing is drawn, and only a change of the controls or the results tries again. */
+  let failed = false;
   /** The newest draw's end, whatever its outcome. @type {Promise<void>} */
   let drawn = Promise.resolve();
   /**
@@ -421,6 +431,7 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   function sourcesChanged() {
     sources = pagaSources(stored, computed.mounted());
     records = new Map();
+    failed = false;
     letGo();
     listSources();
     syncAvailability();
@@ -593,7 +604,7 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
     const owner = generation;
     const ended = draw(controller.signal).catch(error => {
       if (controller.signal.aborted || owner !== generation || isCancellation(error)) return;
-      turnOff('Not shown: see (i)', 'The PAGA graph could not be shown', error);
+      notDrawn('The PAGA graph could not be shown', error);
     });
     drawn = ended;
     return ended;
@@ -611,26 +622,40 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
 
   const schedule = coalesceToFrame(() => void startDraw());
 
-  /** Switch off with the reason, said on the line, behind its (i) and in a notice: a read or a draw that failed. */
-  function turnOff(line, what, error) {
+  /**
+   * A read or a draw that failed: nothing is drawn, the line says so with
+   * the reason behind its (i), and a notice says it once. The switch stays as
+   * it is set.
+   */
+  function notDrawn(what, error) {
     drawing?.abort();
-    enabled.checked = false;
-    syncAvailability();
+    failed = true;
     const said = joinFailure(what, sayFailure(error));
-    off(line, said);
+    off('Not drawn: see (i)', said);
     notices.error(said, { category: 'render', ...failureDetails(error) });
   }
 
+  /** A control of the graph changed: drawn again, a failure tried again. */
+  function controlsChanged() {
+    failed = false;
+    schedule();
+  }
+
+  /** What the graph is placed on changed: drawn again, unless a failure holds. */
+  const replan = () => {
+    if (!failed) schedule();
+  };
+
   for (const slider of sliders) {
     defineControlReadout(slider.input, raw => slider.format(slider.read(Number(raw))));
-    slider.input.addEventListener('input', () => schedule(), listening);
+    slider.input.addEventListener('input', controlsChanged, listening);
     slider.input.addEventListener('change', () => schedule.flush(), listening);
   }
   for (const select of [enabled, resultSelect, edgesSelect]) {
     select.addEventListener('change', () => {
       if (select === resultSelect) listSources();
       syncAvailability();
-      schedule();
+      controlsChanged();
       schedule.flush();
     }, listening);
   }
@@ -639,11 +664,10 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   // file with none, a computed one shown) or leaving its last changes it without a pane coming or going.
   const viewsChanged = () => {
     syncAvailability();
-    schedule();
+    replan();
   };
   state.on('view:representation-changed', viewsChanged);
   onAbort(applicationSignal, () => state.off('view:representation-changed', viewsChanged));
-  const replan = () => schedule();
   for (const event of ['field:changed', 'colors:changed', 'representations:changed']) {
     state.on(event, replan);
     onAbort(applicationSignal, () => state.off(event, replan));
@@ -651,7 +675,7 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   // The only event that changes the cells a view shows: the counts are made again, once.
   const visibilityChanged = () => {
     placements.visibilityChanged();
-    schedule();
+    replan();
   };
   state.on('visibility:changed', visibilityChanged);
   onAbort(applicationSignal, () => state.off('visibility:changed', visibilityChanged));
@@ -659,7 +683,7 @@ export function initializePagaOverlayControls({ state, viewer, getAdapter, compu
   const stopComputed = computed.subscribe(sourcesChanged);
   viewer.setPagaOverlayFailureHandler(error => {
     if (applicationSignal.aborted) return;
-    turnOff('Not drawn: see (i)', 'The PAGA graph could not be drawn', error);
+    notDrawn('The PAGA graph could not be drawn', error);
   });
   onAbort(applicationSignal, () => {
     drawing?.abort();

@@ -113,6 +113,33 @@ export const TRAJECTORY_RUNS = Object.freeze([
 ]);
 
 /**
+ * The fixture of the embeddings' rows: the trajectory's planted path, its
+ * cells in their own order, with scanpy's stored twin of each embedding and
+ * density Compute's layouts write (`scripts/generate-trajectory-fixtures.py`
+ * `embeddings_anndata`): `X_tsne` with `tsne`, `X_draw_graph_fa` with
+ * `draw_graph`, a layout in 3D (`X_umap_3d`), and `umap_density_cell_type`
+ * with its record, beside `X_pca`, `X_umap` and the neighbors of `X_pca`.
+ */
+export const EMBEDDINGS_FIXTURE = 'compute-embeddings-first-class.h5ad';
+export const EMBEDDINGS_CELLS = 400;
+
+/**
+ * The computations of the embeddings' rows on their fixture, in order. The
+ * file stores a twin of each set of keys, so each is numbered as one
+ * (`X_tsne_2` with `tsne_2`, …); t-SNE makes its own neighbors first, under
+ * keys the file does not hold (`tsne_neighbors_…`). The t-SNE is short, as
+ * UMAP's of the first fixture is: what is walked is what it writes.
+ * ForceAtlas2 runs in 2D: a fixture's runs are one a method (each is a test),
+ * and its 3D layout is the same structure, held by the golden history and the
+ * Pancreas test.
+ */
+export const EMBEDDINGS_RUNS = Object.freeze([
+  { type: 'compute.tsne', params: { early_exaggeration_iter: 50, n_iter: 100 } },
+  { type: 'compute.draw-graph', params: {} },
+  { type: 'compute.embedding-density', params: { basis: 'X_umap', groupby: 'cell_type' } },
+]);
+
+/**
  * Each fixture of the matrix: the cells it opens with, the computations that
  * make its computed twins, the categorical field its walks group by, and
  * whether a session of it is applied in R too (`r`; workflow 1's spec
@@ -123,6 +150,7 @@ export const FIRST_CLASS_FIXTURES = Object.freeze({
   [PREPARE_FIXTURE]: Object.freeze({ cells: PREPARE_CELLS, runs: PREPARE_RUNS, groups: 'sample', r: false }),
   [RAW_FIXTURE]: Object.freeze({ cells: RAW_CELLS, runs: RAW_RUNS, groups: 'sample', r: false }),
   [TRAJECTORY_FIXTURE]: Object.freeze({ cells: TRAJECTORY_CELLS, runs: TRAJECTORY_RUNS, groups: 'cell_type', r: true }),
+  [EMBEDDINGS_FIXTURE]: Object.freeze({ cells: EMBEDDINGS_CELLS, runs: EMBEDDINGS_RUNS, groups: 'cell_type', r: true }),
 });
 
 /** The walks of a column of an `obsm` element: a field of the cells. */
@@ -522,5 +550,29 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'result', says: 'the result that holds it lists it among its elements' },
       ...KEPT_WALKS,
     ],
+  },
+  // The embeddings' rows: each layout is an embedding as UMAP's is, the density a field of numbers as a pseudotime is.
+  ...[['X_tsne', 'X_tsne_2', 'compute.tsne'], ['X_draw_graph_fa', 'X_draw_graph_fa_2', 'compute.draw-graph']].map(([stored, computed, run]) => ({
+    fixture: EMBEDDINGS_FIXTURE,
+    structure: 'obsm.embedding',
+    run,
+    stored: { slot: 'obsm', key: stored },
+    computed: { slot: 'obsm', key: computed },
+    walks: [
+      { id: 'enabled', says: 'it is an embedding the data mapping offers' },
+      { id: 'shown', says: 'a view shows it, every cell placed' },
+      { id: 'figure', says: 'the figure Export would download draws it' },
+      ...KEPT_WALKS,
+    ],
+  })),
+  {
+    fixture: EMBEDDINGS_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.embedding-density',
+    stored: { slot: 'obs', key: 'umap_density_cell_type' },
+    computed: { slot: 'obs', key: 'umap_density_cell_type_2' },
+    // scanpy writes float64, Cellucid float32.
+    floats: 'own',
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
   },
 ].map(row => Object.freeze({ fixture: FIRST_CLASS_FIXTURE, ...row, walks: Object.freeze(row.walks.map(walk => Object.freeze(walk))) })));

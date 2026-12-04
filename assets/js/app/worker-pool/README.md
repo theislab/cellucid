@@ -15,7 +15,7 @@ page.)
 | `worker-pool.js` | `WorkerPool`: the workers (one a core less two, `analysisPoolSize`), a task's life (queued, paced, running, cancelled, its worker replaced), state runs keep in the workers (`retainAs`), idle retirement, its workers started one a frame (`yieldToFrame`, at its start and when a gang's are started again), and none while the page is being left (`utils/page-leave.js` `untilPageStays`: they are the pool's own schedule), and **gangs** (`holdGang`): the workers that run one kernel program together, held for a chain of runs; `startWaitMs`, what a task asked a moment from now waits for the workers to start: all of a start not begun, what is left then of one under way |
 | `pool-worker.js` | The worker script. It answers an analysis task (`../analysis/operations/worker-tasks.js`) or runs as one member of a gang (`numerics/engine/member.js`), and goes back to its own tasks between a kernel's units |
 | `task-types.js` | The task types of a kernel run, as the pool posts them and the worker answers them: a member's run (`KERNEL_RUN`), and a message for a member passed on by the page (`KERNEL_PASS`: one another member posted, or a piece of a stream) |
-| `kernel-run.js` | Kernel programs from the page: `priceChain` (what a chain of steps costs here, before it starts), `openChain` → `chain.run(i, …)` → `chain.close()` (the steps of one computation, in one arena the gang's workers hold, on one gang, whose workers are ended at the close to give the arena back), `runKernel` (one program on arrays the page holds); a price counts the pool's start where its workers do not run when the chain opens (`startMs`: what is left then of a start under way, `priceChain(steps, {opensAfterMs})`), each phase at its measured or stated rate (a phase quicker than the clock measured, not dropped; work done inside another phase kept apart from it), each exchange of owned state a byte (`HANDED_EXCHANGE_NS` before one is measured), and a remake as after its chain closes (`priceChain(steps, {ownBytes})`); what the reader spent on an entry and on a decoded byte of each stream it filled is noted for the price of the next pass (`passEntryNs`, `passIntakeNs`); a stream a step reads on more than one traversal is held resident where the room holds a traversal at the same workers (`residentPlan`), and the price says it (`residentBytes`, each step's `reads`) |
+| `kernel-run.js` | Kernel programs from the page: `priceChain` (what a chain of steps costs here, before it starts; `{bounded}`: a chain whose lengths are the most a step can make says its limit as what it may need at most), `openChain` → `chain.run(i, …)` → `chain.close()` (the steps of one computation, in one arena the gang's workers hold, on one gang, whose workers are ended at the close to give the arena back), `runKernel` (one program on arrays the page holds); a price counts the pool's start where its workers do not run when the chain opens (`startMs`: what is left then of a start under way, `priceChain(steps, {opensAfterMs})`), each phase by its calls and count from the runs this machine measured, placed between them by its stated parts (a part a run, with the program's warm-up of the phase, `warmup`; a part a call and a member of the gang past the first, and a part a partial value the call merges, `STATED_PHASE_NS`; and the program's rate a count; a phase quicker than the clock measured, not dropped; work done inside another phase kept apart from it), each exchange of owned state a time and a byte (`HANDED_EXCHANGE_NS` before one is measured), and a remake as after its chain closes (`priceChain(steps, {ownBytes})`); what the reader spent on an entry and on a decoded byte of each stream it filled is noted for the price of the next pass (`passEntryNs`, `passIntakeNs`); a stream a step reads on more than one traversal is held resident where the room holds a traversal at the same workers (`residentPlan`), and the price says it (`residentBytes`, each step's `reads`) |
 | `frame-watch.js` | The page's frames while a program runs, what of each the page made late itself (its thread held, a frame of its own being drawn), and the workers a gang takes as the rest taught |
 
 ## Entry points
@@ -57,14 +57,25 @@ page.)
   workers, the bytes held at the peak and the layout are computed once, by
   the same function, for the price and for the run.
 - **A price's time is of the workers the run would take.** A phase's
-  measured time is kept by the number of workers it ran on, since how it
-  changes with them differs by phase and transport; a price on a number of
-  workers no run was on is fitted to the numbers that were and says it is an
-  estimate (`estimated`), as a price from a program's stated rates does.
-  A phase quicker than the worker's clock can tell is measured at 0 and
-  kept: it is a measurement. A phase that does another's work inside its
-  calls (`numerics/program.js` `workWithinOf`) is kept at its own time, less
-  that work at the other phase's rate, and priced with it added back.
+  measured runs are kept by the number of workers they ran on, since how
+  its time changes with them differs by phase and transport; a price on a
+  number of workers no run was on is fitted to the numbers that were and
+  says it is an estimate (`estimated`), as a price from a program's stated
+  rates does. A phase quicker than the worker's clock can tell is measured
+  at 0 and kept: it is a measurement. A phase that does another's work
+  inside its calls (`numerics/program.js` `workWithinOf`) is kept at its own
+  time, less that work as the other phase's runs price it, and priced with
+  it added back.
+- **A shape is priced from the runs around it, and never less for a larger
+  one.** A phase's runs are kept with the calls and the count its work
+  stated (`kernelRuns`); the measured shapes are ordered by what the engine
+  states a run and a call cost and the program states a count, each no
+  less than one stated cheaper, and a shape between two is priced at its
+  stated time times their ratios of time to stated time, interpolated
+  geometrically: a shape the page ran at what it took, and a share never
+  above a larger share. What does not grow with a phase's count (its code
+  made ready on workers each chain starts anew, each call's barrier) prices
+  small runs, and a large run's rate prices large ones.
 - **Nothing is refused for its size.** A price names a `limit` (the memory
   the page may use, a 64-bit WebAssembly memory the browser lacks); the run
   is the person's to start. An allocation the engine refuses is the limit.

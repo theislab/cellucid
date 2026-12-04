@@ -123,7 +123,7 @@ export function obsmColumnFields(entries, obsKeys) {
  * Whether `obs` holds the key is the caller's to ask first.
  *
  * @param {string} fieldKey
- * @param {ReadonlyArray<ObsmColumnEntry>|ReadonlyMap<string, ObsmColumnEntry>} entries - A list, or entries by key
+ * @param {ReadonlyArray<ObsmColumnEntry>|Map<string, ObsmColumnEntry>} entries - A list, or entries by key in a `Map`
  * @returns {{key: string, column: number|string}|null}
  */
 export function parseObsmColumnKey(fieldKey, entries) {

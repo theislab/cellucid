@@ -130,6 +130,8 @@ import { unionFindJoin, unionFindReset, unionFindRoot } from '../assets/js/numer
 import { floydWarshallDistances, heapDistances } from './helpers/heap-dijkstra.mjs';
 import { assertCostsRise, costOf } from './helpers/numerics-fixtures.mjs';
 import { twin } from './helpers/numerics-twin.mjs';
+import { pearson, spearman } from './helpers/statistics.mjs';
+import { PALANTIR_REFERENCE, referenceArray } from './helpers/trajectory-reference.mjs';
 
 /** The app's WebAssembly kernels, the 32-bit build. */
 const KERNELS = new WebAssembly.Module(readFileSync(new URL('../assets/wasm/numerics.wasm', import.meta.url)));
@@ -1050,6 +1052,8 @@ test('waypoints: the space scaled column by column, the start, max–min samplin
   const { ms, terminal } = named.inputs(makeStream(1));
   const n = terminal.length;
   const scaled = guardedRun(WAYPOINTS, named.params, () => named.inputs(makeStream(1))).outputs;
+  const byColumn0 = Array.from({ length: n }, (_, i) => i).sort((a, b) => ms[b * 3] - ms[a * 3]);
+  assert.deepEqual(byColumn0.slice(0, 2), [n - 3, n - 4], 'column 0\'s two largest values, one float32 step apart');
   assert.equal(scaled.space[(n - 3) * 3], scaled.space[(n - 4) * 3], 'the scaled space ties the two largest of column 0');
   assert.ok(ms[(n - 3) * 3] > ms[(n - 4) * 3]);
   assert.equal(terminal[scaled.endCells[0]], 0);
@@ -1128,7 +1132,7 @@ function orderByHand(D, sources, n, maxIterations) {
       next[i] = weighted / weights;
     }
     const kept = [...tau.keys()].filter(i => Number.isFinite(next[i]));
-    const correlation = pearsonOf(kept.map(i => tau[i]), kept.map(i => next[i]));
+    const correlation = pearson(kept.map(i => tau[i]), kept.map(i => next[i]));
     tau = next;
     iterations++;
     if (correlation > 0.9999) break;
@@ -1137,38 +1141,6 @@ function orderByHand(D, sources, n, maxIterations) {
   const least = Math.min(...finite);
   const span = Math.max(...finite) - least;
   return { pseudotime: tau.map(v => (Number.isFinite(v) ? (span > 0 ? (v - least) / span : 0) : NaN)), iterations, bandwidth, near };
-}
-
-/** Pearson's correlation of two lists. */
-function pearsonOf(x, y) {
-  const mx = x.reduce((a, b) => a + b, 0) / x.length;
-  const my = y.reduce((a, b) => a + b, 0) / y.length;
-  let sxy = 0;
-  let sxx = 0;
-  let syy = 0;
-  for (let i = 0; i < x.length; i++) {
-    sxy += (x[i] - mx) * (y[i] - my);
-    sxx += (x[i] - mx) ** 2;
-    syy += (y[i] - my) ** 2;
-  }
-  return sxy / Math.sqrt(sxx * syy);
-}
-
-/** Spearman's correlation of two lists over the places both hold a number (ties ranked by their mean place). */
-function spearmanOf(a, b) {
-  const kept = [...a.keys()].filter(i => Number.isFinite(a[i]) && Number.isFinite(b[i]));
-  const ranked = values => {
-    const order = [...values.keys()].sort((x, y) => values[x] - values[y]);
-    const ranks = new Float64Array(values.length);
-    for (let i = 0; i < order.length;) {
-      let j = i;
-      while (j + 1 < order.length && values[order[j + 1]] === values[order[i]]) j++;
-      for (let k = i; k <= j; k++) ranks[order[k]] = (i + j) / 2;
-      i = j + 1;
-    }
-    return [...ranks];
-  };
-  return pearsonOf(ranked(kept.map(i => a[i])), ranked(kept.map(i => b[i])));
 }
 
 /** `D` of a planted Y as `palantir-order` and `palantir-fates` read it, `blockRows` rows a block. */
@@ -1190,7 +1162,7 @@ test('palantir-order: the bandwidth, the weights, the perspectives and the stop,
     assert.equal(run.summary.reached, of.n);
     assert.equal(run.outputs.pseudotime[planted.sources[0]], 0, 'the start is at 0');
     // The planted arc length is the pseudotime's order.
-    assert.ok(spearmanOf(run.outputs.pseudotime, planted.time) > 0.99);
+    assert.ok(spearman(run.outputs.pseudotime, planted.time) > 0.99);
   }
 });
 
@@ -1408,7 +1380,7 @@ test('a planted Y end to end: the pseudotime follows the arc length, each arm le
   const terminal = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) if (arc[i] > 0.95) terminal[i] = i % 2 === 0 ? 0 : 1;
   const named = palantirOf(ms, 3, { root: 0, waypoints: 150, terminal, named: 2 });
-  const follows = spearmanOf(named.order.outputs.pseudotime, arc);
+  const follows = spearman(named.order.outputs.pseudotime, arc);
   assert.ok(follows >= 0.99, `the pseudotime follows the arc length: Spearman ${follows} (${JSON.stringify(named.order.summary)})`);
   const lead = leadingOf(named.fates.outputs.fates, 2);
   for (const [arm, side] of [[0, 0], [1, 1]]) {
@@ -1426,12 +1398,7 @@ test('a planted Y end to end: the pseudotime follows the arc length, each arm le
   assert.deepEqual([...found.fates.outputs.terminals].map(i => [i % 2, arc[i] > 0.99]).sort(), [[0, true], [1, true]]);
 });
 
-const PALANTIR_FIXTURES = new URL('./fixtures/compute/trajectory-reference/', import.meta.url);
-const PALANTIR = JSON.parse(readFileSync(new URL('palantir.json', PALANTIR_FIXTURES), 'utf8')).palantir;
-const palantirArray = file => {
-  const bytes = readFileSync(new URL(file, PALANTIR_FIXTURES));
-  return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
-};
+const PALANTIR = PALANTIR_REFERENCE.palantir;
 
 test('on Palantir\'s own multiscale spaces of Pancreas, Palantir\'s terminal cells are at ends, and the pseudotime, the leading fate and the entropy agree with Palantir\'s runs within its spread from seed to seed', () => {
   const { agreement, terminalStates, root } = PALANTIR;
@@ -1444,18 +1411,18 @@ test('on Palantir\'s own multiscale spaces of Pancreas, Palantir\'s terminal cel
   const bar = ({ mean, sd }) => mean - 2 * sd;
   for (const run of PALANTIR.runs) {
     const set = PALANTIR.diffusion.sets.find(made => made.seed === run.seed);
-    const { file, shape } = set.DM_EigenVectors_multiscaled;
-    const { waypoints, order, fates } = palantirOf(palantirArray(file), shape[1], { root: root.cell, seed: run.seed, knn: PALANTIR.knn, waypoints: PALANTIR.numWaypoints, maxIterations: PALANTIR.maxIterations, terminal, named: 4 });
+    const { shape } = set.DM_EigenVectors_multiscaled;
+    const { waypoints, order, fates } = palantirOf(referenceArray(set.DM_EigenVectors_multiscaled), shape[1], { root: root.cell, seed: run.seed, knn: PALANTIR.knn, waypoints: PALANTIR.numWaypoints, maxIterations: PALANTIR.maxIterations, terminal, named: 4 });
     assert.deepEqual([...waypoints.outputs.endCells], names.map(name => terminalStates[name]));
     assert.equal(fates.summary.latestTerminals, 0);
     assert.deepEqual([...fates.outputs.terminals], names.map(name => terminalStates[name]));
-    const pseudotime = spearmanOf(order.outputs.pseudotime, palantirArray(run.pseudotime.file));
+    const pseudotime = spearman(order.outputs.pseudotime, referenceArray(run.pseudotime));
     assert.ok(pseudotime >= bar(agreement.pseudotimeSpearman), `seed ${run.seed}: the pseudotime's Spearman ${pseudotime}`);
-    const theirs = leadingOf(palantirArray(run.fates.file), 4);
+    const theirs = leadingOf(referenceArray(run.fates), 4);
     const ours = leadingOf(fates.outputs.fates, 4);
     const leading = ours.filter((lead, i) => lead === theirs[i]).length / n;
     assert.ok(leading >= bar(agreement.leadingFateAgreement), `seed ${run.seed}: the leading fate agrees for ${leading} of the cells`);
-    const entropy = spearmanOf(fates.outputs.entropy, palantirArray(run.entropy.file));
+    const entropy = spearman(fates.outputs.entropy, referenceArray(run.entropy));
     assert.ok(entropy >= bar(agreement.entropySpearman), `seed ${run.seed}: the entropy's Spearman ${entropy}`);
   }
 });

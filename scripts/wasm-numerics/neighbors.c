@@ -418,16 +418,18 @@ void reverse_end(i32 reverse, i32 a, i32 b, i32 *rI, u8 *rF, const i32 *count) {
   }
 }
 
-// One round for rows [a, b): each row's neighbours and reverse neighbours
-// bring their own (a new one all of them, an old one only its new ones);
-// every cell so met for the first time is evaluated and kept if it is among
-// the row's `cap` nearest, flagged new. Reads snapshot s and the reverse
-// lists, writes the rows of snapshot t.
+// One round for rows [a, b): each row's nearest `join` neighbours and its
+// reverse neighbours (the `join` nearest that list it) bring their own
+// nearest `join` and their reverse neighbours (a new one all of them, an old
+// one only its new ones); every cell so met for the first time is evaluated
+// and kept if it is among the row's `cap` nearest, flagged new. With `join`
+// equal to `cap` every entry takes part. Reads snapshot s and the reverse
+// lists (`join` a row), writes the rows of snapshot t.
 // scratch: set i32[2 * slots], rowD f32[cap], rowI i32[cap], rowF u8[cap],
-// general i32[cap + reverse], generalF u8[cap + reverse]; result f64[2]: the
-// new entries written and the distances evaluated.
+// general i32[2 * join], generalF u8[2 * join]; result f64[2]: the new
+// entries written and the distances evaluated.
 EXPORT(join_range)
-void join_range(const float *x, i32 d, i32 cap, i32 reverse, const i32 *pi, const i32 *sI, const float *sD, const u8 *sF,
+void join_range(const float *x, i32 d, i32 cap, i32 join, const i32 *pi, const i32 *sI, const float *sD, const u8 *sF,
                 const i32 *rI, const u8 *rF, i32 a, i32 b, i32 *tI, float *tD, u8 *tF, i32 *set, i32 slots, float *rowD,
                 i32 *rowI, u8 *rowF, i32 *general, u8 *generalF, double *result) {
   double updates = 0, evaluations = 0;
@@ -435,7 +437,7 @@ void join_range(const float *x, i32 d, i32 cap, i32 reverse, const i32 *pi, cons
   for (i32 i = a; i < b; i++) {
     const float *xi = x + (size_t)i * d;
     i32 mark = i - a + 1;
-    size_t o = (size_t)i * cap, ro = (size_t)i * reverse;
+    size_t o = (size_t)i * cap, ro = (size_t)i * join;
     i32 count = 0, generals = 0;
     met(set, (u32)slots, mark, i);
     for (i32 c = 0; c < cap; c++) {
@@ -446,11 +448,12 @@ void join_range(const float *x, i32 d, i32 cap, i32 reverse, const i32 *pi, cons
       rowF[count] = 0;
       count++;
       met(set, (u32)slots, mark, u);
+      if (c >= join) continue;
       general[generals] = u;
       generalF[generals] = sF[o + c];
       generals++;
     }
-    for (i32 c = 0; c < reverse; c++) {
+    for (i32 c = 0; c < join; c++) {
       i32 u = rI[ro + c];
       if (u < 0) break;
       general[generals] = u;
@@ -460,8 +463,8 @@ void join_range(const float *x, i32 d, i32 cap, i32 reverse, const i32 *pi, cons
     for (i32 g = 0; g < generals; g++) {
       i32 u = general[g];
       i32 all = generalF[g];
-      size_t uo = (size_t)u * cap, ur = (size_t)u * reverse;
-      for (i32 c = 0; c < cap; c++) {
+      size_t uo = (size_t)u * cap, ur = (size_t)u * join;
+      for (i32 c = 0; c < join; c++) {
         i32 v = sI[uo + c];
         if (v < 0) break;
         if (!all && !sF[uo + c]) continue;
@@ -469,7 +472,7 @@ void join_range(const float *x, i32 d, i32 cap, i32 reverse, const i32 *pi, cons
         evaluations++;
         count = insert(rowD, rowI, rowF, count, cap, squared_distance(xi, x + (size_t)v * d, d), v, 1, pi);
       }
-      for (i32 c = 0; c < reverse; c++) {
+      for (i32 c = 0; c < join; c++) {
         i32 v = rI[ur + c];
         if (v < 0) break;
         if (!all && !rF[ur + c]) continue;

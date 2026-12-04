@@ -1,6 +1,20 @@
 {
  "fixtures": [
   {
+   "path": "mudata-0.2.4/atac-without-matrix.h5mu",
+   "expected": "mudata-0.2.4/atac-without-matrix.h5mu.expected.json",
+   "layout": "file",
+   "format": "h5mu",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.2.4/atac-without-matrix.zarr.zip",
+   "expected": "mudata-0.2.4/atac-without-matrix.zarr.expected.json",
+   "layout": "zip",
+   "format": "mudata-zarr",
+   "refusal": null
+  },
+  {
    "path": "mudata-0.2.4/citeseq-subset.h5mu",
    "expected": "mudata-0.2.4/citeseq-subset.h5mu.expected.json",
    "layout": "file",
@@ -24,6 +38,34 @@
   {
    "path": "mudata-0.2.4/citeseq.zarr.zip",
    "expected": "mudata-0.2.4/citeseq.zarr.expected.json",
+   "layout": "zip",
+   "format": "mudata-zarr",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.2.4/rna-without-matrix.h5mu",
+   "expected": "mudata-0.2.4/rna-without-matrix.h5mu.expected.json",
+   "layout": "file",
+   "format": "h5mu",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.2.4/rna-without-matrix.zarr.zip",
+   "expected": "mudata-0.2.4/rna-without-matrix.zarr.expected.json",
+   "layout": "zip",
+   "format": "mudata-zarr",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.3.2/atac-without-matrix.h5mu",
+   "expected": "mudata-0.3.2/atac-without-matrix.h5mu.expected.json",
+   "layout": "file",
+   "format": "h5mu",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.3.2/atac-without-matrix.zarr.zip",
+   "expected": "mudata-0.3.2/atac-without-matrix.zarr.expected.json",
    "layout": "zip",
    "format": "mudata-zarr",
    "refusal": null
@@ -57,6 +99,34 @@
    "refusal": null
   },
   {
+   "path": "mudata-0.3.2/rna-without-matrix.h5mu",
+   "expected": "mudata-0.3.2/rna-without-matrix.h5mu.expected.json",
+   "layout": "file",
+   "format": "h5mu",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.3.2/rna-without-matrix.zarr.zip",
+   "expected": "mudata-0.3.2/rna-without-matrix.zarr.expected.json",
+   "layout": "zip",
+   "format": "mudata-zarr",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.4.1/atac-without-matrix.h5mu",
+   "expected": "mudata-0.4.1/atac-without-matrix.h5mu.expected.json",
+   "layout": "file",
+   "format": "h5mu",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.4.1/atac-without-matrix.zarr.zip",
+   "expected": "mudata-0.4.1/atac-without-matrix.zarr.expected.json",
+   "layout": "zip",
+   "format": "mudata-zarr",
+   "refusal": null
+  },
+  {
    "path": "mudata-0.4.1/citeseq-subset.h5mu",
    "expected": "mudata-0.4.1/citeseq-subset.h5mu.expected.json",
    "layout": "file",
@@ -80,6 +150,20 @@
   {
    "path": "mudata-0.4.1/citeseq.zarr.zip",
    "expected": "mudata-0.4.1/citeseq.zarr.expected.json",
+   "layout": "zip",
+   "format": "mudata-zarr",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.4.1/rna-without-matrix.h5mu",
+   "expected": "mudata-0.4.1/rna-without-matrix.h5mu.expected.json",
+   "layout": "file",
+   "format": "h5mu",
+   "refusal": null
+  },
+  {
+   "path": "mudata-0.4.1/rna-without-matrix.zarr.zip",
+   "expected": "mudata-0.4.1/rna-without-matrix.zarr.expected.json",
    "layout": "zip",
    "format": "mudata-zarr",
    "refusal": null

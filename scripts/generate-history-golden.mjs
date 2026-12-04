@@ -73,7 +73,13 @@
  * gene trends of every gene along Palantir's pseudotime, a lineage a fate;
  * then a person's copies of DPT's pseudotime and of a diffusion component
  * (`trajectoryCopies`), then a cluster renamed. A branch "Trajectory merged" from its tip records
- * two of the clusters made one. Every action step records the
+ * two of the clusters made one. A branch "Embeddings" from the same tip
+ * runs the layouts and their densities (`computeEmbeddings`): t-SNE of the
+ * stored embedding after its own neighbors (`tsne_neighbors`, a step its
+ * run makes first), the density of that t-SNE by the first clustering and
+ * of the stored embedding over every cell, ForceAtlas2 of the graph in 2D
+ * and 3D, and the density of the 3D layout by the first clustering. Every
+ * action step records the
  * version of its parameters (`v`). Values hold numbers JSON cannot hold (-0,
  * NaN), so a reader hashes them as the viewer does.
  *
@@ -100,8 +106,8 @@
  * dataset's rows (`computed`: a cell outside the cells computed on holds no
  * category, a row of NaN, no edge) and the record of them
  * (`uns['cellucid']['computed']`); then the tip of the trajectory and that
- * again; and the cases of the follows rule and of the eigenvalues' `with`
- * rule (`apply.follows`): the trajectory's tip, or the merge after it, on a
+ * again, the tip of the embeddings and that again; and the cases of the
+ * follows rule and of the eigenvalues' `with` rule (`apply.follows`): the trajectory's tip, or the merge after it, on a
  * fresh object (one that holds a column or a diffusion map of its own under
  * the key: `holds`), each with its computed rows. Python, R and the browser's AnnData copy
  * (`app/history/exports/anndata-copy.js`) follow the same plan rules and
@@ -148,9 +154,10 @@ import { directedCsrFromLines, symmetricCsrFromLines } from '../assets/js/data/c
 import { pagaAligned, pagaRecord } from '../assets/js/data/anndata/paga-record.js';
 import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
 import { computeInline } from '../tests/helpers/compute-inline.mjs';
+import { finished } from '../assets/js/numerics/programs/embedding-density.js';
 import { cellOrderDigest, cellOrderNameDigest, nameHash } from '../assets/js/data/cell-order-digest.js';
 import { RANK_GENES_GROUPS_KEY, rankGenesGroupsOf } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
-import { validateDataMapping } from '../assets/js/data/data-mapping.js';
+import { compareEmbeddingRefs, dimensionSlot, validateDataMapping } from '../assets/js/data/data-mapping.js';
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { DOMAIN_IDS, domainName } from '../assets/js/app/actions/domains.js';
@@ -843,6 +850,126 @@ const goldenTrajectory = async () => (trajectoryGolden ??= (async () => {
   return computeTrajectory(computed.here, computed);
 })());
 
+// ---------------------------------------------------------------------------
+// The branch "Embeddings": the layouts of the T and NK cells and their densities, from the tip of "Trajectory"
+
+/**
+ * The branch "Embeddings"'s results, each a step of its own after the tip
+ * of "Trajectory" (whose results it reads beside "Computed"'s), run by the
+ * methods' own kernels (`tests/helpers/compute-inline.mjs`) on what the
+ * page hands each: t-SNE of the stored embedding, its own neighbors made
+ * first as the run makes them (`makes.sets`: a neighbors step of
+ * ⌊3 · perplexity⌋ + 1 neighbors under `tsne_neighbors`), its affinities
+ * read from their distances; the density of that t-SNE by the first
+ * clustering, and of the stored embedding over every cell; ForceAtlas2 of
+ * the graph of "Computed" in 2D (from the latent's components) and in 3D
+ * (from the trajectory's PAGA), and the density of the 3D layout
+ * by the first clustering. Each kept in `store`, every element carried by
+ * the file.
+ *
+ * @param {Object} store - `data/kept/computed-store.js`'s
+ * @param {{results: Array<Object>}} computed - "Computed"'s results (`computeGolden`)
+ * @param {Array<Object>} trajectory - "Trajectory"'s results (`computeTrajectory`), whose value the first step lands beside
+ */
+async function computeEmbeddings(store, computed, trajectory) {
+  const n = COMPUTED_CELLS.length;
+  const scope = { cells: COMPUTED_SCOPE, n };
+  const fromFile = { file: GOLDEN_FILE_KEY };
+  const clustering = computed.results[1].result;
+  const groupsKey = clustering.recipe.keys.labels;
+  const clusters = await store.read(clustering.id, clustering.elements[Object.keys(clustering.recipe.keys).indexOf('labels')]);
+  const categories = [...clusters.literals.categories];
+  const groupCodes = Int32Array.from(clusters.parts.codes);
+  const latent = Float32Array.from({ length: n * 2 }, (_, at) => UMAP[2 * COMPUTED_CELLS[at >> 1] + (at & 1)]);
+  const stored = { slot: 'obsm', key: 'X_umap', modality: null, from: fromFile, columns: null };
+  const groupsRead = { slot: 'obs', key: groupsKey, modality: null, from: { result: clustering.id }, columns: null };
+  const results = [];
+  let value = trajectory[trajectory.length - 1].value;
+  const run = async (id, given, shape, read) => {
+    const entry = await runGoldenMethod(store, value, id, { ...given, cells: COMPUTED_ASKED_CELLS }, shape, { ...read, scope });
+    value = entry.value;
+    results.push(entry);
+    return entry;
+  };
+  const madeOf = (entry, role) => entry.made.elements[entry.outputs.findIndex(output => output.role === role)];
+
+  // t-SNE's own neighbors first, with the options its run hands them (`resolve.js` `defaultsOf`): the maker's
+  // defaults, the options t-SNE passes on, and those it sets from its perplexity and the scope's cells.
+  const tsne = methodOf('tsne');
+  // A low perplexity (31 neighbors, not 91) and two iterations in each phase: the golden holds the history's shape and a
+  // layout's values, not a converged t-SNE. Each iteration convolves openTSNE's grid of at least 50 boxes an axis, a
+  // fixed cost whatever the cells; two a phase run each phase's step after a step before it, and every test that builds
+  // the golden pays for each iteration (developer doc 40).
+  const tsneGiven = { use_rep: 'X_umap', perplexity: 10, early_exaggeration_iter: 2, n_iter: 2 };
+  const tsneParams = { ...tsne.options.defaults(), ...tsneGiven };
+  const { makes } = tsne.inputs.find(input => input.role === 'graph');
+  const own = await run(makes.method, {
+    ...methodOf(makes.method).options.defaults(),
+    ...Object.fromEntries(makes.pass.filter(option => option !== 'cells').map(option => [option, tsneParams[option]])),
+    ...makes.sets(tsneParams, n),
+  }, { cells: n, width: 2 }, { recipe: { rep: stored }, arrays: { rep: { values: latent } } });
+  const ownDistances = await store.read(own.result.id, own.result.elements[Object.keys(own.result.recipe.keys).indexOf('distances')]);
+  const distances = await graphFill(ownDistances.parts, n, { directed: true });
+  const distancesRead = { slot: 'obsp', key: own.result.recipe.keys.distances, modality: null, from: { result: own.result.id }, columns: null, directed: true };
+  const layout = await run('tsne', tsneGiven, { cells: n, width: 2, distances: true, entriesMost: distances.indices.length }, {
+    recipe: { graph: distancesRead, rep: stored },
+    arrays: { graph: distances, rep: { values: latent } },
+  });
+
+  // The density of each layout's cells: the t-SNE by the first clustering, the stored embedding over every cell.
+  const density = async (embeddingRead, embedding, dims, groups) => {
+    const shape = { cells: n, embedding: { key: embeddingRead.key, dims }, labeling: groups ? { key: groupsKey, categories: categories.length } : null };
+    shape.sized = finished(methodOf('embedding-density').kernel.sizedBy.sizes(shape, { embedding, groups: groups ? groupCodes : null }));
+    return run('embedding-density', { basis: embeddingRead.key, groupby: groups ? groupsKey : null }, shape, {
+      recipe: { embedding: embeddingRead, groups: groups ? groupsRead : { slot: 'obs', key: null, modality: null, from: fromFile, columns: null } },
+      arrays: { embedding: { values: embedding }, groups: { codes: groups ? groupCodes : new Int32Array(0) } },
+      answers: groups ? { groups: { codes: { categories } } } : {},
+    });
+  };
+  const tsneRead = { slot: 'obsm', key: layout.result.recipe.keys.embedding, modality: null, from: { result: layout.result.id }, columns: null };
+  await density(tsneRead, madeOf(layout, 'embedding').array.values, 2, true);
+  await density(stored, latent, 2, false);
+
+  // ForceAtlas2 of the graph of "Computed", in 2D from the principal components of the stored embedding and in 3D from
+  // the trajectory's PAGA (the stored embedding has two columns, and a start from them has no third); the density of
+  // the layout in 3D by the first clustering.
+  const neighbors = computed.results[0].result;
+  const connectivities = await store.read(neighbors.id, neighbors.elements[Object.keys(neighbors.recipe.keys).indexOf('connectivities')]);
+  const graph = await graphFill(connectivities.parts, n);
+  const graphRead = { slot: 'obsp', key: neighbors.recipe.keys.connectivities, modality: null, from: { result: neighbors.id }, columns: null };
+  const noPaga = { slot: 'uns', key: null, modality: null, from: fromFile, columns: null, keys: {} };
+  const graphShape = { cells: n, entriesMost: graph.indices.length, width: 2 };
+  // Two iterations each: the second swings against the forces of the first. The golden holds the history's shape, not
+  // a converged layout, and every test that builds it pays for each iteration.
+  const drawIterations = 2;
+  await run('draw-graph', { maxiter: drawIterations }, graphShape, { recipe: { graph: graphRead, rep: stored, paga: noPaga }, arrays: { graph, rep: { values: latent } } });
+  // PAGA read whole, as the page reads a stored or computed one (`paga-record.js`), its groups each cell's cluster.
+  const paga = trajectory.find(entry => entry.method.id === 'paga');
+  const pagaKey = paga.result.recipe.keys.paga;
+  const record = await pagaRecord(madeOf(paga, 'paga').value, { key: pagaKey });
+  if (record.problem !== undefined) throw new Error(record.problem);
+  const pagaRead = { slot: 'uns', key: pagaKey, modality: null, from: { result: paga.result.id }, columns: null, keys: { ...paga.result.recipe.keys } };
+  const drawn = await run('draw-graph', { n_components: 3, init_pos: 'paga', maxiter: drawIterations }, {
+    ...graphShape, result: { roles: ['paga'], abstractions: { paga: { groups: record.n, edges: record.connectivities.a.length, dimensions: record.pos?.dimensions ?? null } } },
+  }, {
+    recipe: { graph: graphRead, rep: stored, paga: { ...pagaRead, keys: { paga: pagaKey } } },
+    arrays: {
+      graph, rep: { values: latent },
+      paga: { codes: groupCodes, edgeA: record.connectivities.a, edgeB: record.connectivities.b, edgeW: record.connectivities.w, ...(record.pos === null ? {} : { pos: record.pos.values }) },
+    },
+  });
+  const drawnRead = { slot: 'obsm', key: drawn.result.recipe.keys.embedding, modality: null, from: { result: drawn.result.id }, columns: null };
+  await density(drawnRead, madeOf(drawn, 'embedding').array.values, 3, true);
+  return results;
+}
+
+/** The branch "Embeddings"'s results, kept in the store the golden's file reads, computed once a run of this script. */
+let embeddingsGolden = null;
+const goldenEmbeddings = async () => (embeddingsGolden ??= (async () => {
+  const computed = await goldenComputed();
+  return computeEmbeddings(computed.here, computed, await goldenTrajectory());
+})());
+
 /**
  * Where a file of the golden history reads the values of its computed
  * results and the cells of their scope (`share-scope.js` `carriedComputed`):
@@ -1391,7 +1518,39 @@ async function makeAnnotation() {
     outcome: { name: TRAJECTORY_MERGE.name },
   });
   tracker.branches.push(createBranch({ id: 'b9', name: 'Trajectory merged', base: trajectoryTip.id, tip: mergedTip.id, createdAt: trajectoryAt(trajectory.length + 1), by: user }));
-  tracker.nextBranch = 10;
+
+  // A branch of the embeddings from the tip of "Trajectory", each method a step of its own (`computeEmbeddings`),
+  // t-SNE's own neighbors a step before it as its run makes them: each layout lands as an embedding beside the others.
+  const embeddings = await goldenEmbeddings();
+  const embeddingsAt = index => START + 60_000 * (600 + index);
+  let embeddingsMapping = statesOf.get(`${T1}/${trajectoryTip.id}`).mapping;
+  let embeddingsParent = trajectoryTip.id;
+  for (const [index, { result, method, params, value, outcome, made: run }] of embeddings.entries()) {
+    const at = result.elements.findIndex(element => element.structure === 'obsm.embedding');
+    if (at >= 0) {
+      // As landing enables it (`landing.js` `enabling`): among the others in their order, the default of its
+      // dimension where the mapping has none.
+      const made = { key: result.elements[at].key, columns: range(0, run.elements[at].array.shape[1]) };
+      const { enabled, defaults } = embeddingsMapping.embeddings;
+      const slot = dimensionSlot(made.columns.length);
+      embeddingsMapping = validateDataMapping({
+        ...embeddingsMapping,
+        embeddings: { enabled: [...enabled, made].sort(compareEmbeddingRefs), defaults: defaults[slot] === null ? { ...defaults, [slot]: made } : defaults },
+      }, { label: 'golden mapping' });
+    }
+    // A graph left to Automatic follows the mapped one, as each step that reads it says; t-SNE's is its own.
+    const followed = method.inputs.some(input => input.kind === 'graph' && input.makes?.sets === undefined);
+    const reads = ['cells', ...(result.recipe.inputs.some(input => 'result' in input.from) ? ['computed'] : []), ...(followed ? ['mapping'] : [])];
+    const step = await recordStep(tracker, {
+      id: `s${number++}`, parent: embeddingsParent, branch: 'b10', type: method.action, by: user, params, at: embeddingsAt(index), ms: 720,
+      changes: { computed: value, mapping: embeddingsMapping },
+      reads: await readsAt(tracker, embeddingsParent, DOMAIN_IDS.filter(domain => reads.includes(domain))),
+      outcome: followed ? { ...outcome, followed: 'knn' } : outcome,
+    });
+    embeddingsParent = step.id;
+  }
+  tracker.branches.push(createBranch({ id: 'b10', name: 'Embeddings', base: trajectoryTip.id, tip: embeddingsParent, createdAt: embeddingsAt(0), by: user }));
+  tracker.nextBranch = 11;
   tracker.nextStep = number;
   return tracker;
 }
@@ -1708,7 +1867,7 @@ function row(kind, domain, name, status, extra = {}) {
   return { kind, domain, name, column: null, from: [], cells: null, status, note: null, ...extra };
 }
 
-function plans(annotation, computed, prepare, trajectory) {
+function plans(annotation, computed, prepare, trajectory, embeddings) {
   const nkCells = range(0, N).filter(i => cellTypeOf(i) === 2).length;
   const scoreKnown = countKnown(scoreValues);
   // The Marker genes result of s4 (docked), written as scanpy keeps it by the first apply of a step that holds it.
@@ -1841,6 +2000,27 @@ function plans(annotation, computed, prepare, trajectory) {
   sequence.push(
     { name: 'trajectory', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, requires: { obs: [], var: ['CD3E'] }, rows: trajectoryRows(false), var_axis: 'var', var_columns: [], applied: true },
     { name: 'trajectory again', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, requires: { obs: [], var: ['CD3E'] }, rows: trajectoryRows(true), var_axis: 'var', var_columns: [], applied: false },
+  );
+  // 8. The tip of the embeddings' branch after them: the trajectory's tip there already, every element of the
+  //    embeddings' results written (t-SNE's own neighbors among them).
+  const embeddingsTip = annotation.branches.find(each => each.id === 'b10').tip;
+  const embeddingsRows = written => inDomainOrder([
+    ...trajectoryComputed('unchanged'),
+    ...embeddings.flatMap(({ result }) => result.elements.map(element => computedRow(element, written ? 'unchanged' : 'write'))),
+    row('categories-renamed', 'field-overlays', 'NK', 'unchanged', { column: 'cell_type', from: ['NK cell'] }),
+    row('categories-renamed', 'field-overlays', 'T-like', 'unchanged', { column: clustering.key, from: ['0'] }),
+    row('categories-renamed', 'field-overlays', TRAJECTORY_RENAME.name, 'unchanged', { column: clustering.key, from: [TRAJECTORY_RENAME.category] }),
+    row('user-field', 'field-overlays', 'score', 'unchanged', { cells: scoreKnown }),
+    row('user-field', 'field-overlays', 'cell_type (merged)', 'unchanged', { cells: N }),
+    ...trajectoryCopies(trajectory).map(({ field, cells }) => row('user-field', 'field-overlays', field.key, 'unchanged', { cells })),
+    row('gene-set', 'gene-sets', 'T cell markers', 'unchanged'),
+    row('highlight', 'highlights', 'cellucid_highlight__QC__Doublets', 'unchanged', { cells: doublets.length }),
+    ...presentationRows(annotation, embeddingsTip, docked('unchanged')),
+  ]);
+  const onEmbeddings = { tracker: T1, branch: 'b10', step: embeddingsTip };
+  sequence.push(
+    { name: 'embeddings', tracker: null, branch: 'Embeddings', step: null, expect: onEmbeddings, requires: { obs: [], var: ['CD3E'] }, rows: embeddingsRows(false), var_axis: 'var', var_columns: [], applied: true },
+    { name: 'embeddings again', tracker: null, branch: 'Embeddings', step: null, expect: onEmbeddings, requires: { obs: [], var: ['CD3E'] }, rows: embeddingsRows(true), var_axis: 'var', var_columns: [], applied: false },
   );
   // The follows rule and the `with` rule of a diffusion map's eigenvalues, each the trajectory's tip (or the merge
   // after it) applied to a fresh object: its computed rows. A graph of groups and its sizes are written only where
@@ -2015,18 +2195,18 @@ function expectedElement(element, { parts, literals }, rowOf, genes) {
  * masked or outside value as null) with its `dtype` or nullable `encoding`;
  * a record's arrays are written in place, each with its shape.
  */
-async function computedExpected(computed, prepare, trajectory) {
+async function computedExpected(computed, prepare, trajectory, embeddings) {
   const { results, here } = computed;
   const rowOf = new Int32Array(N).fill(-1);
   COMPUTED_CELLS.forEach((cell, row) => { rowOf[cell] = row; });
   const elements = {};
-  const written = [...results.slice(0, -1), ...prepare, ...trajectory];
+  const written = [...results.slice(0, -1), ...prepare, ...trajectory, ...embeddings];
   for (const { result } of written) {
     for (const element of result.elements) {
       elements[elementKey(element)] = expectedElement(element, await here.read(result.id, element), rowOf, GENES.length);
     }
   }
-  const all = [...results.map(({ result }, index) => ({ result, carried: index < results.length - 1 })), ...[...prepare, ...trajectory].map(({ result }) => ({ result, carried: true }))];
+  const all = [...results.map(({ result }, index) => ({ result, carried: index < results.length - 1 })), ...[...prepare, ...trajectory, ...embeddings].map(({ result }) => ({ result, carried: true }))];
   return {
     scope: { digest: COMPUTED_SCOPE, cells: Array.from(COMPUTED_CELLS) },
     results: all.map(({ result, carried }) => ({
@@ -2132,9 +2312,10 @@ export async function buildHistoryGolden() {
   const golden = await goldenComputed();
   const prepare = await goldenPrepared();
   const trajectory = await goldenTrajectory();
+  const embeddings = await goldenEmbeddings();
   const [annotation, replay] = trackers;
   const prepareTip = annotation.branches.find(branch => branch.id === 'b6').tip;
-  const applied = plans(annotation, golden, prepare, trajectory);
+  const applied = plans(annotation, golden, prepare, trajectory, embeddings);
   const file = await writeSession(trackers, { activeTracker: T1, header, app, actions, scope, stale });
   const sha = createHash('sha256').update(file.bytes).digest('hex');
 
@@ -2202,6 +2383,7 @@ export async function buildHistoryGolden() {
       { tracker: T1, branch: 'b5', text: methodsText(annotation, 'b5', app) },
       { tracker: T1, branch: 'b6', text: methodsText(annotation, 'b6', app) },
       { tracker: T1, branch: 'b8', text: methodsText(annotation, 'b8', app) },
+      { tracker: T1, branch: 'b10', text: methodsText(annotation, 'b10', app) },
     ],
     pseudocode: [
       { tracker: T1, branch: 'b0', text: pseudocodeText(annotation, 'b0', app) },
@@ -2209,6 +2391,7 @@ export async function buildHistoryGolden() {
       { tracker: T1, branch: 'b5', text: pseudocodeText(annotation, 'b5', app) },
       { tracker: T1, branch: 'b6', text: pseudocodeText(annotation, 'b6', app) },
       { tracker: T1, branch: 'b8', text: pseudocodeText(annotation, 'b8', app) },
+      { tracker: T1, branch: 'b10', text: pseudocodeText(annotation, 'b10', app) },
       { tracker: T2, branch: 'b0', text: pseudocodeText(replay, 'b0', app) },
     ],
     apply: {
@@ -2223,7 +2406,7 @@ export async function buildHistoryGolden() {
       // its record arrays' fields and data frames' columns by group, NaN as null.
       analyses: goldenAnalyses(annotation, prepareTip),
     },
-    computed: await computedExpected(golden, prepare, trajectory),
+    computed: await computedExpected(golden, prepare, trajectory, embeddings),
   };
   expected.apply.provenance = headProvenance(sha, expected.apply.sequence[0].rows);
   const expectedText = `${JSON.stringify(expected, null, 2)}\n`;
@@ -2598,7 +2781,7 @@ function computedCellRefs() {
 }
 
 async function computedFoldedRow() {
-  const { sequence } = plans((await goldenSession()).trackers[0], await goldenComputed(), await goldenPrepared(), await goldenTrajectory());
+  const { sequence } = plans((await goldenSession()).trackers[0], await goldenComputed(), await goldenPrepared(), await goldenTrajectory(), await goldenEmbeddings());
   const prepare = (await goldenPrepared()).find(entry => entry.method.id === 'pca');
   const latent = prepare.result.elements.find(element => element.structure === 'obsm.latent');
   const held = latent.key.toLowerCase();

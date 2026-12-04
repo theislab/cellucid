@@ -533,7 +533,11 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
         : 'Apply measures outliers in the new space.');
     }
     if (groupsChanged.includes('vectorFields')) {
-      parts.push('Apply rebinds vector fields; the overlay turns off.');
+      // The overlay keeps its settings while a field is left, and draws one only in a view of an embedding it is
+      // bound to; with none left it is off (`velocity-overlay-controls.js` `listFields`).
+      parts.push(next.vectorFields.length === 0
+        ? 'Apply removes the vector fields; the overlay turns off.'
+        : 'Apply rebinds vector fields; the overlay draws one only where its embedding is shown.');
     }
     return parts;
   }

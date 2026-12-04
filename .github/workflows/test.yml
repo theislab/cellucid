@@ -32,7 +32,9 @@ jobs:
         node: ["22", "24", "26"]
     # The repository is checked out beside the sibling repositories its
     # cross-repository contracts read: `../cellucid-datasets` (the published
-    # session presets), `../cellucid-python` and `../cellucid-r` (the
+    # session presets, and the dataset folders the validation tests read as
+    # the app reads them, `tests/helpers/dataset-folder.mjs` `DATASET_FOLDERS`),
+    # `../cellucid-python` and `../cellucid-r` (the
     # notebook widget's front end both packages ship, driven by
     # `tests/notebook-widget-requests-contract.test.mjs`; their copies of every
     # shared file, which `tests/shared-files-contract.test.mjs` compares byte
@@ -62,7 +64,7 @@ jobs:
         with:
           path: cellucid
 
-      - name: Check out the published dataset session presets and their reader
+      - name: Check out the published dataset session presets, their reader and the datasets the validation tests read
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-datasets
@@ -71,6 +73,7 @@ jobs:
           sparse-checkout: |
             anndata/datasets.json
             anndata/*.cellucid-session
+            anndata/pancreas.zarr/
             scripts/publish_session_preset.mjs
             scripts/anndata_store.mjs
           sparse-checkout-cone-mode: false
@@ -540,9 +543,14 @@ jobs:
   # no interpreter, so the browser shards above never run them. The walk of
   # `compute-workflow-counts` runs in those shards too; only its last part
   # (scanpy reading its copy, both packages applying its session) needs both
-  # interpreters, so it runs whole only here. `compute-workflow-trajectory`
-  # walks the Pancreas sample, which this job checks out of cellucid-datasets
-  # (the shards have no sample, and skip it). Each one's test of each step
+  # interpreters, so it runs whole only here. Every spec that opens a sample
+  # of the datasets' catalog (`helpers/datasets-host.mjs` `skipWithoutSample`:
+  # the workflow walks, the first-class embeddings, the long day, the obsm
+  # columns) runs here too, and this job checks every such sample out of
+  # cellucid-datasets with `CELLUCID_REQUIRE_SIBLINGS=1`, so a sample missing is
+  # a failure here; the shards have none, and skip those tests. A spec whose
+  # every test is timed (`compute-scale`, `compute-never-blocking`) runs none of
+  # them here. Each one's test of each step
   # against its price is tagged alone (`playwright.config.mjs`,
   # `CELLUCID_BROWSER_SET`), and no job here runs it. This job installs
   # both packages from their checkouts and names the interpreters;
@@ -555,7 +563,7 @@ jobs:
   viewers:
     name: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -564,6 +572,7 @@ jobs:
 
     env:
       CELLUCID_REQUIRE_VIEWERS: "1"
+      CELLUCID_REQUIRE_SIBLINGS: "1"
       CELLUCID_PYTHON_ROOT: ${{ github.workspace }}/siblings/cellucid-python
       CELLUCID_R_ROOT: ${{ github.workspace }}/siblings/cellucid-r
       CELLUCID_DATASETS_ROOT: ${{ github.workspace }}/siblings/cellucid-datasets
@@ -601,9 +610,9 @@ jobs:
           repository: theislab/cellucid-r
           path: siblings/cellucid-r
 
-      # The Pancreas sample the trajectory walk opens from the catalog, with its preset.
-      - name: Check out the Pancreas sample
-        timeout-minutes: 5
+      # Every sample the specs open from the catalog (`SAMPLES`), with its preset.
+      - name: Check out the samples of the datasets' catalog
+        timeout-minutes: 10
         uses: actions/checkout@v7
         with:
           repository: theislab/cellucid-datasets
@@ -613,6 +622,12 @@ jobs:
             anndata/datasets.json
             anndata/pancreas.cellucid-session
             anndata/pancreas.zarr/
+            anndata/suo.cellucid-session
+            anndata/suo.zarr/
+            anndata/he.cellucid-session
+            anndata/he.zarr/
+            anndata/pbmc10k.cellucid-session
+            anndata/pbmc10k_v3_filtered_feature_bc_matrix.h5
           sparse-checkout-cone-mode: false
 
       - name: Install Python
@@ -662,7 +677,7 @@ jobs:
           echo "CELLUCID_R=$(which R)" >> "$GITHUB_ENV"
 
       - name: Run the viewer specs against the real packages
-        timeout-minutes: 30
+        timeout-minutes: 60
         run: >-
           npm run test:browser --
           --project=${{ matrix.browser }}
@@ -675,6 +690,12 @@ jobs:
           tests/browser/r-viewer-history.spec.mjs
           tests/browser/compute-workflow-counts.spec.mjs
           tests/browser/compute-workflow-trajectory.spec.mjs
+          tests/browser/compute-workflow-embeddings.spec.mjs
+          tests/browser/compute-first-class-embeddings.spec.mjs
+          tests/browser/compute-long-day.spec.mjs
+          tests/browser/obsm-column-fields.spec.mjs
+          tests/browser/compute-scale.spec.mjs
+          tests/browser/compute-never-blocking.spec.mjs
 
       - name: Run the contract test of Python reading the web app's copies
         timeout-minutes: 10
