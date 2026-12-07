@@ -21,7 +21,8 @@ import { presentCompositionUnits } from '../../operations/composition-counts.js'
 import { log10 } from '../../../../numerics/det-math.js';
 import { getComputeManager } from '../../operations/compute-manager.js';
 import { OperationType } from '../../operations/operations.js';
-import { createResultEnvelope, readResultEnvelope } from '../../shared/analysis-result-session.js';
+import { createResultEnvelope } from '../../shared/analysis-result-session.js';
+import { restoredResultPayload } from '../../shared/analysis-result-checks.js';
 import { describeOpenCellChoice } from '../../shared/open-cell-choice.js';
 import { downloadCSV } from '../../shared/analysis-utils.js';
 import { toCSVCell } from '../../operations/csv-export.js';
@@ -690,21 +691,9 @@ export class CompositionUI extends FormBasedAnalysisUI {
       await this._discardFormResult();
       return;
     }
-    const result = readResultEnvelope(envelope, 'composition');
-    const composition = result?.composition;
-    if (
-      result?.type !== 'composition' ||
-      result.plotType !== 'composition-bars' ||
-      composition === null || typeof composition !== 'object' ||
-      !(composition.counts instanceof Uint32Array) ||
-      !(composition.conditionOfUnit instanceof Int32Array) ||
-      (composition.samplesInBoth !== null && !Number.isSafeInteger(composition.samplesInBoth)) ||
-      composition.test === undefined ||
-      (composition.test !== null && (composition.test.pairs === undefined || composition.test.pairsTested === undefined))
-    ) {
-      throw new TypeError('A composition result must hold its counts per cell type and unit');
-    }
-    // Its cell types, samples and conditions are the ones it counted: the fields it names are not asked for.
+    // Checked as the data it is (`shared/analysis-result-checks.js`). Its cell types, samples and conditions are
+    // the ones it counted: the fields it names are not asked for.
+    const result = restoredResultPayload(envelope, 'composition');
     await this._restoreAnalysisResult(result, envelope.provenance);
   }
 }

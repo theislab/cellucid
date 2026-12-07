@@ -26,7 +26,8 @@
  * element whose structure names another in `with` is written only with that
  * one (PCA's loadings and record with its scores, a diffusion map's
  * eigenvalues with its eigenvectors). An element whose structure `follows`
- * the labeling its result read (a graph of groups, each group's size) holds
+ * the labeling its result read (a graph of groups, each group's size, a
+ * dendrogram of the groups) holds
  * its values by that labeling's categories in order, so it is written only
  * where the object's column, as the apply leaves it, has those categories.
  * An element read as **parts** (a graph of groups) is handed to a step that
@@ -192,6 +193,7 @@ const TABLE = {
     parts: { codes: 'obs', edgeA: 'uns', edgeB: 'uns', edgeW: 'uns', pos: 'uns' },
   },
   'uns.sizes': { slot: 'uns', encoding: 'array', outside: null, unused: null, lands: null, follows: 'labeling' },
+  'uns.hierarchy': { slot: 'uns', encoding: 'dict', outside: null, unused: null, lands: null, follows: 'labeling' },
 };
 
 /**

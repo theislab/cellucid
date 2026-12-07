@@ -457,12 +457,13 @@ export const VIEWER_HIGHLIGHT_TOOLS = Object.freeze([
 ]);
 
 /**
- * Who made a field or gene set: the person (`user`), an analysis
- * (`analysis`: a gene signature's scores and sets), a marker genes result
- * (`markers`), or a host (`notebook`: pushed with its `field.push` or
- * `gene-set.save` action).
+ * Who made a field or gene set: the person (`user`), a computation
+ * (`computed`: an obs column a Compute method wrote, a Gene signature's
+ * scores among them, its id the key the page finds it by, `obs/<key>`), a
+ * marker genes result (`markers`), or a host (`notebook`: pushed with its
+ * `field.push` or `gene-set.save` action).
  */
-export const VIEWER_RESULT_ORIGINS = Object.freeze(['analysis', 'markers', 'notebook', 'user']);
+export const VIEWER_RESULT_ORIGINS = Object.freeze(['computed', 'markers', 'notebook', 'user']);
 
 /** Each value type of a body, and its size in bytes (little-endian). */
 export const VIEWER_VALUE_TYPES = Object.freeze({
@@ -1411,7 +1412,7 @@ function examples() {
       }),
       resultEvent({
         revision: 3, kind: 'continuous', id: 'user_obs_value_1', nObs: 3,
-        meta: { key: 'T cell markers score', origin: 'analysis' },
+        meta: { key: 'T cell markers score', origin: 'user' },
         cells: null, values: [0.25, -1, 3.5], valueType: 'float32',
       }),
       resultEvent({
@@ -1438,6 +1439,12 @@ function examples() {
         revision: 7, kind: 'geneSet', id: 'markers_1', nObs: 10,
         meta: { name: 'B cell', description: 'Marker genes', genes: ['MS4A1', 'CD79A'], symbols: null, origin: 'markers' },
         cells: [], values: null,
+      }),
+      // An obs column a computation made (Leiden's labels), by the key the page finds it by.
+      resultEvent({
+        revision: 8, kind: 'categorical', id: 'obs/leiden', nObs: 3,
+        meta: { key: 'leiden', categories: ['0', '1'], colors: ['#1f77b4', '#ff7f0e'], origin: 'computed' },
+        cells: null, values: [1, 0, 1], valueType: 'uint8',
       }),
     ],
   };

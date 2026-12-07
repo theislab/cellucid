@@ -152,11 +152,6 @@ function act(state, k0) {
   // Groups made by a rule: a category clicked, a range brushed (visible cells only).
   state.addHighlightFromCategory(clusterIndex, 2, 'obs');
   state.addHighlightFromRange(state.obsData.fields.findIndex(field => field.key === 'score'), 3, 5, 'obs');
-  // A score an analysis shows, on some cells.
-  const sigCells = [1, 4, k0 - 2];
-  const sigValues = [0.5, 1.5, 2.5];
-  const open = sigCells.map((cell, i) => [cell, sigValues[i]]).filter(([cell]) => cell < state.pointCount);
-  state.getDerivedResults().replaceOwned('signature', { scores: [{ key: 'sig', cells: Uint32Array.from(open, ([cell]) => cell), values: Float32Array.from(open, ([, value]) => value) }] });
 }
 
 /** Grow or cut `scene` to `k` in place, reading the added rows from the dataset. */
@@ -223,8 +218,6 @@ function assertSameState(subject, reference, label) {
   assert.deepEqual(fieldOf(s, 'cluster (merged)').centroidsByLayout.get('X_umap_2d'), fieldOf(r, 'cluster (merged)').centroidsByLayout.get('X_umap_2d'), `${label}: edited column's centroids`);
   assert.deepEqual(fieldOf(s, 'regions').centroidsByLayout.get('X_umap_2d'), fieldOf(r, 'regions').centroidsByLayout.get('X_umap_2d'), `${label}: user-defined centroids`);
   sameBits(fieldOf(s, 'pushed').values, fieldOf(r, 'pushed').values, `${label}: pushed values`);
-  const scores = state => state.getDerivedResults().getScores().map(score => ({ key: score.key, cells: Array.from(score.cells), values: Array.from(score.values) }));
-  assert.deepEqual(scores(s), scores(r), `${label}: scores`);
 }
 
 for (const [k0, k] of [[120, 400], [400, 150], [60, 61], [250, 90]]) {
@@ -506,7 +499,6 @@ function actOnCells(state) {
   state.ensureHighlightPage();
   state.addHighlightDirect({ type: 'lasso', label: 'picked', cellIndices: cells(some) });
   state.addHighlightFromCategory(0, 2, 'obs');
-  state.getDerivedResults().replaceOwned('signature', { scores: [{ key: 'sig', cells: cells(some.slice(0, 3)), values: Float32Array.of(0.5, 1.5, 2.5) }] });
 }
 
 test('the same cells put in priority order in place are, structure by structure, the cells opened in it', async () => {

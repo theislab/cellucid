@@ -21,7 +21,19 @@ export const PRICE_FACTOR = 2;
 /** The machine's load averages over 1, 5 and 15 minutes, said beside a time. */
 export const loadNow = () => os.loadavg().map(load => Number(load.toFixed(1)));
 
-export const idle = page => page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+/**
+ * Wait until every run asked of the page has ended: each method's dispatch landed and its step recorded
+ * (`whenPrepared`, which holds it from the click on, before its run has joined the queue), each run with no dispatch
+ * of its own (a result made again, a search) out of the queue, and every change the history observes recorded. The
+ * queue alone is empty for a run whose dispatch is still asking its price or planning, so it is no wait for a Run
+ * just clicked.
+ */
+export const idle = page => page.evaluate(async () => {
+  const { getActions } = await import('/assets/js/app/actions/index.js');
+  await getActions().whenPrepared();
+  await window._cellucidCompute.queue.whenIdle();
+  await window._cellucidHistories?.current()?.idle();
+});
 
 /** The results the page computed, by name, with their states. */
 export const resultsOf = page => page.evaluate(() => Object.fromEntries(window._cellucidCompute.results().map(row => [row.result, row.state])));

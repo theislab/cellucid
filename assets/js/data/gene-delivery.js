@@ -20,9 +20,6 @@
  * - `columns`: each gene's non-zero entries (`SparseColumn`,
  *   `{length, indices, values}`), each run of a read's genes (one task's) to
  *   its worker;
- * - `ranges`: each gene's entries in one contiguous range of cells,
- *   `{pointers, cells, values}` with cells counted from the range's start,
- *   one range to each worker (UCell, `operations/ucell.js`);
  * - `block`: a run of genes of a cell subset, `{pointers, positions,
  *   values}` with positions into the subset, each run to its worker
  *   (differential expression of two groups read by cell).
@@ -54,34 +51,6 @@ function requireIndex(value, label) {
 }
 
 /**
- * Where a column delivery goes, checked: each run of its genes to its worker
- * (`{route, runs}`, as `requireRunDelivery`), or one range of cells of every
- * gene to each worker (`{route, id, split, generations}`, `split` the
- * ranges' bounds, one more than the workers).
- *
- * @param {Object} delivery
- * @param {number} geneCount
- * @returns {Object}
- */
-export function requireColumnDelivery(delivery, geneCount) {
-  if (delivery === null || typeof delivery !== 'object') {
-    throw new TypeError('A gene delivery names its route and where it goes.');
-  }
-  if (delivery.split === undefined) return requireRunDelivery(delivery, geneCount);
-  requireName(delivery.route, 'A gene delivery route');
-  requireIndex(delivery.id, 'A gene delivery id');
-  const { split, generations } = delivery;
-  if (!(split instanceof Uint32Array) || split.length < 2 || !Array.isArray(generations) || generations.length !== split.length - 1) {
-    throw new TypeError('A split gene delivery names one range of cells and one port generation per worker.');
-  }
-  for (let range = 1; range < split.length; range++) {
-    if (split[range] < split[range - 1]) throw new RangeError('A split gene delivery\'s ranges must ascend.');
-  }
-  generations.forEach((generation, worker) => requireIndex(generation, `Worker ${worker}'s port generation`));
-  return delivery;
-}
-
-/**
  * Where the runs of a delivery go, checked: `{route, runs: [{id, worker,
  * generation, first, last}]}`, the runs covering its genes in order (each
  * run one task's genes).
@@ -107,87 +76,6 @@ export function requireRunDelivery(delivery, geneCount) {
   }
   if (next !== geneCount) throw new RangeError('A gene delivery\'s runs must cover its genes in order.');
   return delivery;
-}
-
-/** The first entry of ascending `indices` at or past `cell`. */
-export function lowerBoundOf(indices, cell) {
-  let lo = 0;
-  let hi = indices.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (indices[mid] < cell) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-/**
- * A gene's values as its non-zero entries (`SparseColumn`): a dense column's
- * non-zero values (NaN included) with their cells, a sparse one as it is.
- *
- * @param {Float32Array|{length: number, indices: Uint32Array, values: Float32Array}} column
- * @returns {{length: number, indices: Uint32Array, values: Float32Array}}
- */
-export function sparseEntriesOf(column) {
-  if (!ArrayBuffer.isView(column)) return column;
-  let count = 0;
-  for (let cell = 0; cell < column.length; cell++) if (column[cell] !== 0) count++;
-  const indices = allocateTypedArray(Uint32Array, count, 'Gene column cells');
-  const values = allocateTypedArray(Float32Array, count, 'Gene column values');
-  let at = 0;
-  for (let cell = 0; cell < column.length; cell++) {
-    if (column[cell] !== 0) {
-      indices[at] = cell;
-      values[at] = column[cell];
-      at++;
-    }
-  }
-  return { length: column.length, indices, values };
-}
-
-/**
- * Some genes' entries in each of contiguous ranges of cells: range `w` holds
- * cells `bounds[w]` to `bounds[w + 1]`, renumbered from `bounds[w]`; gene
- * `g`'s entries are `pointers[g]` to `pointers[g + 1]` of the range.
- *
- * @param {ReadonlyArray<{indices: Uint32Array, values: Float32Array}>} columns -
- *   Each gene's non-zero entries, ascending
- * @param {ArrayLike<number>} bounds
- * @returns {Array<{pointers: Uint32Array, cells: Uint32Array, values: Float32Array}>}
- */
-export function splitColumnsByCellRanges(columns, bounds) {
-  const ranges = bounds.length - 1;
-  const genes = columns.length;
-  const starts = allocateTypedArray(Uint32Array, genes * (ranges + 1), 'Gene delivery range starts');
-  const sizes = allocateTypedArray(Float64Array, ranges, 'Gene delivery range sizes');
-  for (let gene = 0; gene < genes; gene++) {
-    const { indices } = columns[gene];
-    for (let range = 0; range <= ranges; range++) {
-      starts[gene * (ranges + 1) + range] = lowerBoundOf(indices, bounds[range]);
-    }
-    for (let range = 0; range < ranges; range++) {
-      sizes[range] += starts[gene * (ranges + 1) + range + 1] - starts[gene * (ranges + 1) + range];
-    }
-  }
-  return Array.from({ length: ranges }, (_, range) => {
-    const pointers = allocateTypedArray(Uint32Array, genes + 1, 'Gene delivery pointers');
-    const cells = allocateTypedArray(Uint32Array, sizes[range], 'Gene delivery cells');
-    const values = allocateTypedArray(Float32Array, sizes[range], 'Gene delivery values');
-    const from = bounds[range];
-    let at = 0;
-    for (let gene = 0; gene < genes; gene++) {
-      const { indices, values: entries } = columns[gene];
-      const first = starts[gene * (ranges + 1) + range];
-      const last = starts[gene * (ranges + 1) + range + 1];
-      for (let k = first; k < last; k++) {
-        cells[at] = indices[k] - from;
-        values[at] = entries[k];
-        at++;
-      }
-      pointers[gene + 1] = at;
-    }
-    return { pointers, cells, values };
-  });
 }
 
 /**

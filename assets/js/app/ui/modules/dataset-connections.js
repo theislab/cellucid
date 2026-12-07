@@ -495,17 +495,17 @@ function describeDataLinkProblem(value) {
 const LOCAL_LOADERS = Object.freeze({
   file: Object.freeze({
     loadMethod: DATA_LOAD_METHODS.LOCAL_FILE,
-    load: (source, files) =>
-      source.loadFromFile(files.length === 1 ? files[0] : null)
+    load: (source, files, handle) =>
+      source.loadFromFile(files.length === 1 ? files[0] : null, { handle })
   }),
   zip: Object.freeze({
     loadMethod: DATA_LOAD_METHODS.LOCAL_ZIP,
-    load: (source, files) =>
-      source.loadFromFile(files.length === 1 ? files[0] : null)
+    load: (source, files, handle) =>
+      source.loadFromFile(files.length === 1 ? files[0] : null, { handle })
   }),
   folder: Object.freeze({
     loadMethod: DATA_LOAD_METHODS.LOCAL_FOLDER,
-    load: (source, files) => source.loadFromFolder(files)
+    load: (source, files, handle) => source.loadFromFolder(files, { handle })
   })
 });
 
@@ -864,7 +864,7 @@ export function initDatasetConnections(options) {
    *   `handle`, where the browser gave one, is kept once the dataset opened
    *   (`app/library/local-file-handles.js`).
    * @param {{loadMethod: string,
-   *   load: (source: Object, files: ArrayLike<File>) => Promise<Object>}} loader
+   *   load: (source: Object, files: ArrayLike<File>, handle: FileSystemHandle|null) => Promise<Object>}} loader
    * @returns {Promise<boolean>} Whether the choice is the dataset open now.
    */
   async function loadLocalUserSelection(selection, loader) {
@@ -979,7 +979,9 @@ export function initDatasetConnections(options) {
           throw error;
         }
         assertCurrentSelection();
-        metadata = await load(userSource, files);
+        // The source keeps the handle of what it read: what a save into the folder writes through.
+        const openedHandle = await Promise.resolve(handle).catch(() => null);
+        metadata = await load(userSource, files, openedHandle);
       } finally {
         stopCancelling();
       }

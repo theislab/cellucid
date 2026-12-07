@@ -35,6 +35,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { awaitWithSignal } from '../../utils/abort.js';
 import { namesMapped } from '../actions/param-names.js';
 import { presentedRef } from '../../data/anndata/element-slots.js';
+import { arraysMadeBy } from '../compute/computed-value.js';
 
 /**
  * The plan of a replay from a saved history (`history.snapshot()`'s shape, a
@@ -288,18 +289,19 @@ function lookup(list, from) {
 }
 
 /**
- * The stored arrays a step's action said it made (its outcome's `arrays`),
- * each as `{slot, key}`, with `modality` for a modality's own element (as
- * the action names it), in the order the action lists them, which its
- * parameters fix: the same action with the same parameters lists the same
- * outputs in the same order on any dataset. Null when it names none, or
- * names them in another form.
+ * The stored arrays a step's action said it made (its outcome's `arrays`,
+ * a ladder's rungs' one after another: `compute/computed-value.js`
+ * `arraysMadeBy`), each as `{slot, key}`, with `modality` for a modality's
+ * own element (as the action names it), in the order the action lists
+ * them, which its parameters fix: the same action with the same parameters
+ * lists the same outputs in the same order on any dataset. Null when it
+ * names none, or names them in another form.
  *
  * @param {unknown} outcome - an action's outcome, or a step's recorded one
  * @returns {Array<{slot: string, key: string, modality?: string}>|null}
  */
 export function arraysOfOutcome(outcome) {
-  const arrays = /** @type {{arrays?: unknown}|null|undefined} */ (outcome)?.arrays;
+  const arrays = arraysMadeBy(outcome);
   if (!Array.isArray(arrays) || arrays.length === 0) return null;
   const named = arrays.every(entry => entry !== null && typeof entry === 'object'
     && typeof entry.slot === 'string' && entry.slot !== '' && typeof entry.key === 'string' && entry.key !== ''

@@ -12,7 +12,10 @@
  *
  * Value: `[{ name, genes }]` (the `gene-sets` option kind of
  * `options/option-schema.js`); genes are kept as typed, matched to the
- * dataset by `shared/gene-sets.js` `resolveGenes`.
+ * dataset by `shared/gene-sets.js` `resolveGenes`. Of an option of one set
+ * (`single`), the value is that set `{ name, genes }` (null until one is
+ * chosen): one row, no set added or removed, and a set offered (built in,
+ * of the markers, of a notebook, imported) takes its place.
  *
  * @module analysis/ui/components/gene-set-editor
  */
@@ -49,8 +52,11 @@ import { downloadBlob } from '../../../utils/download.js';
  * @param {(() => Array<{name: string, genes: string[]}>|null)|null} [options.getNotebookSets] -
  *   The sets "From notebook" adds (the gene sets a notebook pushed to the
  *   viewer), or null while there is none; without it the action is not offered
- * @param {(value: Array<{name: string, genes: string[]}>) => void} [options.onChange]
- * @returns {{ root: HTMLDivElement, getValue: () => object[], setValue: (value: object[]) => void,
+ * @param {(() => ReadonlyArray<{name: string, genes: ReadonlyArray<string>}>)|null} [options.getBuiltInSets] -
+ *   The sets Cellucid ships (`shared/gene-sets.js` `BUILT_IN_GENE_SETS`); without it they are not offered
+ * @param {boolean} [options.single] - One set, not a list of them
+ * @param {(value: any) => void} [options.onChange] - The value: the sets, or of one set that set
+ * @returns {{ root: HTMLDivElement, getValue: () => any, setValue: (value: any) => void,
  *   refresh: () => void, destroy: () => void }}
  */
 export function createGeneSetEditor({
@@ -59,6 +65,8 @@ export function createGeneSetEditor({
   getIdentities = null,
   getMarkerSets = null,
   getNotebookSets = null,
+  getBuiltInSets = null,
+  single = false,
   onChange = null,
 }) {
   if (typeof getGenes !== 'function') throw new TypeError('A gene set editor needs getGenes()');
@@ -68,6 +76,11 @@ export function createGeneSetEditor({
   if (getNotebookSets !== null && typeof getNotebookSets !== 'function') {
     throw new TypeError('Gene set editor getNotebookSets must be a function or null');
   }
+  if (getBuiltInSets !== null && typeof getBuiltInSets !== 'function') {
+    throw new TypeError('Gene set editor getBuiltInSets must be a function or null');
+  }
+  /** The one set of a single editor before any is chosen. */
+  const UNNAMED = 'Gene list';
   const abort = new AbortController();
   const { signal } = abort;
 
@@ -100,8 +113,10 @@ export function createGeneSetEditor({
     return index;
   };
 
+  /** The editor's value: the sets, or of a single editor its one set. */
+  const valueOf = () => structuredClone(single ? sets[0] : sets);
   const emit = () => {
-    onChange?.(structuredClone(sets));
+    onChange?.(valueOf());
   };
 
   const uniqueSetName = base => {
@@ -282,7 +297,9 @@ export function createGeneSetEditor({
       render();
       emit();
     }, { signal });
-    const remove = createIconButton({
+    nameRow.appendChild(nameInput);
+    // One set is never removed: it is cleared, or another takes its place.
+    if (!single) nameRow.appendChild(createIconButton({
       label: `Remove ${set.name}`,
       icon: ICONS.delete,
       tone: 'danger',
@@ -292,8 +309,7 @@ export function createGeneSetEditor({
         render();
         emit();
       },
-    });
-    nameRow.append(nameInput, remove);
+    }));
 
     const chips = document.createElement('div');
     chips.className = 'gene-set-chips';
@@ -350,6 +366,11 @@ export function createGeneSetEditor({
     if (!file) return;
     const imported = parseGeneFile(file.name, await file.text()).filter(set => set.genes.length > 0);
     if (imported.length === 0) return;
+    if (single) {
+      // The file's first set takes the place of the one set.
+      takeSet(imported[0]);
+      return;
+    }
     const first = sets.length;
     // An empty first set is replaced rather than kept beside the import.
     const replaceEmpty = sets.length === 1 && sets[0].genes.length === 0;
@@ -360,15 +381,23 @@ export function createGeneSetEditor({
     emit();
   }, { signal });
 
+  /** A single editor's set replaced by `set`, open. */
+  function takeSet(set) {
+    sets = [{ name: set.name, genes: [...set.genes] }];
+    openRows = new Set([0]);
+    render();
+    emit();
+  }
+
   footer.append(
-    linkButton('Add set', () => {
+    ...(single ? [] : [linkButton('Add set', () => {
       sets.push({ name: uniqueSetName('Set'), genes: [] });
       openRows.add(sets.length - 1);
       render();
       emit();
       rowsEl.querySelectorAll('.gene-set-input input')[sets.length - 1]?.focus();
-    }),
-    linkButton('Import', () => fileInput.click(), 'A gene list (.txt), a table (.csv, .tsv) or a GMT file'),
+    })]),
+    linkButton('Import', () => fileInput.click(), single ? 'A gene list (.txt), a table (.csv, .tsv) or a GMT file: its first set' : 'A gene list (.txt), a table (.csv, .tsv) or a GMT file'),
     linkButton('Export', () => {
       const filled = sets.filter(set => set.genes.length > 0);
       if (filled.length === 0) return;
@@ -382,7 +411,7 @@ export function createGeneSetEditor({
   /** An action that adds every set `getSets` offers, shown only while it offers some. */
   const setsActions = [];
   const addSetsAction = (getSets, text, title) => {
-    if (getSets === null) return;
+    if (getSets === null || single) return;
     const button = linkButton(text, () => {
       const offered = getSets();
       if (!Array.isArray(offered) || offered.length === 0) return;
@@ -397,11 +426,57 @@ export function createGeneSetEditor({
   };
   addSetsAction(getMarkerSets, 'From markers', 'One set per group of the last marker genes result');
   addSetsAction(getNotebookSets, 'From notebook', 'The gene sets the notebook sent to this viewer');
+  addSetsAction(getBuiltInSets, 'Built in', 'The sets Cellucid ships: the cell-cycle genes of Tirosh et al. 2016');
+
+  /**
+   * A single editor's choice of a set offered: built in, of the markers, of
+   * a notebook, each group listed while it offers some; the set chosen takes
+   * the place of the one set.
+   */
+  /** @type {Array<[() => (ReadonlyArray<{name: string, genes: ReadonlyArray<string>}>|null), string]>} */
+  const offeredSources = [];
+  for (const [getSets, label] of /** @type {const} */ ([[getBuiltInSets, 'Built in'], [getMarkerSets, 'From markers'], [getNotebookSets, 'From notebook']])) {
+    if (getSets !== null) offeredSources.push([getSets, label]);
+  }
+  const offeredSelect = document.createElement('select');
+  offeredSelect.className = 'obs-select gene-set-offered';
+  offeredSelect.setAttribute('aria-label', 'Use a gene set');
+  /** The sets the select lists, by its options' values. */
+  let offered = [];
+  offeredSelect.addEventListener('change', () => {
+    const chosen = offered[Number(offeredSelect.value)];
+    offeredSelect.value = '';
+    if (chosen !== undefined) takeSet(chosen);
+  }, { signal });
+  if (single && offeredSources.length > 0) footer.appendChild(offeredSelect);
+
   const showSetsActions = () => {
     for (const { button, getSets } of setsActions) {
       const available = getSets();
       button.hidden = !Array.isArray(available) || available.length === 0;
     }
+    if (!single) return;
+    offered = [];
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Use a set…';
+    const groups = offeredSources.flatMap(([getSets, label]) => {
+      const sets = getSets() ?? [];
+      if (sets.length === 0) return [];
+      const group = document.createElement('optgroup');
+      group.label = label;
+      for (const set of sets) {
+        const option = document.createElement('option');
+        option.value = String(offered.length);
+        option.textContent = `${set.name} (${formatCountOf(set.genes.length, 'gene')})`;
+        offered.push(set);
+        group.appendChild(option);
+      }
+      return [group];
+    });
+    offeredSelect.replaceChildren(placeholder, ...groups);
+    offeredSelect.value = '';
+    offeredSelect.hidden = groups.length === 0;
   };
 
   function render() {
@@ -414,8 +489,9 @@ export function createGeneSetEditor({
   const sameSets = (a, b) => a.length === b.length && a.every((set, i) =>
     set.name === b[i].name && set.genes.length === b[i].genes.length && set.genes.every((gene, k) => gene === b[i].genes[k]));
 
-  /** The sets as given; rows stay as they are (open, focused) when nothing changed. */
-  const setValue = value => {
+  /** The sets as given (of a single editor, its set, or null for none yet); rows stay as they are (open, focused) when nothing changed. */
+  const setValue = given => {
+    const value = single ? [given ?? { name: UNNAMED, genes: [] }] : given;
     if (!Array.isArray(value)) throw new TypeError('Gene sets must be an array');
     let next = value.map(set => ({ name: String(set.name), genes: [...set.genes] }));
     if (next.length === 0) next = [{ name: 'Set 1', genes: [] }];
@@ -426,11 +502,11 @@ export function createGeneSetEditor({
     render();
   };
 
-  setValue(initialValue);
+  setValue(single && Array.isArray(initialValue) && initialValue.length === 0 ? null : initialValue);
 
   return {
     root,
-    getValue: () => structuredClone(sets),
+    getValue: valueOf,
     setValue,
     /**
      * Re-match every set when the dataset's genes changed; show "From

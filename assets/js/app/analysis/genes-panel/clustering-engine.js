@@ -3,18 +3,21 @@
  *
  * Hierarchical clustering of the Genes panel heatmap matrix: its genes (rows)
  * and its groups (columns), by correlation, Euclidean or cosine distance with
- * average, complete or single linkage.
+ * average, complete or single linkage. The groups take a hierarchy given
+ * them instead (`colTree`: their field's dendrogram, cut to them,
+ * `shared/dendrogram-order.js`), when there is one: its order, and its tree
+ * drawn as theirs.
  *
- * The work runs in the analysis workers (operations/hierarchical-clustering.js):
+ * The work runs in the analysis workers (numerics/hierarchy.js):
  * the condensed distance matrix is computed in disjoint blocks of rows, one
  * per worker, and the merges are found in one worker from those blocks, which
  * are moved between threads, never copied. This thread only validates the
  * matrix, routes the arrays and builds the dendrogram nodes from the merge
  * table. Rows and columns are clustered at the same time.
  *
- * The clustering is exact: every step merges the closest pair of clusters
- * (ties: smallest cluster numbers) and updates distances by the linkage's
- * Lance-Williams rule, all in double precision. Its memory is the condensed
+ * The clustering is scipy's linkage, its leaves in scipy's order, in double
+ * precision (numerics/hierarchy.js: the tree scipy makes, ties included, and
+ * a correlation as pandas computes it). Its memory is the condensed
  * matrix, 8 bytes per item pair (`clusteringWorkingSetBytes`); clustering an
  * axis whose matrix does not fit the analysis memory budget is refused with
  * that reason, before anything is allocated (never silently left
@@ -32,10 +35,7 @@ import {
 import { isFiniteNumber } from '../shared/number-utils.js';
 import { getComputeManager } from '../operations/compute-manager.js';
 import { OperationType } from '../operations/operations.js';
-import {
-  clusteringWorkingSetBytes,
-  condensedRowRanges
-} from '../operations/hierarchical-clustering.js';
+import { clusteringWorkingSetBytes, condensedRowRanges, dendrogramNodes } from '../../../numerics/hierarchy.js';
 import { analysisWorkerCount } from '../shared/performance-config.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { DEFAULTS, ANALYSIS_PHASES } from './constants.js';
@@ -63,30 +63,26 @@ function clusteringRefusal(axis, count, requiredBytes, budgetBytes) {
 }
 
 /**
- * Dendrogram nodes of a merge table: leaves `{id, isLeaf: true, height: 0}`
- * for ids 0 .. n - 1, then merge s as node n + s with its two children.
+ * A hierarchy given an axis of `count` items, checked: its order a
+ * permutation of them, its merges as many as join them; no tree for one
+ * item (nothing joins).
  *
- * @param {Int32Array} left
- * @param {Int32Array} right
- * @param {Float64Array} height
- * @param {number} n
- * @returns {Object} The root node
+ * @param {{order: Int32Array, left: Int32Array, right: Int32Array, height: Float64Array}} tree
+ * @param {number} count
+ * @returns {{order: number[], dendrogram: Object|null}}
  */
-function dendrogramOf(left, right, height, n) {
-  const nodes = new Array(2 * n - 1);
-  for (let id = 0; id < n; id++) {
-    nodes[id] = { id, isLeaf: true, height: 0, left: null, right: null };
+function givenTree({ order, left, right, height }, count) {
+  const merges = Math.max(0, count - 1);
+  if (
+    !(order instanceof Int32Array) || order.length !== count || new Set(order).size !== count ||
+    order.some(index => index < 0 || index >= count) ||
+    !(left instanceof Int32Array) || left.length !== merges ||
+    !(right instanceof Int32Array) || right.length !== merges ||
+    !(height instanceof Float64Array) || height.length !== merges
+  ) {
+    throw new TypeError('[ClusteringEngine] colTree must order every column once and join them all');
   }
-  for (let step = 0; step < n - 1; step++) {
-    nodes[n + step] = {
-      id: n + step,
-      isLeaf: false,
-      height: height[step],
-      left: nodes[left[step]],
-      right: nodes[right[step]]
-    };
-  }
-  return nodes[2 * n - 2];
+  return { order: Array.from(order), dendrogram: count < 2 ? null : dendrogramNodes(left, right, height, count) };
 }
 
 // =============================================================================
@@ -136,6 +132,9 @@ export class ClusteringEngine {
    * @param {boolean} [options.clusterCols=true] - Whether to cluster columns (groups)
    * @param {'correlation'|'euclidean'|'cosine'} [options.distance='correlation'] - Distance metric
    * @param {'average'|'complete'|'single'} [options.linkage='average'] - Linkage method
+   * @param {{order: Int32Array, left: Int32Array, right: Int32Array, height: Float64Array}|null} [options.colTree] - The
+   *   columns' hierarchy, given (`shared/dendrogram-order.js` `DendrogramOrder`): when columns are clustered, their
+   *   order and tree are it, and they are not clustered here
    * @param {number} options.memoryBudgetBytes - The analysis memory budget;
    *   clustering an axis whose working set exceeds it is refused
    * @param {Function} [options.onProgress] - Progress callback
@@ -148,6 +147,7 @@ export class ClusteringEngine {
       clusterCols = this._config.clusterCols,
       distance = this._config.distance,
       linkage = this._config.linkage,
+      colTree = null,
       memoryBudgetBytes,
       onProgress,
       signal
@@ -195,16 +195,17 @@ export class ClusteringEngine {
       }
       return true;
     };
+    const givenCols = clusterCols && colTree !== null ? givenTree(colTree, nCols) : null;
     const doClusterRows = admit(clusterRows, 'rows', nRows);
-    const doClusterCols = admit(clusterCols, 'columns', nCols);
+    const doClusterCols = givenCols === null && admit(clusterCols, 'columns', nCols);
     const identity = count => Array.from({ length: count }, (_, i) => i);
 
     if (!doClusterRows && !doClusterCols) {
       return {
         rowOrder: identity(nRows),
-        colOrder: identity(nCols),
+        colOrder: givenCols?.order ?? identity(nCols),
         rowDendrogram: null,
-        colDendrogram: null,
+        colDendrogram: givenCols?.dendrogram ?? null,
         distance,
         linkage
       };
@@ -247,11 +248,12 @@ export class ClusteringEngine {
       });
     }
 
+    const columns = givenCols ?? cols;
     return {
       rowOrder: rows ? rows.order : identity(nRows),
-      colOrder: cols ? cols.order : identity(nCols),
+      colOrder: columns ? columns.order : identity(nCols),
       rowDendrogram: rows ? rows.dendrogram : null,
-      colDendrogram: cols ? cols.dendrogram : null,
+      colDendrogram: columns ? columns.dendrogram : null,
       distance,
       linkage
     };
@@ -296,7 +298,7 @@ export class ClusteringEngine {
     }
     return {
       order: Array.from(order),
-      dendrogram: dendrogramOf(left, right, height, nItems)
+      dendrogram: dendrogramNodes(left, right, height, nItems)
     };
   }
 

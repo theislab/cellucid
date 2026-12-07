@@ -34,6 +34,17 @@ test('one duration format, with no unit rounding up into the next', () => {
   assert.equal(formatRemaining(400), '<1 s');
   assert.equal(formatRemaining(11_200), '~12 s');
   assert.equal(formatRemaining(190_000), '~3 min 10 s');
+  // The time left is rounded up to the second, then written in the unit of the rounded value.
+  assert.equal(formatRemaining(58_200), '~59 s');
+  assert.equal(formatRemaining(59_500), '~1 min 0 s');
+  assert.equal(formatRemaining(60_400), '~1 min 1 s');
+  assert.equal(formatRemaining(59_500, { compact: true }), '~1 min');
+  assert.equal(formatRemaining(12 * 60_000, { compact: true }), '~12 min');
+  assert.equal(formatRemaining(59 * 60_000 + 30_000, { compact: true }), '~1 h');
+  assert.equal(formatRemaining(78 * 60_000, { compact: true }), '~1.3 h');
+  assert.equal(formatRemaining(9.94 * 3_600_000, { compact: true }), '~9.9 h');
+  assert.equal(formatRemaining(9.96 * 3_600_000, { compact: true }), '~10 h');
+  assert.equal(formatRemaining(26 * 3_600_000, { compact: true }), '~26 h');
 });
 
 test('one size format, with no unit rounding up into the next', () => {

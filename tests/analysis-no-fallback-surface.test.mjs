@@ -337,96 +337,38 @@ test('streaming gene loads and analysis cleanup preserve exact failures', async 
   );
 });
 
-test('gene signature median computes the exact per-cell median', async () => {
-  const cellIndices = Uint32Array.from([0, 1, 2, 3]);
-  const columns = {
-    A: Float32Array.from([1, 100, NaN, 4]),
-    // A sparse column: its absent entry (cell 1) is a zero.
-    B: { length: 4, indices: Uint32Array.of(0, 2, 3), values: Float32Array.of(3, 5, 6) },
-    C: Float32Array.from([2, 10, 7, 8]),
-  };
-  const dataLayer = {
-    state: { pointCount: 4 },
-    async readGeneColumns(genes) {
-      return genes.map(gene => columns[gene]);
-    },
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells(pageIds) {
-      return pageIds.map(pageId => ({ pageId, pageName: 'Exact page', cellIndices }));
-    },
-  };
+test('gene signature summarizes each group\'s scores exactly', async () => {
   const analysis = Object.create(MultiVariableAnalysis.prototype);
-  analysis.dataLayer = dataLayer;
   analysis._computeManager = null;
-
-  const { sets: [{ pages: [result] }] } = await analysis.computeSignatureScore({
-    geneSets: [{ name: 'S', genes: ['A', 'B', 'C'] }],
-    pageIds: ['page'],
-    method: 'median',
+  // The per-cell medians of three genes, one cell without a value of one (`numerics-gene-score.test.mjs`).
+  const scores = Float32Array.from([2, 10, 6, 6]);
+  const { sets: [{ pages: [result] }] } = await analysis.signatureOfScores({
+    sets: [{ name: 'S', genes: ['A', 'B', 'C'], controlGenes: [], constantGenes: [], scores }],
+    groups: [{ pageId: 'page', pageName: 'Exact page', cellIndices: Uint32Array.from([0, 1, 2, 3]) }],
   });
-
   assert.deepEqual(Array.from(result.scores), [2, 10, 6, 6]);
-  assert.equal(result.method, 'median');
-  assert.deepEqual(
-    result.statistics,
-    {
-      count: 4,
-      mean: 6,
-      median: 6,
-      min: 2,
-      max: 10,
-      std: Math.sqrt(8),
-    },
-  );
+  assert.deepEqual(result.statistics, { count: 4, mean: 6, median: 6, min: 2, max: 10, std: Math.sqrt(8) });
 });
 
-test('gene signature scoring preserves prototype-named gene and page cross-products', async () => {
+test('gene signature keeps prototype-named groups and sets as given', async () => {
   const exactNames = Object.getOwnPropertyNames(Object.prototype);
-  // Page p is cell p; gene g has the value g + p there.
+  // Group p is cell p; set s scores cell p as s + p.
   const pointCount = exactNames.length;
-  const columns = new Map(exactNames.map((gene, geneIndex) => [
-    gene,
-    Float32Array.from({ length: pointCount }, (_, cell) => geneIndex + cell),
-  ]));
   const analysis = Object.create(MultiVariableAnalysis.prototype);
-  analysis.dataLayer = {
-    state: { pointCount },
-    async readGeneColumns(genes) {
-      return genes.map(gene => columns.get(gene));
-    },
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells(pageIds) {
-      return pageIds.map(pageId => ({
-        pageId,
-        pageName: `Page ${pageId}`,
-        cellIndices: Uint32Array.of(exactNames.indexOf(pageId)),
-      }));
-    },
-  };
   analysis._computeManager = null;
-
-  const { sets: [{ pages: result }] } = await analysis.computeSignatureScore({
-    geneSets: [{ name: 'S', genes: exactNames }],
-    pageIds: exactNames,
-    method: 'mean',
+  const { sets } = await analysis.signatureOfScores({
+    sets: exactNames.map((name, setIndex) => ({
+      name, genes: [name], controlGenes: [], constantGenes: [], scores: Float32Array.from({ length: pointCount }, (_, cell) => setIndex + cell),
+    })),
+    groups: exactNames.map((pageId, pageIndex) => ({ pageId, pageName: `Page ${pageId}`, cellIndices: Uint32Array.of(pageIndex) })),
   });
-
-  assert.deepEqual(result.map(page => page.pageId), exactNames);
-  for (const [pageIndex, page] of result.entries()) {
-    assert.equal(page.pageName, `Page ${exactNames[pageIndex]}`);
-    assert.deepEqual(Array.from(page.cellIndices), [pageIndex]);
-    assert.deepEqual(Array.from(page.scores), [
-      ((exactNames.length - 1) / 2) + pageIndex,
-    ]);
-    assert.equal(page.genesUsed, exactNames.length);
+  assert.deepEqual(sets.map(set => set.name), exactNames);
+  for (const [setIndex, set] of sets.entries()) {
+    assert.deepEqual(set.pages.map(page => page.pageId), exactNames);
+    for (const [pageIndex, page] of set.pages.entries()) {
+      assert.equal(page.pageName, `Page ${exactNames[pageIndex]}`);
+      assert.deepEqual(Array.from(page.scores), [setIndex + pageIndex]);
+    }
   }
 });
 

@@ -7,9 +7,8 @@
  * there, a sparse one no entry (which elsewhere means 0). So every analysis
  * that reads genes takes its cells -- its groups, pages, the visible cells
  * -- below the sample's count (`cellsReadFor`, `maskReadFor`), never a cell
- * past it as a zero; a per-cell result (a gene score) is NaN past it
- * (`fillUnread`); and the result says so (`geneSampleUse`, the chip beside
- * it, `shared/open-cell-choice.js`). Genes read for (Session › Open data) reads
+ * past it as a zero; and the result says so (`geneSampleUse`, the chip
+ * beside it, `shared/open-cell-choice.js`). Genes read for (Session › Open data) reads
  * the rest; an analysis run after it uses every cell.
  *
  * @module shared/gene-sample-cells
@@ -58,20 +57,6 @@ export function maskReadFor(mask, sample) {
   const out = mask.slice();
   out.fill(0, sample.cells);
   return out;
-}
-
-/**
- * A per-cell result over every open cell with NaN on the cells genes are not
- * read for (in place; the array is returned).
- *
- * @template {Float32Array|Float64Array} T
- * @param {T} values
- * @param {{cells: number}|null} sample
- * @returns {T}
- */
-export function fillUnread(values, sample) {
-  if (sample !== null && sample !== undefined && sample.cells < values.length) values.fill(Number.NaN, sample.cells);
-  return values;
 }
 
 /**

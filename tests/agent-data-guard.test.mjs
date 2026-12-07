@@ -56,6 +56,7 @@ const NOT_CELL_STATISTICS = Object.freeze({
     .filter(([, keys]) => keys.length > 0)),
 });
 import { INPUT_KINDS, parameterGrid, resolvedParams, withheldParams } from '../assets/js/app/compute/methods/define-method.js';
+import { embeddingsRead } from '../scripts/generate-compute-reference.mjs';
 import { createExpressionDomain, transformOutcome } from '../assets/js/app/state/domains/expression.js';
 import { FIXED_TARGET, RAW_VALUES, describeValues, transformKey, transformKeyWords } from '../assets/js/data/expression-transform.js';
 
@@ -216,9 +217,16 @@ test('names and summaries only: a computed result\'s medians, their deviations a
   assert.deepEqual(json.summary, { cells: 5, outliers: 1, no_deviation: 1, median_total: null, median_genes: null });
   assert.deepEqual(leftOut.sort(), ['lower', 'mad', 'median', 'median_total', 'upper']);
   // Of every method's numbers, those declared one cell's value are withheld: QC metrics' two medians, the 1st
-  // percentile of neighbors' recall, the cell a pseudotime found as its root (the extreme of a component) and the
-  // cell Palantir's starts at (the edge of the space nearest it); a count (metrics with no deviation) and a mean are not.
-  assert.deepEqual(SINGLE_CELL_STATISTICS['compute.result'].keys, ['median_total', 'median_genes', 'recall_p01', 'root_cell', 'start_cell']);
+  // percentile of neighbors' recall, the cell a pseudotime found as its root (the extreme of a component), the
+  // cell Palantir's starts at (the edge of the space nearest it), and batch mixing's median LISIs and the scores
+  // scaled from them; a count (metrics with no deviation) and a mean are not.
+  assert.deepEqual(SINGLE_CELL_STATISTICS['compute.result'].keys, [
+    'median_total', 'median_genes', 'recall_p01', 'root_cell', 'start_cell', 'median_ilisi', 'scaled_ilisi', 'median_clisi', 'scaled_clisi',
+  ]);
+  // Batch mixing's step says its median iLISI in its label: left out there too, the batch and cell-type counts kept.
+  assert.deepEqual(withoutSingleCellStatistics('compute.batch-mixing', { cells: 5, batches: 2, median_ilisi: 1.7, scaled_ilisi: 0.7 }).json, {
+    cells: 5, batches: 2, median_ilisi: null, scaled_ilisi: null,
+  });
   // QC metrics' step says its medians in its outcome: left out there too.
   assert.deepEqual(withoutSingleCellStatistics('compute.qc-metrics', { cells: 5, median_total: 2400, median_genes: 900 }).json, { cells: 5, median_total: null, median_genes: null });
   // A note said from a withheld number (neighbors' recall under its bar) is said again by its method without it.
@@ -261,14 +269,14 @@ test('names and summaries only: a number the guard withholds reaches an agent by
   const gaps = [];
   // Every recipe of every method on counts normalized to the median target, as a run resolves one.
   const shape = {
-    cells: 800, width: 20, embedding: { key: 'X_umap', dims: 2 }, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
+    cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
     labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   for (const [method, asked] of METHODS.flatMap(each => parameterGrid(each).map(point => [each, point]))) {
     const definition = catalog.get(method.action);
     let recipe;
     try {
-      recipe = method.kernel.resolve(asked, shape).params;
+      recipe = method.kernel.resolve(asked, { ...shape, embeddings: embeddingsRead(method, asked) }).params;
     } catch (error) {
       if (error instanceof RangeError) continue;
       throw error;
@@ -358,7 +366,7 @@ async function historyPage() {
     return transformOutcome(transform, transform);
   });
   const shape = {
-    cells: 800, width: 20, embedding: { key: 'X_umap', dims: 2 }, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
+    cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
     labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   let made = 0;

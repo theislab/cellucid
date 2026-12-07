@@ -23,7 +23,8 @@
  *
  * byte for byte the same (`tests/shared-files-contract.test.mjs` compares them).
  *
- * The dataset (`history-golden-dataset.mjs`) holds the counts of 40 genes.
+ * The dataset (`history-golden-dataset.mjs`) holds the counts of 40 genes,
+ * the samples the cells were captured in and each sample's condition.
  * Besides the branches below, a branch "Prepare" from the head normalizes
  * the Expression values to the median of the cells' totals, computes QC
  * metrics, QC flags, gene selection and PCA of the T and NK cells (gene
@@ -78,7 +79,25 @@
  * stored embedding after its own neighbors (`tsne_neighbors`, a step its
  * run makes first), the density of that t-SNE by the first clustering and
  * of the stored embedding over every cell, ForceAtlas2 of the graph in 2D
- * and 3D, and the density of the 3D layout by the first clustering. Every
+ * and 3D, and the density of the 3D layout by the first clustering. A
+ * branch "Clustering" from the tip of "Embeddings" runs the clusterings and
+ * scores (`computeClustering`): Leiden restricted to two clusters of the
+ * first clustering (`leiden_R`), a ladder of three resolutions (one step, a
+ * result a rung), the dendrogram of `leiden_R` in the diffusion map, the
+ * cell cycle of two lists of the dataset's genes, then Gene signature run
+ * in a window, the score of every cell it requires first a step of its
+ * chain, the two grouped. A branch "Cut" from its tip records the cut the
+ * drawing mode makes: a sub-cluster of `leiden_R` refined again under its
+ * key (Replace), the view colored by it. A branch "Quality" from its tip
+ * runs the quality checks and graph tools (`computeQuality`): doublets of
+ * every cell by sample (a sample of six cells finds no threshold, so its
+ * cells have a score and no call), the quality of ForceAtlas2's layout
+ * compared with its 3D one and of t-SNE's alone (that result travels as its
+ * recipe, whose second layout is an input of no key), the purity of the
+ * first clustering, that clustering carried over to one of its categories
+ * read as no label, the agreement of `leiden_R` with it, batch mixing of
+ * the samples with the cell types, and the stimulated samples' enrichment
+ * against the controls'. Every
  * action step records the
  * version of its parameters (`v`). Values hold numbers JSON cannot hold (-0,
  * NaN), so a reader hashes them as the viewer does.
@@ -106,10 +125,20 @@
  * dataset's rows (`computed`: a cell outside the cells computed on holds no
  * category, a row of NaN, no edge) and the record of them
  * (`uns['cellucid']['computed']`); then the tip of the trajectory and that
- * again, the tip of the embeddings and that again; and the cases of the
+ * again, the tip of the embeddings and that again, the tip of the
+ * clusterings and that again, then the cut's tip with overwrite (its
+ * `leiden_R` replaces the one the sub-clustering wrote, and the dendrogram of
+ * the sub-clustering's groups is removed: each entry says whether it is
+ * applied with `overwrite`), then the quality checks' tip and that again; and the cases of the
  * follows rule and of the eigenvalues' `with` rule (`apply.follows`): the trajectory's tip, or the merge after it, on a
  * fresh object (one that holds a column or a diffusion map of its own under
- * the key: `holds`), each with its computed rows. Python, R and the browser's AnnData copy
+ * the key: `holds`), and the cut's tip (the dendrogram of the groups it
+ * refined), each with its computed rows. `computed.results` names each
+ * result's scope (`scope`: its cells' digest, or null for every cell);
+ * `computed.elements` holds what every tip applied in order leaves,
+ * `computed.replaced` what the cut's apply replaced and `computed.removed`
+ * what it took off the object (the dendrogram of the groups it refined), each
+ * by the result that wrote it. Python, R and the browser's AnnData copy
  * (`app/history/exports/anndata-copy.js`) follow the same plan rules and
  * compare with these rows field by field. The rules are written out in the
  * packages' session docs.
@@ -143,7 +172,9 @@ import { decideKeys, takenKeys } from '../assets/js/app/compute/keys.js';
 import { QC_FAMILIES } from '../assets/js/app/compute/kernels/qc-metrics.js';
 import { GENE_FAMILIES, QC_FAMILY_KEYS } from '../assets/js/app/analysis/shared/gene-sets.js';
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
-import { outputsOf, summaryOf } from '../assets/js/app/compute/methods/define-method.js';
+import { makerParams, outputsOf, rungParams, shownRung, summaryOf } from '../assets/js/app/compute/methods/define-method.js';
+import { SIGNATURE_OPTIONS, signatureComputes } from '../assets/js/app/analysis/options/signature-options.js';
+import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { methodOf, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
 import { STRUCTURES, namingElement } from '../assets/js/app/compute/structures.js';
@@ -151,7 +182,7 @@ import { cellSetDigest } from '../assets/js/data/cell-identity.js';
 import { ELEMENT_SLOTS, presentedRef } from '../assets/js/data/anndata/element-slots.js';
 import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { directedCsrFromLines, symmetricCsrFromLines } from '../assets/js/data/connectivity-edges.js';
-import { pagaAligned, pagaRecord } from '../assets/js/data/anndata/paga-record.js';
+import { COMPUTE_AGAIN, pagaAligned, pagaRecord } from '../assets/js/data/anndata/paga-record.js';
 import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
 import { computeInline } from '../tests/helpers/compute-inline.mjs';
 import { finished } from '../assets/js/numerics/programs/embedding-density.js';
@@ -182,8 +213,8 @@ import { cellFactor, transformValue } from '../assets/js/numerics/expression-val
 import { formatCountOf } from '../assets/js/utils/format-units.js';
 import { renderActionCatalog } from './generate-action-catalog.mjs';
 import {
-  ADT_CELLS, CELL_TYPES, GENES, GENE_IDS, LEIDEN, N, OBS_NAMES, PROTEINS, RAW_GENES, cellTypeOf, goldenCounts, goldenProteinCounts, leidenOf, range,
-  rowsOf,
+  ADT_CELLS, CELL_TYPES, CONDITIONS, GENES, GENE_IDS, LEIDEN, N, OBS_NAMES, PROTEINS, RAW_GENES, SAMPLES, cellTypeOf, conditionOf, goldenCounts,
+  goldenProteinCounts, leidenOf, range, rowsOf, sampleOf,
 } from './history-golden-dataset.mjs';
 import { copyPaths, sharedFile } from './shared-files.mjs';
 
@@ -321,11 +352,12 @@ const GROUP_PALETTE = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#
  * `gene-statistics.js` `groupMarkers` and Benjamini-Hochberg's correction a
  * group, as the markers' workers and engine compute them.
  *
- * @param {{groupBy: string, codes: ArrayLike<number>, categories: string[], transform: Object, mapping: Object,
- *   options: Object}} run - `transform`: the step's `expression` value; `mapping`: its `mapping` value;
- *   `options`: the analysis's settings
+ * @param {{groupBy: string, codes: ArrayLike<number>, categories: string[], datasetCategories?: string[],
+ *   transform: Object, mapping: Object, options: Object}} run - `categories`: as the page shows them;
+ *   `datasetCategories`: the names the dataset gives them (before a rename; default `categories`);
+ *   `transform`: the step's `expression` value; `mapping`: its `mapping` value; `options`: the analysis's settings
  */
-async function markersEnvelopeOf({ groupBy, codes, categories, transform, mapping: shownMapping, options }) {
+async function markersEnvelopeOf({ groupBy, codes, categories, datasetCategories = categories, transform, mapping: shownMapping, options }) {
   const counts = new Uint32Array(categories.length);
   for (let cell = 0; cell < N; cell++) counts[codes[cell]]++;
   const groups = [...categories.keys()].filter(code => counts[code] > 0).sort((a, b) => counts[b] - counts[a] || a - b);
@@ -377,7 +409,12 @@ async function markersEnvelopeOf({ groupBy, codes, categories, transform, mappin
   const metadata = {
     groupBy, matrix: 'mapped', matrixLabel: 'X', counts: true, values: valuesRecord(transform, sizes), geneSample: null,
     method: 'wilcox', pConvention: 'exact', correction: 'bh', foldChange, minCellsPerSide,
-    geneCount: GENES.length, groupCount: groups.length, testedCount: groups.length,
+    geneCount: GENES.length, groupCount: groups.length,
+    // What a dendrogram of the field is matched to (`shared/dendrogram-order.js`): the column, its categories by the
+    // dataset's names, and each group's category.
+    grouping: { field: groupBy, columns: [{ key: groupBy, modality: null }], categories: datasetCategories.map(String) },
+    groupCategories: [...groups],
+    testedCount: groups.length,
     skippedGroups: [], pooledGroups: [], lowNGroups: [], cached: false, durationMs: 0, tuning: null,
   };
   const provenance = {
@@ -406,14 +443,14 @@ const COMPUTED_ASKED_CELLS = { field: 'cell_type', categories: ['T cell', 'NK'] 
 /** What the dataset's results are filed under, as a recipe names an input the file stores. */
 const GOLDEN_FILE_KEY = 'history_golden';
 /** The keys the golden dataset stores, by slot: a computed result never takes one. */
-const STORED_KEYS = { obs: ['cell_type', 'leiden'], obsm: ['X_umap'], obsp: [], uns: [], var: [], varm: [] };
+const STORED_KEYS = { obs: ['cell_type', 'leiden', 'sample', 'condition'], obsm: ['X_umap'], obsp: [], uns: [], var: [], varm: [] };
 
 /**
  * The golden's four results, each as its step lands it (the `computed`
  * value's `MountedResult`, `app/compute/computed-value.js`) with the keys it
- * takes, and the store that keeps the values of the first three (the last is
- * kept by another store: its values are not at hand where the file is
- * written, so it travels as its recipe).
+ * takes, the store that keeps the values of the first three, and the other
+ * store, which keeps the last (its values are not at hand where the file is
+ * written, so it travels as its recipe) and any later result that travels so.
  */
 async function computeGolden() {
   const here = createComputedStore({ identity: null, opening: 'history-golden' });
@@ -443,7 +480,11 @@ async function computeGolden() {
       method, resolved, shape, keys: decided.keys,
       feeds: first ? {} : { graph: { method: 0, output: 'connectivities' } },
       arrays: { rep: { values: latent } },
-      inputs: { rep: { key: 'X_umap', columns: resolved.columns.rep ?? null }, graph: { key: run[0]?.keys.connectivities ?? null, columns: null } },
+      // The stored embedding and the run's graph; any other input reads nothing (Leiden's categories to refine, none).
+      inputs: {
+        ...Object.fromEntries(method.inputs.map(input => [input.role, { key: null, columns: null }])),
+        rep: { key: 'X_umap', columns: resolved.columns.rep ?? null }, graph: { key: run[0]?.keys.connectivities ?? null, columns: null },
+      },
     });
     said.push({ method, given, resolved, decided });
     // The keys it takes are taken from here on (the value itself is built below, with the real ids).
@@ -459,6 +500,8 @@ async function computeGolden() {
     const inputOf = {
       graph: () => ({ key: run[0].keys.connectivities, from: { result: results[0].result.id } }),
       latent: () => ({ key: 'X_umap', from: { file: GOLDEN_FILE_KEY } }),
+      // No categories named (Leiden of every cell): nothing is read, as a plan records it.
+      categories: () => ({ key: null, from: { file: GOLDEN_FILE_KEY } }),
     };
     const inputs = {};
     const params = { ...method.options.defaults(), ...given };
@@ -503,7 +546,7 @@ async function computeGolden() {
       },
     });
   }
-  return { results, here };
+  return { results, here, elsewhere };
 }
 
 /** The gene families QC metrics count, a bit a family in the order of its choices, by the golden genes' names. */
@@ -893,8 +936,8 @@ async function computeEmbeddings(store, computed, trajectory) {
   };
   const madeOf = (entry, role) => entry.made.elements[entry.outputs.findIndex(output => output.role === role)];
 
-  // t-SNE's own neighbors first, with the options its run hands them (`resolve.js` `defaultsOf`): the maker's
-  // defaults, the options t-SNE passes on, and those it sets from its perplexity and the scope's cells.
+  // t-SNE's own neighbors first, with the options its run hands them (`makerParams`): the maker's defaults, the options
+  // t-SNE passes on, and those it sets from its perplexity and the scope's cells.
   const tsne = methodOf('tsne');
   // A low perplexity (31 neighbors, not 91) and two iterations in each phase: the golden holds the history's shape and a
   // layout's values, not a converged t-SNE. Each iteration convolves openTSNE's grid of at least 50 boxes an axis, a
@@ -902,12 +945,8 @@ async function computeEmbeddings(store, computed, trajectory) {
   // the golden pays for each iteration (developer doc 40).
   const tsneGiven = { use_rep: 'X_umap', perplexity: 10, early_exaggeration_iter: 2, n_iter: 2 };
   const tsneParams = { ...tsne.options.defaults(), ...tsneGiven };
-  const { makes } = tsne.inputs.find(input => input.role === 'graph');
-  const own = await run(makes.method, {
-    ...methodOf(makes.method).options.defaults(),
-    ...Object.fromEntries(makes.pass.filter(option => option !== 'cells').map(option => [option, tsneParams[option]])),
-    ...makes.sets(tsneParams, n),
-  }, { cells: n, width: 2 }, { recipe: { rep: stored }, arrays: { rep: { values: latent } } });
+  const graphInput = tsne.inputs.find(input => input.role === 'graph');
+  const own = await run(graphInput.makes.method, makerParams(methodOf(graphInput.makes.method), graphInput, tsneParams, n), { cells: n, width: 2 }, { recipe: { rep: stored }, arrays: { rep: { values: latent } } });
   const ownDistances = await store.read(own.result.id, own.result.elements[Object.keys(own.result.recipe.keys).indexOf('distances')]);
   const distances = await graphFill(ownDistances.parts, n, { directed: true });
   const distancesRead = { slot: 'obsp', key: own.result.recipe.keys.distances, modality: null, from: { result: own.result.id }, columns: null, directed: true };
@@ -918,7 +957,7 @@ async function computeEmbeddings(store, computed, trajectory) {
 
   // The density of each layout's cells: the t-SNE by the first clustering, the stored embedding over every cell.
   const density = async (embeddingRead, embedding, dims, groups) => {
-    const shape = { cells: n, embedding: { key: embeddingRead.key, dims }, labeling: groups ? { key: groupsKey, categories: categories.length } : null };
+    const shape = { cells: n, embeddings: { embedding: { key: embeddingRead.key, dims } }, labeling: groups ? { key: groupsKey, categories: categories.length } : null };
     shape.sized = finished(methodOf('embedding-density').kernel.sizedBy.sizes(shape, { embedding, groups: groups ? groupCodes : null }));
     return run('embedding-density', { basis: embeddingRead.key, groupby: groups ? groupsKey : null }, shape, {
       recipe: { embedding: embeddingRead, groups: groups ? groupsRead : { slot: 'obs', key: null, modality: null, from: fromFile, columns: null } },
@@ -970,6 +1009,367 @@ const goldenEmbeddings = async () => (embeddingsGolden ??= (async () => {
   return computeEmbeddings(computed.here, computed, await goldenTrajectory());
 })());
 
+// ---------------------------------------------------------------------------
+// The branches "Clustering" and "Cut": the clusterings and scores of the T and NK cells (and one score of every
+// cell), from the tip of "Embeddings"; then a cut that refines the sub-clustering in place
+
+/** The clusters of the first clustering the sub-clustering refines together (neither renamed in the session). */
+const REFINED_CATEGORIES = Object.freeze(['1', '2']);
+/**
+ * The ladder's resolutions: none whose name the branch of computations took (1 writes `leiden_2`, 0.5
+ * `leiden_r0.5`), so each rung lands beside every earlier result.
+ */
+const LADDER = Object.freeze([0.25, 0.75, 1.5]);
+/** The cut's step, as the drawing mode records one: the sub-cluster it cut and the resolution its search found. */
+const CUT = Object.freeze({ category: '1-2,0', resolution: 0.75 });
+/**
+ * The cell cycle's lists, of the golden's genes (it holds none of Tirosh et al.'s): the B cells' raised genes as
+ * S phase's, one the matrix lacks among them, the NK cells' as G2/M's; so of the T and NK cells some are in G1.
+ */
+const CELL_CYCLE_LISTS = Object.freeze({
+  s_genes: Object.freeze({ name: 'S phase', genes: Object.freeze(['MS4A1', 'CD79A', 'MCM5']) }),
+  g2m_genes: Object.freeze({ name: 'G2/M phase', genes: Object.freeze(['NKG7', 'GNLY', 'GZMB']) }),
+});
+/** The Gene signature the branch runs: one set (a gene the matrix lacks among its genes) by cell type, its mean. */
+const SIGNATURE_SETTINGS = Object.freeze({
+  geneSets: Object.freeze([Object.freeze({ name: 'NK markers', genes: Object.freeze(['NKG7', 'GNLY', 'GZMB', 'PRF1']) })]),
+  groupBy: 'cell_type', method: 'mean',
+});
+/** Where a window's analysis runs (`analysis.run`'s `in`): the first floating window. */
+const SIGNATURE_WINDOW = 1;
+
+/**
+ * A list of genes as the plan places it on the golden's genes (`resolve.js`, the gene list's input): the genes the
+ * matrix holds in the list's order and those it lacks; the parts its fill hands over (`positions` ascending, a
+ * stream of those genes alone; `order`, each listed gene's place among them; `listed`, their var positions in the
+ * list's order) and the axis's names it answers; and the entries those genes hold of `matrix`.
+ */
+function placedList(list, matrix) {
+  const genes = list.genes.filter(gene => GENES.includes(gene));
+  const listed = Int32Array.from(genes, gene => GENES.indexOf(gene));
+  const positions = Int32Array.from(listed).sort();
+  let entries = 0;
+  for (const gene of matrix.indices) if (positions.includes(gene)) entries++;
+  return {
+    shape: { genes, missing: list.genes.filter(gene => !GENES.includes(gene)), entries },
+    parts: { positions, order: Int32Array.from(listed, gene => positions.indexOf(gene)), listed },
+    answers: { listed: { names: [...GENES] } },
+  };
+}
+
+/**
+ * The branch "Clustering"'s results and the cut's, each a step of its own
+ * after the tip of "Embeddings", run by the methods' own kernels
+ * (`tests/helpers/compute-inline.mjs`) on what the page hands each: Leiden
+ * restricted to two clusters of the first clustering (`leiden_R`); a ladder
+ * of three resolutions, one step whose rungs are each the run of its value
+ * alone (the run's own proof, `compute-kernel-examples.test.mjs`); the
+ * dendrogram of `leiden_R` in the stored embedding; the cell cycle of two
+ * lists of the golden's genes; and Gene signature's score of one set over
+ * every cell, as its run records it (`signature-options.js`
+ * `signatureComputes`). Then the cut: a sub-cluster of `leiden_R` refined
+ * again, replacing it, as the drawing mode records the step. Each kept in
+ * `store`, every element carried by the file.
+ *
+ * @param {Object} store - `data/kept/computed-store.js`'s
+ * @param {{results: Array<Object>}} computed - "Computed"'s results (`computeGolden`)
+ * @param {Array<Object>} trajectory - "Trajectory"'s results (`computeTrajectory`)
+ * @param {Array<Object>} embeddings - "Embeddings"'s results, whose value the first step lands beside
+ */
+async function computeClustering(store, computed, trajectory, embeddings) {
+  const n = COMPUTED_CELLS.length;
+  const scope = { cells: COMPUTED_SCOPE, n };
+  const fromFile = { file: GOLDEN_FILE_KEY };
+  const [neighbors, clustering] = computed.results.map(entry => entry.result);
+  const elementOf = (result, role) => result.elements[Object.keys(result.recipe.keys).indexOf(role)];
+  const graph = await graphFill((await store.read(neighbors.id, elementOf(neighbors, 'connectivities'))).parts, n);
+  const graphRead = { slot: 'obsp', key: neighbors.recipe.keys.connectivities, modality: null, from: { result: neighbors.id }, columns: null };
+  const graphShape = { cells: n, entriesMost: graph.indices.length };
+  let value = embeddings[embeddings.length - 1].value;
+  const run = async (id, given, shape, read, on = scope) => {
+    const entry = await runGoldenMethod(store, value, id, given, shape, { ...read, scope: on });
+    value = entry.value;
+    return entry;
+  };
+  /** A clustering's column as the store keeps it: its key, its categories as stored, and each scope cell's code. */
+  const labelingOf = async result => {
+    const read = await store.read(result.id, elementOf(result, 'labels'));
+    return { key: result.recipe.keys.labels, names: [...read.literals.categories], codes: Int32Array.from(read.parts.codes), result };
+  };
+  /** Leiden restricted to some categories of `labeling`, its graph the mapped one, as the plan places them (`resolve.js`). */
+  const refine = (labeling, given) => {
+    const at = given.restrict_to.categories.map(name => labeling.names.indexOf(name));
+    const categories = {
+      field: labeling.key, categories: [...given.restrict_to.categories], codes: at,
+      cells: at.map(code => labeling.codes.filter(each => each === code).length), all: [...labeling.names],
+    };
+    return run('leiden', given, { ...graphShape, categories }, {
+      recipe: { graph: graphRead, restrict: { slot: 'obs', key: labeling.key, modality: null, from: { result: labeling.result.id }, columns: null } },
+      arrays: { graph, restrict: { codes: labeling.codes } },
+      answers: { restrict: { codes: { categories: [...labeling.names] } } },
+    });
+  };
+  const first = await labelingOf(clustering);
+  const sub = await refine(first, { restrict_to: { field: first.key, categories: [...REFINED_CATEGORIES] }, cells: COMPUTED_ASKED_CELLS });
+
+  // The ladder: one step; each rung the run of its value alone, the list given none (`rungParams`).
+  const leiden = methodOf('leiden');
+  const ladderGiven = { resolutions: [...LADDER], cells: COMPUTED_ASKED_CELLS };
+  const rungs = [];
+  for (const resolution of LADDER) {
+    rungs.push(await run('leiden', rungParams(leiden, ladderGiven, resolution), graphShape, {
+      recipe: { graph: graphRead, restrict: { slot: 'obs', key: null, modality: null, from: fromFile, columns: null } },
+      arrays: { graph },
+    }));
+  }
+
+  // The dendrogram of leiden_R in the trajectory's diffusion map: a latent space of several columns, whose groups'
+  // means correlate by more than a sign (two columns would give every pair a correlation of 1 or -1).
+  const refined = await labelingOf(sub.result);
+  const diffmap = trajectory.find(entry => entry.method.id === 'diffmap').result;
+  const components = (await store.read(diffmap.id, elementOf(diffmap, 'components'))).parts.values;
+  const dendrogram = await run('dendrogram', { groupby: refined.key, use_rep: diffmap.recipe.keys.components, cells: COMPUTED_ASKED_CELLS }, {
+    cells: n, width: components.length / n, labeling: { key: refined.key, categories: refined.names.length },
+  }, {
+    recipe: {
+      groups: { slot: 'obs', key: refined.key, modality: null, from: { result: sub.result.id }, columns: null },
+      rep: { slot: 'obsm', key: diffmap.recipe.keys.components, modality: null, from: { result: diffmap.id }, columns: null },
+    },
+    arrays: { groups: { codes: refined.codes }, rep: { values: components } },
+    answers: { groups: { codes: { categories: [...refined.names] } } },
+  });
+
+  // The scores read the counts as stored (Expression values at the root: neither normalized nor log1p).
+  const matrixInput = { slot: 'X', key: null, modality: null, from: fromFile, columns: null };
+  const listInput = { slot: 'var', key: null, modality: null, from: fromFile, columns: null };
+  const scoreShape = (cells, matrix, geneLists) => ({
+    cells, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' }, transform: { normalize: false, log1p: false },
+    expression: { genes: GENES.length, selected: GENES.length, entries: matrix.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
+    geneLists,
+  });
+  const scoped = rowsOf(COUNTS, COMPUTED_CELLS);
+  const lists = Object.fromEntries(Object.entries({ s: 's_genes', g2m: 'g2m_genes' }).map(([role, option]) => [role, placedList(CELL_CYCLE_LISTS[option], scoped)]));
+  const cellCycle = await run('score-genes-cell-cycle', { ...structuredClone(CELL_CYCLE_LISTS), cells: COMPUTED_ASKED_CELLS }, scoreShape(n, scoped, {
+    s: lists.s.shape, g2m: lists.g2m.shape,
+  }), {
+    recipe: { matrix: matrixInput, s: listInput, g2m: listInput },
+    arrays: { matrix: { matrix: inMemoryMatrix({ format: 'csr', ...scoped }) }, s: lists.s.parts, g2m: lists.g2m.parts },
+    answers: { s: lists.s.answers, g2m: lists.g2m.answers },
+  });
+
+  // Gene signature's score: the step its run requires first, over every cell (`cells: 'all'`, a scope of no digest).
+  const [{ params: scoreGiven }] = signatureComputes({ ...SIGNATURE_OPTIONS.defaults(), ...structuredClone(SIGNATURE_SETTINGS) });
+  const every = rowsOf(COUNTS, range(0, N));
+  const list = placedList(scoreGiven.gene_list, every);
+  const score = await run('score-genes', scoreGiven, scoreShape(N, every, { genes: list.shape }), {
+    recipe: { matrix: matrixInput, genes: listInput },
+    arrays: { matrix: { matrix: inMemoryMatrix({ format: 'csr', ...every }) }, genes: list.parts },
+    answers: { genes: list.answers },
+  }, { cells: null, n: N });
+  const clusteringTip = value;
+
+  // The cut, as the drawing mode records it: the sub-cluster refined at the resolution its search found, under
+  // leiden_R again (Replace), the view colored by it.
+  const cut = await refine(refined, {
+    restrict_to: { field: refined.key, categories: [CUT.category] }, resolution: CUT.resolution,
+    key_added: null, if_exists: 'replace', show: true, cells: COMPUTED_ASKED_CELLS,
+  });
+  return { sub, ladder: { given: ladderGiven, rungs }, dendrogram, cellCycle, score, clusteringTip, cut };
+}
+
+/** The branches "Clustering" and "Cut"'s results, kept in the store the golden's file reads, computed once a run of this script. */
+let clusteringGolden = null;
+const goldenClustering = async () => (clusteringGolden ??= (async () => {
+  const computed = await goldenComputed();
+  return computeClustering(computed.here, computed, await goldenTrajectory(), await goldenEmbeddings());
+})());
+
+/** The results of "Clustering", in the order its tip's value holds them: the sub-clustering, the rungs, the dendrogram, the cell cycle, the score. */
+const clusteringOf = lane => [lane.sub, ...lane.ladder.rungs, lane.dendrogram, lane.cellCycle, lane.score];
+
+// ---------------------------------------------------------------------------
+// The branch "Quality": the quality checks and the graph tools, from the tip of "Cut"
+
+/** The category of the first clustering whose cells label propagation reads as having no label (never renamed in the session). */
+const UNLABELED_CATEGORY = '3';
+/** Batch mixing's perplexity: a third of the neighbors the graph of "Computed" holds a cell, so each row fits it. */
+const MIXING_PERPLEXITY = 4;
+
+/** `shape` with what a kernel sized by what it reads measures of `read` (its `sizedBy.sizes`, run to its end). */
+function sizedShape(method, shape, read) {
+  const sizes = method.kernel.sizedBy.sizes(shape, read);
+  let step;
+  do step = sizes.next(); while (step.done !== true);
+  return { ...shape, sized: step.value };
+}
+
+/**
+ * The branch "Quality"'s results, each a step of its own after the tip of
+ * "Cut", run by the methods' own kernels (`tests/helpers/compute-inline.mjs`)
+ * on what the page hands each: doublets of every cell's counts by sample;
+ * of the T and NK cells, the quality of ForceAtlas2's layout compared with
+ * its other dimension (the 3D layout, Automatic) with Split, and of t-SNE's
+ * alone, each read against the neighbors' distances of "Computed"; the
+ * purity of the first clustering over the mapped graph, that clustering
+ * carried over to the cells of one of its categories read as no label, the
+ * agreement of `leiden_R` with it, batch mixing of the samples with the
+ * cell types, and the enrichment of the stimulated samples' cells against
+ * the controls', the graph of "Computed" read by each that reads one. Each
+ * kept in `store`, every element carried by the file, but t-SNE's quality:
+ * kept in `elsewhere`, it travels as its recipe, whose second layout is an
+ * input of no key.
+ *
+ * @param {Object} store - `data/kept/computed-store.js`'s
+ * @param {Object} elsewhere - The store of a result whose values the file does not carry
+ * @param {{results: Array<Object>}} computed - "Computed"'s results (`computeGolden`)
+ * @param {Array<Object>} embeddings - "Embeddings"'s results (`computeEmbeddings`)
+ * @param {Object} lane - "Clustering"'s and the cut's results (`computeClustering`), whose cut's value the first step lands beside
+ */
+async function computeQuality(store, elsewhere, computed, embeddings, lane) {
+  const n = COMPUTED_CELLS.length;
+  const scope = { cells: COMPUTED_SCOPE, n };
+  const fromFile = { file: GOLDEN_FILE_KEY };
+  const none = slot => ({ slot, key: null, modality: null, from: fromFile, columns: null });
+  const [neighbors, clustering] = computed.results.map(entry => entry.result);
+  const elementOf = (result, role) => result.elements[Object.keys(result.recipe.keys).indexOf(role)];
+  const kept = async (result, role) => (await store.read(result.id, elementOf(result, role))).parts;
+  // The graph of "Computed" on its cells: its connectivities (the mapped graph) and their distances, beside them.
+  const graph = await graphFill(await kept(neighbors, 'connectivities'), n);
+  const distances = await graphFill(await kept(neighbors, 'distances'), n, { directed: true });
+  const graphRead = { slot: 'obsp', key: neighbors.recipe.keys.connectivities, modality: null, from: { result: neighbors.id }, columns: null };
+  const distancesRead = { slot: 'obsp', key: neighbors.recipe.keys.distances, modality: null, from: { result: neighbors.id }, columns: null, directed: true };
+  const results = [];
+  let value = lane.cut.value;
+  const run = async (id, given, shape, read, on = scope, keptIn = store) => {
+    const entry = { ...await runGoldenMethod(keptIn, value, id, given, shape, { ...read, scope: on }), carried: keptIn === store };
+    value = entry.value;
+    results.push(entry);
+    return entry;
+  };
+  /** A labeling of the scope's cells as the plan reads it: the file's own column `key`, each cell's code `codeOf` it. */
+  const fileLabeling = (key, names, codeOf) => ({
+    key, names: [...names], codes: Int32Array.from(COMPUTED_CELLS, codeOf), read: { slot: 'obs', key, modality: null, from: fromFile, columns: null },
+  });
+  /** A result's clustering of the scope's cells as the store keeps it. */
+  const resultLabeling = async result => {
+    const read = await store.read(result.id, elementOf(result, 'labels'));
+    const key = result.recipe.keys.labels;
+    return { key, names: [...read.literals.categories], codes: Int32Array.from(read.parts.codes), read: { slot: 'obs', key, modality: null, from: { result: result.id }, columns: null } };
+  };
+  const answered = labeling => ({ codes: { categories: [...labeling.names] } });
+
+  // Doublets of every cell's counts, each sample on its own.
+  const samplesOfAll = Int32Array.from(range(0, N), sampleOf);
+  const counts = inMemoryMatrix({ format: 'csr', ...rowsOf(COUNTS, range(0, N)) });
+  const scrublet = methodOf('scrublet');
+  await run('scrublet', { batch_key: 'sample' }, sizedShape(scrublet, {
+    cells: N, labeling: { key: 'sample', categories: SAMPLES.length },
+    expression: { genes: GENES.length, selected: GENES.length, entries: COUNTS.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
+  }, { samples: samplesOfAll }), {
+    recipe: { matrix: { slot: 'X', key: null, modality: null, from: fromFile, columns: null }, samples: { slot: 'obs', key: 'sample', modality: null, from: fromFile, columns: null } },
+    arrays: { matrix: { matrix: counts }, samples: { codes: samplesOfAll } },
+    answers: { samples: { codes: { categories: [...SAMPLES] } } },
+  }, { cells: null, n: N });
+
+  // Layout quality, against the neighbors' distances of "Computed": ForceAtlas2's 2D layout with its other dimension
+  // (the second layout left to Automatic), and t-SNE's alone (no second layout, the default).
+  const layoutOf = async (entry, role = 'embedding') => {
+    const element = elementOf(entry.result, role);
+    const { values } = await kept(entry.result, role);
+    return { key: element.key, dims: values.length / n, values, read: { slot: 'obsm', key: element.key, modality: null, from: { result: entry.result.id }, columns: null } };
+  };
+  const [drawn2d, drawn3d] = await Promise.all(embeddings.filter(entry => entry.method.id === 'draw-graph').map(entry => layoutOf(entry)));
+  const tsne = await layoutOf(embeddings.find(entry => entry.method.id === 'tsne'));
+  const graphShape = { cells: n, distances: true, entriesMost: distances.indices.length };
+  const quality = (given, layouts, keptIn) => run('layout-quality', { ...given, graph: neighbors.recipe.keys.connectivities, cells: COMPUTED_ASKED_CELLS }, {
+    ...graphShape, embeddings: Object.fromEntries(layouts.map(([role, layout]) => [role, { key: layout.key, dims: layout.dims }])),
+  }, {
+    recipe: { embedding: layouts[0][1].read, compared: layouts[1]?.[1].read ?? none('obsm'), graph: distancesRead },
+    arrays: { ...Object.fromEntries(layouts.map(([role, layout]) => [role, { values: layout.values }])), graph: distances },
+  }, scope, keptIn);
+  await quality({ basis: drawn2d.key, basis2: null, split: true }, [['embedding', drawn2d], ['compared', drawn3d]], store);
+  await quality({ basis: tsne.key }, [['embedding', tsne]], elsewhere);
+
+  // The label tools over the mapped graph (Automatic) and the clusterings: purity of the first clustering, that
+  // clustering carried over to its category read as no label, the agreement of leiden_R (the cut's) with it.
+  const first = await resultLabeling(clustering);
+  const labelShape = { cells: n, entriesMost: graph.indices.length, labeling: { key: first.key, categories: first.names.length } };
+  const graphArrays = { indptr: graph.indptr, indices: graph.indices, data: graph.data };
+  await run('label-purity', { labels: first.key, cells: COMPUTED_ASKED_CELLS }, labelShape, {
+    recipe: { labels: first.read, graph: graphRead },
+    arrays: { labels: { codes: first.codes }, graph: graphArrays },
+    answers: { labels: answered(first) },
+  });
+  const unlabeledCode = first.names.indexOf(UNLABELED_CATEGORY);
+  await run('label-propagation', { labels: first.key, unlabeled: { field: first.key, categories: [UNLABELED_CATEGORY] }, cells: COMPUTED_ASKED_CELLS }, {
+    ...labelShape,
+    categories: {
+      field: first.key, categories: [UNLABELED_CATEGORY], codes: [unlabeledCode],
+      cells: [first.codes.filter(code => code === unlabeledCode).length], all: [...first.names],
+    },
+  }, {
+    recipe: { labels: first.read, unlabeled: first.read, graph: graphRead },
+    arrays: { labels: { codes: first.codes }, unlabeled: { codes: first.codes }, graph: graphArrays },
+    answers: { labels: answered(first) },
+  });
+  const refined = await resultLabeling(lane.cut.result);
+  const agreement = methodOf('label-agreement');
+  await run('label-agreement', { labels: refined.key, reference: first.key, cells: COMPUTED_ASKED_CELLS }, sizedShape(agreement, { cells: n }, {
+    labels: refined.codes, reference: first.codes,
+  }), {
+    recipe: { labels: refined.read, reference: first.read },
+    arrays: { labels: { codes: refined.codes }, reference: { codes: first.codes } },
+    answers: { labels: answered(refined), reference: answered(first) },
+  });
+
+  // Batch mixing of the samples, with the cell types, over the neighbors' distances of "Computed".
+  const samples = fileLabeling('sample', SAMPLES, sampleOf);
+  const types = fileLabeling('cell_type', CELL_TYPES, cellTypeOf);
+  const mixing = methodOf('batch-mixing');
+  await run('batch-mixing', {
+    batch_key: samples.key, label_key: types.key, perplexity: MIXING_PERPLEXITY, graph: neighbors.recipe.keys.connectivities, cells: COMPUTED_ASKED_CELLS,
+  }, sizedShape(mixing, graphShape, { batch: samples.codes, labels: types.codes }), {
+    recipe: { graph: distancesRead, batch: samples.read, labels: types.read },
+    arrays: { graph: { indptr: distances.indptr, indices: distances.indices, data: distances.data }, batch: { codes: samples.codes }, labels: { codes: types.codes } },
+    answers: { batch: answered(samples), labels: answered(types) },
+  });
+
+  // The stimulated samples' cells against the controls', by sample, in the neighborhoods of the graph of "Computed"
+  // (refined in the latent its neighbors were made from, the stored embedding).
+  const conditions = fileLabeling('condition', CONDITIONS, conditionOf);
+  const enrichment = methodOf('condition-enrichment');
+  const latent = Float32Array.from({ length: n * 2 }, (_, at) => UMAP[2 * COMPUTED_CELLS[at >> 1] + (at & 1)]);
+  await run('condition-enrichment', {
+    condition: { field: conditions.key, categories: [...CONDITIONS] }, sample_key: samples.key, graph: neighbors.recipe.keys.connectivities, cells: COMPUTED_ASKED_CELLS,
+  }, sizedShape(enrichment, {
+    // Its two graphs are read in the order it declares them, the plan sizing the entries by the last: the connectivities'.
+    // It writes cells (the index cells): the plan hands it the scope's original positions, which it writes them as.
+    cells: n, width: 2, distances: true, entriesMost: graph.indices.length, originals: COMPUTED_CELLS,
+    categories: {
+      field: conditions.key, categories: [...CONDITIONS], codes: [0, 1],
+      cells: [0, 1].map(code => conditions.codes.filter(each => each === code).length), all: [...CONDITIONS],
+    },
+  }, { condition: conditions.codes, samples: samples.codes, covariate: null }), {
+    recipe: {
+      distances: distancesRead, graph: graphRead, rep: { slot: 'obsm', key: 'X_umap', modality: null, from: fromFile, columns: null },
+      condition: conditions.read, samples: samples.read, covariate: none('obs'),
+    },
+    arrays: {
+      distances: { indptr: distances.indptr, indices: distances.indices, data: distances.data }, graph: { indptr: graph.indptr, indices: graph.indices },
+      rep: { values: latent }, condition: { codes: conditions.codes }, samples: { codes: samples.codes }, covariate: {},
+    },
+    answers: { condition: answered(conditions), samples: answered(samples) },
+  });
+  return results;
+}
+
+/** The branch "Quality"'s results, kept in the store the golden's file reads, computed once a run of this script. */
+let qualityGolden = null;
+const goldenQuality = async () => (qualityGolden ??= (async () => {
+  const computed = await goldenComputed();
+  return computeQuality(computed.here, computed.elsewhere, computed, await goldenEmbeddings(), await goldenClustering());
+})());
+
 /**
  * Where a file of the golden history reads the values of its computed
  * results and the cells of their scope (`share-scope.js` `carriedComputed`):
@@ -1014,7 +1414,7 @@ async function rootHashes() {
  * catalog), the domains it changes (`changes`: domain → value; only those
  * that differ are its touches), who took it and when.
  */
-async function recordStep(tracker, { id, parent, branch, type, params, by, changes, outcome = null, at = tick(), until = at, merged = 1, ms = 12.5, reads = {}, replayOf = null, coalesceKey = null }) {
+async function recordStep(tracker, { id, parent, branch, type, params, by, changes, outcome = null, at = tick(), until = at, merged = 1, ms = 12.5, reads = {}, replayOf = null, coalesceKey = null, chainOf = null }) {
   const definition = catalog.get(type);
   const before = statesOf.get(`${tracker.id}/${parent}`);
   const after = { ...before };
@@ -1033,7 +1433,9 @@ async function recordStep(tracker, { id, parent, branch, type, params, by, chang
   }
   statesOf.set(`${tracker.id}/${id}`, after);
   const step = createStep({
-    id, parent, branch, type, params, v: definition.version, code: definition.code(params), label: definition.describe(params, outcome), by,
+    id, parent, branch, type, params, v: definition.version, code: definition.code(params), by,
+    // A step of a chain of required actions says what it was for (`history.js` `labelInChain`).
+    label: chainOf === null ? definition.describe(params, outcome) : `${definition.describe(params, outcome)}, for ${catalog.get(chainOf).title}`,
     at, until, merged, ms, touches, before: beforeHashes, after: afterHashes, reads, outcome, coalesceKey, replayOf,
   });
   const parentStep = tracker.steps.find(candidate => candidate.id === parent);
@@ -1143,7 +1545,7 @@ async function makeAnnotation() {
   // The categories as they were shown when it ran: NK cell renamed NK (s1).
   const atS3 = statesOf.get(`${T1}/s3`);
   const markersResult = await markersEnvelopeOf({
-    groupBy: 'cell_type', codes: range(0, N).map(cellTypeOf), categories: ['B cell', 'T cell', 'NK'], transform: atS3.expression, mapping: atS3.mapping, options: markersSettings,
+    groupBy: 'cell_type', codes: range(0, N).map(cellTypeOf), categories: ['B cell', 'T cell', 'NK'], datasetCategories: CELL_TYPES, transform: atS3.expression, mapping: atS3.mapping, options: markersSettings,
   });
   const s4 = await recordStep(tracker, {
     id: 's4', parent: 's3', branch: 'b0', type: 'analysis.run', by: claude('claude-1'), ms: 4200,
@@ -1550,9 +1952,136 @@ async function makeAnnotation() {
     embeddingsParent = step.id;
   }
   tracker.branches.push(createBranch({ id: 'b10', name: 'Embeddings', base: trajectoryTip.id, tip: embeddingsParent, createdAt: embeddingsAt(0), by: user }));
-  tracker.nextBranch = 11;
+
+  // A branch of the clusterings and scores from the tip of "Embeddings" (`computeClustering`): the sub-clustering,
+  // the ladder (one step landing a result a rung), the dendrogram of the sub-clustering, the cell cycle, then Gene
+  // signature run in a window, the score it requires first a step of its own, the two grouped as the run's chain
+  // groups them (`history.js` `chainStep`). A branch "Cut" from its tip records the cut refining leiden_R in place.
+  const lane = await goldenClustering();
+  const clusteringAt = index => START + 60_000 * (700 + index);
+  const leiden = methodOf('leiden');
+  let clusteringParent = embeddingsParent;
+  /** One computation's step on "Clustering" (or `branch`): what it reads, its value, what it answers. */
+  const computedStep = async ({ result, method, params, value, outcome }, { index, branch = 'b11', changes = {}, said = {}, group = null, chainOf = null }) => {
+    // A graph left to Automatic follows the mapped one, as its step says; a graph named, or made by its own run, does not.
+    const followed = method.inputs.some(input => input.kind === 'graph' && input.makes?.sets === undefined && (params[input.option] ?? null) === null);
+    const reads = ['cells', ...(result.recipe.inputs.some(input => 'result' in input.from) ? ['computed'] : []),
+      ...(followed || method.inputs.some(input => input.kind === 'expression') ? ['mapping'] : []),
+      ...(method.inputs.some(input => input.kind === 'expression') ? ['expression'] : [])];
+    const step = await recordStep(tracker, {
+      id: `s${number++}`, parent: clusteringParent, branch, type: method.action, by: user, params, at: clusteringAt(index), ms: 640, chainOf,
+      changes: { computed: value, ...changes },
+      reads: await readsAt(tracker, clusteringParent, DOMAIN_IDS.filter(domain => reads.includes(domain))),
+      outcome: { ...outcome, ...(followed ? { followed: 'knn' } : {}), ...said },
+    });
+    step.group = group;
+    clusteringParent = step.id;
+    return step;
+  };
+  await computedStep(lane.sub, { index: 0 });
+  // The ladder: each rung by its value, ascending; what their recipes share as one recipe (`run.js`, a sweep's outcome).
+  const { rungs } = lane.ladder;
+  const shownRungParams = rungs[shownRung(leiden, LADDER)].result.recipe.params;
+  await computedStep({
+    ...rungs[rungs.length - 1], params: lane.ladder.given,
+    outcome: {
+      rungs: rungs.map(({ result, name, outcome: { result: _, name: __, arrays, resolved: ___, cite: ____, ...summary } }, at) => ({
+        resolution: LADDER[at], result: result.id, name, arrays, ...summary,
+      })),
+      ...recipeOutcome(leiden, lane.ladder.given, Object.fromEntries(Object.entries(shownRungParams).filter(([key]) => key !== leiden.sweep.each))),
+    },
+  }, { index: 1 });
+  await computedStep(lane.dendrogram, { index: 2 });
+  await computedStep(lane.cellCycle, { index: 3 });
+  // Gene signature's run: the score it requires (a step of its chain, said to be for the run), then the run.
+  const chain = createGroup({ id: `g${tracker.nextGroup}`, name: catalog.get('analysis.run').title, createdAt: clusteringAt(4), by: user });
+  tracker.groups.push(chain);
+  tracker.nextGroup += 1;
+  await computedStep(lane.score, { index: 4, group: chain.id, chainOf: 'analysis.run' });
+  const beforeSignature = statesOf.get(`${T1}/${clusteringParent}`);
+  const signatureSettings = { ...SIGNATURE_OPTIONS.defaults(), ...structuredClone(SIGNATURE_SETTINGS) };
+  const signature = await recordStep(tracker, {
+    id: `s${number++}`, parent: clusteringParent, branch: 'b11', type: 'analysis.run', by: user, at: clusteringAt(5), ms: 120,
+    params: { analysis: 'signature', in: SIGNATURE_WINDOW },
+    changes: {
+      analysis: {
+        ...beforeSignature.analysis,
+        windows: [...beforeSignature.analysis.windows, {
+          modeId: 'signature', headerTitle: 'Gene signature', settings: signatureSettings,
+          result: await signatureEnvelopeOf(lane.score, signatureSettings, beforeSignature),
+        }],
+      },
+    },
+    reads: await readsAt(tracker, clusteringParent, catalog.get('analysis.run').reads),
+    outcome: { analysis: 'signature' },
+  });
+  signature.group = chain.id;
+  tracker.branches.push(createBranch({ id: 'b11', name: 'Clustering', base: embeddingsParent, tip: signature.id, createdAt: clusteringAt(0), by: user }));
+  // The cut, from the tip of "Clustering": the step the drawing mode records, shown as it asks.
+  clusteringParent = signature.id;
+  const cutStep = await computedStep(lane.cut, {
+    index: 6, branch: 'b12', changes: { 'active-field': { views: [{ source: 'obs', key: lane.cut.result.recipe.keys.labels }] } }, said: { shown: true },
+  });
+  tracker.branches.push(createBranch({ id: 'b12', name: 'Cut', base: signature.id, tip: cutStep.id, createdAt: clusteringAt(6), by: user }));
+  // A branch of the quality checks and graph tools from the tip of "Cut" (`computeQuality`), each method a step of its own.
+  const quality = await goldenQuality();
+  for (const [index, entry] of quality.entries()) await computedStep(entry, { index: 7 + index, branch: 'b13' });
+  tracker.branches.push(createBranch({ id: 'b13', name: 'Quality', base: cutStep.id, tip: clusteringParent, createdAt: clusteringAt(7), by: user }));
+  tracker.nextBranch = 14;
   tracker.nextStep = number;
   return tracker;
+}
+
+/**
+ * Gene signature's result in its window, as the analysis exports it
+ * (`gene-signature-ui.js` `_exportResult`, with the provenance
+ * `captureProvenance` takes): the set's score read from the field its step
+ * wrote (`score`'s column and record), each category of the Group by field
+ * a group (the labels the session shows), the statistics of
+ * `multi-variable-analysis.js` `signatureOfScores`; no score arrays.
+ *
+ * @param {Object} score - The score's result (`computeClustering`)
+ * @param {Object} settings - The analysis's settings
+ * @param {Object} state - The values at the step before the run
+ */
+async function signatureEnvelopeOf(score, settings, state) {
+  const record = score.made.elements[score.outputs.findIndex(output => output.role === 'record')].value;
+  const { values } = score.made.elements[score.outputs.findIndex(output => output.role === 'score')].column;
+  const renamed = new Map(state['field-overlays'].renamedCategories.filter(entry => entry.field === settings.groupBy).map(entry => [entry.category, entry.name]));
+  const groups = CELL_TYPES.map((category, code) => {
+    const name = renamed.get(category) ?? category;
+    return { pageId: `category:${name}`, pageName: name, cellIndices: Uint32Array.from(range(0, N).filter(cell => cellTypeOf(cell) === code)) };
+  });
+  const [set] = settings.geneSets;
+  const field = score.result.recipe.keys.score;
+  const compared = await new MultiVariableAnalysis(null).signatureOfScores({
+    sets: [{ name: set.name, genes: record.genes, controlGenes: record.control_genes, constantGenes: record.constant_genes, scores: values }],
+    groups, isCurrent: () => true,
+  });
+  const payload = {
+    sets: compared.sets.map(each => ({
+      name: each.name, field, result: score.result.id, genes: each.genes, controlGenes: each.controlGenes, constantGenes: each.constantGenes,
+      unmatched: [...record.missing_genes], statistics: each.pages.map(page => page.statistics),
+    })),
+    unscored: [],
+    method: settings.method,
+    groupBy: settings.groupBy,
+    groups,
+    // The counts as stored, which the score read (its recipe's values).
+    counts: true,
+    values: null,
+  };
+  const provenance = {
+    dataset: DATASET_ID,
+    cells: { digest: cellSetDigest(N, null), open: N, of: N, method: null, seed: null },
+    genesReadFor: null,
+    values: null,
+    options: structuredClone(settings),
+    mapping: await hashValue(structuredClone(state.mapping)),
+    pages: [],
+    visible: null,
+  };
+  return { ...createResultEnvelope('signature', payload), provenance };
 }
 
 async function makeReplay(source) {
@@ -1867,7 +2396,7 @@ function row(kind, domain, name, status, extra = {}) {
   return { kind, domain, name, column: null, from: [], cells: null, status, note: null, ...extra };
 }
 
-function plans(annotation, computed, prepare, trajectory, embeddings) {
+function plans(annotation, computed, prepare, trajectory, embeddings, lane, quality) {
   const nkCells = range(0, N).filter(i => cellTypeOf(i) === 2).length;
   const scoreKnown = countKnown(scoreValues);
   // The Marker genes result of s4 (docked), written as scanpy keeps it by the first apply of a step that holds it.
@@ -1909,8 +2438,8 @@ function plans(annotation, computed, prepare, trajectory, embeddings) {
   const geneSetColumn = (name, genes, axis = GENES) => ({ name, values: axis.map(gene => genes.includes(gene)) });
   const headVar = [geneSetColumn('cellucid_gene_set__T_cell_markers', ['CD3E', 'NKG7'])];
   // A computed element's row: on the cells computed on when it has a value a cell or a gene, else none.
-  const computedRow = (element, status, note = null) => row('computed', 'computed', `${element.slot}/${element.key}`, status, {
-    cells: element.slot === 'uns' ? null : COMPUTED_CELLS.length, note,
+  const computedRow = (element, status, note = null, n = COMPUTED_CELLS.length) => row('computed', 'computed', `${element.slot}/${element.key}`, status, {
+    cells: element.slot === 'uns' ? null : n, note,
   });
   // 5. The tip of the branch of computations (s23) after them: each element of the three results the file
   //    carries written, the second clustering (its recipe only) not, and a cluster of the first renamed.
@@ -2022,6 +2551,74 @@ function plans(annotation, computed, prepare, trajectory, embeddings) {
     { name: 'embeddings', tracker: null, branch: 'Embeddings', step: null, expect: onEmbeddings, requires: { obs: [], var: ['CD3E'] }, rows: embeddingsRows(false), var_axis: 'var', var_columns: [], applied: true },
     { name: 'embeddings again', tracker: null, branch: 'Embeddings', step: null, expect: onEmbeddings, requires: { obs: [], var: ['CD3E'] }, rows: embeddingsRows(true), var_axis: 'var', var_columns: [], applied: false },
   );
+  // 9. The tip of "Clustering" after them: the embeddings' tip there already, every element of its results written
+  //    (the score of every cell on all of them); then the tip of "Cut", with overwrite: the cut's leiden_R replaces the
+  //    sub-clustering's, which an earlier apply wrote, and the rest is there already.
+  const clusteringTip = annotation.branches.find(each => each.id === 'b11').tip;
+  const cutTip = annotation.branches.find(each => each.id === 'b12').tip;
+  const laneRows = (entries, status) => entries.flatMap(({ result }) => result.elements.map(element => computedRow(element, status, null, result.recipe.scope.n)));
+  const othersAtTip = [
+    row('categories-renamed', 'field-overlays', 'NK', 'unchanged', { column: 'cell_type', from: ['NK cell'] }),
+    row('categories-renamed', 'field-overlays', 'T-like', 'unchanged', { column: clustering.key, from: ['0'] }),
+    row('categories-renamed', 'field-overlays', TRAJECTORY_RENAME.name, 'unchanged', { column: clustering.key, from: [TRAJECTORY_RENAME.category] }),
+    row('user-field', 'field-overlays', 'score', 'unchanged', { cells: scoreKnown }),
+    row('user-field', 'field-overlays', 'cell_type (merged)', 'unchanged', { cells: N }),
+    ...trajectoryCopies(trajectory).map(({ field, cells }) => row('user-field', 'field-overlays', field.key, 'unchanged', { cells })),
+    row('gene-set', 'gene-sets', 'T cell markers', 'unchanged'),
+    row('highlight', 'highlights', 'cellucid_highlight__QC__Doublets', 'unchanged', { cells: doublets.length }),
+  ];
+  const embeddingsComputed = (status, { fresh: atFresh = false } = {}) => [
+    ...trajectoryComputed(atFresh ? 'write' : status, { fresh: atFresh }),
+    ...laneRows(embeddings, atFresh ? 'write' : status),
+  ];
+  const clusteringRows = written => inDomainOrder([
+    ...embeddingsComputed('unchanged'),
+    ...laneRows(clusteringOf(lane), written ? 'unchanged' : 'write'),
+    ...othersAtTip,
+    ...presentationRows(annotation, clusteringTip, docked('unchanged')),
+  ]);
+  // The dendrogram of leiden_R was computed by the sub-clustering's categories, and the cut refines one of them: the
+  // apply that replaces leiden_R takes it off the object, with why; the next tip's apply finds it absent, and does not
+  // write it either.
+  const [tree] = lane.dendrogram.result.elements;
+  const cutGroups = lane.cut.result.elements.find(element => element.structure === 'obs.labels').about.categories;
+  const refinedNote = pagaAligned({ key: tree.key, groups: tree.about.groups, n: tree.about.categories.length, recorded: tree.about.categories, again: COMPUTE_AGAIN }, cutGroups);
+  const refined = status => entry => (entry.name !== `uns/${tree.key}` ? entry : { ...entry, status, note: refinedNote });
+  const cutRows = inDomainOrder([
+    ...embeddingsComputed('unchanged'),
+    ...laneRows(clusteringOf(lane).filter(entry => entry !== lane.sub), 'unchanged').map(refined('remove')),
+    ...lane.cut.result.elements.map(element => computedRow(element, 'replace', 'Written by an earlier apply from another computation; replaced.', lane.cut.result.recipe.scope.n)),
+    ...othersAtTip,
+    ...presentationRows(annotation, cutTip, docked('unchanged')),
+  ]);
+  const onClustering = { tracker: T1, branch: 'b11', step: clusteringTip };
+  const onCut = { tracker: T1, branch: 'b12', step: cutTip };
+  sequence.push(
+    { name: 'clustering', tracker: null, branch: 'Clustering', step: null, expect: onClustering, requires: { obs: [], var: ['CD3E'] }, rows: clusteringRows(false), var_axis: 'var', var_columns: [], applied: true },
+    { name: 'clustering again', tracker: null, branch: 'Clustering', step: null, expect: onClustering, requires: { obs: [], var: ['CD3E'] }, rows: clusteringRows(true), var_axis: 'var', var_columns: [], applied: false },
+    // The cut colors the view by leiden_R, a computed column: the step's state uses no field the object must hold.
+    { name: 'cut', tracker: null, branch: 'Cut', step: null, expect: onCut, requires: { obs: [], var: [] }, rows: cutRows, var_axis: 'var', var_columns: [], applied: true, overwrite: true },
+  );
+  // 10. The tip of "Quality" after them: the cut's tip there already, every element of the quality checks and graph
+  //     tools written (doublets of every cell, the rest of the T and NK cells).
+  const qualityTip = annotation.branches.find(each => each.id === 'b13').tip;
+  // A result the file carries only as its recipe (t-SNE's quality) is not applied, and says how to get its values.
+  const qualityRowsOf = status => quality.flatMap(({ result, carried }) => result.elements.map(element => computedRow(
+    element, carried ? status : 'not-applied', carried ? null : RECIPE_ONLY_NOTES[element.role], result.recipe.scope.n,
+  )));
+  const qualityRows = written => inDomainOrder([
+    ...embeddingsComputed('unchanged'),
+    ...laneRows([...clusteringOf(lane).filter(entry => entry !== lane.sub), lane.cut], 'unchanged').map(refined('not-applied')),
+    ...qualityRowsOf(written ? 'unchanged' : 'write'),
+    ...othersAtTip,
+    ...presentationRows(annotation, qualityTip, docked('unchanged')),
+  ]);
+  const onQuality = { tracker: T1, branch: 'b13', step: qualityTip };
+  sequence.push(
+    { name: 'quality', tracker: null, branch: 'Quality', step: null, expect: onQuality, requires: { obs: [], var: [] }, rows: qualityRows(false), var_axis: 'var', var_columns: [], applied: true },
+    { name: 'quality again', tracker: null, branch: 'Quality', step: null, expect: onQuality, requires: { obs: [], var: [] }, rows: qualityRows(true), var_axis: 'var', var_columns: [], applied: false },
+  );
+  for (const entry of sequence) entry.overwrite ??= false;
   // The follows rule and the `with` rule of a diffusion map's eigenvalues, each the trajectory's tip (or the merge
   // after it) applied to a fresh object: its computed rows. A graph of groups and its sizes are written only where
   // their column, as the apply leaves it, holds the categories they were computed by: not when the grouping is not
@@ -2038,7 +2635,7 @@ function plans(annotation, computed, prepare, trajectory, embeddings) {
     },
     {
       name: 'categories merged', tracker: null, branch: 'Trajectory merged', step: null, expect: { tracker: T1, branch: 'b9', step: mergedTip },
-      rows: fresh({ note: element => (follows(element) ? pagaAligned({ key: element.key, groups: clustering.key, n: groupsCategories.length, recorded: groupsCategories }, groupsCategories.length - 1) : null) }),
+      rows: fresh({ note: element => (follows(element) ? pagaAligned({ key: element.key, groups: clustering.key, n: groupsCategories.length, recorded: groupsCategories, again: COMPUTE_AGAIN }, groupsCategories.length - 1) : null) }),
     },
     { name: 'categories renamed', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, rows: fresh() },
   ];
@@ -2052,6 +2649,16 @@ function plans(annotation, computed, prepare, trajectory, embeddings) {
       if (element !== undefined && STRUCTURES[element.structure].with === components.structure) return { ...entry, status: 'not-applied', note: `Written with ${elementWords(components)}, which is not applied.` };
       return entry;
     }),
+  });
+  // The cut's tip on a fresh object: the dendrogram of leiden_R was computed by the sub-clustering's categories, and
+  // the cut refined one of them since, so it is not applied; the cut's leiden_R is written.
+  followsCases.push({
+    name: 'groups refined', tracker: null, branch: 'Cut', step: null, expect: onCut,
+    rows: [
+      ...embeddingsComputed('write', { fresh: true }),
+      ...laneRows(clusteringOf(lane).filter(entry => entry !== lane.sub), 'write').map(refined('not-applied')),
+      ...laneRows([lane.cut], 'write'),
+    ],
   });
   // The `with` rule: the tip of "Prepare" applied to the dataset once it holds an obsm['X_pca'] of its own. The
   // latent space is never written over, and its loadings and record, written only with it, are not applied.
@@ -2157,7 +2764,11 @@ function expectedElement(element, { parts, literals }, rowOf, genes) {
       rows: each(row => (row < 0 ? null : jsonNumbers(parts.values.subarray(row * width, (row + 1) * width)))),
     };
   }
-  // A cell is its row on the object, cells are its names of them (the dataset's rows are original positions).
+  // A cell is its row on the object, cells are its names of them (the dataset's rows are original positions), each
+  // a cell the result was computed on: a kernel handed scope rows for original positions names others.
+  const named = literals.form === 'cell' ? [literals.cell] : literals.form === 'cells' ? Array.from(parts.values) : [];
+  const outside = named.filter(position => !(rowOf[position] >= 0));
+  if (outside.length > 0) throw new RangeError(`${element.slot}/${element.key} names cells its result was not computed on (${outside.slice(0, 5).join(', ')})`);
   if (literals.form === 'cell') return { structure: element.structure, value: literals.cell };
   if (literals.form === 'cells') return { structure: element.structure, value: Array.from(parts.values, position => OBS_NAMES[position]) };
   if (literals.form === 'sparse') {
@@ -2195,25 +2806,45 @@ function expectedElement(element, { parts, literals }, rowOf, genes) {
  * masked or outside value as null) with its `dtype` or nullable `encoding`;
  * a record's arrays are written in place, each with its shape.
  */
-async function computedExpected(computed, prepare, trajectory, embeddings) {
+async function computedExpected(computed, prepare, trajectory, embeddings, lane, quality) {
   const { results, here } = computed;
-  const rowOf = new Int32Array(N).fill(-1);
-  COMPUTED_CELLS.forEach((cell, row) => { rowOf[cell] = row; });
-  const elements = {};
-  const written = [...results.slice(0, -1), ...prepare, ...trajectory, ...embeddings];
-  for (const { result } of written) {
-    for (const element of result.elements) {
-      elements[elementKey(element)] = expectedElement(element, await here.read(result.id, element), rowOf, GENES.length);
+  // A result's rows on the dataset's: its scope's cells by original position (-1: a cell outside), or every cell.
+  const scopedRows = new Int32Array(N).fill(-1);
+  COMPUTED_CELLS.forEach((cell, row) => { scopedRows[cell] = row; });
+  const everyRow = Int32Array.from(range(0, N));
+  const elementsOf = async entries => {
+    const out = {};
+    for (const { result } of entries) {
+      const rowOf = result.recipe.scope.cells === null ? everyRow : scopedRows;
+      for (const element of result.elements) out[elementKey(element)] = expectedElement(element, await here.read(result.id, element), rowOf, GENES.length);
     }
-  }
-  const all = [...results.map(({ result }, index) => ({ result, carried: index < results.length - 1 })), ...[...prepare, ...trajectory, ...embeddings].map(({ result }) => ({ result, carried: true }))];
+    return out;
+  };
+  // What every tip applied in order leaves: the cut's leiden_R in place of the sub-clustering's, and no dendrogram of
+  // the categories the cut refined.
+  const clustering = clusteringOf(lane);
+  const written = [
+    ...results.slice(0, -1), ...prepare, ...trajectory, ...embeddings, ...clustering.filter(entry => entry !== lane.sub && entry !== lane.dendrogram),
+    lane.cut, ...quality.filter(entry => entry.carried),
+  ];
+  const all = [
+    ...results.map(({ result }, index) => ({ result, carried: index < results.length - 1 })),
+    ...[...prepare, ...trajectory, ...embeddings, ...clustering, lane.cut].map(({ result }) => ({ result, carried: true })),
+    ...quality.map(({ result, carried }) => ({ result, carried })),
+  ];
   return {
     scope: { digest: COMPUTED_SCOPE, cells: Array.from(COMPUTED_CELLS) },
+    // Each result's scope: the digest of its cells, or null for every cell.
     results: all.map(({ result, carried }) => ({
-      id: result.id, method: result.method, carried, keys: result.elements.map(element => `${element.slot}/${element.key}`),
+      id: result.id, method: result.method, carried, scope: result.recipe.scope.cells, keys: result.elements.map(element => `${element.slot}/${element.key}`),
     })),
-    elements,
-    // uns['cellucid']['computed'] once the three tips are applied, one after the other (its JSON text, parsed).
+    elements: await elementsOf(written),
+    // The elements an apply with overwrite replaced (the cut's tip), by the result that wrote them first, as it holds them.
+    replaced: { [lane.sub.result.id]: await elementsOf([lane.sub]) },
+    // The elements the cut's apply took off the object (no longer by the groups of the column it replaced), by the
+    // result that wrote them, as it holds them.
+    removed: { [lane.dendrogram.result.id]: await elementsOf([lane.dendrogram]) },
+    // uns['cellucid']['computed'] once the tips are applied, one after the other (its JSON text, parsed).
     record: written.map(({ result }) => ({ id: result.id, method: result.method, recipe: result.recipe, keys: result.elements.map(element => `${element.slot}/${element.key}`) })),
     recipe_only_notes: RECIPE_ONLY_NOTES,
   };
@@ -2315,7 +2946,9 @@ export async function buildHistoryGolden() {
   const embeddings = await goldenEmbeddings();
   const [annotation, replay] = trackers;
   const prepareTip = annotation.branches.find(branch => branch.id === 'b6').tip;
-  const applied = plans(annotation, golden, prepare, trajectory, embeddings);
+  const lane = await goldenClustering();
+  const quality = await goldenQuality();
+  const applied = plans(annotation, golden, prepare, trajectory, embeddings, lane, quality);
   const file = await writeSession(trackers, { activeTracker: T1, header, app, actions, scope, stale });
   const sha = createHash('sha256').update(file.bytes).digest('hex');
 
@@ -2332,6 +2965,8 @@ export async function buildHistoryGolden() {
       obs: {
         cell_type: { categories: CELL_TYPES, codes: range(0, N).map(cellTypeOf) },
         leiden: { categories: LEIDEN, codes: range(0, N).map(leidenOf) },
+        sample: { categories: SAMPLES, codes: range(0, N).map(sampleOf) },
+        condition: { categories: CONDITIONS, codes: range(0, N).map(conditionOf) },
       },
       var_names: GENES,
       // A var column the file stores, so a computed var column's key is decided against the file's own.
@@ -2384,6 +3019,9 @@ export async function buildHistoryGolden() {
       { tracker: T1, branch: 'b6', text: methodsText(annotation, 'b6', app) },
       { tracker: T1, branch: 'b8', text: methodsText(annotation, 'b8', app) },
       { tracker: T1, branch: 'b10', text: methodsText(annotation, 'b10', app) },
+      { tracker: T1, branch: 'b11', text: methodsText(annotation, 'b11', app) },
+      { tracker: T1, branch: 'b12', text: methodsText(annotation, 'b12', app) },
+      { tracker: T1, branch: 'b13', text: methodsText(annotation, 'b13', app) },
     ],
     pseudocode: [
       { tracker: T1, branch: 'b0', text: pseudocodeText(annotation, 'b0', app) },
@@ -2392,6 +3030,9 @@ export async function buildHistoryGolden() {
       { tracker: T1, branch: 'b6', text: pseudocodeText(annotation, 'b6', app) },
       { tracker: T1, branch: 'b8', text: pseudocodeText(annotation, 'b8', app) },
       { tracker: T1, branch: 'b10', text: pseudocodeText(annotation, 'b10', app) },
+      { tracker: T1, branch: 'b11', text: pseudocodeText(annotation, 'b11', app) },
+      { tracker: T1, branch: 'b12', text: pseudocodeText(annotation, 'b12', app) },
+      { tracker: T1, branch: 'b13', text: pseudocodeText(annotation, 'b13', app) },
       { tracker: T2, branch: 'b0', text: pseudocodeText(replay, 'b0', app) },
     ],
     apply: {
@@ -2406,7 +3047,7 @@ export async function buildHistoryGolden() {
       // its record arrays' fields and data frames' columns by group, NaN as null.
       analyses: goldenAnalyses(annotation, prepareTip),
     },
-    computed: await computedExpected(golden, prepare, trajectory, embeddings),
+    computed: await computedExpected(golden, prepare, trajectory, embeddings, lane, quality),
   };
   expected.apply.provenance = headProvenance(sha, expected.apply.sequence[0].rows);
   const expectedText = `${JSON.stringify(expected, null, 2)}\n`;
@@ -2624,8 +3265,8 @@ export async function buildHistoryGoldenMudata() {
     apply: {
       presentation_note: PRESENTATION_NOTE,
       sequence: [
-        { name: 'tip', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('write')), var_axis: 'var', var_columns: [], applied: true },
-        { name: 'tip again', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('unchanged')), var_axis: 'var', var_columns: [], applied: false },
+        { name: 'tip', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('write')), var_axis: 'var', var_columns: [], applied: true, overwrite: false },
+        { name: 'tip again', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('unchanged')), var_axis: 'var', var_columns: [], applied: false, overwrite: false },
       ],
       follows: mudataFollows(results),
     },
@@ -2661,7 +3302,7 @@ function mudataFollows(results) {
   return [
     {
       name: 'modality categories reordered', column: { categories: reordered, codes: range(0, N).map(i => reordered.indexOf(CELL_TYPES[cellTypeOf(i)])) },
-      rows: computedRows(element => pagaAligned({ key: element.key, groups: MUDATA_GROUPS.key, n: recorded.length, recorded }, reordered)),
+      rows: computedRows(element => pagaAligned({ key: element.key, groups: MUDATA_GROUPS.key, n: recorded.length, recorded, again: COMPUTE_AGAIN }, reordered)),
     },
     {
       name: 'modality column absent', column: null,
@@ -2781,7 +3422,7 @@ function computedCellRefs() {
 }
 
 async function computedFoldedRow() {
-  const { sequence } = plans((await goldenSession()).trackers[0], await goldenComputed(), await goldenPrepared(), await goldenTrajectory(), await goldenEmbeddings());
+  const { sequence } = plans((await goldenSession()).trackers[0], await goldenComputed(), await goldenPrepared(), await goldenTrajectory(), await goldenEmbeddings(), await goldenClustering(), await goldenQuality());
   const prepare = (await goldenPrepared()).find(entry => entry.method.id === 'pca');
   const latent = prepare.result.elements.find(element => element.structure === 'obsm.latent');
   const held = latent.key.toLowerCase();

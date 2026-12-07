@@ -1,41 +1,53 @@
 /**
- * Writing a Zarr v2 store as a stream: the mirror of `open.js` and the
- * codec pipeline (`codecs/`), which read what this writes. The format's
- * documents, dtypes and `vlen-utf8` bytes are `format-v2.js`'s (shared with
- * the transcoders' kept stores); what only a streamed, compressed store
- * needs is here, outside the code fingerprint of converted stores
+ * Writing a Zarr store as a stream, in Zarr format 2 or 3: the mirror of
+ * `open.js` and the codec pipeline (`codecs/`), which read what this
+ * writes. Each format's documents, data types and chunk keys are its own
+ * module's (`format-v2.js`, shared with the transcoders' kept stores;
+ * `format-v3.js`); what only a streamed, compressed store needs is here,
+ * outside the code fingerprint of converted stores
  * (`scripts/kept-code-fingerprints.mjs`).
  *
- * - **Metadata.** `.zgroup` / `.zattrs` / `.zarray` per node, and the
- *   consolidated `.zmetadata` (`zarr_consolidated_format: 1`) naming every
- *   one, so a reader on a web host learns the whole tree with one request
- *   (`open.js`), written as `format-v2.js` `jsonBytes` writes JSON.
- * - **Codecs** (`v2Codecs`): numcodecs' `shuffle` filter (`elementsize`) on
- *   values wider than one byte when asked, then `zlib` at a level; strings
- *   through the `vlen-utf8` filter (`vlenUtf8Chunk`, the layout
- *   `codecs/vlen.js` reads). Deflate is fflate's (`assets/external`, the
- *   inflater `io/inflate.js` measures against the platform's), synchronous
- *   and at the level asked, so a chunk's bytes are the same in every engine
- *   and in Node (measured: 25_decisions_exports.md). A compressor with no level
+ * - **Formats** (`STORE_FORMATS`, chosen by `format`): Zarr v2 writes
+ *   `.zgroup` / `.zattrs` / `.zarray` per node, chunk keys `<i>.<j>`
+ *   (`dimension_separator: '.'`, `0` for a scalar) and the consolidated
+ *   `.zmetadata` (`zarr_consolidated_format: 1`); Zarr v3 one `zarr.json`
+ *   per node, chunk keys `c/<i>/<j>` (`c` for a scalar) and the consolidated
+ *   metadata inline in the root's `zarr.json`. Either way a reader on a web
+ *   host learns the whole tree with one request (`open.js`). Documents are
+ *   JSON as `format-v2.js` `jsonBytes` writes it.
+ * - **Codecs.** An array is declared with its codecs as numcodecs describes
+ *   them (`v2Codecs`, the layout's choice: numcodecs' `shuffle` filter
+ *   (`elementsize`) on values wider than one byte when asked, then `zlib` at
+ *   a level; strings through `vlen-utf8`, `vlenUtf8Chunk`, the layout
+ *   `codecs/vlen.js` reads). Zarr v2 writes them as they are. Zarr v3 writes
+ *   the same choice with its own codecs (`format-v3.js` `v3Codecs`): a
+ *   shuffled array as a Blosc frame of zlib streams (`bloscFrame`, the frame
+ *   c-blosc 1 writes), every other array gzip. Deflate is fflate's
+ *   (`assets/external`, the inflater `io/inflate.js` measures against the
+ *   platform's), synchronous and at the level asked, so a chunk's bytes are
+ *   the same in every engine and in Node (measured: 25_decisions_exports.md);
+ *   a gzip member carries no time (`mtime` 0). A compressor with no level
  *   (`CompressionStream`) cannot write the level the metadata names.
  * - **Chunks** are whole: a chunk at an array's edge holds the chunk's full
- *   shape (the fill value past the data), as every Zarr v2 writer stores it
+ *   shape (the fill value past the data), as every Zarr writer stores it
  *   and `chunks.js` decodes it. A chunk never written reads as the fill
- *   value. Keys are `<i>.<j>` (`dimension_separator: '.'`), `0` for a
- *   scalar.
+ *   value.
  *
- * `ZarrV2StoreWriter` writes through a key sink `{put(key, bytes)}`: each
- * chunk as soon as it is encoded (a ZIP entry, `zarrZipSink`), the metadata
- * documents at `finish()`, the consolidated metadata last: in a `.zarr.zip`
- * the documents that describe the store then sit in the archive's end, which
- * a reader reads first (`zip/archive.js`), so it opens with one read.
+ * `ZarrStoreWriter` writes through a key sink `{put(key, bytes)}`: each
+ * chunk as soon as it is encoded (a ZIP entry, `zarrZipSink`; a file of a
+ * folder, `stores/folder-writer.js`), the metadata documents at `finish()`,
+ * the consolidated metadata last: in a `.zarr.zip` the documents that
+ * describe the store then sit in the archive's end, which a reader reads
+ * first (`zip/archive.js`), so it opens with one read.
  *
  * @module formats/zarr/writer
  */
 
-import { zlibSync } from '../../../external/fflate-0.8.2/browser.js';
+import { gzipSync, zlibSync } from '../../../external/fflate-0.8.2/browser.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { VLEN_UTF8, defaultFillOf, itemSizeOf, jsonBytes, v2ArrayDocument, vlenUtf8Chunk } from './format-v2.js';
+import { v3ArrayDocument, v3ChunkKey, v3Codecs, v3ConsolidatedEntry, v3ConsolidatedRoot, v3GroupDocument } from './format-v3.js';
 
 /** The deflate level of every Cellucid writer (cellucid-python's `DEFLATE_LEVEL`). */
 export const DEFLATE_LEVEL = 6;
@@ -146,15 +158,142 @@ export function byteShuffle(bytes, typesize) {
   return out;
 }
 
+// The Blosc 1 frame, as c-blosc 1 writes it compressing in one thread
+// (numcodecs' `Blosc` under zarr-python, cellucid-r's `.blosc_planes`): the
+// layout `codecs/javascript/blosc.js` reads.
+
+/** The frame's header: format version 2, zlib stream format 1, flags, value size, then three little-endian uint32. */
+const BLOSC_HEADER_BYTES = 16;
+/** Flags: byte shuffle, a whole copy, no split, and zlib's code (3) in the top three bits. */
+const BLOSC_SHUFFLE = 0x01;
+const BLOSC_COPIED = 0x02;
+const BLOSC_NO_SPLIT = 0x10;
+const BLOSC_ZLIB = 3 << 5;
+/** c-blosc copies a buffer under this many bytes whole (`MIN_BUFFERSIZE`). */
+const BLOSC_MIN_BUFFER = 128;
+/** A block is split into a stream per byte of a value for values of at most this many bytes (`MAX_SPLITS`)… */
+const BLOSC_MAX_SPLITS = 16;
+/** …and at least this many values a block (`MIN_BUFFERSIZE`). */
+const BLOSC_MIN_SPLIT_VALUES = 128;
+
+/** Whether c-blosc splits a block of `block` bytes into one stream per byte of a value. */
+function bloscSplits(typesize, block) {
+  return typesize <= BLOSC_MAX_SPLITS && Math.floor(block / typesize) >= BLOSC_MIN_SPLIT_VALUES;
+}
+
+/** c-blosc's block of a buffer of 32 KiB or more for zlib, by level: 32 KiB doubled for zlib, then scaled by the level. */
+const BLOSC_ZLIB_BLOCKS = Object.freeze([16, 32, 64, 128, 256, 256, 512, 512, 512, 1024].map(kib => kib * 1024));
+
 /**
- * One chunk encoded through an array's filters and compressor (`v2Codecs`):
+ * c-blosc's automatic block size (`compute_blocksize`) for zlib: the whole
+ * buffer under 32 KiB, otherwise the level's block (`BLOSC_ZLIB_BLOCKS`,
+ * 512 KiB at level 6), which a split block replaces with 256 KiB of values
+ * held between 64 KiB and 1 MiB; never more than the buffer, and a multiple
+ * of the value size.
+ */
+function bloscBlockSize(bytes, typesize, level) {
+  let block = bytes;
+  if (bytes >= 32 * 1024) block = BLOSC_ZLIB_BLOCKS[level];
+  if (level > 0 && bloscSplits(typesize, block)) block = Math.min(Math.max(Math.min(block, 256 * 1024) * typesize, 64 * 1024), 1024 * 1024);
+  block = Math.min(block, bytes);
+  if (block > typesize) block = Math.floor(block / typesize) * typesize;
+  return block;
+}
+
+/**
+ * The Blosc frame of Zarr v3's `blosc` codec as Cellucid declares it (cname
+ * zlib, byte shuffle, automatic block size): a 16-byte header (the byte
+ * size, block size and frame size), the start of every block, and each
+ * block byte-shuffled and cut into one stream per byte of a value (a single
+ * stream for a last, shorter block), each stream a 4-byte length and its
+ * zlib data, or the stream as it is where zlib gains nothing. A buffer under
+ * 128 bytes, or one whose streams would outgrow it (or any at level 0), is
+ * copied whole after the header instead.
+ *
+ * @param {Uint8Array} bytes - The chunk's values, little-endian
+ * @param {number} typesize - Bytes of a value
+ * @param {number} level - The deflate level, 0 to 9
+ * @returns {Uint8Array}
+ */
+export function bloscFrame(bytes, typesize, level) {
+  if (!Number.isInteger(level) || level < 0 || level > 9) throw new RangeError(`A Blosc level is 0 to 9, not ${level}.`);
+  // The header holds the value size in one byte.
+  if (!Number.isInteger(typesize) || typesize < 1 || typesize > 255) throw new RangeError(`A Blosc frame holds values of 1 to 255 bytes, not ${typesize}.`);
+  const size = bytes.length;
+  const block = bloscBlockSize(size, typesize, level);
+  const flags = BLOSC_SHUFFLE | (bloscSplits(typesize, block) ? 0 : BLOSC_NO_SPLIT) | BLOSC_ZLIB;
+  // Level 0 compresses nothing: c-blosc copies the buffer.
+  if (size < BLOSC_MIN_BUFFER || level === 0) return bloscCopy(bytes, typesize, block, flags);
+  const blocks = Math.ceil(size / block);
+  const limit = size + BLOSC_HEADER_BYTES;
+  const starts = new Array(blocks);
+  const streams = [];
+  let written = BLOSC_HEADER_BYTES + 4 * blocks;
+  for (let index = 0; index < blocks; index++) {
+    starts[index] = written;
+    const first = index * block;
+    const length = Math.min(block, size - first);
+    const shuffled = byteShuffle(bytes.subarray(first, first + length), typesize);
+    const count = (flags & BLOSC_NO_SPLIT) === 0 && length === block ? typesize : 1;
+    const each = length / count;
+    for (let stream = 0; stream < count; stream++) {
+      written += 4;
+      const room = Math.min(each, limit - written);
+      if (room <= 0) return bloscCopy(bytes, typesize, block, flags);
+      const plane = shuffled.subarray(stream * each, (stream + 1) * each);
+      let stored = zlibSync(plane, { level });
+      // A stream that does not fit, or gains nothing, is stored as it is (c-blosc's `maxout`).
+      if (stored.length > room || stored.length >= each) {
+        if (written + each > limit) return bloscCopy(bytes, typesize, block, flags);
+        stored = plane;
+      }
+      streams.push(stored);
+      written += stored.length;
+    }
+  }
+  const frame = allocateTypedArray(Uint8Array, written, 'A Blosc frame being written');
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  bloscHeader(view, flags, typesize, size, block, written);
+  starts.forEach((start, index) => view.setUint32(BLOSC_HEADER_BYTES + 4 * index, start, true));
+  let at = BLOSC_HEADER_BYTES + 4 * blocks;
+  for (const stored of streams) {
+    view.setUint32(at, stored.length, true);
+    frame.set(stored, at + 4);
+    at += 4 + stored.length;
+  }
+  return frame;
+}
+
+/** A frame holding the buffer whole after its header. */
+function bloscCopy(bytes, typesize, block, flags) {
+  const frame = allocateTypedArray(Uint8Array, BLOSC_HEADER_BYTES + bytes.length, 'A Blosc frame being written');
+  bloscHeader(new DataView(frame.buffer, frame.byteOffset, BLOSC_HEADER_BYTES), flags | BLOSC_COPIED, typesize, bytes.length, block, frame.length);
+  frame.set(bytes, BLOSC_HEADER_BYTES);
+  return frame;
+}
+
+function bloscHeader(view, flags, typesize, size, block, total) {
+  view.setUint8(0, 2);
+  view.setUint8(1, 1);
+  view.setUint8(2, flags);
+  view.setUint8(3, typesize);
+  view.setUint32(4, size, true);
+  view.setUint32(8, block, true);
+  view.setUint32(12, total, true);
+}
+
+/**
+ * One chunk encoded through its filters and compressor, as numcodecs names
+ * them (what a store format makes of an array's codecs, `STORE_FORMATS`):
  * `values` are its values' bytes (host order) or, for `|O`, its strings.
+ * The compressor is `zlib` or `gzip` at a level, or `blosc` (zlib streams,
+ * byte shuffle, automatic block size; `bloscFrame`).
  *
  * @param {Uint8Array|Array<string|null>} values
  * @param {{filters: Array<Object>|null, compressor: Object|null}} codecs
  * @returns {Uint8Array}
  */
-export function encodeV2Chunk(values, { filters, compressor }) {
+export function encodeChunk(values, { filters, compressor }) {
   let bytes = values;
   for (const filter of filters ?? []) {
     if (filter.id === 'vlen-utf8') bytes = vlenUtf8Chunk(bytes);
@@ -162,14 +301,127 @@ export function encodeV2Chunk(values, { filters, compressor }) {
     else throw new TypeError(`The Zarr filter '${filter.id}' is not one this writer writes.`);
   }
   if (compressor === null) return bytes;
-  if (compressor.id !== 'zlib') throw new TypeError(`The Zarr compressor '${compressor.id}' is not one this writer writes.`);
-  return zlibSync(bytes, { level: compressor.level });
+  switch (compressor.id) {
+    case 'zlib':
+      return zlibSync(bytes, { level: compressor.level });
+    case 'gzip':
+      return gzipSync(bytes, { level: compressor.level, mtime: 0 });
+    case 'blosc':
+      if (compressor.cname !== 'zlib' || compressor.shuffle !== 1 || compressor.blocksize !== 0) {
+        throw new TypeError('This writer writes Blosc frames of zlib streams, byte-shuffled, in blocks of the automatic size.');
+      }
+      return bloscFrame(bytes, compressor.typesize, compressor.clevel);
+    default:
+      throw new TypeError(`The Zarr compressor '${compressor.id}' is not one this writer writes.`);
+  }
 }
 
-/** The key of the chunk at `coords` under its array (`0` for a scalar). */
-function chunkKeyV2(coords) {
-  return coords.length === 0 ? '0' : coords.join('.');
+// ---------------------------------------------------------------------------
+// The formats.
+
+/** The key of `name` under the node at `path` (`''` the root). */
+function keyOf(path, name) {
+  return path === '' ? name : `${path}/${name}`;
 }
+
+/** The node path of a document's key (`obs/a/.zarray` → `obs/a`). */
+function nodeOf(key) {
+  const slash = key.lastIndexOf('/');
+  return slash < 0 ? '' : key.slice(0, slash);
+}
+
+/**
+ * Keys in path order (by UTF-16 code unit): a node's documents together, a
+ * group's members after it, as zarr-python groups the keys of consolidated
+ * metadata (a key out of order splits its parent's run and the store does
+ * not open).
+ *
+ * @param {string} a
+ * @param {string} b
+ */
+function pathOrder(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Keys with every node's documents after those of the nodes inside it
+ * (deepest first), and of one node's documents its attributes before the
+ * one that declares it (`.zgroup` or `.zarray`, `zarr.json`): a folder that
+ * is listed then never shows a node before what it holds.
+ *
+ * @param {string} a
+ * @param {string} b
+ */
+function innermostFirst(a, b) {
+  const depth = key => (key.match(/\//g)?.length ?? 0);
+  return depth(b) - depth(a) || pathOrder(nodeOf(a), nodeOf(b)) || declares(a) - declares(b) || pathOrder(a, b);
+}
+
+/** Whether a key is the document that declares its node (1) or another of its documents (0). */
+function declares(key) {
+  return /(^|\/)(\.zgroup|\.zarray|zarr\.json)$/.test(key) ? 1 : 0;
+}
+
+/**
+ * @typedef {Object} ZarrStoreFormat
+ * @property {2|3} version
+ * @property {(path: string, attrs: Object) => Array<[string, Object]>} group - A group's documents by key
+ * @property {(path: string, array: Object) => {documents: Array<[string, Object]>, codecs: {filters: Array<Object>|null, compressor: Object|null}}} array
+ *   An array's documents by key, and how its chunks are encoded (`encodeChunk`)
+ * @property {(path: string) => string[]} declaring - The keys that declare a node at `path`
+ * @property {(coords: number[]) => string} chunkKey - A chunk's key under its array
+ * @property {(documents: Map<string, Object>) => [string, Object]} consolidated
+ *   The consolidated metadata of documents (every node's, by key, in path order): its key and value
+ */
+
+/** Zarr v2: `format-v2.js`. */
+const ZARR_V2 = Object.freeze({
+  version: 2,
+  group: (path, attrs) => [[keyOf(path, '.zgroup'), { zarr_format: 2 }], [keyOf(path, '.zattrs'), attrs]],
+  array(path, { shape, chunks, dtype, fill, order, filters, compressor, attrs }) {
+    return {
+      documents: [[keyOf(path, '.zarray'), v2ArrayDocument({ shape, chunks, dtype, fill, order, filters, compressor })], [keyOf(path, '.zattrs'), attrs]],
+      codecs: { filters, compressor },
+    };
+  },
+  declaring: path => [keyOf(path, '.zgroup'), keyOf(path, '.zarray')],
+  chunkKey: coords => (coords.length === 0 ? '0' : coords.join('.')),
+  consolidated: documents => ['.zmetadata', { metadata: Object.fromEntries(documents), zarr_consolidated_format: 1 }],
+});
+
+/** Zarr v3: `format-v3.js`; the layout's codecs written with v3's (`v3Codecs`). */
+const ZARR_V3 = Object.freeze({
+  version: 3,
+  group: (path, attrs) => [[keyOf(path, 'zarr.json'), v3GroupDocument(attrs)]],
+  array(path, { shape, chunks, dtype, fill, filters, compressor, attrs }) {
+    if (compressor !== null && compressor.id !== 'zlib') throw new TypeError(`${path}: arrays are declared with zlib, not '${compressor.id}'.`);
+    const shuffle = (filters ?? []).some(filter => filter.id === 'shuffle');
+    const codecs = v3Codecs(dtype, { shuffle, level: compressor?.level ?? null });
+    return { documents: [[keyOf(path, 'zarr.json'), v3ArrayDocument({ shape, chunks, dtype, fill, codecs, attrs })]], codecs: v3Encoding(codecs) };
+  },
+  declaring: path => [keyOf(path, 'zarr.json')],
+  chunkKey: v3ChunkKey,
+  consolidated(documents) {
+    // By node path: a group's key (`obs`) sorts before its members' (`obs/a`), as its document's (`obs/zarr.json`) need not.
+    const nodes = [...documents.keys()].filter(key => key !== 'zarr.json').map(key => [nodeOf(key), documents.get(key)]);
+    nodes.sort(([a], [b]) => pathOrder(a, b));
+    const entries = Object.fromEntries(nodes.map(([node, document]) => [node, v3ConsolidatedEntry(document)]));
+    return ['zarr.json', v3ConsolidatedRoot(documents.get('zarr.json')?.attributes ?? {}, entries)];
+  },
+});
+
+/** How the chunks of an array with a v3 codec list are encoded (`encodeChunk`). */
+function v3Encoding(codecs) {
+  const filters = codecs[0].name === 'vlen-utf8' ? [VLEN_UTF8] : null;
+  const compressor = codecs[1];
+  if (compressor === undefined) return { filters, compressor: null };
+  if (compressor.name === 'gzip') return { filters, compressor: { id: 'gzip', level: compressor.configuration.level } };
+  const { typesize, clevel } = compressor.configuration;
+  return { filters, compressor: { id: 'blosc', cname: 'zlib', clevel, shuffle: 1, typesize, blocksize: 0 } };
+}
+
+/** The formats a store is written in, by version. */
+export const STORE_FORMATS = Object.freeze({ 2: ZARR_V2, 3: ZARR_V3 });
 
 // ---------------------------------------------------------------------------
 // Streaming a store.
@@ -184,8 +436,8 @@ function chunkKeyV2(coords) {
  * The writer of one array: chunks by their coordinates, and the rows of an
  * array chunked along its first dimension only, as they come.
  */
-export class ZarrV2ArrayWriter {
-  /** Made by `ZarrV2StoreWriter.array()`, not by callers. */
+export class ZarrArrayWriter {
+  /** Made by `ZarrStoreWriter.array()`, not by callers. */
   constructor(store, path, { shape, chunks, dtype, codecs }) {
     this.store = store;
     this.path = path;
@@ -220,7 +472,7 @@ export class ZarrV2ArrayWriter {
     if (length !== this.chunkLength) {
       throw new RangeError(`${this.path}: a chunk holds ${formatCountOf(this.chunkLength, 'value')}, not ${length}.`);
     }
-    await this.store.putChunk(this.path, chunkKeyV2(coords), values, this.codecs);
+    await this.store.putChunk(this.path, this.store.format.chunkKey(coords), values, this.codecs);
   }
 
   /**
@@ -337,25 +589,37 @@ function byteView(values, start, count) {
 }
 
 /**
- * A Zarr v2 store written through a key sink: chunks as they come, the
+ * A Zarr store written through a key sink: chunks as they come, the
  * metadata at the end, the consolidated metadata last.
  */
-export class ZarrV2StoreWriter {
+export class ZarrStoreWriter {
   /**
    * @param {ZarrKeySink} sink
-   * @param {{indent?: number, encode?: (values: Uint8Array|Array<string|null>, codecs: Object) => (Uint8Array|Promise<Uint8Array>),
-   *   inFlight?: number}} [options]
-   *   `indent`: the JSON indent of the metadata documents. `encode`: how a
-   *   chunk is encoded (`encodeV2Chunk` here, or on other threads: the
-   *   values are the encoder's from then on). `inFlight`: chunks encoded at
-   *   once; each is put in the order it was written, so the store's bytes
-   *   are the same whatever the number.
+   * @param {{format: 2|3, consolidated?: boolean, documentOrder?: 'path'|'innermost-first', indent?: number,
+   *   encode?: (values: Uint8Array|Array<string|null>, codecs: Object) => (Uint8Array|Promise<Uint8Array>),
+   *   inFlight?: number}} options
+   *   `format`: the Zarr format written (`STORE_FORMATS`). `consolidated`:
+   *   whether `finish()` writes the consolidated metadata (a store written
+   *   into a folder that has none adds none). `documentOrder`: the order
+   *   `finish()` writes the documents in: by path, or every node's after
+   *   those of the nodes inside it (a folder that is listed). `indent`: the
+   *   JSON indent of the metadata documents. `encode`: how a chunk is
+   *   encoded (`encodeChunk` here, or on other threads: the values are the
+   *   encoder's from then on). `inFlight`: chunks encoded at once; each is
+   *   put in the order it was written, so the store's bytes are the same
+   *   whatever the number.
    */
-  constructor(sink, { indent = 2, encode = encodeV2Chunk, inFlight = 1 } = {}) {
+  constructor(sink, { format, consolidated = true, documentOrder = 'path', indent = 2, encode = encodeChunk, inFlight = 1 }) {
     if (sink === null || typeof sink !== 'object' || typeof sink.put !== 'function') {
       throw new TypeError('A Zarr store writer writes through a sink with put(key, bytes).');
     }
+    if (!Object.hasOwn(STORE_FORMATS, format)) throw new TypeError(`Zarr format ${format} is not one this writer writes (2 or 3).`);
+    if (documentOrder !== 'path' && documentOrder !== 'innermost-first') throw new TypeError(`'${documentOrder}' is not a document order (path, innermost-first).`);
     this.sink = sink;
+    /** @type {ZarrStoreFormat} */
+    this.format = STORE_FORMATS[format];
+    this.consolidated = consolidated;
+    this.documentOrder = documentOrder;
     this.indent = indent;
     this.encode = encode;
     this.inFlight = Math.max(1, inFlight);
@@ -368,18 +632,14 @@ export class ZarrV2StoreWriter {
     this.chunks = 0;
   }
 
-  _key(path, name) {
-    return path === '' ? name : `${path}/${name}`;
-  }
-
-  _document(path, name, value) {
+  _documents(entries) {
     if (this.finished) throw new Error('The Zarr store is finished.');
-    this.metadata.set(this._key(path, name), value);
+    for (const [key, value] of entries) this.metadata.set(key, value);
   }
 
   /** Whether a group or an array is declared at `path`. */
   has(path) {
-    return this.metadata.has(this._key(path, '.zgroup')) || this.metadata.has(this._key(path, '.zarray'));
+    return this.format.declaring(path).some(key => this.metadata.has(key));
   }
 
   /**
@@ -389,27 +649,27 @@ export class ZarrV2StoreWriter {
    * @param {Object} [attrs]
    */
   group(path, attrs = {}) {
-    this._document(path, '.zgroup', { zarr_format: 2 });
-    this._document(path, '.zattrs', attrs);
+    this._documents(this.format.group(path, attrs));
   }
 
   /**
-   * Declare an array and return its writer (`ZarrV2ArrayWriter`). An array
+   * Declare an array and return its writer (`ZarrArrayWriter`). An array
    * with no value has chunks of 1 along every empty dimension.
    *
    * @param {string} path
    * @param {{shape: number[], chunks: number[], dtype: string, attrs?: Object, fill?: unknown,
    *          order?: 'C', filters?: Array<Object>|null, compressor?: Object|null}} array
-   * @returns {ZarrV2ArrayWriter}
+   *   `filters` and `compressor` as numcodecs describes them (`v2Codecs`)
+   * @returns {ZarrArrayWriter}
    */
   array(path, { shape, chunks, dtype, attrs = {}, fill = defaultFillOf(dtype), order = 'C', filters = null, compressor = null }) {
     if (shape.length !== chunks.length || chunks.some(extent => !Number.isSafeInteger(extent) || extent < 1)) {
       throw new RangeError(`${path}: chunks [${chunks}] do not fit shape [${shape}].`);
     }
     if (order !== 'C') throw new TypeError(`${path}: this writer writes arrays in C order.`);
-    this._document(path, '.zarray', v2ArrayDocument({ shape, chunks, dtype, fill, order, filters, compressor }));
-    this._document(path, '.zattrs', attrs);
-    return new ZarrV2ArrayWriter(this, path, { shape, chunks, dtype, codecs: { filters, compressor } });
+    const { documents, codecs } = this.format.array(path, { shape, chunks, dtype, fill, order, filters, compressor, attrs });
+    this._documents(documents);
+    return new ZarrArrayWriter(this, path, { shape, chunks, dtype, codecs });
   }
 
   /**
@@ -422,7 +682,7 @@ export class ZarrV2StoreWriter {
     const encoded = Promise.resolve().then(() => this.encode(values, codecs));
     // A failure is met when its turn comes (`putOldest`), never unhandled before.
     encoded.catch(() => {});
-    this.encoding.push({ key: this._key(path, key), encoded });
+    this.encoding.push({ key: keyOf(path, key), encoded });
     while (this.encoding.length >= this.inFlight) await this.putOldest();
   }
 
@@ -433,23 +693,29 @@ export class ZarrV2StoreWriter {
   }
 
   /**
-   * Every metadata document, in path order, then `.zmetadata`.
+   * Every chunk still being encoded, then every metadata document (in the
+   * store's `documentOrder`), then, when `consolidated`, the consolidated
+   * metadata (in Zarr v3 the root's `zarr.json`, which holds it).
    *
-   * @returns {Promise<{metadata: Object}>} The consolidated metadata
+   * @returns {Promise<{documents: Object<string, Object>, consolidated: Object|null}>}
+   *   Every node's documents by key in path order (Zarr v3's root without
+   *   the consolidated metadata it is written with), and the consolidated
+   *   metadata's value (null when not written)
    */
   async finish() {
     if (this.finished) throw new Error('The Zarr store is finished already.');
     while (this.encoding.length > 0) await this.putOldest();
     this.finished = true;
-    const keys = [...this.metadata.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    const metadata = {};
-    for (const key of keys) {
-      metadata[key] = this.metadata.get(key);
-      await this.sink.put(key, jsonBytes(metadata[key], this.indent));
+    const inPath = [...this.metadata.keys()].sort(pathOrder);
+    const documents = new Map(inPath.map(key => [key, this.metadata.get(key)]));
+    const [consolidatedKey, consolidated] = this.consolidated ? this.format.consolidated(documents) : [null, null];
+    const order = this.documentOrder === 'path' ? inPath : [...inPath].sort(innermostFirst);
+    for (const key of order) {
+      // The consolidated document takes the place of the one it replaces (Zarr v3's root `zarr.json`).
+      if (key !== consolidatedKey) await this.sink.put(key, jsonBytes(documents.get(key), this.indent));
     }
-    const consolidated = { metadata, zarr_consolidated_format: 1 };
-    await this.sink.put('.zmetadata', jsonBytes(consolidated, this.indent));
-    return consolidated;
+    if (consolidated !== null) await this.sink.put(consolidatedKey, jsonBytes(consolidated, this.indent));
+    return { documents: Object.fromEntries(documents), consolidated };
   }
 }
 

@@ -1565,6 +1565,8 @@ test('the channel accepts the host\'s commands only once every handler is in pla
     dataSourceManager: { getCurrentSourceType: () => 'jupyter', getCurrentDatasetId: () => 'example' },
     sessionSerializer: {},
     datasetHistories: { current: () => null },
+    // The page's computed data with nothing computed.
+    computed: { mounted: () => ({ results: [], inputs: {} }), statusOf: () => null, subscribe: () => () => {} },
     agentPresence: null,
   });
   const handlers = ['setCellIdentityProvider', 'setShownDatasetProvider', 'onAction', 'onLoadSession', 'onAgent', 'onChannelEnd'];

@@ -15,11 +15,7 @@
  * 3. Differential expression gives the same numbers, bit for bit, whether
  *    its genes come in one block or in many, and whether its groups are read
  *    in their cells or as whole columns.
- * 4. Signature scores read each set's genes (and controls) a batch at a time
- *    on this thread (`visitGeneColumnsHere`), with the same scores; UCell's
- *    per-cell state in the workers is counted, and scored a part of the
- *    cells at a time when it does not all fit, with the same scores.
- * 5. No analysis module reads a cell subset, or genes' columns all at once,
+ * 4. No analysis module reads a cell subset, or genes' columns all at once,
  *    except through the gene stream (a source scan).
  */
 import assert from 'node:assert/strict';
@@ -39,8 +35,6 @@ import {
   setWorkingSet,
 } from '../assets/js/data/memory-budget.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
-import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
-import { createUcellContext, ucellAddGenes, ucellContextBytesPerCell, ucellFinish, ucellSetValues } from '../assets/js/app/analysis/operations/ucell.js';
 import {
   clearTwoGroupContext,
   computeDifferentialOfColumns,
@@ -452,135 +446,6 @@ test('differential expression gives the same numbers from one block, many blocks
     assert.deepEqual(whole, roomy, `${method}: the same numbers from whole columns`);
     assert.equal(memoryReport().shares.analysis.heldBytes, 0, `${method}: nothing held after the run`);
   }
-});
-
-/** A signature run on `columns` (two pages), every read's genes recorded. */
-async function runSignature(columns, pointCount, method, geneSets) {
-  const analysis = Object.create(MultiVariableAnalysis.prototype);
-  const reads = [];
-  const half = Math.floor(pointCount / 2);
-  analysis.dataLayer = {
-    state: { pointCount },
-    getAvailableVariables: type => (type === 'gene_expression' ? [...columns.keys()].map(key => ({ key })) : []),
-    getDatasetGeneration: () => Symbol(method),
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells: pageIds => pageIds.map((pageId, page) => ({
-      pageId,
-      pageName: pageId,
-      cellIndices: Uint32Array.from({ length: half }, (_, k) => k * 2 + page),
-    })),
-    async readGeneColumns(genes) {
-      reads.push(genes.length);
-      return genes.map(gene => {
-        const column = columns.get(gene);
-        const indices = [];
-        for (let cell = 0; cell < column.length; cell++) if (column[cell] !== 0) indices.push(cell);
-        return { length: column.length, indices: Uint32Array.from(indices), values: Float32Array.from(indices, cell => column[cell]) };
-      });
-    },
-  };
-  analysis._computeManager = null;
-  const result = await analysis.computeSignatureScore({ geneSets, pageIds: ['P0', 'P1'], method });
-  return { reads, sets: result.sets.map(set => ({ genes: set.genes, constantGenes: set.constantGenes, pages: set.pages.map(page => [...page.scores]) })) };
-}
-
-test('signature scores read their genes a batch at a time and score the same, bit for bit', async t => {
-  const pointCount = 2000;
-  const columns = makeColumns(pointCount, 30, 5);
-  // A constant gene (no z-score).
-  columns.set('GENE29', new Float32Array(pointCount).fill(2));
-  const geneSets = [
-    { name: 'one', genes: Array.from({ length: 14 }, (_, g) => `GENE${g}`) },
-    { name: 'two', genes: ['GENE29', ...Array.from({ length: 12 }, (_, g) => `GENE${28 - g}`)] },
-  ];
-  for (const method of ['mean', 'median', 'mean_z']) {
-    resetMemoryModel();
-    const roomy = await runSignature(columns, pointCount, method, geneSets);
-    holdAnalysisShareTo(t, pointCount * 4 * 6);
-    const tight = await runSignature(columns, pointCount, method, geneSets);
-    assert.ok(Math.max(...roomy.reads) > Math.max(...tight.reads), `${method}: the tight run reads fewer genes at once`);
-    assert.ok(tight.reads.every(genes => genes < 14), `${method}: no read takes a whole set`);
-    assert.deepEqual(tight.sets, roomy.sets, `${method}: the same scores`);
-    assert.equal(memoryReport().shares.analysis.heldBytes, 0, `${method}: nothing held after the run`);
-  }
-});
-
-/** UCell signature scores through `_ucellScores`, the workers run in process (`worker-tasks.js`'s cases). */
-async function runUcell(columns, pointCount, sets, onAdd = () => {}) {
-  const pool = getWorkerPool();
-  const contexts = new Map();
-  const patched = {
-    async init() { return true; },
-    getStats() { return { poolSize: 3 }; },
-    async executeOnWorker(worker, type, payload) {
-      if (type === 'UCELL_SET_CONTEXT') {
-        const { cellCount, setGeneCount, geneCount, sets: slots, maxRank, inline } = payload;
-        const parts = inline === null ? [] : [inline];
-        contexts.set(worker, createUcellContext({ cellCount, setValues: ucellSetValues(cellCount, setGeneCount, parts), setGeneCount, geneCount, sets: slots, maxRank }));
-        return { cells: cellCount };
-      }
-      if (type === 'UCELL_ADD_GENES') {
-        onAdd();
-        ucellAddGenes(contexts.get(worker), payload.ranges);
-        return { added: payload.ranges.pointers.length - 1 };
-      }
-      if (type === 'UCELL_FINISH') {
-        const scores = ucellFinish(contexts.get(worker));
-        contexts.delete(worker);
-        return { scores };
-      }
-      if (type === 'UCELL_CLEAR') return { released: contexts.delete(worker) };
-      throw new Error(`Unexpected ${type}`);
-    },
-  };
-  const saved = new Map(Object.keys(patched).map(key => [key, Object.getOwnPropertyDescriptor(pool, key)]));
-  for (const [key, value] of Object.entries(patched)) Object.defineProperty(pool, key, { configurable: true, writable: true, value });
-  try {
-    const analysis = Object.create(MultiVariableAnalysis.prototype);
-    analysis.dataLayer = {
-      state: { pointCount },
-      getAvailableVariables: () => [...columns.keys()].map(key => ({ key })),
-      async readGeneColumns(genes) { return genes.map(gene => columns.get(gene)); },
-      async readGeneColumn(gene) { return { fieldIndex: 0, values: columns.get(gene), owned: false }; },
-    };
-    const result = await analysis._ucellScores({
-      sets,
-      pages: [{ pageId: 'all', pageName: 'All', cellIndices: Uint32Array.from({ length: pointCount }, (_, cell) => cell) }],
-      maxRank: 8,
-      job: null,
-      isCurrent: () => true,
-      registerInvalidationCleanup: () => {},
-    });
-    return result.map(set => [...set.pages[0].scores]);
-  } finally {
-    for (const [key, descriptor] of saved) {
-      if (descriptor === undefined) delete pool[key];
-      else Object.defineProperty(pool, key, descriptor);
-    }
-  }
-}
-
-test('UCell scores the cells a part at a time when every cell\'s state does not fit, with the same scores', async t => {
-  const pointCount = 300;
-  const columns = makeColumns(pointCount, 12, 6);
-  const sets = [{ name: 'a', genes: ['GENE1', 'GENE4', 'GENE7'] }, { name: 'b', genes: ['GENE2', 'GENE4'] }];
-  const bytesPerCell = ucellContextBytesPerCell(4);
-  resetMemoryModel();
-  const whole = await runUcell(columns, pointCount, sets);
-  // Half the run's budget holds about a fifth of the cells' state.
-  holdAnalysisShareTo(t, Math.ceil((pointCount * bytesPerCell * 2) / 5));
-  let counted = 0;
-  const inParts = await runUcell(columns, pointCount, sets, () => {
-    counted = Math.max(counted, memoryReport().shares.analysis.heldBytes);
-  });
-  assert.deepEqual(inParts, whole, 'the same scores, part by part');
-  assert.ok(counted >= Math.floor(pointCount / 5) * bytesPerCell * 0.9, `the workers' state is counted while held (${counted} B)`);
-  assert.ok(counted < pointCount * bytesPerCell, 'never every cell\'s state at once');
-  assert.equal(memoryReport().shares.analysis.heldBytes, 0, 'nothing counted after the run');
 });
 
 function sourcesUnder(folder) {

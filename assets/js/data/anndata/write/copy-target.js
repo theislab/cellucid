@@ -20,13 +20,19 @@
  * (`changes.js`: records as `{$records}`, data frames as `{$frame}`), so the
  * plan compares the values it would write with the values there.
  *
+ * What earlier saves into a Zarr folder wrote (`uns['cellucid']['in_place']`,
+ * `in-place.js`) is read with each element's own mark, the attribute
+ * `cellucid-in-place`: a save into the folder replaces or removes an element
+ * only where both name it alike.
+ *
  * @module data/anndata/write/copy-target
  */
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
 import { attributeValue, encodingType, frameIndexNode, frameRows, textArrayOf, valueKind } from '../elements.js';
 import { readText } from '../dataframe.js';
-import { ELEMENT_SLOTS, ELEMENT_SLOT_NAMES } from '../element-slots.js';
+import { ELEMENT_SLOTS, ELEMENT_SLOT_NAMES, elementPath } from '../element-slots.js';
+import { IN_PLACE_ATTRIBUTE, IN_PLACE_RECORD, inPlaceEntries, inPlaceKey } from './in-place.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
 import { readPriorityLayout } from '../priority-layout.js';
 import { readUnsCellucid, readUnsCellucidRecords } from '../uns.js';
@@ -34,6 +40,30 @@ import { zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
 import { booleanFlags } from '../../anndata-value-kinds.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
+
+/**
+ * Each entry of the `in_place` record, with its element and the element's
+ * own mark (`IN_PLACE_ATTRIBUTE` on its top node, null when it carries none)
+ * where the root holds it (`elements`, by slot and modality, as
+ * `readCopyTarget` lists them), else with no element: an entry of an element
+ * the folder no longer holds (a save that replaced it stopped once it had
+ * hidden it).
+ */
+function inPlaceMarks(root, cellucid, elements) {
+  const recorded = inPlaceEntries(cellucid?.[IN_PLACE_RECORD] ?? null);
+  const held = new Map();
+  for (const slot of ELEMENT_SLOT_NAMES) {
+    for (const [at, keys] of Object.entries(elements[slot])) {
+      const modality = at === '' ? null : at;
+      for (const key of keys) held.set(inPlaceKey({ slot, key, modality }), { slot, key, modality });
+    }
+  }
+  return recorded.map(({ key, id }) => {
+    const element = held.get(key) ?? null;
+    const mark = element === null ? undefined : attributeValue(root.get(elementPath(element)), IN_PLACE_ATTRIBUTE);
+    return { key, id, element, mark: typeof mark === 'string' ? mark : null };
+  });
+}
 
 /** Values at file rows put at original positions: `out[order[row]] = values[row]`. */
 function inOriginalOrder(values, order, label) {
@@ -181,9 +211,10 @@ function slotKeys(root, slot, prefix, placed, modalities) {
  * columns of the frame a copy's var changes go to, `var` or `raw.var` of
  * the modality `copy.js` `CopyChanges` names), the colors of the columns
  * `colors` lists (`uns['<column>_colors']` as text, or null), its
- * `uns['cellucid']`, and the root `uns` records `analyses` lists, as a copy
+ * `uns['cellucid']`, the root `uns` records `analyses` lists, as a copy
  * writes them (null for one it does not hold, or holds in a form a copy
- * never writes).
+ * never writes), and the elements earlier saves into the folder wrote, each
+ * with its own mark (`inPlace`).
  *
  * @param {Object} source - The store root as stored (`AnnDataReader.storedRoot`)
  * @param {string[]} names - The obs columns whose values the plan reads
@@ -191,7 +222,8 @@ function slotKeys(root, slot, prefix, placed, modalities) {
  * @param {{colors?: string[], analyses?: string[]}} [options]
  * @returns {Promise<{nObs: number, obsColumns: string[], modalityColumns: string[],
  *   columns: Record<string, Object>, unsKeys: string[], colors: Record<string, string[]|null>, cellucid: Object|null,
- *   elements: Record<string, Record<string, string[]>>, analyses: Record<string, Object|null>}>}
+ *   elements: Record<string, Record<string, string[]>>, analyses: Record<string, Object|null>,
+ *   inPlace: Array<{key: string, id: string, element: {slot: string, key: string, modality: string|null}|null, mark: string|null}>}>}
  *   `elements[slot][modality]`: the keys of a slot of `ELEMENT_SLOTS`, by modality (`''`: the dataset's own; a
  *   MuData's own leaves out what it places from its modalities); a slot no modality has its own of is under `''` only
  */
@@ -239,5 +271,5 @@ export async function readCopyTarget(source, names, readOptions = {}, { colors: 
   for (const key of new Set(analysesOf)) {
     analyses[key] = isGroup(unsNode) && unsNode.has(key) ? await storedUnsValue(unsNode.get(key), readOptions) : null;
   }
-  return { nObs, obsColumns, modalityColumns: stored.filter(placed), columns, unsKeys, colors, cellucid, elements, analyses };
+  return { nObs, obsColumns, modalityColumns: stored.filter(placed), columns, unsKeys, colors, cellucid, elements, analyses, inPlace: inPlaceMarks(root, cellucid, elements) };
 }

@@ -1,12 +1,16 @@
 /**
- * @fileoverview The cell queries behind the drag-selection tools: which cells
- * a lasso encloses, which lie within a proximity radius, and which a k-NN
- * expansion reaches. Each is built once per gesture and then answers every
+ * @fileoverview The cell queries behind the gestures drawn on the plot:
+ * which cells a lasso encloses, which lie within a proximity radius, which a
+ * k-NN expansion reaches, and which a stroke's band holds on each side or
+ * lie near a point. Each is built once per gesture and then answers every
  * pointer move from what changed since the last one, so a move costs the
  * cells near the change, not a pass over the dataset.
  *
- * - Lasso: the camera is captured when the gesture starts, so every cell is
- *   projected once and bucketed by screen tile. Appending vertex v_n to a
+ * - Projection (`ProjectedCells`): the camera is captured when a gesture
+ *   starts, so every cell is projected once and bucketed by screen tile;
+ *   the lasso, a stroke's band and the cells near a point read the same
+ *   projection.
+ * - Lasso: appending vertex v_n to a
  *   path v_0..v_{n-1} replaces the closing edge (v_{n-1}, v_0) with (v_{n-1},
  *   v_n) and (v_n, v_0); a cell's even-odd parity therefore flips exactly
  *   when the crossing tests of those three edges XOR to one, which can only
@@ -20,6 +24,9 @@
  * - k-NN: a breadth-first expansion over the reader worker's adjacency, with
  *   typed frontiers, kept between moves so a deeper degree continues where
  *   the last one stopped.
+ * - A stroke's band (`StrokeBandHitTest`): each segment reads the tiles
+ *   within the band of it, and a cell keeps its nearest segment; the sides
+ *   are read once every segment is met.
  *
  * Every pass over the cells runs in slices against a deadline
  * (`prepare(deadline)` / `expandTo(degree, deadline)`), so the caller can
@@ -36,7 +43,8 @@
 
 import { CellSet } from '../data/cell-set.js';
 import { POINT_VISIBILITY_THRESHOLD } from './alpha-visibility.js';
-import { cancel } from '../utils/abort.js';
+import { cancel, throwIfAborted } from '../utils/abort.js';
+import { yieldToMacrotask } from '../utils/yield-macrotask.js';
 
 /**
  * The longest stretch, in milliseconds, one slice of a selection pass keeps
@@ -47,11 +55,22 @@ export const SELECTION_SLICE_MS = 8;
 /** Cells processed between two deadline checks. */
 const CELLS_PER_DEADLINE_CHECK = 16_384;
 
-/** Screen tile edge of the lasso's cell buckets, in CSS pixels. */
-const LASSO_TILE_PX = 4;
+/** Screen tile edge of a pane's projected cell buckets, in CSS pixels. */
+const SCREEN_TILE_PX = 4;
 
-/** Margin, in CSS pixels, around a lasso triangle's rows and columns. */
-const LASSO_TILE_MARGIN_PX = 1;
+/**
+ * Margin, in CSS pixels, around the rows and columns a query reads, so a
+ * cell rounded across a tile edge is still read.
+ */
+const TILE_MARGIN_PX = 1;
+
+/**
+ * The shortest step, in CSS pixels, between two vertices of a path drawn on
+ * the plot (a lasso, a stroke): a move nearer the last vertex adds none, so a
+ * slow drag does not pile up vertices that each cost a pass over the cells
+ * near them.
+ */
+export const PATH_VERTEX_STEP_PX = 3;
 
 const NOT_A_CANDIDATE = 0xffff_ffff;
 
@@ -99,7 +118,7 @@ class CellBuckets {
     this.start = new Uint32Array(bucketCount + 1);
     this.order = null;
     this.candidateCount = 0;
-    this._fill = null;
+    this.fill = null;
     this._placeCursor = 0;
   }
 
@@ -112,14 +131,14 @@ class CellBuckets {
     const total = start[start.length - 1];
     this.candidateCount = total;
     this.order = new Uint32Array(total);
-    this._fill = start.slice(0, start.length - 1);
+    this.fill = start.slice(0, start.length - 1);
   }
 
   /** Place cells into `order`; returns true once every cell is placed. */
   place(deadline) {
     const keys = this.keys;
     const order = this.order;
-    const fill = this._fill;
+    const fill = this.fill;
     let cell = this._placeCursor;
     while (cell < keys.length) {
       const end = Math.min(keys.length, cell + CELLS_PER_DEADLINE_CHECK);
@@ -134,22 +153,33 @@ class CellBuckets {
     }
     this._placeCursor = cell;
     this.keys = null;
-    this._fill = null;
+    this.fill = null;
     return true;
   }
 }
 
 /**
- * The cells a lasso encloses on one pane, under the camera captured when the
- * gesture started.
+ * Where a pane draws its cells under the camera captured when a gesture
+ * started, bucketed by screen tile: the one projection every gesture over
+ * drawn positions reads (the lasso, a stroke's band, the cells near a
+ * point), so each reads the cells exactly where the others do.
  *
- * Membership is the even-odd rule over the path's vertices in drawing order
- * (the last vertex joins the first), evaluated on each drawn cell's projected
- * pane-local position, for cells that project in front of the camera
- * (|clip w| >= 1e-10, NDC z in [-1, 1]) and inside the pane's presented
- * rectangle. A path of fewer than three vertices encloses nothing.
+ * A cell is on the pane when it is drawn, projects in front of the camera
+ * (|clip w| >= 1e-10, NDC z in [-1, 1]) and lands inside the pane's
+ * presented rectangle; every other cell is in no tile. Positions are
+ * pane-local CSS pixels; a gesture's vertices arrive canvas-local, and
+ * `toPaneX`/`toPaneY` remove the pane's offset.
+ *
+ * The passes over the cells run in slices against a deadline
+ * (`prepare(deadline)`); the tiles are read only once they are complete.
+ * Tile `(row, column)` holds `order[start[row * tileColumns + column] ..
+ * start[row * tileColumns + column + 1])`, and a row's tiles are
+ * contiguous, so the cells of a run of columns are one range. The cell at
+ * `order[k]` is drawn at `(xs[k], ys[k])`, computed once in float64 when it
+ * is placed, so a query reads each cell's position without projecting it
+ * again however many of its parts the cell is near.
  */
-export class LassoHitTest {
+export class ProjectedCells {
   /**
    * @param {object} options
    * @param {Float32Array} options.positions - Cell positions, `dimensionLevel` a cell.
@@ -162,10 +192,10 @@ export class LassoHitTest {
    *   (the part of it the layout presents).
    */
   constructor({ positions, dimensionLevel, transparency, mvpMatrix, viewport }) {
-    const pointCount = requirePositions(positions, dimensionLevel, 'Lasso hit test');
-    requireTransparency(transparency, pointCount, 'Lasso hit test');
+    const pointCount = requirePositions(positions, dimensionLevel, 'Projected cells');
+    requireTransparency(transparency, pointCount, 'Projected cells');
     if (!(mvpMatrix instanceof Float32Array) || mvpMatrix.length !== 16) {
-      throw new TypeError('Lasso hit test needs a 16-entry Float32Array MVP matrix.');
+      throw new TypeError('Projected cells need a 16-entry Float32Array MVP matrix.');
     }
     const numbers = [
       'vpOffsetX', 'vpOffsetY', 'vpWidth', 'vpHeight',
@@ -173,7 +203,7 @@ export class LassoHitTest {
     ];
     for (const key of numbers) {
       if (!Number.isFinite(viewport?.[key])) {
-        throw new TypeError(`Lasso hit test viewport ${key} must be finite.`);
+        throw new TypeError(`Projected cells' viewport ${key} must be finite.`);
       }
     }
     this.positions = positions;
@@ -190,17 +220,15 @@ export class LassoHitTest {
     this.visibleMinY = viewport.visibleOffsetY - viewport.vpOffsetY;
     this.visibleMaxX = this.visibleMinX + viewport.visibleWidth;
     this.visibleMaxY = this.visibleMinY + viewport.visibleHeight;
-    this.tileColumns = Math.max(1, Math.ceil(viewport.visibleWidth / LASSO_TILE_PX));
-    this.tileRows = Math.max(1, Math.ceil(viewport.visibleHeight / LASSO_TILE_PX));
+    this.tileColumns = Math.max(1, Math.ceil(viewport.visibleWidth / SCREEN_TILE_PX));
+    this.tileRows = Math.max(1, Math.ceil(viewport.visibleHeight / SCREEN_TILE_PX));
     this._buckets = new CellBuckets(pointCount, this.tileColumns * this.tileRows);
-    this._projectCursor = 0;
+    this._cursor = 0;
     this._phase = 'project';
-    // Pane-local vertices, in drawing order.
-    this._xs = [];
-    this._ys = [];
-    this._applied = 0;
-    this._parity = new CellSet(pointCount);
-    this._screen = new Float64Array(2);
+    /** @type {Float64Array|null} Pane-local x of `order[k]`; once `ready`. */
+    this.xs = null;
+    /** @type {Float64Array|null} Pane-local y of `order[k]`; once `ready`. */
+    this.ys = null;
   }
 
   /** True once the projection pass is complete. */
@@ -208,47 +236,230 @@ export class LassoHitTest {
     return this._phase === 'ready';
   }
 
-  /** Vertices appended so far. */
-  get vertexCount() {
-    return this._xs.length;
+  /** Tile starts (one a tile, plus one); only once `ready`. */
+  get start() {
+    return this._buckets.start;
+  }
+
+  /** Cells by tile; only once `ready`. */
+  get order() {
+    return this._buckets.order;
+  }
+
+  /** @param {number} canvasX */
+  toPaneX(canvasX) {
+    return canvasX - this.vpOffsetX;
+  }
+
+  /** @param {number} canvasY */
+  toPaneY(canvasY) {
+    return canvasY - this.vpOffsetY;
+  }
+
+  /** The tile column of pane-local `x`, clamped to the tiles. */
+  columnOf(x) {
+    return Math.min(this.tileColumns - 1, Math.max(0, Math.floor((x - this.visibleMinX) / SCREEN_TILE_PX)));
+  }
+
+  /** The tile row of pane-local `y`, clamped to the tiles. */
+  rowOf(y) {
+    return Math.min(this.tileRows - 1, Math.max(0, Math.floor((y - this.visibleMinY) / SCREEN_TILE_PX)));
   }
 
   /**
-   * Project `cell` exactly as the full test does; writes pane-local x, y into
-   * `this._screen` and returns true when the cell is on the presented pane.
+   * Advance the projection pass until `deadline` (a `performance.now()`
+   * time; Infinity finishes it).
+   *
+   * @param {number} deadline
+   * @returns {boolean} true when every cell is projected and bucketed
    */
-  _project(cell) {
-    const mvp = this.mvp;
-    const dimension = this.dimensionLevel;
-    const positions = this.positions;
-    const base = cell * dimension;
-    const px = positions[base];
-    const py = dimension > 1 ? positions[base + 1] : 0;
-    const pz = dimension > 2 ? positions[base + 2] : 0;
-    const clipX = mvp[0] * px + mvp[4] * py + mvp[8] * pz + mvp[12];
-    const clipY = mvp[1] * px + mvp[5] * py + mvp[9] * pz + mvp[13];
-    const clipZ = mvp[2] * px + mvp[6] * py + mvp[10] * pz + mvp[14];
-    const clipW = mvp[3] * px + mvp[7] * py + mvp[11] * pz + mvp[15];
-    if (Math.abs(clipW) < 1e-10) return false;
-    const ndcZ = clipZ / clipW;
-    if (ndcZ < -1 || ndcZ > 1) return false;
-    const screenX = (clipX / clipW + 1) * 0.5 * this.vpWidth;
-    const screenY = (1 - clipY / clipW) * 0.5 * this.vpHeight;
-    // A point the pane does not present (under the sidebar, or projected past
-    // the pane edge into a neighbor's cell) is not on screen there. Written
-    // as a negation so a cell without a position (NaN) is off screen too: no
-    // crossing test can enclose it.
-    if (!(
-      screenX >= this.visibleMinX &&
-      screenX <= this.visibleMaxX &&
-      screenY >= this.visibleMinY &&
-      screenY <= this.visibleMaxY
-    )) {
-      return false;
+  prepare(deadline) {
+    requireDeadline(deadline);
+    if (this._phase === 'project') {
+      if (!this._sweep(deadline, false)) return false;
+      this._buckets.finishCounting();
+      const candidates = this._buckets.candidateCount;
+      this.xs = new Float64Array(candidates);
+      this.ys = new Float64Array(candidates);
+      this._cursor = 0;
+      this._phase = 'place';
+      if (now() >= deadline) return false;
     }
-    this._screen[0] = screenX;
-    this._screen[1] = screenY;
+    if (this._phase === 'place') {
+      if (!this._sweep(deadline, true)) return false;
+      this._buckets.keys = null;
+      this._buckets.fill = null;
+      this._phase = 'ready';
+    }
     return true;
+  }
+
+  /**
+   * One pass over the cells from the cursor until `deadline`: each drawn
+   * cell projected, and the tile it lands in counted (`placing` false) or
+   * the cell put in its tile with its position (`placing` true; the
+   * position is computed again, by the same arithmetic, so no per-cell
+   * array holds it between the passes). Returns true once every cell is
+   * passed.
+   */
+  _sweep(deadline, placing) {
+    const buckets = this._buckets;
+    const keys = buckets.keys;
+    const counts = buckets.start;
+    const fill = buckets.fill;
+    const order = buckets.order;
+    const xs = this.xs;
+    const ys = this.ys;
+    const transparency = this.transparency;
+    const positions = this.positions;
+    const dimension = this.dimensionLevel;
+    const pointCount = this.pointCount;
+    const m = this.mvp;
+    const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
+    const m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
+    const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11];
+    const m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
+    const vpWidth = this.vpWidth;
+    const vpHeight = this.vpHeight;
+    const minX = this.visibleMinX;
+    const minY = this.visibleMinY;
+    const maxX = this.visibleMaxX;
+    const maxY = this.visibleMaxY;
+    const columns = this.tileColumns;
+    const lastColumn = columns - 1;
+    const lastRow = this.tileRows - 1;
+    let cell = this._cursor;
+    while (cell < pointCount) {
+      const end = Math.min(pointCount, cell + CELLS_PER_DEADLINE_CHECK);
+      for (; cell < end; cell++) {
+        if (placing) {
+          if (keys[cell] === NOT_A_CANDIDATE) continue;
+        } else {
+          keys[cell] = NOT_A_CANDIDATE;
+          if (!(transparency[cell] >= POINT_VISIBILITY_THRESHOLD)) continue;
+        }
+        const base = cell * dimension;
+        const px = positions[base];
+        const py = dimension > 1 ? positions[base + 1] : 0;
+        const pz = dimension > 2 ? positions[base + 2] : 0;
+        const clipW = m3 * px + m7 * py + m11 * pz + m15;
+        if (Math.abs(clipW) < 1e-10) continue;
+        const ndcZ = (m2 * px + m6 * py + m10 * pz + m14) / clipW;
+        if (ndcZ < -1 || ndcZ > 1) continue;
+        const screenX = ((m0 * px + m4 * py + m8 * pz + m12) / clipW + 1) * 0.5 * vpWidth;
+        const screenY = (1 - (m1 * px + m5 * py + m9 * pz + m13) / clipW) * 0.5 * vpHeight;
+        if (placing) {
+          const slot = fill[keys[cell]]++;
+          order[slot] = cell;
+          xs[slot] = screenX;
+          ys[slot] = screenY;
+          continue;
+        }
+        // A point the pane does not present (under the sidebar, or projected
+        // past the pane edge into a neighbor's cell) is in no tile. Written
+        // as a negation so a cell without a position (NaN) is in none too.
+        if (!(screenX >= minX && screenX <= maxX && screenY >= minY && screenY <= maxY)) {
+          continue;
+        }
+        const column = Math.min(lastColumn, Math.floor((screenX - minX) / SCREEN_TILE_PX));
+        const row = Math.min(lastRow, Math.floor((screenY - minY) / SCREEN_TILE_PX));
+        const key = row * columns + column;
+        keys[cell] = key;
+        counts[key + 1]++;
+      }
+      if (cell < pointCount && now() >= deadline) {
+        this._cursor = cell;
+        return false;
+      }
+    }
+    this._cursor = cell;
+    return true;
+  }
+}
+
+/**
+ * A pane captured at a gesture's press (`HighlightTools.capturePaneAt`): its
+ * rectangle, projection and camera copied, so the gesture reads the frame it
+ * began on, and the cells it drew then.
+ *
+ * @typedef {object} PaneCapture
+ * @property {string} viewId
+ * @property {object} viewport - As `ProjectedCells` reads it, with the pane's projection and camera
+ * @property {Float32Array} viewMatrix
+ * @property {Float32Array} modelMatrix
+ * @property {Float32Array} mvpMatrix - projection * view * model
+ * @property {{viewId: string, publishedPositions: Float32Array, transparency: Uint8Array, dimensionLevel: number}} spatialOwner
+ * @property {number} transparencyGeneration - The pane's filtering when captured
+ */
+
+/**
+ * What a captured pane's projection is built from (`ProjectedCells`,
+ * `LassoHitTest`).
+ *
+ * @param {PaneCapture} capture
+ * @returns {ConstructorParameters<typeof ProjectedCells>[0]}
+ */
+export function paneCaptureCells(capture) {
+  const owner = capture.spatialOwner;
+  return {
+    positions: owner.publishedPositions,
+    dimensionLevel: owner.dimensionLevel,
+    transparency: owner.transparency,
+    mvpMatrix: capture.mvpMatrix,
+    viewport: capture.viewport,
+  };
+}
+
+function requireProjected(projected, label) {
+  if (!(projected instanceof ProjectedCells)) {
+    throw new TypeError(`${label} reads a pane's ProjectedCells.`);
+  }
+  return projected;
+}
+
+function requireReady(projected, label) {
+  if (!projected.ready) {
+    throw new Error(`${label} needs the pane's cells projected; call prepare() first.`);
+  }
+}
+
+/**
+ * The cells a lasso encloses on one pane, under the camera captured when the
+ * gesture started.
+ *
+ * Membership is the even-odd rule over the path's vertices in drawing order
+ * (the last vertex joins the first), evaluated on each cell of the pane's
+ * projection (`ProjectedCells`). A path of fewer than three vertices encloses
+ * nothing.
+ */
+export class LassoHitTest {
+  /**
+   * Built over a projection already made for the gesture (`projected`), or
+   * over the pane's cells and captured camera, as `ProjectedCells` takes
+   * them.
+   *
+   * @param {{projected: ProjectedCells} | ConstructorParameters<typeof ProjectedCells>[0]} options
+   */
+  constructor(options) {
+    this.projected = 'projected' in options
+      ? requireProjected(options.projected, 'Lasso hit test')
+      : new ProjectedCells(options);
+    this.pointCount = this.projected.pointCount;
+    // Pane-local vertices, in drawing order.
+    this._xs = [];
+    this._ys = [];
+    this._applied = 0;
+    this._parity = new CellSet(this.pointCount);
+  }
+
+  /** True once the projection pass is complete. */
+  get ready() {
+    return this.projected.ready;
+  }
+
+  /** Vertices appended so far. */
+  get vertexCount() {
+    return this._xs.length;
   }
 
   /**
@@ -260,71 +471,8 @@ export class LassoHitTest {
    * @returns {boolean} true when the hit test is ready
    */
   prepare(deadline) {
-    requireDeadline(deadline);
-    if (this._phase === 'project') {
-      const buckets = this._buckets;
-      const keys = buckets.keys;
-      const counts = buckets.start;
-      const transparency = this.transparency;
-      const positions = this.positions;
-      const dimension = this.dimensionLevel;
-      const pointCount = this.pointCount;
-      const m = this.mvp;
-      const m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
-      const m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
-      const m8 = m[8], m9 = m[9], m10 = m[10], m11 = m[11];
-      const m12 = m[12], m13 = m[13], m14 = m[14], m15 = m[15];
-      const vpWidth = this.vpWidth;
-      const vpHeight = this.vpHeight;
-      const minX = this.visibleMinX;
-      const minY = this.visibleMinY;
-      const maxX = this.visibleMaxX;
-      const maxY = this.visibleMaxY;
-      const columns = this.tileColumns;
-      const lastColumn = columns - 1;
-      const lastRow = this.tileRows - 1;
-      let cell = this._projectCursor;
-      while (cell < pointCount) {
-        const end = Math.min(pointCount, cell + CELLS_PER_DEADLINE_CHECK);
-        for (; cell < end; cell++) {
-          keys[cell] = NOT_A_CANDIDATE;
-          if (!(transparency[cell] >= POINT_VISIBILITY_THRESHOLD)) continue;
-          // The arithmetic of `_project`, written out for the pass over
-          // every cell.
-          const base = cell * dimension;
-          const px = positions[base];
-          const py = dimension > 1 ? positions[base + 1] : 0;
-          const pz = dimension > 2 ? positions[base + 2] : 0;
-          const clipW = m3 * px + m7 * py + m11 * pz + m15;
-          if (Math.abs(clipW) < 1e-10) continue;
-          const ndcZ = (m2 * px + m6 * py + m10 * pz + m14) / clipW;
-          if (ndcZ < -1 || ndcZ > 1) continue;
-          const screenX = ((m0 * px + m4 * py + m8 * pz + m12) / clipW + 1) * 0.5 * vpWidth;
-          const screenY = (1 - (m1 * px + m5 * py + m9 * pz + m13) / clipW) * 0.5 * vpHeight;
-          if (!(screenX >= minX && screenX <= maxX && screenY >= minY && screenY <= maxY)) {
-            continue;
-          }
-          const column = Math.min(lastColumn, Math.floor((screenX - minX) / LASSO_TILE_PX));
-          const row = Math.min(lastRow, Math.floor((screenY - minY) / LASSO_TILE_PX));
-          const key = row * columns + column;
-          keys[cell] = key;
-          counts[key + 1]++;
-        }
-        if (cell < pointCount && now() >= deadline) {
-          this._projectCursor = cell;
-          return false;
-        }
-      }
-      this._projectCursor = cell;
-      buckets.finishCounting();
-      this._phase = 'place';
-      if (now() >= deadline) return false;
-    }
-    if (this._phase === 'place') {
-      if (!this._buckets.place(deadline)) return false;
-      this._phase = 'ready';
-      this._applyPending();
-    }
+    if (!this.projected.prepare(deadline)) return false;
+    this._applyPending();
     return true;
   }
 
@@ -339,8 +487,8 @@ export class LassoHitTest {
     if (!Number.isFinite(canvasX) || !Number.isFinite(canvasY)) {
       throw new TypeError('Lasso vertices must be finite.');
     }
-    this._xs.push(canvasX - this.vpOffsetX);
-    this._ys.push(canvasY - this.vpOffsetY);
+    this._xs.push(this.projected.toPaneX(canvasX));
+    this._ys.push(this.projected.toPaneY(canvasY));
     if (this.ready) this._applyPending();
   }
 
@@ -357,32 +505,32 @@ export class LassoHitTest {
    * vertex `n` is appended to vertices 0 .. n-1.
    */
   _applyTriangle(n) {
+    const projected = this.projected;
     const xs = this._xs;
     const ys = this._ys;
     // a = v_0, b = v_{n-1} (previous last), c = v_n (new last).
     const ax = xs[0], ay = ys[0];
     const bx = xs[n - 1], by = ys[n - 1];
     const cx = xs[n], cy = ys[n];
-    const bandMin = Math.min(ay, by, cy) - LASSO_TILE_MARGIN_PX;
-    const bandMax = Math.max(ay, by, cy) + LASSO_TILE_MARGIN_PX;
-    const minX = this.visibleMinX;
-    const minY = this.visibleMinY;
-    if (bandMax < minY || bandMin > this.visibleMaxY) return;
-    const columns = this.tileColumns;
+    const bandMin = Math.min(ay, by, cy) - TILE_MARGIN_PX;
+    const bandMax = Math.max(ay, by, cy) + TILE_MARGIN_PX;
+    const minX = projected.visibleMinX;
+    const minY = projected.visibleMinY;
+    if (bandMax < minY || bandMin > projected.visibleMaxY) return;
+    const columns = projected.tileColumns;
     const lastColumn = columns - 1;
-    const lastRow = this.tileRows - 1;
-    const firstRow = Math.max(0, Math.floor((bandMin - minY) / LASSO_TILE_PX));
-    const finalRow = Math.min(lastRow, Math.floor((bandMax - minY) / LASSO_TILE_PX));
-    const { start, order } = this._buckets;
+    const lastRow = projected.tileRows - 1;
+    const firstRow = Math.max(0, Math.floor((bandMin - minY) / SCREEN_TILE_PX));
+    const finalRow = Math.min(lastRow, Math.floor((bandMax - minY) / SCREEN_TILE_PX));
+    const { start, order, xs: cellXs, ys: cellYs } = projected;
     const words = this._parity.words;
-    const screen = this._screen;
     let sizeChange = 0;
     for (let row = firstRow; row <= finalRow; row++) {
       // The row's cells lie in [rowTop, rowTop + tile) up to rounding; the
       // margin covers that, and a last row also holds cells clamped from
       // the presented rectangle's bottom edge.
-      const top = minY + row * LASSO_TILE_PX - LASSO_TILE_MARGIN_PX;
-      const bottom = minY + (row + 1) * LASSO_TILE_PX + LASSO_TILE_MARGIN_PX;
+      const top = minY + row * SCREEN_TILE_PX - TILE_MARGIN_PX;
+      const bottom = minY + (row + 1) * SCREEN_TILE_PX + TILE_MARGIN_PX;
       let left = Infinity;
       let right = -Infinity;
       // The x extent of each edge over the row. Outside the union of these
@@ -405,19 +553,18 @@ export class LassoHitTest {
       if (left > right) continue;
       const firstColumn = Math.max(
         0,
-        Math.floor((left - LASSO_TILE_MARGIN_PX - minX) / LASSO_TILE_PX)
+        Math.floor((left - TILE_MARGIN_PX - minX) / SCREEN_TILE_PX)
       );
       const finalColumn = Math.min(
         lastColumn,
-        Math.floor((right + LASSO_TILE_MARGIN_PX - minX) / LASSO_TILE_PX)
+        Math.floor((right + TILE_MARGIN_PX - minX) / SCREEN_TILE_PX)
       );
       if (firstColumn > finalColumn) continue;
       const end = start[row * columns + finalColumn + 1];
       for (let k = start[row * columns + firstColumn]; k < end; k++) {
         const cell = order[k];
-        this._project(cell);
-        const x = screen[0];
-        const y = screen[1];
+        const x = cellXs[k];
+        const y = cellYs[k];
         // The full test's crossing expression, for edges (i, j) taken as
         // (v_0, v_{n-1}), (v_n, v_{n-1}) and (v_0, v_n).
         const closedBefore =
@@ -449,6 +596,344 @@ export class LassoHitTest {
     }
     if (this._xs.length < 3) return new CellSet(this.pointCount);
     return this._parity;
+  }
+}
+
+/** Where a cell's nearest point on a stroke lies on its nearest segment. */
+const ON_SEGMENT = 0;
+const AT_SEGMENT_START = 1;
+const AT_SEGMENT_END = 2;
+
+/**
+ * The cells drawn within a band either side of an open stroke on one pane,
+ * each on its side: the cells a line drawn across a cluster cuts, as the
+ * pane's projection (`ProjectedCells`) places them.
+ *
+ * A cell is in the band when its distance to the polyline (the nearest of
+ * its segments) is at most `band` CSS pixels. Its side is that of its nearest
+ * point, seen walking the stroke from its first vertex to its last, with
+ * y down the screen: on a segment's inside, the sign of the cross product of
+ * the segment's direction and the cell's offset from its start (positive is
+ * the right hand); at a vertex where the stroke turns, the outer side of the
+ * turn (the cells nearest a turn's vertex lie around its outside); at a
+ * vertex where it goes straight on or doubles back, the incoming segment's
+ * sign. A cell exactly on the line, or nearest one of the two end caps (past
+ * the first or the last vertex), has no side and is in neither list.
+ * Distances tie to the earlier segment.
+ *
+ * The pass runs in slices against a deadline (`prepare(deadline)`), the
+ * projection's first; the sides are answered once it is complete.
+ */
+export class StrokeBandHitTest {
+  /**
+   * @param {object} options
+   * @param {ProjectedCells} options.projected - The pane's cells under the stroke's camera.
+   * @param {ReadonlyArray<{x: number, y: number}>} options.points - The stroke's
+   *   vertices in drawing order, canvas-local CSS pixels; at least two.
+   * @param {number} options.band - CSS pixels either side of the stroke; positive.
+   */
+  constructor({ projected, points, band }) {
+    this.projected = requireProjected(projected, 'Stroke band hit test');
+    if (!Array.isArray(points) || points.length < 2) {
+      throw new TypeError('A stroke band is drawn along at least two vertices.');
+    }
+    if (!Number.isFinite(band) || band <= 0) {
+      throw new RangeError('A stroke band is a positive finite number of pixels wide.');
+    }
+    const xs = new Float64Array(points.length);
+    const ys = new Float64Array(points.length);
+    for (let index = 0; index < points.length; index++) {
+      const point = points[index];
+      if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
+        throw new TypeError('Stroke vertices must be finite.');
+      }
+      xs[index] = projected.toPaneX(point.x);
+      ys[index] = projected.toPaneY(point.y);
+    }
+    this.band = band;
+    this._xs = xs;
+    this._ys = ys;
+    this._segment = 0;
+    // The cells met in the band: for each, its slot in the candidate lists
+    // (`_slotOf`, read only where `_met` holds the cell).
+    this._met = null;
+    this._slotOf = null;
+    this._cells = new Uint32Array(1024);
+    this._cellXs = new Float64Array(1024);
+    this._cellYs = new Float64Array(1024);
+    this._distances = new Float64Array(1024);
+    this._segments = new Uint32Array(1024);
+    this._places = new Uint8Array(1024);
+    this._candidates = 0;
+    this._sides = null;
+  }
+
+  /**
+   * Advance the pass until `deadline`; Infinity finishes it.
+   *
+   * @param {number} deadline
+   * @returns {boolean} true when the sides are known
+   */
+  prepare(deadline) {
+    if (this._sides !== null) return true;
+    if (!this.projected.prepare(deadline)) return false;
+    if (this._met === null) {
+      this._met = new CellSet(this.projected.pointCount);
+      this._slotOf = new Uint32Array(this.projected.pointCount);
+    }
+    const segmentCount = this._xs.length - 1;
+    while (this._segment < segmentCount) {
+      this._meetSegment(this._segment);
+      this._segment++;
+      if (this._segment < segmentCount && now() >= deadline) return false;
+    }
+    this._sides = this._classify();
+    this._met = null;
+    this._slotOf = null;
+    return true;
+  }
+
+  /** Keep, for each cell in the band of segment `s`, the nearer of its record and `s`. */
+  _meetSegment(s) {
+    const projected = this.projected;
+    const ax = this._xs[s], ay = this._ys[s];
+    const bx = this._xs[s + 1], by = this._ys[s + 1];
+    const band = this.band;
+    const bandSquared = band * band;
+    const reach = band + TILE_MARGIN_PX;
+    const minX = Math.min(ax, bx) - reach;
+    const maxX = Math.max(ax, bx) + reach;
+    const minY = Math.min(ay, by) - reach;
+    const maxY = Math.max(ay, by) + reach;
+    if (
+      maxX < projected.visibleMinX || minX > projected.visibleMaxX ||
+      maxY < projected.visibleMinY || minY > projected.visibleMaxY
+    ) {
+      return;
+    }
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lengthSquared = dx * dx + dy * dy;
+    const firstColumn = projected.columnOf(minX);
+    const finalColumn = projected.columnOf(maxX);
+    const firstRow = projected.rowOf(minY);
+    const finalRow = projected.rowOf(maxY);
+    const columns = projected.tileColumns;
+    const { start, order, xs: cellXs, ys: cellYs } = projected;
+    const met = this._met;
+    const words = met.words;
+    const slotOf = this._slotOf;
+    for (let row = firstRow; row <= finalRow; row++) {
+      const end = start[row * columns + finalColumn + 1];
+      for (let k = start[row * columns + firstColumn]; k < end; k++) {
+        const x = cellXs[k];
+        const y = cellYs[k];
+        const px = x - ax;
+        const py = y - ay;
+        // The nearest point of the segment: its start, its end (each read
+        // exactly, so the two segments of a vertex measure it alike), or
+        // the foot of the perpendicular.
+        const along = lengthSquared > 0 ? (px * dx + py * dy) / lengthSquared : 0;
+        let place;
+        let distanceSquared;
+        if (along <= 0) {
+          place = AT_SEGMENT_START;
+          distanceSquared = px * px + py * py;
+        } else if (along >= 1) {
+          place = AT_SEGMENT_END;
+          const ex = x - bx;
+          const ey = y - by;
+          distanceSquared = ex * ex + ey * ey;
+        } else {
+          place = ON_SEGMENT;
+          const fx = px - along * dx;
+          const fy = py - along * dy;
+          distanceSquared = fx * fx + fy * fy;
+        }
+        if (!(distanceSquared <= bandSquared)) continue;
+        const cell = order[k];
+        const word = cell >>> 5;
+        const bit = 1 << (cell & 31);
+        if ((words[word] & bit) === 0) {
+          words[word] |= bit;
+          slotOf[cell] = this._append(cell, x, y, distanceSquared, s, place);
+        } else {
+          const slot = slotOf[cell];
+          // Strictly nearer only: a tie keeps the earlier segment.
+          if (distanceSquared < this._distances[slot]) {
+            this._distances[slot] = distanceSquared;
+            this._segments[slot] = s;
+            this._places[slot] = place;
+          }
+        }
+      }
+    }
+  }
+
+  _append(cell, x, y, distanceSquared, segment, place) {
+    const slot = this._candidates;
+    if (slot === this._cells.length) {
+      const size = slot * 2;
+      this._cells = growTyped(this._cells, size);
+      this._cellXs = growTyped(this._cellXs, size);
+      this._cellYs = growTyped(this._cellYs, size);
+      this._distances = growTyped(this._distances, size);
+      this._segments = growTyped(this._segments, size);
+      this._places = growTyped(this._places, size);
+    }
+    this._cells[slot] = cell;
+    this._cellXs[slot] = x;
+    this._cellYs[slot] = y;
+    this._distances[slot] = distanceSquared;
+    this._segments[slot] = segment;
+    this._places[slot] = place;
+    this._candidates = slot + 1;
+    return slot;
+  }
+
+  /** Each candidate's side, by the rule of the class; ascending cells. */
+  _classify() {
+    const xs = this._xs;
+    const ys = this._ys;
+    const lastSegment = xs.length - 2;
+    const cellXs = this._cellXs;
+    const cellYs = this._cellYs;
+    let leftCount = 0;
+    let rightCount = 0;
+    const sideOf = new Int8Array(this._candidates);
+    for (let slot = 0; slot < this._candidates; slot++) {
+      let segment = this._segments[slot];
+      const place = this._places[slot];
+      if (segment === 0 && place === AT_SEGMENT_START) continue;
+      if (segment === lastSegment && place === AT_SEGMENT_END) continue;
+      const x = cellXs[slot];
+      const y = cellYs[slot];
+      let cross;
+      if (place === ON_SEGMENT) {
+        cross = crossFrom(xs, ys, segment, x, y);
+      } else {
+        // At a vertex: the segments into and out of it.
+        if (place === AT_SEGMENT_START) segment -= 1;
+        const vertex = segment + 1;
+        const inX = xs[vertex] - xs[segment];
+        const inY = ys[vertex] - ys[segment];
+        const outX = xs[vertex + 1] - xs[vertex];
+        const outY = ys[vertex + 1] - ys[vertex];
+        const turn = inX * outY - inY * outX;
+        cross = turn !== 0
+          ? -turn
+          : inX * (y - ys[vertex]) - inY * (x - xs[vertex]);
+      }
+      if (cross === 0 || Number.isNaN(cross)) continue;
+      if (cross < 0) {
+        sideOf[slot] = -1;
+        leftCount++;
+      } else {
+        sideOf[slot] = 1;
+        rightCount++;
+      }
+    }
+    const left = new Uint32Array(leftCount);
+    const right = new Uint32Array(rightCount);
+    let l = 0;
+    let r = 0;
+    for (let slot = 0; slot < this._candidates; slot++) {
+      if (sideOf[slot] === -1) left[l++] = this._cells[slot];
+      else if (sideOf[slot] === 1) right[r++] = this._cells[slot];
+    }
+    left.sort();
+    right.sort();
+    return { left, right };
+  }
+
+  /**
+   * The band's cells by side, open positions in ascending order (the
+   * caller may keep them). Only once `ready`.
+   *
+   * @returns {{left: Uint32Array, right: Uint32Array}}
+   */
+  sides() {
+    if (this._sides === null) {
+      throw new Error('Stroke band hit test is still measuring; call prepare() first.');
+    }
+    return this._sides;
+  }
+}
+
+/** The cross product of segment `s`'s direction and (x, y)'s offset from its start. */
+function crossFrom(xs, ys, s, x, y) {
+  return (xs[s + 1] - xs[s]) * (y - ys[s]) - (ys[s + 1] - ys[s]) * (x - xs[s]);
+}
+
+function growTyped(array, size) {
+  const grown = new array.constructor(size);
+  grown.set(array);
+  return grown;
+}
+
+/**
+ * The cells of a pane's projection within `radius` CSS pixels of a point
+ * (inclusive), open positions in ascending order: the cells at an end of a
+ * stroke. The projection must be complete.
+ *
+ * @param {object} options
+ * @param {ProjectedCells} options.projected
+ * @param {{x: number, y: number}} options.point - Canvas-local CSS pixels
+ * @param {number} options.radius - Non-negative
+ * @returns {Uint32Array}
+ */
+export function nearCells({ projected, point, radius }) {
+  requireProjected(projected, 'Near cells');
+  requireReady(projected, 'Near cells');
+  if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
+    throw new TypeError('Near cells are found around a finite point.');
+  }
+  if (!Number.isFinite(radius) || radius < 0) {
+    throw new RangeError('Near cells are found within a finite non-negative radius.');
+  }
+  const x = projected.toPaneX(point.x);
+  const y = projected.toPaneY(point.y);
+  const reach = radius + TILE_MARGIN_PX;
+  if (
+    x + reach < projected.visibleMinX || x - reach > projected.visibleMaxX ||
+    y + reach < projected.visibleMinY || y - reach > projected.visibleMaxY
+  ) {
+    return new Uint32Array(0);
+  }
+  const firstColumn = projected.columnOf(x - reach);
+  const finalColumn = projected.columnOf(x + reach);
+  const firstRow = projected.rowOf(y - reach);
+  const finalRow = projected.rowOf(y + reach);
+  const columns = projected.tileColumns;
+  const { start, order, xs: cellXs, ys: cellYs } = projected;
+  const radiusSquared = radius * radius;
+  const found = [];
+  for (let row = firstRow; row <= finalRow; row++) {
+    const end = start[row * columns + finalColumn + 1];
+    for (let k = start[row * columns + firstColumn]; k < end; k++) {
+      const dx = cellXs[k] - x;
+      const dy = cellYs[k] - y;
+      if (dx * dx + dy * dy <= radiusSquared) found.push(order[k]);
+    }
+  }
+  return Uint32Array.from(found).sort();
+}
+
+/**
+ * Prepare a gesture's query in slices of SELECTION_SLICE_MS, one a
+ * macrotask, so the page keeps its frames while a large pane is projected;
+ * settles once `query.prepare` answers true. A signal aborted between two
+ * slices stops it with the signal's reason.
+ *
+ * @param {{prepare(deadline: number): boolean}} query
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<void>}
+ */
+export async function prepareInSlices(query, { signal } = {}) {
+  throwIfAborted(signal);
+  while (!query.prepare(now() + SELECTION_SLICE_MS)) {
+    await yieldToMacrotask();
+    throwIfAborted(signal);
   }
 }
 

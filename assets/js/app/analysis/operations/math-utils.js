@@ -13,7 +13,8 @@
 
 import { expOfNonPositive, log2 } from '../../../numerics/det-math.js';
 import { normalSurvival, tTwoSidedP } from '../../../numerics/special.js';
-import { ascendingOrder, sortedAscending } from '../../../numerics/numeric-order.js';
+import { ascendingOrder, ranksWithTies, sortedAscending } from '../../../numerics/numeric-order.js';
+import { neumaierStep } from '../../../numerics/scores/column-moments.js';
 
 // ============================================================================
 // Basic Statistical Functions
@@ -44,7 +45,7 @@ function compensatedMean(values, pivot) {
     const raw = values[i];
     const value = raw - pivot;
     const total = sum + value;
-    compensation += Math.abs(sum) >= Math.abs(value) ? (sum - total) + value : (value - total) + sum;
+    compensation += neumaierStep(sum, value, total);
     sum = total;
     if (raw < low) low = raw;
     if (raw > high) high = raw;
@@ -363,6 +364,11 @@ export function computeRanks(values) {
  * order of the additions decides the rounding; summing in first-occurrence
  * order keeps the term the same number however the blocks were found.
  *
+ * Values with at most `MAX_TABULATED_DISTINCT_VALUES` distinct numbers are
+ * ranked from their counts, in linear time and with no sort; others from
+ * their ascending order, by the walk every rank of the app takes
+ * (`numeric-order.js` `ranksWithTies`). Both give the same ranks and term.
+ *
  * Values must be finite. -0 and +0 are one tied value, as `===` has them.
  *
  * @param {ArrayLike<number>} values
@@ -395,49 +401,12 @@ export function computeRanksWithTies(values) {
     return { ranks, tieTerm };
   }
 
-  // More distinct values than the tabulation bound: rank through the
-  // linear-time ascending permutation. Equal values (including -0 and +0,
-  // which the order places next to each other) form one block.
-  const order = ascendingOrder(values);
+  // More distinct values than the tabulation bound: the ranks and the tie
+  // term from the linear-time ascending permutation, by the one walk of an
+  // order (`numeric-order.js` `ranksWithTies`, the tie term in the same
+  // first-occurrence order).
   const ranks = new Float64Array(n);
-  /** First occurrence and size of every block of two or more equal values. */
-  const blockFirst = [];
-  const blockSize = [];
-  let tieTerm = 0;
-  let orderIndependent = true;
-  let i = 0;
-  while (i < n) {
-    const v = values[order[i]];
-    let first = order[i];
-    let j = i + 1;
-    while (j < n && values[order[j]] === v) {
-      if (order[j] < first) first = order[j];
-      j++;
-    }
-    const avgRank = (i + j + 1) / 2;
-    for (let k = i; k < j; k++) ranks[order[k]] = avgRank;
-    const count = j - i;
-    if (count > 1) {
-      const term = count * count * count - count;
-      tieTerm += term;
-      if (term > Number.MAX_SAFE_INTEGER) orderIndependent = false;
-      blockFirst.push(first);
-      blockSize.push(count);
-    }
-    i = j;
-  }
-  if (orderIndependent && tieTerm <= Number.MAX_SAFE_INTEGER) {
-    // Every term and every partial sum is an exact integer, so the order the
-    // blocks were added in cannot change the sum.
-    return { ranks, tieTerm };
-  }
-  const blocks = Array.from(blockFirst.keys());
-  blocks.sort((a, b) => blockFirst[a] - blockFirst[b]);
-  tieTerm = 0;
-  for (const block of blocks) {
-    const count = blockSize[block];
-    tieTerm += count * count * count - count;
-  }
+  const tieTerm = ranksWithTies(values, ascendingOrder(values), 0, n, ranks, 0);
   return { ranks, tieTerm };
 }
 

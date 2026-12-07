@@ -28,9 +28,13 @@ drag, is ended at once when the history moves, so a move never starts before it 
 teardown: every dispatch under way ends as a cancellation before the state's owners go, and later ones are refused), `running` (the changes a move
 waits for), `setConfirmer` (asked of every change of an agent:
 `{definition, params, meta, estimate, confirm, detail, stage, asking}`; `asking()` when the person
-is asked, which subscribers hear as `asking` and `answered`), `provideEstimate` (the time, bytes and
+is asked, which subscribers hear as `asking` and `answered`; every other answer an implementation
+awaits of the person, a dialog of the page's own, the browser's file picker or permission prompt, goes
+through `ctx.waitOnPerson(answer)`, so its dispatch waits for the person meanwhile, not for work: `idle`),
+`provideEstimate` (the time, bytes and
 one phrase an action of a type would take, from what the page measured: `analysis.run`,
-`cells.read-genes`, `cells.open`)); `createDomainRegistry` (`provide`, `owner`, `settle`);
+`cells.read-genes`, `cells.open`; and `requires`, the actions its run applies first, whose own
+estimates the dispatcher adds)); `createDomainRegistry` (`provide`, `owner`, `settle`);
 `dispatchFromControl`, `createLatestDispatch`, `reportActionFailure` (`control-dispatch.js`: a control's dispatch, its refusal said in a
 notification).
 
@@ -138,6 +142,9 @@ parameters, and on a file whose bytes are not the pinned ones.
 **Confirm kinds** (`ACTION_CONFIRMS`, each a permission kind of `app/agent/presence/permissions.js`):
 `writes-file`, `deletes-saved`, `large-download`, `publishes`, and `pauses-recording`
 (`history.recording.pause`: while paused, an agent's change cannot be undone on its own).
+`writes-dataset` is asked by an implementation (`ctx.confirmDatasetWrite`) of an action that writes files
+and finds it writes into the dataset's own folder (`history.anndata.save` with `in_place`), as
+`unseen-link` and `replaces-unkept` are; allowing files to be written never allows it.
 
 **Invariants:**
 - Every state change a person can make is an action; a control calls `dispatch`, never a
@@ -151,7 +158,10 @@ parameters, and on a file whose bytes are not the pinned ones.
   key's repeats are no shortcut (`ui/onboarding/keyboard-shortcuts.js`). A change that set off more work
   (an analysis's redraw, its run after a delay) passes it as `after`: it is under way from the
   change (`history.idle` waits for it) and recorded once that work settles, one step holding
-  all of it. An action on its domains, or one that reads them, waits for it before it changes
+  all of it (none where the work resolves `false`: the change never came to be). A change
+  known only once its work ends (a scrub let go, recorded once the view shows the rung) is
+  observed at its event with that work as `after`, never recorded after awaiting it, so
+  `history.idle` covers it from the event on. An action on its domains, or one that reads them, waits for it before it changes
   anything, and a move waits for it (`history.js` `observedRecorded`); the recorder is given the
   dispatch's signal, so a Stop ends that wait.
 - Actions name their targets (fields, categories, genes, views) by name, never by position, so a

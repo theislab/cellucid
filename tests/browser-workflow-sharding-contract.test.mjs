@@ -26,19 +26,19 @@ test('browser CI shards every engine with bounded process generations', async ()
   assert.match(workflow, /schedule:\n\s+- cron: "[^"]+"\n\s+workflow_dispatch:/);
   // The shards are the matrix's own list, every share of one count: how many is the shard-capacity contract's
   // to hold (`browser-shard-capacity-contract`), and everything else here follows the list.
-  const matrix = /os: \$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && '\["ubuntu-latest", "macos-latest", "windows-latest"\]' \|\| '\["ubuntu-latest"\]'\) \}\}\n\s+browser: \[chromium, firefox, webkit\]\n\s+shard: (\[[^\]\n]+\])/.exec(workflow);
-  assert.ok(matrix, 'the browser job\'s matrix lists its operating systems, engines and shards');
-  const shards = JSON.parse(matrix[1]);
+  const { readWorkflow } = await import('./helpers/workflow.mjs');
+  const { matrix } = readWorkflow('test.yml').jobs.browsers.strategy;
+  assert.equal(
+    matrix.os,
+    '${{ fromJSON((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && \'["ubuntu-latest", "macos-latest", "windows-latest"]\' || \'["ubuntu-latest"]\') }}',
+    'every operating system on the schedule and on dispatch, Linux on a push',
+  );
+  assert.deepEqual(matrix.browser, ['chromium', 'firefox', 'webkit']);
+  const shards = matrix.shard;
   assert.deepEqual(shards, Array.from({ length: shards.length }, (_, at) => `${at + 1}/${shards.length}`), 'the shards are every share of one count');
   const [firstShard] = shards;
-  for (const shard of shards) {
-    assert.ok(
-      workflow.includes(
-        `- os: macos-latest\n            browser: webkit\n            shard: "${shard}"`,
-      ),
-      `every push must run macOS WebKit shard ${shard}`,
-    );
-  }
+  // Every push runs macOS WebKit in every shard, and nothing else is added.
+  assert.deepEqual(matrix.include, shards.map(shard => ({ os: 'macos-latest', browser: 'webkit', shard })), 'every push runs macOS WebKit in every shard');
   assert.match(
     workflow,
     /browsers:[\s\S]*?timeout-minutes: 75[\s\S]*?strategy:\n\s+fail-fast: false/,
@@ -126,20 +126,20 @@ test('the control walk runs in a job of its own, a share a job, and not in the b
 
   // The browser shards leave the walk out; the walk job runs it alone
   // (`playwright.config.mjs`), one shard a spec file, on Chromium.
-  assert.match(browsers, /\n    env:\n      CELLUCID_CONTROL_WALK: apart\n/);
-  assert.match(walk, /\n    env:\n      CELLUCID_CONTROL_WALK: only\n/);
+  const { readWorkflow } = await import('./helpers/workflow.mjs');
+  const { jobs } = readWorkflow('test.yml');
+  assert.equal(jobs.browsers.env.CELLUCID_CONTROL_WALK, 'apart');
+  assert.equal(jobs['control-walk'].env.CELLUCID_CONTROL_WALK, 'only');
   assert.match(walk, /name: \$\{\{ matrix\.os \}\} \/ \$\{\{ matrix\.browser \}\} \/ control walk \$\{\{ matrix\.shard \}\}/);
-  assert.match(walk, /\n\s+browser: \[chromium\]\n/);
-  const walkShards = JSON.parse(/\n\s+shard: (\[[^\]\n]+\])\n/.exec(walk)?.[1] ?? 'null');
+  assert.deepEqual(jobs['control-walk'].strategy.matrix.browser, ['chromium']);
+  const walkShards = jobs['control-walk'].strategy.matrix.shard;
   assert.deepEqual(
     walkShards,
     Array.from({ length: shares }, (_, index) => `${index + 1}/${shares}`),
     'the walk job runs a shard for each of the walk\'s spec files',
   );
   // The same operating systems as the browser job's, for every event.
-  const osOf = job => /\n\s+os: (\$\{\{ fromJSON\(.*\) \}\})\n/.exec(job)?.[1];
-  assert.ok(osOf(browsers));
-  assert.equal(osOf(walk), osOf(browsers));
+  assert.equal(jobs['control-walk'].strategy.matrix.os, jobs.browsers.strategy.matrix.os);
   assert.match(walk, /timeout-minutes: 75\n\s+strategy:\n\s+fail-fast: false/);
   assert.match(
     walk,
@@ -242,20 +242,67 @@ test('the walk\'s shares hold every part exactly once, and are filled by weight'
   assertPartition(walkShares(WALK_TESTS, {}, shares), WALK_TESTS, 'no record');
 });
 
+test('the determinism specs split each list into as many parts as a file\'s bound requires, every id in one part', async () => {
+  const { CONFIGURATIONS, PART_CAPACITY, SECTIONS, declaredParts } = await import('./browser/helpers/compute-determinism-parts.mjs');
+  const { partitionBrowserShardInventory, resolveBrowserShardLimits } = await import('../scripts/run-browser-shard-bounded.mjs');
+  const files = await readdir(new URL('./browser/', import.meta.url));
+  // The spec files on disk are the parts the lists make; when a list outgrows them this throws, naming the files.
+  const declared = [...declaredParts(files).entries()].map(([file, part]) => ({ file, ...part }));
+  for (const [word, { ids }] of Object.entries(SECTIONS)) {
+    assert.ok(ids.length > 0, `the ${word} have ids`);
+    for (const configuration of CONFIGURATIONS) {
+      const parts = declared.filter(part => part.word === word && part.configuration === configuration).sort((a, b) => a.part - b.part);
+      assert.equal(parts.length, Math.ceil(ids.length / PART_CAPACITY), `the ${word} in ${configuration.name}: as many parts as the bound requires`);
+      assert.deepEqual(parts.flatMap(part => part.ids), [...ids], `the ${word} in ${configuration.name}: every id in one part, in the list's order`);
+      const lengths = parts.map(part => part.ids.length);
+      assert.ok(Math.max(...lengths) - Math.min(...lengths) <= 1, `the ${word} in ${configuration.name}: parts as long as each other`);
+    }
+  }
+  // Every runner CI uses takes each file, a part, in one browser process.
+  for (const runner of ['Linux', 'macOS', 'Windows']) {
+    const limits = resolveBrowserShardLimits({ RUNNER_OS: runner });
+    for (const { file, ids } of declared) {
+      assert.doesNotThrow(
+        () => partitionBrowserShardInventory([{ file, hostTerminal: false, intensive: false, tests: ids.length }], false, limits),
+        `${runner} holds ${file} in one browser process`,
+      );
+    }
+  }
+
+  // A list one id past its parts' bound asks for one more part, naming every file of it; so does a file of another
+  // name, and a part of no configuration.
+  const programs = SECTIONS.programs.ids;
+  const parts = Math.ceil(programs.length / PART_CAPACITY);
+  const grown = { ...SECTIONS, programs: { ...SECTIONS.programs, ids: [...programs, ...Array.from({ length: parts * PART_CAPACITY - programs.length + 1 }, (_, at) => `grown-${at}`)] } };
+  const more = parts + 1;
+  for (const configuration of CONFIGURATIONS) {
+    const named = Array.from({ length: more }, (_, at) => `compute-determinism-programs-${configuration.name}-${at + 1}-of-${more}.spec.mjs`);
+    assert.throws(() => declaredParts(files, grown), error => named.every(file => error.message.includes(file)), `${configuration.name}'s ${more} files are named`);
+  }
+  assert.throws(() => declaredParts([...files, 'compute-determinism-methods-shared-sources.spec.mjs']), /compute-determinism-methods-shared-sources-1-of-1\.spec\.mjs/);
+  assert.throws(() => declaredParts([...files, 'compute-determinism-methods-elsewhere-1-of-1.spec.mjs']), /compute-determinism-methods-elsewhere-1-of-1\.spec\.mjs/);
+});
+
 /**
  * The browser specs that open a sample of the datasets' catalog, and whether each says so through the one helper
  * (`helpers/datasets-host.mjs` `skipWithoutSample`, a failure where siblings are required): a spec reads the catalog
- * through `datasets-host.mjs` or `pancreas-sample.mjs`.
+ * through `datasets-host.mjs`, `pancreas-sample.mjs` or `suo-sample.mjs`. Those that open Suo at full size
+ * (`suo-sample.mjs`) are `suo`.
  */
 async function sampleSpecs() {
   const files = (await readdir(new URL('./browser/', import.meta.url))).filter(file => file.endsWith('.spec.mjs')).sort();
   const sources = await Promise.all(files.map(file => readFile(new URL(`./browser/${file}`, import.meta.url), 'utf8')));
   const opening = files.map((file, index) => ({
     file: `tests/browser/${file}`,
-    opens: /from '\.\/helpers\/(?:datasets-host|pancreas-sample)\.mjs'/.test(sources[index]),
+    opens: /from '\.\/helpers\/(?:datasets-host|pancreas-sample|suo-sample)\.mjs'/.test(sources[index]),
+    suo: /from '\.\/helpers\/suo-sample\.mjs'/.test(sources[index]),
     skips: /\bskipWithoutSample\(test, /.test(sources[index]),
   })).filter(spec => spec.opens);
-  return { specs: opening.map(spec => spec.file), unsaid: opening.filter(spec => !spec.skips).map(spec => spec.file) };
+  return {
+    specs: opening.map(spec => spec.file),
+    suo: opening.filter(spec => spec.suo).map(spec => spec.file),
+    unsaid: opening.filter(spec => !spec.skips).map(spec => spec.file),
+  };
 }
 
 /** The browser specs that name an interpreter of the real Python or R package (`helpers/viewer-interpreters.mjs`), and the variables they name. */
@@ -290,16 +337,21 @@ test('the viewer specs run in CI against the real packages, with every interpret
   assert.deepEqual(missing, [], 'test files the workflow runs that are not in the repository');
 
   // The job that has the packages runs exactly those specs, whole (no shard, no retry: a retried
-  // viewer spec would hide an intermittent defect), and every contract that asks for the viewers.
+  // viewer spec would hide an intermittent defect), and every contract that asks for the viewers. It runs
+  // in two parts, one browser run each: the specs that open Suo at full size in `suo` (each computes for
+  // minutes at 561,947 cells), every other in `packages`.
   const { readWorkflow } = await import('./helpers/workflow.mjs');
-  const runs = Object.values(readWorkflow('test.yml').jobs)
-    .filter(job => Object.hasOwn(job.env ?? {}, 'CELLUCID_REQUIRE_VIEWERS'))
-    .flatMap(job => job.steps.map(step => String(step.run ?? '')));
-  const browserRuns = runs.filter(run => /\bnpm run test:browser\b/.test(run));
-  assert.equal(browserRuns.length, 1, 'the viewer job makes one browser run');
-  const ran = browserRuns[0].match(/\btests\/browser\/[\w.-]+\.spec\.mjs\b/g) ?? [];
-  assert.deepEqual([...ran].sort(), [...new Set([...specs, ...samples.specs])].sort(), 'the viewer job runs exactly the specs that ask for an interpreter or open a sample');
-  assert.doesNotMatch(browserRuns[0], /--shard|--retries/, 'the viewer specs run whole, never retried');
+  const jobs = Object.values(readWorkflow('test.yml').jobs).filter(job => Object.hasOwn(job.env ?? {}, 'CELLUCID_REQUIRE_VIEWERS'));
+  assert.deepEqual(jobs.map(job => job.strategy.matrix.part), [['packages', 'suo']], 'the viewer job\'s parts');
+  const runs = jobs.flatMap(job => job.steps.map(step => String(step.run ?? '')));
+  const browserSteps = jobs.flatMap(job => job.steps).filter(step => /\bnpm run test:browser\b/.test(String(step.run ?? '')));
+  const partOf = step => /^matrix\.part == '(\w+)'$/.exec(step.if ?? '')?.[1] ?? null;
+  assert.deepEqual(browserSteps.map(partOf).sort(), ['packages', 'suo'], 'the viewer job makes one browser run a part');
+  const ranIn = Object.fromEntries(browserSteps.map(step => [partOf(step), (step.run.match(/\btests\/browser\/[\w.-]+\.spec\.mjs\b/g) ?? []).sort()]));
+  const asked = [...new Set([...specs, ...samples.specs])].sort();
+  assert.deepEqual(ranIn.suo, asked.filter(file => samples.suo.includes(file)), 'the part suo runs exactly the specs that open Suo at full size');
+  assert.deepEqual(ranIn.packages, asked.filter(file => !samples.suo.includes(file)), 'the part packages runs every other spec that asks for an interpreter or opens a sample');
+  for (const step of browserSteps) assert.doesNotMatch(step.run, /--shard|--retries/, 'the viewer specs run whole, never retried');
   const contracts = (await readdir(new URL('./', import.meta.url))).filter(file => file.endsWith('.test.mjs') && file !== 'browser-workflow-sharding-contract.test.mjs');
   for (const file of contracts) {
     if (!/CELLUCID_REQUIRE_VIEWERS/.test(await readFile(new URL(`./${file}`, import.meta.url), 'utf8'))) continue;

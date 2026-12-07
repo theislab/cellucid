@@ -26,7 +26,7 @@ import { checkCorpusEntry } from '../scripts/rds-corpus/check.mjs';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
-import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys } from '../assets/js/data/anndata/transcode/sce.js';
+import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys, reductionKey } from '../assets/js/data/anndata/transcode/sce.js';
 
 const ARCHIVE = new URL('./fixtures/rds/corpus.zip', import.meta.url);
 const CACHE_BYTES = 64 * 1024 * 1024;
@@ -147,6 +147,14 @@ test('a reducedDim whose column names are a table\'s is read as a frame, by the 
   const { positional } = JSON.parse(readFileSync(new URL('./fixtures/reduced-dim-names.json', import.meta.url), 'utf8'));
   assert.ok(positional.length > 0);
   for (const { columns, positional: expected } of positional) assert.equal(positionalColumnNames(columns), expected, JSON.stringify(columns));
+});
+
+test('a reduction is read as the obsm key the shared cases say, one already named as a key as itself', () => {
+  const { keys } = JSON.parse(readFileSync(new URL('./fixtures/reduced-dim-names.json', import.meta.url), 'utf8'));
+  assert.ok(keys.some(({ name, key }) => name === key) && keys.some(({ name, key }) => key === `X_${name}`));
+  for (const { kind, name, key } of keys) assert.equal(reductionKey(name, kind, new Map()), key, `${kind} ${name}`);
+  // A record's key comes first: scanvi written from obsm['scanvi'] is read as scanvi.
+  assert.equal(reductionKey('scanvi', 'seurat', new Map([['scanvi', 'scanvi']])), 'scanvi');
 });
 
 test('a reduction an apply wrote is read under the key it was written from, the default modality\'s alone', () => {

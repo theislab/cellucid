@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -65,6 +65,46 @@ function runsInOwnProcess(file) {
 /** Each running file's way to stop it with what it started (`runFile`). */
 const running = new Set();
 
+// Each file's scratch space is a folder of this run's, its `TMPDIR` (`TEMP`
+// and `TMP` on Windows): what `os.tmpdir()` answers in its thread or process,
+// and where Python, R and the other programs its tests start write their
+// temporary files. It is removed once the file has ended, however it ended:
+// passed, failed, stopped for a stall (a thread terminated, a process group
+// killed, neither able to clean up after itself) or with the run. The run's
+// folder goes when the run ends, on a signal too; one a run killed outright
+// left (its process gone) goes at the start of the next run. The names stay
+// short: a Unix socket's path under them (a Python pool's listener) has about
+// 100 bytes on macOS.
+const SCRATCH_PREFIX = 'cellucid-t';
+const systemScratch = os.tmpdir();
+/** Whether a process of that id is running (one of another user's is: it cannot be signalled). */
+function isRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+/** Remove a scratch folder; one that cannot be removed (a file still held open on Windows) is said, not fatal to the run. */
+function removeScratch(folder) {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    process.stdout.write(`# the scratch folder ${folder} could not be removed: ${error.message}\n`);
+  }
+}
+for (const entry of readdirSync(systemScratch)) {
+  const owner = new RegExp(`^${SCRATCH_PREFIX}(\\d+)$`).exec(entry);
+  if (owner !== null && !isRunning(Number(owner[1]))) removeScratch(path.join(systemScratch, entry));
+}
+const runScratch = path.join(systemScratch, `${SCRATCH_PREFIX}${process.pid}`);
+removeScratch(runScratch);
+mkdirSync(runScratch);
+process.on('exit', () => removeScratch(runScratch));
+/** How many files have had a scratch folder: each its own, by its number. */
+let scratches = 0;
+
 /** Stop `child` and every process it started (a subprocess one of its tests left running). */
 function stopTree(child) {
   if (process.platform === 'win32') {
@@ -115,6 +155,9 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 function runFile(file) {
   return new Promise(resolve => {
     const inProcess = runsInOwnProcess(file);
+    const scratch = path.join(runScratch, String(scratches++));
+    mkdirSync(scratch);
+    const env = { ...process.env, TMPDIR: scratch, TEMP: scratch, TMP: scratch };
     let output = '';
     let pending = '';
     // A monotonic clock: a wall clock the host steps (NTP on a CI machine
@@ -147,6 +190,7 @@ function runFile(file) {
     const settle = (ok, ended) => {
       running.delete(stop);
       clearInterval(watch);
+      removeScratch(scratch);
       const summarized = counts.tests !== undefined;
       resolve({
         file, ok: stalled === null && ok && summarized, output, counts, stalled,
@@ -156,6 +200,7 @@ function runFile(file) {
     if (inProcess) {
       const child = spawn(process.execPath, [...TEST_ARGUMENTS, file], {
         cwd: repositoryRoot,
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
         // Its own process group, so a stopped file takes the processes its tests started with it.
         detached: process.platform !== 'win32',
@@ -178,6 +223,7 @@ function runFile(file) {
       setEnvironmentData(TEST_FILE_REALM, String(realms++));
       const thread = new Worker(pathToFileURL(file), {
         execArgv: [...TEST_ARGUMENTS, '--require', THREAD_GUARD],
+        env,
         workerData: TEST_FILE_THREAD,
         stdout: true,
         stderr: true,

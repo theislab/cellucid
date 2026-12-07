@@ -10,6 +10,11 @@
  * A file that ends before node:test says its summary (`process.exit` in a
  * test) left tests unrun, and fails.
  *
+ * Each file's scratch space (`os.tmpdir()`, `TMPDIR`) is a folder of the
+ * run's, gone once the file has ended, whether it passed, failed, ended early
+ * or was stopped; the run's folder goes when the run is interrupted, and one
+ * a run killed outright left goes at the start of the next run.
+ *
  * A file runs in a worker thread of the runner's process, unless it imports
  * `tests/helpers/process-of-its-own.mjs`: then in a process of its own, and a
  * stalled one is stopped with the processes it started. Each holds every
@@ -21,7 +26,8 @@
 // It runs the runner as a child process.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -29,6 +35,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getHeapStatistics } from 'node:v8';
 
 import { runChild } from './helpers/sync-child.mjs';
+import { until } from './helpers/until.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 /** The line by which a planted file asks for a process of its own, as a test file of the tree writes it. */
@@ -47,6 +54,14 @@ function runWebTests(files, stallMs, env = {}) {
     env: { ...inherited, ...env, CELLUCID_TEST_STALL_MS: String(stallMs) },
   });
 }
+
+/**
+ * The first line of a planted file: it makes a folder in its scratch space and writes its path to `note`, so the test
+ * can look for it after the file has ended.
+ */
+const scratchNoted = note => "import { mkdtempSync as makeScratch, writeFileSync as noteScratch } from 'node:fs';\n"
+  + "import { tmpdir as scratchSpace } from 'node:os';\n"
+  + `noteScratch(${JSON.stringify(note)}, makeScratch(scratchSpace() + '/planted-'));\n`;
 
 /** Whether a process of that id is running. */
 function isRunning(pid) {
@@ -96,10 +111,13 @@ test('a slow file that keeps finishing tests passes; a hung one is stopped and n
       'ends-early': "import test from 'node:test';\ntest('ends the process', () => process.exit(0));\ntest('never runs', () => {});\n",
     };
     const files = [];
+    const notes = [];
     for (const [name, source] of Object.entries(planted)) {
       for (const where of ['thread', 'process']) {
         const file = path.join(dir, `${name}-${where}.test.mjs`);
-        writeFileSync(file, `${where === 'process' ? OWN_PROCESS : ''}${source}`);
+        const note = path.join(dir, `${name}-${where}.scratch`);
+        notes.push(note);
+        writeFileSync(file, `${where === 'process' ? OWN_PROCESS : ''}${scratchNoted(note)}${source}`);
         files.push(file);
       }
     }
@@ -130,6 +148,61 @@ test('a slow file that keeps finishing tests passes; a hung one is stopped and n
     assert.match(output, /ℹ files 13/);
     // One failed test in each of two files, and one failure for each of the nine files that failed outside a test.
     assert.match(output, /^ℹ fail 11$/m, output);
+    // What each file wrote in its scratch space went with it, however it ended.
+    for (const note of notes) {
+      const made = readFileSync(note, 'utf8');
+      assert.notEqual(path.dirname(made), tmpdir(), `${note}: written in a scratch space of the file's own`);
+      assert.equal(existsSync(made), false, `${note}: ${made} is gone`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an interrupted run removes its files\' scratch space; one killed outright is cleaned up by the next run', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cellucid-web-test-scratch-'));
+  /** The runner on a file that makes a folder in its scratch space, names it in `note`, then waits for ever. */
+  const runWaiting = note => {
+    const file = path.join(dir, `${path.basename(note, '.scratch')}.test.mjs`);
+    writeFileSync(file, `${scratchNoted(note)}import test from 'node:test';\ntest('waits', () => new Promise(() => { setInterval(() => {}, 1000); }));\n`);
+    const { NODE_TEST_CONTEXT: _part, ...inherited } = process.env;
+    const runner = spawn(process.execPath, [path.join(ROOT, 'scripts', 'run-web-tests.mjs'), file], { stdio: 'ignore', env: { ...inherited, CELLUCID_TEST_STALL_MS: '300000' } });
+    const ended = new Promise(resolve => { runner.on('exit', (code, signal) => resolve({ code, signal })); });
+    return { runner, ended };
+  };
+  /** The folder of the run a file's scratch folder belongs to. */
+  const runFolderOf = made => path.dirname(path.dirname(made));
+  try {
+    // Interrupted (SIGTERM, as a stopped job or Ctrl-C ends it): the runner stops its files and removes the run's folder.
+    const interrupted = path.join(dir, 'interrupted.scratch');
+    const first = runWaiting(interrupted);
+    try {
+      await until(() => existsSync(interrupted) && readFileSync(interrupted, 'utf8') !== '', 'the file\'s folder made');
+      const made = readFileSync(interrupted, 'utf8');
+      assert.equal(existsSync(made), true);
+      first.runner.kill('SIGTERM');
+      assert.notEqual((await first.ended).code, 0);
+      assert.equal(existsSync(runFolderOf(made)), false, `${runFolderOf(made)} is gone with the run`);
+    } finally {
+      first.runner.kill('SIGKILL');
+    }
+    // Killed outright: nothing of it can clean up, so its folder stays until the next run starts.
+    const killed = path.join(dir, 'killed.scratch');
+    const second = runWaiting(killed);
+    try {
+      await until(() => existsSync(killed) && readFileSync(killed, 'utf8') !== '', 'the file\'s folder made');
+    } finally {
+      second.runner.kill('SIGKILL');
+    }
+    await second.ended;
+    const left = runFolderOf(readFileSync(killed, 'utf8'));
+    assert.equal(existsSync(left), true, 'a run killed outright leaves its folder');
+    const trivial = path.join(dir, 'trivial.test.mjs');
+    writeFileSync(trivial, "import test from 'node:test';\ntest('starts', () => {});\n");
+    const next = runWebTests([trivial], 300_000);
+    assert.equal(next.status, 0, `${next.stdout}\n${next.stderr}`);
+    assert.equal(existsSync(left), false, `${left} is removed by the next run`);
+    assert.deepEqual(readdirSync(tmpdir()).filter(name => name === path.basename(left)), []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

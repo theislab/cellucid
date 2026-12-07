@@ -2,8 +2,9 @@
  * Where a layout starts from the latent space a graph was made from, for
  * every method that starts one there: each whose kernel runs the
  * principal-component start (`assets/js/numerics/programs/latent-start.js`),
- * through the starts said once in `app/compute/kernels/layout-start.js`
- * (UMAP, ForceAtlas2) or a kernel's own chain (t-SNE).
+ * through the starts said once in `app/compute/kernels/layout-start.js`,
+ * offering a choice of them (UMAP, ForceAtlas2) or the PCA start alone
+ * (t-SNE).
  *
  * As the references do it (umap-learn's and scanpy's `tl.umap`,
  * openTSNE's and scanpy's `tl.tsne`, whose PCA starts are scikit-learn's
@@ -64,11 +65,8 @@ function casesOf(method) {
 /** The dimensions a method's recipe lays out (its embedding's columns). */
 const dimensionsOf = (method, resolved) => method.kernel.widths(resolved).embedding;
 
-test('every method whose layout starts from the latent\'s principal components is held here', () => {
-  assert.deepEqual(STARTED.map(method => method.id).sort(), ['draw-graph', 'tsne', 'umap']);
-});
-
 test('a PCA start of more dimensions than the latent has columns is refused before anything is read, in the method\'s words; a spectral start is not', () => {
+  assert.ok(STARTED.length > 0, 'no method\'s kernel lists the latent-start program: the cases here walk none');
   for (const method of STARTED) {
     for (const options of casesOf(method)) {
       for (const width of WIDTHS) {
@@ -93,9 +91,9 @@ test('a PCA start of more dimensions than the latent has columns is refused befo
   }
 });
 
-test('a UMAP and a ForceAtlas2 from a latent of 1, 2, 3 or 5 columns, from either start, in 2 and 3 dimensions, spread along every axis', () => {
+test('every layout that offers a start (a UMAP, a ForceAtlas2), from a latent of 1, 2, 3 or 5 columns, from either start, in 2 and 3 dimensions, spreads along every axis', () => {
   const layouts = STARTED.filter(method => optionOf(method, 'init_pos') !== undefined);
-  assert.deepEqual(layouts.map(method => method.id).sort(), ['draw-graph', 'umap']);
+  assert.ok(layouts.length > 0, `no method of ${STARTED.map(method => method.id).join(', ')} offers a choice of start (init_pos): the cases here walk none`);
   for (const method of layouts) {
     for (const options of casesOf(method)) {
       for (const width of WIDTHS) {

@@ -13,7 +13,7 @@
 
 @import 'tokens/_index.css?v=fa468bb75c49' layer(tokens);
 @import 'themes/_index.css?v=0a07acc97253' layer(themes);
-@import 'base/_index.css?v=c266349e9636' layer(base);
+@import 'base/_index.css?v=8784408da7fd' layer(base);
 
 @import 'components/_welcome.css?v=0a3f7b2745fa' layer(components);
 @import 'layouts/_page.css?v=7e0a64552a4f' layer(layouts);

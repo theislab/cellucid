@@ -33,7 +33,11 @@ export function resolvedMethod(id, options, shape, { feeds = {}, arrays = {}, gr
   return {
     method, params, resolved, shape, feeds, arrays,
     keys: keysAt(method, { params: { ...params, ...resolved.params } }).written,
-    inputs: { rep: { key: LATENT_KEY, columns: resolved.columns.rep ?? null }, graph: { key: graph, columns: null } },
+    // The latent space and the graph; any other input reads nothing here (Leiden's categories to refine, none).
+    inputs: {
+      ...Object.fromEntries(method.inputs.map(input => [input.role, { key: null, columns: null }])),
+      rep: { key: LATENT_KEY, columns: resolved.columns.rep ?? null }, graph: { key: graph, columns: null },
+    },
   };
 }
 
@@ -108,7 +112,7 @@ export const TOTALS_SPEC = Object.freeze({
   describe: () => 'Summed the matrix',
   code: () => 'adata.X.sum(axis=1)',
   cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
-  differsFromScanpy: ['It is a test of a pass.'],
+  differsFromReference: ['It is a test of a pass.'],
 });
 
 /** `TOTALS_SPEC` as a method. */

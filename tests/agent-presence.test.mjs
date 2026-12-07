@@ -171,8 +171,9 @@ test('the confirmer\'s answer is what the agent reads: Allow runs it, Deny refus
 
 test('a confirm card says who asks, what, why, and the parameters; every kind of asking has its reason', () => {
   // Every definition's confirm kind, and the question an opensLinks action asks of its own.
-  // Besides the definitions' kinds, the questions an implementation asks of its own: an unseen link, work not kept.
-  assert.deepEqual(Object.keys(CONFIRM_REASONS).sort(), [...ACTION_CONFIRMS, 'unseen-link', 'replaces-unkept'].sort());
+  // Besides the definitions' kinds, the questions an implementation asks of its own: an unseen link, work not kept,
+  // a write into the dataset's own folder.
+  assert.deepEqual(Object.keys(CONFIRM_REASONS).sort(), [...ACTION_CONFIRMS, 'unseen-link', 'replaces-unkept', 'writes-dataset'].sort());
   const definition = defineAction({
     type: 'dataset.download', title: 'Download a dataset', summary: 'x', group: 'Data',
     params: { type: 'object', additionalProperties: false, properties: { url: { type: 'string' }, cells: { type: 'array', items: { type: 'integer' }, 'x-cells': true } } },
@@ -358,6 +359,32 @@ test('every agent change asks the confirmer with its estimate; reads do not; a m
   assert.equal(asked.at(-1)[3], null, 'the estimate removed');
 });
 
+test('an estimate that names the actions its run requires first has theirs added: time and bytes summed, each said by its title after its own words; heavy by the sum', async () => {
+  const change = (type, title, properties = {}) => defineAction({
+    type, title, summary: 'x', group: 'Demo', params: { type: 'object', additionalProperties: false, properties }, touches: ['layout'], reads: [], effect: 'state', describe: () => title, code: () => 'x',
+  });
+  const catalog = createActionCatalog([change('demo.score', 'Compute a score', { name: { type: 'string' } }), change('demo.plain', 'Plain'), change('demo.analyse', 'Run'), change('demo.bare', 'Bare')]);
+  const dispatcher = createActionDispatcher({ catalog });
+  for (const type of ['demo.score', 'demo.plain', 'demo.analyse', 'demo.bare']) dispatcher.provide(type, () => ({}));
+  const estimates = [];
+  dispatcher.setConfirmer(({ estimate }) => { estimates.push(estimate); return true; });
+  dispatcher.provideEstimate('demo.score', ({ name }) => ({ ms: name === 'a' ? 4_000 : 7_000, bytes: 10, what: `${name} on 6 cells` }));
+  // Each score is under the bar alone; the run that takes both first is over it.
+  const scores = [{ type: 'demo.score', params: { name: 'a' } }, { type: 'demo.score', params: { name: 'b' } }, { type: 'demo.plain' }];
+  dispatcher.provideEstimate('demo.analyse', () => ({ ms: 500, bytes: null, what: 'Signature', requires: scores }));
+  // An action of no measured work of its own: what it requires is its estimate.
+  dispatcher.provideEstimate('demo.bare', () => ({ ms: null, bytes: null, what: '', requires: scores.slice(0, 1) }));
+  await dispatcher.dispatch('demo.analyse', {}, CLAUDE);
+  await dispatcher.dispatch('demo.bare', {}, CLAUDE);
+  assert.deepEqual(estimates, [
+    { ms: 11_500, bytes: 20, what: 'Signature; first Compute a score (a on 6 cells); Compute a score (b on 6 cells); Plain' },
+    { ms: 4_000, bytes: 10, what: 'First Compute a score (a on 6 cells)' },
+  ]);
+  assert.deepEqual([kindsOf({ estimate: estimates[0] }), kindsOf({ estimate: estimates[1] })], [['change', 'heavy'], ['change']]);
+  // The card says them all.
+  assert.ok(['Signature', 'a on 6 cells', 'b on 6 cells', 'Plain'].every(part => estimateText(estimates[0]).includes(part)), estimateText(estimates[0]));
+});
+
 test('permissions: a question\'s kinds, the strictest setting decides, heavy from the estimate, asked again by the handler, a grant for one chat or connection', () => {
   const settings = normalizePermissions(null);
   assert.deepEqual(settings, DEFAULT_PERMISSIONS);
@@ -419,7 +446,7 @@ test('permissions: what a refused agent reads, what every agent is told, and the
   assert.deepEqual(Object.keys(KIND_LABELS), [...PERMISSION_KINDS]);
   assert.equal(permissionsForAgent(normalizePermissions(null)),
     'The person\'s permissions for agents in Cellucid now (Ask before heavy or irreversible): changes in this tab: run without asking. '
-    + 'heavy work (longer than about 10 s); writing files; deleting what was saved; large downloads; publishing; pausing the history; opening links not seen in this tab; replacing work that is not kept: are asked of the person first (you wait for the answer). '
+    + 'heavy work (longer than about 10 s); writing files; writing into a dataset\'s folder; deleting what was saved; large downloads; publishing; pausing the history; opening links not seen in this tab; replacing work that is not kept: are asked of the person first (you wait for the answer). '
     + 'Reads need no permission.');
   assert.match(permissionsForAgent(normalizePermissions({ kinds: PERMISSION_MODES['read-only'].kinds })), /\(Read only\): .*: are refused\. Reads need no permission\.$/);
   assert.equal(estimateText(null), null);

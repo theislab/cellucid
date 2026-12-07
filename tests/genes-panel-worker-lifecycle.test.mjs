@@ -104,7 +104,6 @@ function workerResult() {
     nIn: Uint32Array.of(2, 2),
     nOut: Uint32Array.of(2, 2),
     nAll: Uint32Array.of(4),
-    moments: Float64Array.of(10, 30, 4, 4),
   };
 }
 

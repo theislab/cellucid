@@ -130,7 +130,7 @@ export const QC_METRICS_METHOD = defineMethod({
     { text: 'McCarthy, D. J., Campbell, K. R., Lun, A. T. L. & Wills, Q. F. Scater: pre-processing, quality control, normalization and visualization of single-cell RNA-seq data in R. Bioinformatics 33, 1179-1186 (2017).', doi: '10.1093/bioinformatics/btw777' },
     { text: 'Heumos, L. et al. Best practices for single-cell analysis across modalities. Nat. Rev. Genet. 24, 550-572 (2023).', doi: '10.1038/s41576-023-00586-w' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The gene families are Cellucid\'s patterns of the gene names (human and mouse; a ribosomal gene has a digit after RPS or RPL), not var columns a person writes first.',
     'A number of top genes above the genes is computed (100%), where scanpy raises.',
     'n_genes_by_counts and n_cells_by_counts are int32 and total_counts float32 on every matrix, where scanpy follows the matrix\'s type.',

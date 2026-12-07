@@ -9,11 +9,10 @@
  *
  * Each pass counts the keys by one digit, so it walks the keys and every
  * digit's count: the digit is as wide as costs least for the keys sorted
- * (`digitBitsOf`, 16 bits at most). A fixed 16-bit digit made every sort
- * walk 65,536 counts a pass whatever its keys: a gene's few hundred entries
- * put in open order cost two such walks a gene (`prefix-column-index.js`
- * `fileOrderedAccess`), 6 s of a 30,000-gene differential expression at 1M
- * cells.
+ * (`digitBitsOf`, 16 bits at most): a fixed 16-bit digit would walk 65,536
+ * counts a pass whatever the keys, twice for each gene's few hundred entries
+ * a differential expression puts in open order (`prefix-column-index.js`
+ * `fileOrderedAccess`; measured: 23_decisions_partial_reading.md).
  *
  * The one radix sort of 32-bit keys of the app: the numbers' orders
  * (`numerics/numeric-order.js`) sort their 32-bit keys of float32 values
@@ -34,8 +33,8 @@ const MAX_DIGIT_BITS = 16;
  * keys twice (counted, then moved) and every digit's count twice (cleared,
  * then summed), so `p` passes over keys of `b` bits cost about
  * `p × (2n + 2^ceil(b / p))`: the fewest-cost `p` is taken, its digit
- * `MAX_DIGIT_BITS` wide at most (a fixed 16-bit digit walked 65,536 counts
- * a pass for a few hundred keys). Keys too many for a digit of
+ * `MAX_DIGIT_BITS` wide at most (a fixed 16-bit digit would walk 65,536
+ * counts a pass for a few hundred keys). Keys too many for a digit of
  * `MAX_DIGIT_BITS` to cost more than they do (65,536 and more) take that
  * width with no walk for the largest key: a pass whose digit every key
  * shares moves nothing and is skipped (`digitStarts`). The walk ends at the
@@ -252,12 +251,13 @@ export function sortRangeCarried(keys, order, from, to, spareKeys, spareKeysAt, 
 /**
  * `values` sorted ascending, in place (and returned): the same result as
  * `Uint32Array.prototype.sort`, in sequential radix passes (two for 10M
- * values) and one scratch array instead of a comparison sort (10M values:
- * 239 → 72 ms). Given `scratch` (space for as many values, apart from
- * them: a caller whose output's buffer is free until the sort ends,
- * `numeric-order.js` `sortedAscending`), the sort uses it instead of a new
- * array, and the sorted values are in whichever of the two its last pass
- * wrote: that one is returned, and no pass copies one into the other.
+ * values) and one scratch array instead of a comparison sort, which is the
+ * slower (measured: 37_decisions_analysis.md). Given `scratch` (space for as
+ * many values, apart from them: a caller whose output's buffer is free until
+ * the sort ends, `numeric-order.js` `sortedAscending`), the sort uses it
+ * instead of a new array, and the sorted values are in whichever of the two
+ * its last pass wrote: that one is returned, and no pass copies one into the
+ * other.
  *
  * @param {Uint32Array} values
  * @param {Uint32Array|null} [scratch]

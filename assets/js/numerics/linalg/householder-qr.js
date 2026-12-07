@@ -66,20 +66,21 @@ export const householderQrQAt = (rows, cols) => householderQrRAt(rows, cols) + c
  * decomposes in its scratch, as often as it runs (`../engine/README.md`,
  * the rules a unit obeys).
  *
- * @param {ArrayLike<number>} matrix - At least `rows · cols` values, of which the first are `A`, row-major; read
- *   once, before anything is written (it may be where `Q` is then copied to)
+ * @param {ArrayLike<number>} matrix - At least `at + rows · cols` values, of which those from `at` are `A`,
+ *   row-major; read once, before anything is written (it may be where `Q` is then copied to)
  * @param {number} rows
  * @param {number} cols
  * @param {Float64Array} work - At least `householderQrWorkLength(rows, cols)` values. On return `Q` (`rows × cols`,
  *   row-major, orthonormal columns: the first `min(rows, cols)`) lies at `householderQrQAt(rows, cols)` and `R`
  *   (`cols × cols`, row-major, upper triangular) at `householderQrRAt(rows, cols)`, until it is handed to another
  *   decomposition
+ * @param {number} [at] - Where `A` starts in `matrix`: one of several matrices laid in one array
  */
-export function householderQr(matrix, rows, cols, work) {
+export function householderQr(matrix, rows, cols, work, at = 0) {
   if (!Number.isSafeInteger(rows) || rows < 0) throw new RangeError(`A matrix's rows are a whole number of 0 or more, not ${String(rows)}.`);
   if (!Number.isSafeInteger(cols) || cols < 0) throw new RangeError(`A matrix's columns are a whole number of 0 or more, not ${String(cols)}.`);
-  if (matrix.length < rows * cols) {
-    throw new RangeError(`A matrix of ${formatCountOf(rows, 'row')} and ${formatCountOf(cols, 'column')} holds ${formatCountOf(rows * cols, 'value')}, not ${matrix.length}.`);
+  if (!Number.isSafeInteger(at) || at < 0 || matrix.length < at + rows * cols) {
+    throw new RangeError(`A matrix of ${formatCountOf(rows, 'row')} and ${formatCountOf(cols, 'column')} from position ${String(at)} takes ${formatCountOf(at + rows * cols, 'value')}; its array holds ${matrix.length}.`);
   }
   const length = householderQrWorkLength(rows, cols);
   if (!(work instanceof Float64Array) || work.length < length) {
@@ -93,7 +94,7 @@ export function householderQr(matrix, rows, cols, work) {
   const dots = q0 + rows * cols;
   // Column-major working copy: column j is work[j·rows … j·rows + rows), so every reflection walks memory in order.
   for (let i = 0; i < rows; i++) {
-    for (let j = 0; j < cols; j++) work[j * rows + i] = matrix[i * cols + j];
+    for (let j = 0; j < cols; j++) work[j * rows + i] = matrix[at + i * cols + j];
   }
   // Reflector v_j lies over column j of the copy from row j down, which no later step reads: it differs from the
   // column only in its first entry. vᵀv is 0 for the identity.

@@ -829,7 +829,10 @@ function showsAnother(now, memo) {
 /**
  * Operate a marked control back to `memo` (what it showed before), the way a
  * person does: the option chosen before, the other arrow key, the value typed
- * before, or the same click again (a toggle).
+ * before, or the same click again (a toggle). An option chosen before that a
+ * person cannot choose again (a required option's disabled "Choose…", which
+ * stands only until a choice is named) is not chosen back: the choice stays,
+ * as it does for the person.
  */
 async function undoOperation(page, control, memo) {
   const target = page.locator('[data-walk-target]');
@@ -838,7 +841,8 @@ async function undoOperation(page, control, memo) {
     case 'canvas':
       return;
     case 'select':
-      if (memo.index >= 0) await target.selectOption({ index: memo.index }, options);
+      if (memo.index < 0 || await target.evaluate((select, index) => select.options[index]?.disabled === true, memo.index)) return;
+      await target.selectOption({ index: memo.index }, options);
       return;
     case 'slider': {
       const now = await target.evaluate(element => Number(element.value ?? element.getAttribute('aria-valuenow')));
@@ -1313,7 +1317,8 @@ function createWalk(page) {
           const keysNow = new Set(shownNow.map(item => item.key));
           const changedSurface = surface.some(item => !keysNow.has(item.key)) || shownNow.some(item => !shownBefore.includes(item.key));
           // Or it holds a choice of a form that is a draft (a method's options: no state, so no step, and the
-          // history's load puts nothing of it back): chosen back, so the form's next control meets it as it was.
+          // history's load puts nothing of it back): chosen back where a person can choose it again, so the form's
+          // next control meets it as it was.
           const changedItself = await mark(page, control.key) && showsAnother(await controlValue(page, control), memo);
           if ((changedSurface || changedItself) && await mark(page, control.key)) {
             await timed('operate back', () => undoOperation(page, control, memo));

@@ -87,7 +87,7 @@ export const DIFFMAP = defineMethod({
     { text: 'Coifman, R. R. & Lafon, S. Diffusion maps. Appl. Comput. Harmon. Anal. 21, 5-30 (2006).', doi: '10.1016/j.acha.2006.04.006' },
     { text: 'Haghverdi, L., Buettner, F. & Theis, F. J. Diffusion maps for high-dimensional single-cell analysis of differentiation data. Bioinformatics 31, 2989-2998 (2015).', doi: '10.1093/bioinformatics/btv325' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The eigenvectors are computed by Cellucid\'s own block solver (Chebyshev-filtered subspace iteration, a fixed number of products), not by ARPACK; each component\'s largest entry is positive.',
     'The components are those of the largest eigenvalues, not the largest in magnitude: a graph that is nearly bipartite has eigenvalues near -1, which scanpy can return and this does not.',
     'Each connected part of the graph has its own stationary component, which is 0 off that part; scanpy\'s ARPACK returns some mixture of them.',

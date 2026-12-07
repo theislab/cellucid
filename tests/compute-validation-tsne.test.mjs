@@ -100,22 +100,19 @@ test('t-SNE\'s perplexity and neighbours on few cells: lowered to a third of the
   assert.equal(requiresSentence(METHOD), 'Computes neighbors of its own first, and reuses them while they fit.');
 });
 
-test('tsne: its recipe records openTSNE\'s optimiser, the perplexity the cells hold, and the search of the layout\'s nearest; what it cannot compute is refused first', () => {
+test('tsne: its recipe records openTSNE\'s optimiser, the perplexity the cells hold and the neighbours its kept share counts, and nothing draws; what it cannot compute is refused first', () => {
   const { params, seed, columns } = resolve({});
   assert.deepEqual(params, {
     perplexity: 30, perplexity_used: 30, early_exaggeration: 12, early_exaggeration_iter: 250, exaggeration: 1, n_iter: 500, learning_rate: null,
     momentum: 0.8, start_std: 1e-4, boxes_least: 50, box_width: 1, kl_every: 50, perplexity_steps: 200, perplexity_tolerance: 1e-8, dimensions: 8,
-    kept_neighbors: 15, kept_exact: true,
+    kept_neighbors: 15,
   });
-  // An exact search of the layout's nearest draws nothing; an approximate one draws from the seed.
+  // The layout's nearest are found exactly at every size: the recipe is the same under every seed.
   assert.equal(seed, null);
   assert.deepEqual(columns, {});
   const large = resolve({ random_state: 4 }, { cells: 600_000, width: 24, distances: true });
-  assert.equal(large.seed, 4);
-  assert.equal(large.params.kept_exact, false);
-  assert.deepEqual(Object.keys(large.params).filter(key => key.startsWith('kept_')), [
-    'kept_neighbors', 'kept_exact', 'kept_trees', 'kept_columns_searched', 'kept_columns_joined', 'kept_leaf_size', 'kept_rounds', 'kept_delta',
-  ]);
+  assert.equal(large.seed, null);
+  assert.deepEqual(large.params, resolve({ random_state: 9 }, { cells: 600_000, width: 24, distances: true }).params);
   assert.equal(resolve({}, { cells: 25, width: 4, distances: true }).params.perplexity_used, 8);
   assert.equal(resolve({}, { cells: 40, width: 4, distances: true }).params.perplexity_used, 30);
   assert.equal(resolve({ learning_rate: 200 }).params.learning_rate, 200);

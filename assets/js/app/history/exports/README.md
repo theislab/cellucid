@@ -36,7 +36,10 @@ written with a latent that is not applied (the structures' `with` rule), or
 when it is by the categories of a labeling (a graph of groups, each group's
 size: the structures' `follows` rule) whose column, as the labels plan leaves
 the object, does not hold them in order, a renamed category counting as
-itself (`paga-record.js` `pagaAligned`, the rule the overlay draws by); a data
+itself (`paga-record.js` `pagaAligned`, the rule the overlay draws by); one
+such element the file holds already from its result is held to the same rule
+and, when the apply changes its column, is `remove` (left out of the copy;
+removed from the folder only where an earlier save into it wrote it); a data
 frame's columns are held to the frame rules first. A row
 is named by `elementKey` and planned against what the file holds in that slot
 of that modality (`CopyTarget.keysOf({slot, modality})`); an element on the

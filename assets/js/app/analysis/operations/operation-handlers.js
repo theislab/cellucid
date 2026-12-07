@@ -24,7 +24,6 @@ import {
 } from './math-utils.js';
 import { tTwoSidedP } from '../../../numerics/special.js';
 import {
-  columnMoments,
   createTwoGroupContext,
   geneSampleOf,
   splitTwoGroups,
@@ -36,10 +35,10 @@ import { plotlyBoxCalc } from '../plots/plotly-box-statistics.js';
 import { histogramSamples } from '../plots/plotly-histogram-bins.js';
 import { densityCurveOrPlan } from '../plots/density-curve.js';
 import {
-  agglomerate,
   dendrogramLeafOrder,
+  linkage,
   pairwiseDistanceRows
-} from './hierarchical-clustering.js';
+} from '../../../numerics/hierarchy.js';
 import { markerStatisticsCSV, perCellCSVRows } from './csv-export.js';
 import { clearCellScale, setCellScale } from './task-values.js';
 import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../plots/plotly-violin-density.js';
@@ -503,7 +502,7 @@ function computeDensityPlan(payload) {
 
 /**
  * One block of rows of a clustering's condensed distance matrix
- * (operations/hierarchical-clustering.js).
+ * (numerics/hierarchy.js).
  *
  * @param {{values: ArrayLike<number>, nItems: number, nFeatures: number, metric: string, rowFrom: number, rowTo: number}} payload
  * @returns {{distances: Float64Array}}
@@ -515,14 +514,15 @@ function computePairwiseDistances(payload) {
 
 /**
  * The merges and leaf order of a clustering from its condensed distance
- * blocks (operations/hierarchical-clustering.js).
+ * blocks: scipy's linkage and leaf order (numerics/hierarchy.js).
  *
  * @param {{blocks: Float64Array[], ranges: Array<[number, number]>, nItems: number, linkage: string}} payload
  * @returns {{left: Int32Array, right: Int32Array, height: Float64Array, order: Int32Array}}
  */
 function computeAgglomeration(payload) {
-  const { blocks, ranges, nItems, linkage } = payload;
-  const { left, right, height } = agglomerate(blocks, ranges, nItems, linkage);
+  const { blocks, ranges, nItems, linkage: method } = payload;
+  // The heatmap's tree holds to no reference: each update rounded twice, at the cost of plain arithmetic.
+  const { left, right, height } = linkage(blocks, ranges, nItems, method, false);
   return { left, right, height, order: dendrogramLeafOrder(left, right, nItems) };
 }
 
@@ -537,52 +537,6 @@ function computeCsvExport(payload) {
   const { layout, pages } = payload;
   if (layout === 'marker-statistics') return { rows: markerStatisticsCSV(payload.markers) };
   return { rows: perCellCSVRows(layout, pages) };
-}
-
-/**
- * One gene column's moments over every cell (`gene-statistics.js`
- * `columnMoments`: the mean and centered sum of squares of its finite values,
- * exactly 0 for a constant column; its non-zero finite values; its finite
- * values `n`) -- every cell genes are read for, when they are read for the
- * first `readCells` open cells only (`shared/gene-sample-cells.js`): a
- * sparse column has no entry past them, which is no value, not a zero.
- *
- * @param {Float32Array|import('./gene-statistics.js').GeneSample} column
- * @param {number|null} [readCells]
- * @returns {{mean: number, m2: number, nonZero: number, n: number}}
- */
-export function geneMomentsOf(column, readCells = null) {
-  const sample = geneSampleOf(column, 0);
-  if (readCells === null || readCells >= sample.length) return columnMoments(sample);
-  // A dense column's cells past them are NaN (left out as missing); a
-  // sparse one's are no entries: the cells are those read.
-  const indices = sample.indices;
-  let count = indices.length;
-  while (count > 0 && indices[count - 1] >= readCells) count--;
-  return columnMoments({ length: readCells, indices: indices.subarray(0, count), values: sample.values.subarray(0, count) });
-}
-
-/**
- * The moments of each of a batch of gene columns (`geneMomentsOf`), packed.
- *
- * @param {{columns: Array<Float32Array|import('./gene-statistics.js').GeneSample>, readCells?: number|null}} payload -
- *   `readCells`: genes are read for the first open cells only (`geneMomentsOf`)
- * @returns {{moments: Float64Array}} Four numbers a column: `mean, m2, nonZero, n`
- */
-function computeGeneMoments(payload) {
-  const { columns, readCells = null } = payload;
-  if (!Array.isArray(columns) || columns.length === 0) {
-    throw new TypeError('Gene moment columns must be a non-empty array');
-  }
-  if (readCells !== null && !(Number.isSafeInteger(readCells) && readCells >= 0)) {
-    throw new TypeError('Gene moments read cells must be a count of open cells or null');
-  }
-  const moments = new Float64Array(columns.length * 4);
-  columns.forEach((column, gene) => {
-    const { mean, m2, nonZero, n } = geneMomentsOf(column, readCells);
-    moments.set([mean, m2, nonZero, n], gene * 4);
-  });
-  return { moments };
 }
 
 // ============================================================================
@@ -635,8 +589,6 @@ export function executeOperation(operationType, payload) {
       return computeAgglomeration(payload);
     case OperationType.COMPUTE_CSV_EXPORT:
       return computeCsvExport(payload);
-    case OperationType.COMPUTE_GENE_MOMENTS:
-      return computeGeneMoments(payload);
     // --- composition and dot plot ---
     case OperationType.COMPOSITION_COUNTS:
       return compositionCounts(payload);

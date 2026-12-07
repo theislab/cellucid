@@ -4,6 +4,8 @@ import { CellSet } from '../data/cell-set.js';
 import {
   KnnExpansion,
   LassoHitTest,
+  paneCaptureCells,
+  PATH_VERTEX_STEP_PX,
   ProximityHitTest,
   requireKnnGraph,
   SELECTION_SLICE_MS,
@@ -2573,41 +2575,92 @@ function setOverlayShown(lassoCtx, shown) {
   if (style.display !== display) style.display = display;
 }
 
-function drawLasso({ canvas, lassoCtx, lassoPath }) {
+/**
+ * How a path drawn on the overlay looks, by its role: the one under the
+ * pointer (`live`: a lasso, a stroke being drawn) and one kept on the plot
+ * beside it, dimmed (`kept`: the first region of a pair while the second is
+ * drawn). A closed path (a lasso, a region) is filled; an open one (a line)
+ * is not. Every path is dashed with a dot at each vertex.
+ */
+const OVERLAY_PATH_STYLES = Object.freeze({
+  live: Object.freeze({
+    fill: 'rgba(17, 24, 39, 0.08)',
+    line: 'rgba(17, 24, 39, 0.7)',
+    vertex: 'rgba(17, 24, 39, 0.9)',
+  }),
+  kept: Object.freeze({
+    fill: 'rgba(17, 24, 39, 0.04)',
+    line: 'rgba(17, 24, 39, 0.35)',
+    vertex: 'rgba(17, 24, 39, 0.45)',
+  }),
+});
+const OVERLAY_PATH_LINE_WIDTH = 2;
+const OVERLAY_PATH_DASH = Object.freeze([4, 3]);
+const OVERLAY_PATH_VERTEX_RADIUS = 3;
+
+/**
+ * Draw one path on the overlay, over what is drawn there: its vertices in
+ * canvas-local CSS pixels, joined in order (and the last to the first when
+ * `closed`), in its role's style (`OVERLAY_PATH_STYLES`). A path of fewer
+ * than two vertices draws nothing.
+ *
+ * @param {CanvasRenderingContext2D} lassoCtx
+ * @param {{points: ReadonlyArray<{x: number, y: number}>, closed: boolean, style: keyof typeof OVERLAY_PATH_STYLES}} path
+ */
+function drawStroke(lassoCtx, { points, closed, style }) {
+  const look = OVERLAY_PATH_STYLES[style];
+  if (look === undefined) throw new RangeError(`"${style}" is not an overlay path's style.`);
+  if (!points || points.length < 2) return;
+  lassoCtx.beginPath();
+  lassoCtx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) {
+    lassoCtx.lineTo(points[i].x, points[i].y);
+  }
+  if (closed) {
+    lassoCtx.closePath();
+    lassoCtx.fillStyle = look.fill;
+    lassoCtx.fill();
+  }
+
+  lassoCtx.strokeStyle = look.line;
+  lassoCtx.lineWidth = OVERLAY_PATH_LINE_WIDTH;
+  lassoCtx.setLineDash(OVERLAY_PATH_DASH);
+  lassoCtx.stroke();
+
+  lassoCtx.setLineDash([]);
+  lassoCtx.fillStyle = look.vertex;
+  for (const pt of points) {
+    lassoCtx.beginPath();
+    lassoCtx.arc(pt.x, pt.y, OVERLAY_PATH_VERTEX_RADIUS, 0, Math.PI * 2);
+    lassoCtx.fill();
+  }
+}
+
+/**
+ * Show exactly `paths` on the overlay (`drawStroke` each, in order), or
+ * hide it when none has two vertices.
+ *
+ * @param {{canvas: HTMLCanvasElement, lassoCtx: CanvasRenderingContext2D,
+ *   paths: ReadonlyArray<Parameters<typeof drawStroke>[1]>}} options
+ */
+function paintOverlayPaths({ canvas, lassoCtx, paths }) {
   const rect = canvas.getBoundingClientRect();
   lassoCtx.setTransform(1, 0, 0, 1, 0, 0);
   const dpr = window.devicePixelRatio || 1;
   lassoCtx.scale(dpr, dpr);
   lassoCtx.clearRect(0, 0, rect.width, rect.height);
+  const shown = paths.some(path => path.points && path.points.length >= 2);
+  setOverlayShown(lassoCtx, shown);
+  if (!shown) return;
+  for (const path of paths) drawStroke(lassoCtx, path);
+}
 
-  if (!lassoPath || lassoPath.length < 2) {
-    setOverlayShown(lassoCtx, false);
-    return;
-  }
-  setOverlayShown(lassoCtx, true);
-
-  lassoCtx.beginPath();
-  lassoCtx.moveTo(lassoPath[0].x, lassoPath[0].y);
-  for (let i = 1; i < lassoPath.length; i++) {
-    lassoCtx.lineTo(lassoPath[i].x, lassoPath[i].y);
-  }
-  lassoCtx.closePath();
-
-  lassoCtx.fillStyle = 'rgba(17, 24, 39, 0.08)';
-  lassoCtx.fill();
-
-  lassoCtx.strokeStyle = 'rgba(17, 24, 39, 0.7)';
-  lassoCtx.lineWidth = 2;
-  lassoCtx.setLineDash([4, 3]);
-  lassoCtx.stroke();
-
-  lassoCtx.setLineDash([]);
-  lassoCtx.fillStyle = 'rgba(17, 24, 39, 0.9)';
-  for (const pt of lassoPath) {
-    lassoCtx.beginPath();
-    lassoCtx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
-    lassoCtx.fill();
-  }
+function drawLasso({ canvas, lassoCtx, lassoPath }) {
+  paintOverlayPaths({
+    canvas,
+    lassoCtx,
+    paths: [{ points: lassoPath, closed: true, style: 'live' }],
+  });
 }
 
 function clearLassoOverlay({ canvas, lassoCtx }) {
@@ -3951,6 +4004,84 @@ export class HighlightTools {
   }
 
   /**
+   * Capture the pane under a press as a gesture over it reads it for its
+   * whole length (`PaneCapture`): the pane's projection and presented
+   * rectangle, its view and model matrices copied (so the camera may move
+   * on while the gesture reads the frame it began on), their product, the
+   * owner of its cells, and its filtering's generation. The point must lie
+   * on a pane.
+   *
+   * @param {number} clientX
+   * @param {number} clientY
+   * @param {string} label - Names the gesture in an error
+   * @returns {import('./selection-gesture-queries.js').PaneCapture}
+   */
+  capturePaneAt(clientX, clientY, label) {
+    const ctx = this.getRenderContext();
+    const viewport = captureHighlightViewport(
+      this.getViewportInfoAtScreen(clientX, clientY),
+      this.mat4,
+      `${label} viewport`
+    );
+    const viewId = requireHighlightViewId(viewport.viewId, `${label} viewId`);
+    const spatialOwner = requireSpatialQueryOwner(
+      this.getSpatialQueryOwner(viewId, false),
+      viewId
+    );
+    const viewMatrix = this.mat4.create();
+    this.mat4.copy(
+      viewMatrix,
+      viewport.effectiveViewMatrix === null
+        ? requireHighlightMatrix(ctx.viewMatrix, `${label} view matrix`)
+        : viewport.effectiveViewMatrix
+    );
+    const modelMatrix = this.mat4.create();
+    this.mat4.copy(
+      modelMatrix,
+      requireHighlightMatrix(ctx.modelMatrix, `${label} model matrix`)
+    );
+    const mvpMatrix = this.mat4.create();
+    this.mat4.multiply(mvpMatrix, viewport.projectionMatrix, viewMatrix);
+    this.mat4.multiply(mvpMatrix, mvpMatrix, modelMatrix);
+    return {
+      viewId,
+      viewport,
+      viewMatrix,
+      modelMatrix,
+      mvpMatrix,
+      spatialOwner,
+      transparencyGeneration: this._transparencyGeneration(viewId),
+    };
+  }
+
+  /**
+   * Whether a capture still reads the cells its pane draws: `'current'`;
+   * `'refiltered'` when the pane's filtering changed since (its cells are
+   * projected again under the captured camera); `'stale'` when the pane's
+   * cells were replaced or the pane went (a gesture over it ends).
+   *
+   * @param {import('./selection-gesture-queries.js').PaneCapture} capture
+   * @returns {'current'|'refiltered'|'stale'}
+   */
+  paneCaptureStatus(capture) {
+    if (!this._spatialQueryOwnerIsCurrent(capture.spatialOwner)) return 'stale';
+    return this._transparencyGeneration(capture.viewId) === capture.transparencyGeneration
+      ? 'current'
+      : 'refiltered';
+  }
+
+  /**
+   * Show exactly `paths` on the overlay, or hide it when none has two
+   * vertices (`drawStroke`). The overlay is chrome over the canvas: no
+   * figure or picture reads it.
+   *
+   * @param {ReadonlyArray<Parameters<typeof drawStroke>[1]>} paths
+   */
+  paintOverlayPaths(paths) {
+    paintOverlayPaths({ canvas: this.canvas, lassoCtx: this.lassoCtx, paths });
+  }
+
+  /**
    * The lasso's hit test for the gesture in flight, holding every vertex of
    * `lassoPath`; built when missing or when the pane's filtering changed.
    *
@@ -3962,31 +4093,10 @@ export class HighlightTools {
     const generation = this._transparencyGeneration(context.viewId);
     let record = this._lassoHitTest;
     if (!record || record.owner !== owner || record.generation !== generation) {
-      const viewport = requireHighlightViewport(
-        context.viewport,
-        'Lasso-selection viewport'
-      );
-      const mvpMatrix = this.mat4.create();
-      this.mat4.multiply(
-        mvpMatrix,
-        viewport.projectionMatrix,
-        requireHighlightMatrix(context.viewMatrix, 'Lasso-selection view matrix')
-      );
-      this.mat4.multiply(
-        mvpMatrix,
-        mvpMatrix,
-        requireHighlightMatrix(context.modelMatrix, 'Lasso-selection model matrix')
-      );
       record = {
         owner,
         generation,
-        query: new LassoHitTest({
-          positions: owner.publishedPositions,
-          dimensionLevel: owner.dimensionLevel,
-          transparency: owner.transparency,
-          mvpMatrix,
-          viewport,
-        }),
+        query: new LassoHitTest(paneCaptureCells(context)),
       };
       this._lassoHitTest = record;
     }
@@ -4286,44 +4396,11 @@ export class HighlightTools {
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
 
-      const vpInfo = captureHighlightViewport(
-        this.getViewportInfoAtScreen(e.clientX, e.clientY),
-        this.mat4,
-        'Lasso interaction viewport'
-      );
-      const viewId = requireHighlightViewId(
-        vpInfo.viewId,
-        'Lasso interaction viewId'
-      );
-      const spatialOwner = requireSpatialQueryOwner(
-        this.getSpatialQueryOwner(viewId, false),
-        viewId
-      );
-      const capturedViewMatrix = this.mat4.create();
-      const sourceViewMatrix = vpInfo.effectiveViewMatrix === null
-        ? requireHighlightMatrix(ctx.viewMatrix, 'Lasso interaction view matrix')
-        : vpInfo.effectiveViewMatrix;
-      this.mat4.copy(capturedViewMatrix, sourceViewMatrix);
-      const capturedModelMatrix = this.mat4.create();
-      this.mat4.copy(
-        capturedModelMatrix,
-        requireHighlightMatrix(
-          ctx.modelMatrix,
-          'Lasso interaction model matrix'
-        )
-      );
-
       this.isLassoing = true;
       this.lassoMode = combine;
       this.lassoPath = [{ x: localX, y: localY }];
       this._lassoPreviewPublished = false;
-      this.lassoViewContext = {
-        viewId,
-        viewport: vpInfo,
-        viewMatrix: capturedViewMatrix,
-        modelMatrix: capturedModelMatrix,
-        spatialOwner
-      };
+      this.lassoViewContext = this.capturePaneAt(e.clientX, e.clientY, 'Lasso interaction');
       // Project the cells while the gesture begins.
       this._lassoHitTest = null;
       if (!this._lassoQuery().prepare(performance.now() + SELECTION_SLICE_MS)) {
@@ -4341,36 +4418,14 @@ export class HighlightTools {
       const cellIdx = this.pickCellAtScreen(e.clientX, e.clientY);
 
       // Get view-specific positions for multi-dimensional support
-      const vpInfo = captureHighlightViewport(
-        this.getViewportInfoAtScreen(e.clientX, e.clientY),
-        this.mat4,
-        'Proximity interaction viewport'
-      );
-      const viewId = requireHighlightViewId(
-        vpInfo.viewId,
-        'Proximity interaction viewId'
-      );
-      const spatialOwner = requireSpatialQueryOwner(
-        this.getSpatialQueryOwner(viewId, false),
-        viewId
-      );
+      const {
+        viewport: vpInfo,
+        viewId,
+        spatialOwner,
+        viewMatrix: capturedViewMatrix,
+        modelMatrix: capturedModelMatrix,
+      } = this.capturePaneAt(e.clientX, e.clientY, 'Proximity interaction');
       const positions = spatialOwner.publishedPositions;
-      const capturedViewMatrix = this.mat4.create();
-      const sourceViewMatrix = vpInfo.effectiveViewMatrix === null
-        ? requireHighlightMatrix(
-          ctx.viewMatrix,
-          'Proximity interaction view matrix'
-        )
-        : vpInfo.effectiveViewMatrix;
-      this.mat4.copy(capturedViewMatrix, sourceViewMatrix);
-      const capturedModelMatrix = this.mat4.create();
-      this.mat4.copy(
-        capturedModelMatrix,
-        requireHighlightMatrix(
-          ctx.modelMatrix,
-          'Proximity interaction model matrix'
-        )
-      );
 
       let worldPos = null;
       let clickedCellIdx = cellIdx;
@@ -4602,7 +4657,7 @@ export class HighlightTools {
       const dx = localX - lastPt.x;
       const dy = localY - lastPt.y;
       const dist = Math.sqrt(dx * dx + dy * dy);
-      if (dist >= 3) {
+      if (dist >= PATH_VERTEX_STEP_PX) {
         this.lassoPath.push({ x: localX, y: localY });
         drawLasso({ canvas: this.canvas, lassoCtx: this.lassoCtx, lassoPath: this.lassoPath });
 

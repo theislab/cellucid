@@ -35,7 +35,10 @@
  *   exactly those categories in order, a category the session renames (in
  *   this apply or an earlier one) counting as itself (`followLabelings`): a grouping not applied, a
  *   column the object lacks, or other categories (merged, another column
- *   under the key) leave it out, with why.
+ *   under the key) leave it out, with why. One the object holds already
+ *   from its result is held to the column as the apply leaves it: the apply
+ *   that replaces or relabels that column takes it off the object
+ *   (`remove`), with the same why.
  *   Everything after it is planned against the
  *   object with those elements written: a computed column renamed, relabeled
  *   or recolored in the session is, in the copy. `field-overlays`: renamed obs columns, then
@@ -55,7 +58,9 @@
  *   applied.
  * - **Statuses**: `write` (the dataset lacks it); `unchanged` (it holds it
  *   already: a copy of a copy applies nothing twice); `replace` (a column or
- *   gene set an earlier apply wrote, with `overwrite`); `not-applied` with
+ *   gene set an earlier apply wrote, with `overwrite`); `remove` (a computed
+ *   element it holds that no longer follows its grouping, or in a save into
+ *   the folder one an earlier save wrote that the state let go); `not-applied` with
  *   the reason (a column the person made is never replaced, a column or
  *   category the dataset lacks, a deletion, a presentation domain).
  * - **Cells**: a value names cells by original position; a cell the viewer
@@ -138,7 +143,7 @@ import { MODALITY_KEY } from '../../../data/data-mapping.js';
 import { folderKey, requireElementKey } from '../../../data/anndata/write/names.js';
 import { requireUnsValue } from '../../../data/anndata/write/changes.js';
 import { requireFrameColumns } from '../../../data/kept/computed-format.js';
-import { pagaAligned } from '../../../data/anndata/paga-record.js';
+import { COMPUTE_AGAIN, pagaAligned } from '../../../data/anndata/paga-record.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requireExpressionTransform } from '../../../data/expression-transform.js';
@@ -189,6 +194,12 @@ export const GENE_SETS_UNS_ONLY_NOTE = "The gene sets are kept in uns['cellucid'
   + 'so they have no var columns.';
 /** Where an apply records itself, and where gene sets go (`uns['cellucid']`). */
 export const HISTORY_APPLIED_KEY = 'history_applied';
+/**
+ * Where saves into a Zarr folder record what they wrote (`uns['cellucid']`,
+ * `data/anndata/write/in-place.js`, which keeps it itself): a record of one
+ * folder, which no copy carries into another file.
+ */
+const IN_PLACE_KEY = 'in_place';
 const GENE_SETS_KEY = 'gene_sets';
 /** Where the gene sets of a browser copy were pulled from: the viewer itself, as a live pull says. */
 const PULLED_FROM_VIEWER = 'viewer';
@@ -206,6 +217,8 @@ const foldedElementNote = (element, held) => `The object has ${elementWords({ ..
 const withElementNote = latent => `Written with ${elementWords(latent)}, which is not applied.`;
 const groupingNotAppliedNote = column => `Computed by the groups of ${elementWords(column)}, which is not applied.`;
 const groupingAbsentNote = column => `Computed by the groups of ${elementWords(column)}, which this object does not have.`;
+/** The statuses of an element the `follows` rule holds to its grouping: one the apply writes, and one the object holds. */
+const FOLLOWED_STATUSES = new Set(['write', 'replace', 'unchanged']);
 const ownedAnalysisNote = key => `An earlier apply wrote uns['${key}'] from another result; overwrite replaces it.`;
 const REPLACED_ANALYSIS_NOTE = 'Written by an earlier apply from another result; replaced.';
 const unwritableGroupNote = group => `The group "${group}" cannot be a column name in a file (a / \\ < > : " | ? *, a name a file system reserves, `
@@ -224,6 +237,20 @@ const ownedNote = (name, step) => `An earlier apply (step ${step}) wrote "${name
 const takenSetNote = name => `The object already has a gene set "${name}" that no session wrote; it is never replaced.`;
 const modalityColorsNote = column => `"${column}" is a column of a MuData modality; colors apply to the global obs.`;
 const notCategoricalColorsNote = column => `The obs column "${column}" is not categorical; Scanpy keeps colors for a categorical column only.`;
+/** Why an element the folder holds of its own is not written over by a save into it. */
+const folderOwnElementNote = element => `The folder's own ${elementWords(element)} (no save into it wrote it) is never replaced.`;
+const folderOwnColumnNote = column => `The folder's own obs column "${column}" (no save into it wrote it) is never replaced.`;
+/** An element an earlier save into the folder wrote, replaced or removed by this one: the row's note says which. */
+export const REPLACED_IN_PLACE_NOTE = 'Written by an earlier save into this folder; replaced.';
+export const REMOVED_IN_PLACE_NOTE = 'Written by an earlier save into this folder; the state no longer holds it, so it is removed.';
+/** What a save into the folder never does to its own columns, and a copy does. */
+const FOLDER_NEVER = 'A save into the folder never';
+const inPlaceRenameNote = column => `${FOLDER_NEVER} renames its own column "${column}"; a copy does.`;
+const inPlaceRelabelNote = column => `${FOLDER_NEVER} relabels its own column "${column}"; a copy does.`;
+const inPlaceRecolorNote = column => `${FOLDER_NEVER} rewrites its own uns['${column}_colors']; a copy does.`;
+const folderOwnColorsNote = key => `${FOLDER_NEVER} rewrites its own uns['${key}']; a copy does.`;
+/** The folder's own element by a labeling whose column the save changes: removed by a copy only (`followLabelings`). */
+const folderOwnFollowerNote = (element, why) => `${FOLDER_NEVER} removes its own ${elementWords(element)}; a copy does. ${why}`;
 const missingCategoriesNote = (column, labels) => `Not written: the ${countNoun(labels.length, 'color')} of ${labels.map(label => `"${label}"`).join(', ')}, `
   + `which the obs column "${column}" does not have.`;
 
@@ -455,19 +482,41 @@ function heldKey(target, ref) {
 }
 
 /**
+ * The elements earlier saves into the folder wrote that it holds as they
+ * wrote them: by element key (`elementKey`), the id both marks name
+ * (`uns['cellucid']['in_place']` and the element's own attribute, which
+ * any other writer of the element drops). Only these may a save into the
+ * folder replace or remove (30_writing_in_place.md).
+ *
+ * @param {CopyTarget} target
+ * @returns {Map<string, {id: string, element: {slot: string, key: string, modality: string|null}}>}
+ */
+function inPlaceOwned(target) {
+  const owned = new Map();
+  for (const entry of target.inPlace ?? []) {
+    if (entry.element !== null && entry.mark === entry.id) owned.set(entry.key, { id: entry.id, element: entry.element });
+  }
+  return owned;
+}
+
+/**
  * Each element of every computed result the step mounts, in the value's
  * order, with its status and note decided on its own (`write`, `unchanged`,
  * `replace`, `not-applied`), then by the `with` rule over its result's
  * (`STRUCTURES[…].with`). The `follows` rule needs the labels plan, and is
- * decided after it (`followLabelings`).
+ * decided after it (`followLabelings`). In a save into the folder
+ * (`inPlace`, `inPlaceOwned`'s) an element it holds is replaced only where
+ * an earlier save into it wrote it, whatever `overwrite` says; every other
+ * it holds is its own (`replaces`: the id the folder's marks name now).
  *
  * @param {{results: ReadonlyArray<Object>}|null|undefined} value - The step's `computed` value
  * @param {CopyTarget} target
  * @param {boolean} overwrite
+ * @param {ReturnType<typeof inPlaceOwned>|null} inPlace - Null for a copy
  * @returns {Array<{result: Object, decided: Array<{element: Object, ref: {slot: string, key: string, modality: string|null},
- *   name: string, status: string, note: string|null}>}>}
+ *   name: string, status: string, note: string|null, replaces: string|null}>}>}
  */
-function decideComputed(value, target, overwrite) {
+function decideComputed(value, target, overwrite, inPlace) {
   const owner = new Map();
   for (const entry of computedApplied(target.cellucid)) for (const name of entry.keys) owner.set(name, entry.id);
   return (value?.results ?? []).map(result => {
@@ -479,12 +528,16 @@ function decideComputed(value, target, overwrite) {
       const by = owner.get(name);
       let status;
       let note = null;
+      let replaces = null;
       if (held !== null && held !== ref.key) {
         status = 'not-applied';
         note = foldedElementNote(ref, held);
       } else if (held !== null && by === result.id) {
         status = 'unchanged';
-      } else if (held !== null && by === undefined) {
+      } else if (held !== null && inPlace !== null && !inPlace.has(name)) {
+        status = 'not-applied';
+        note = folderOwnElementNote(ref);
+      } else if (held !== null && inPlace === null && by === undefined) {
         status = 'not-applied';
         note = takenElementNote(ref);
       } else if (!target.carried(result.id)) {
@@ -492,6 +545,10 @@ function decideComputed(value, target, overwrite) {
         note = result.method === PUSHED_METHOD.id ? RECIPE_ONLY_NOTES.pushed : RECIPE_ONLY_NOTES[element.role] ?? RECIPE_ONLY_NOTES.final;
       } else if (held === null) {
         status = 'write';
+      } else if (inPlace !== null) {
+        status = 'replace';
+        note = REPLACED_IN_PLACE_NOTE;
+        replaces = inPlace.get(name).id;
       } else if (overwrite) {
         status = 'replace';
         note = REPLACED_ELEMENT_NOTE;
@@ -504,7 +561,7 @@ function decideComputed(value, target, overwrite) {
         const about = element.about ?? {};
         requireFrameColumns(about.columns, Array.isArray(about.shape) ? about.shape[1] : about.columns?.length ?? 0, `The session's ${elementWords(ref)}`);
       }
-      return { element, ref, name, status, note };
+      return { element, ref, name, status, note, replaces };
     });
     for (const entry of decided) {
       const joined = STRUCTURES[entry.element.structure]?.with ?? null;
@@ -530,22 +587,29 @@ function decideComputed(value, target, overwrite) {
  * grouping is a computed element this apply does not write, the object has
  * no such column, or its categories are others (merged, added, dropped,
  * reordered, another column under the key: `pagaAligned`, the one rule the
- * overlay draws by). An element the object holds already (`unchanged`)
- * stays as it is. A modality's own element is by its modality's column,
- * which an apply never relabels: held to its categories as computed or
- * stored.
+ * overlay draws by). One the object holds already from its result
+ * (`unchanged`) is held to the same rule against the column as the apply
+ * leaves it (its own, where the grouping is not applied): the apply that
+ * replaces or relabels its grouping takes it off the object (`remove`),
+ * with the same note, as a copy leaves out what it would write stale. A
+ * save into the folder removes one only where an earlier save into it wrote
+ * it (`inPlace`); the folder's own is a change only a copy makes. A
+ * modality's own element is by its modality's column, which an apply never
+ * relabels: held to its categories as computed or stored.
  *
  * @param {ReturnType<typeof decideComputed>} results
- * @param {{target: CopyTarget, labels: Awaited<ReturnType<typeof planLabels>>}} after - The object with the computed
- *   columns written, and the labels plan over it
+ * @param {{target: CopyTarget, labels: Awaited<ReturnType<typeof planLabels>>,
+ *   inPlace: ReturnType<typeof inPlaceOwned>|null}} after - The object with the computed columns written, the labels
+ *   plan over it, and in a save into the folder what earlier saves into it wrote (null for a copy)
  */
-async function followLabelings(results, { target, labels }) {
+async function followLabelings(results, { target, labels, inPlace }) {
   const decided = results.flatMap(each => each.decided);
   /** A computed column of the step under `key`, of `modality`'s own or the dataset's. */
   const computedGrouping = (key, modality) => decided.find(entry => entry.ref.slot === 'obs' && entry.ref.key === key && entry.ref.modality === modality);
   const before = new Map([...labels.rename].map(([from, to]) => [to, from]));
   for (const entry of decided) {
-    if (STRUCTURES[entry.element.structure]?.follows !== 'labeling' || (entry.status !== 'write' && entry.status !== 'replace')) continue;
+    if (STRUCTURES[entry.element.structure]?.follows !== 'labeling' || !FOLLOWED_STATUSES.has(entry.status)) continue;
+    const heldAlready = entry.status === 'unchanged';
     const { groups, categories } = entry.element.about ?? {};
     if (typeof groups !== 'string' || !Array.isArray(categories)) {
       throw new TypeError(`The session's ${elementWords(entry.ref)} is by the categories of a labeling, and does not say which (its about's groups and categories).`);
@@ -554,7 +618,7 @@ async function followLabelings(results, { target, labels }) {
     const column = { slot: 'obs', key: groups, modality };
     const grouping = computedGrouping(groups, modality);
     let note = null;
-    if (grouping !== undefined && grouping.status === 'not-applied') {
+    if (!heldAlready && grouping !== undefined && grouping.status === 'not-applied') {
       note = groupingNotAppliedNote(column);
     } else if (modality !== null) {
       // A modality's obs is never relabeled by an apply: its column, as this apply writes it or as stored, holds the
@@ -566,7 +630,7 @@ async function followLabelings(results, { target, labels }) {
       else if (target.keysOf({ slot: 'obs', modality }).includes(groups)) held = await target.column(shown);
       const recorded = categories.map(String);
       if (held === null) note = groupingAbsentNote(column);
-      else note = pagaAligned({ key: entry.ref.key, groups, n: recorded.length, recorded }, held.kind === 'categorical' ? held.categories.map(labelText) : null);
+      else note = pagaAligned({ key: entry.ref.key, groups, n: recorded.length, recorded, again: COMPUTE_AGAIN }, held.kind === 'categorical' ? held.categories.map(labelText) : null);
     } else {
       // The column under the key once the apply's renames are made: renamed to it, or kept under it.
       const source = before.get(groups) ?? (labels.rename.has(groups) || !target.obsColumns.includes(groups) ? null : groups);
@@ -583,28 +647,68 @@ async function followLabelings(results, { target, labels }) {
         const relabeled = labels.relabels.get(source) ?? null;
         // A category renamed counts as itself; categories merged by the apply are fewer, and say so.
         const merged = relabeled !== null && relabeled.categories.length !== held.length;
-        note = pagaAligned({ key: entry.ref.key, groups, n: recorded.length, recorded }, merged ? relabeled.categories.map(labelText) : held);
+        note = pagaAligned({ key: entry.ref.key, groups, n: recorded.length, recorded, again: COMPUTE_AGAIN }, merged ? relabeled.categories.map(labelText) : held);
       }
     }
-    if (note !== null) {
+    if (note === null) continue;
+    if (!heldAlready) {
       entry.status = 'not-applied';
       entry.note = note;
+    } else if (inPlace !== null && !inPlace.has(entry.name)) {
+      entry.status = 'not-applied';
+      entry.note = folderOwnFollowerNote(entry.ref, note);
+    } else {
+      entry.status = 'remove';
+      entry.note = note;
+      entry.replaces = inPlace?.get(entry.name).id ?? null;
     }
   }
 }
 
 /**
- * The rows of the decided elements, the elements written, held and left,
- * and what the object's record of computed results becomes.
+ * The elements a save into the folder removes: each one an earlier save
+ * into it wrote of a computed result (`inPlaceOwned`, and
+ * `uns['cellucid']['computed']` lists the key under the id both marks
+ * name), that no result of the step holds, and whose result a step on the
+ * path from the tracker's opening to this step mounted: the state removed
+ * it. An opening that never mounted it removes nothing it did not see.
  *
  * @param {ReturnType<typeof decideComputed>} results
  * @param {CopyTarget} target
+ * @param {ReturnType<typeof inPlaceOwned>} owned
+ * @param {ReadonlySet<string>} mountedOnPath - The results mounted at any step of the path
+ * @returns {Array<{ref: {slot: string, key: string, modality: string|null}, name: string, id: string}>}
+ */
+function removedInPlace(results, target, owned, mountedOnPath) {
+  const held = new Set(results.flatMap(each => each.decided.map(entry => entry.name)));
+  const keysOfResult = new Map(computedApplied(target.cellucid).map(entry => [entry.id, new Set(entry.keys)]));
+  const removed = [];
+  for (const [name, { id, element }] of owned) {
+    if (held.has(name) || keysOfResult.get(id)?.has(name) !== true || !mountedOnPath.has(id)) continue;
+    removed.push({ ref: element, name, id });
+  }
+  return removed;
+}
+
+/**
+ * The rows of the decided elements and of those removed, the elements
+ * written, held and left, and what the object's record of computed results
+ * becomes: each earlier entry with the keys it still holds (an element
+ * replaced or removed leaves its entry, one the `follows` rule takes off the
+ * object too; in a save into the folder, one the folder no longer holds
+ * too: a replacing save stopped while it hid it), then what this apply
+ * wrote.
+ *
+ * @param {ReturnType<typeof decideComputed>} results
+ * @param {CopyTarget} target
+ * @param {ReturnType<typeof removedInPlace>|null} [removed] - A save into the folder's removals; null for a copy
  * @returns {{rows: object[], written: object[], present: object[], left: object[], record: string|null}}
  *   `written`: the elements written or replaced; `present`: those and the ones the object holds already
- *   (`unchanged`); `left`: the elements not applied; `record`: the JSON text of
+ *   (`unchanged`); `left`: the elements it does not write (not applied, or taken off the object); `record`: the JSON text of
  *   `uns['cellucid']['computed']` once applied, or null when it stays as it is
  */
-function computedRows(results, target) {
+function computedRows(results, target, removed = null) {
+  const inPlace = removed !== null;
   const earlier = computedApplied(target.cellucid);
   const rows = [];
   const written = [];
@@ -612,6 +716,8 @@ function computedRows(results, target) {
   const left = [];
   /** id -> {method, recipe, keys} of what this apply writes. */
   const wrote = new Map();
+  /** What this apply takes off the object: an element the `follows` rule finds stale, and the folder's removals. */
+  const dropped = new Set((removed ?? []).map(entry => entry.name));
   for (const { result, decided } of results) {
     const scoped = result.recipe?.scope?.n ?? null;
     for (const { ref, name, status, note } of decided) {
@@ -620,8 +726,9 @@ function computedRows(results, target) {
         kind: COMPUTED_KIND, domain: 'computed', name, column: null, from: [],
         cells: onAxis && Number.isSafeInteger(scoped) ? scoped : null, status, note,
       });
-      if (status === 'not-applied') {
+      if (status === 'not-applied' || status === 'remove') {
         left.push(ref);
+        if (status === 'remove') dropped.add(name);
         continue;
       }
       present.push(ref);
@@ -631,12 +738,18 @@ function computedRows(results, target) {
       wrote.get(result.id).keys.push(name);
     }
   }
-  if (wrote.size === 0) return { rows, written, present, left, record: null };
+  for (const { name } of removed ?? []) {
+    rows.push({ kind: COMPUTED_KIND, domain: 'computed', name, column: null, from: [], cells: null, status: 'remove', note: REMOVED_IN_PLACE_NOTE });
+  }
+  if (wrote.size === 0 && dropped.size === 0) return { rows, written, present, left, record: null };
   // The record: each earlier result with the keys it still holds, then what this apply wrote.
   const taken = new Set([...wrote.values()].flatMap(entry => entry.keys));
+  // What an earlier save into the folder wrote and the folder no longer holds.
+  const absent = new Set(inPlace ? (target.inPlace ?? []).filter(entry => entry.element === null).map(entry => entry.key) : []);
+  const holds = name => !absent.has(name);
   const entries = [];
   for (const entry of earlier) {
-    const kept = entry.keys.filter(name => !taken.has(name));
+    const kept = entry.keys.filter(name => !taken.has(name) && !dropped.has(name) && holds(name));
     const again = wrote.get(entry.id);
     if (again !== undefined) {
       entries.push({ id: entry.id, method: again.method, recipe: again.recipe, keys: [...kept, ...again.keys] });
@@ -741,20 +854,23 @@ function unwritableRecordNote(record) {
  * without it, a result the session left out (`ANALYSIS_LEFT_OUT_NOTE`) or of
  * another layout (`ANALYSIS_UNREAD_NOTE`), a group or gene no file can name.
  * Its `cells` are the cells it was computed on, its note says so when they
- * are not every cell of the object.
+ * are not every cell of the object. In a save into the folder (`inPlace`) a
+ * key is the folder's own unless an earlier save into it wrote it, and one
+ * that did is replaced whatever `overwrite` says.
  *
  * @param {unknown} value - The step's `analysis` value
  * @param {CopyTarget} target
- * @param {{overwrite: boolean, matrix: string, taken: Iterable<string>}} options - `matrix`: the mapped
- *   matrix at the step (`X`, `raw`, `layer:<name>`), what a result of the mapped one read; `taken`: `uns`
- *   keys the rest of the copy writes
+ * @param {{overwrite: boolean, matrix: string, taken: Iterable<string>, inPlace?: ReturnType<typeof inPlaceOwned>|null}} options -
+ *   `matrix`: the mapped matrix at the step (`X`, `raw`, `layer:<name>`), what a result of the mapped one read;
+ *   `taken`: `uns` keys the rest of the copy writes
  * @returns {Promise<{rows: object[], uns: Record<string, unknown>, record: string|null}>}
  */
-async function planAnalyses(value, target, { overwrite, matrix, taken }) {
+async function planAnalyses(value, target, { overwrite, matrix, taken, inPlace = null }) {
   const earlier = analysesApplied(target.cellucid);
   const listed = new Map(earlier.map(entry => [entry.key, entry]));
   const stored = target.keysOf({ slot: 'uns', modality: null });
-  const own = new Set(stored.filter(key => !listed.has(key)).map(folderKey));
+  const ours = key => (inPlace === null ? listed.has(key) : listed.has(key) && inPlace.has(`uns/${key}`));
+  const own = new Set(stored.filter(key => !ours(key)).map(folderKey));
   const used = new Set([...taken].map(folderKey));
   const rows = [];
   const uns = {};
@@ -805,8 +921,9 @@ async function planAnalyses(value, target, { overwrite, matrix, taken }) {
       wrote.set(key, { kind: 'markers', key, provenance });
       rows.push(row(key, status, note, cells));
     };
-    if (!listed.has(key)) write('write', computedOn);
+    if (!ours(key)) write('write', computedOn);
     else if (sameUnsValue(await target.analysisRecord(key), record)) rows.push(row(key, 'unchanged', computedOn, cells));
+    else if (inPlace !== null) write('replace', REPLACED_IN_PLACE_NOTE);
     else if (overwrite) write('replace', REPLACED_ANALYSIS_NOTE);
     else rows.push(row(key, 'not-applied', ownedAnalysisNote(key), cells));
   }
@@ -892,9 +1009,14 @@ function renamedText(column, renames) {
  * The renames and deletions of a `field-overlays` value as rows against the
  * dataset's obs; `earlier` lists the renames earlier applies recorded.
  * `restored`: by the column the dataset holds, each label an earlier apply
- * of the session gave a category, and the category it was.
+ * of the session gave a category, and the category it was. A save into the
+ * folder (`inPlace`) renames no column, and relabels only a column it may
+ * write (`inPlace.relabels`: one this save writes, or an earlier save into
+ * the folder wrote); every other is not applied, saying a copy does it.
+ *
+ * @param {{relabels: (column: string) => boolean}|null} [inPlace]
  */
-async function planLabels(overlays, target, earlier) {
+async function planLabels(overlays, target, earlier, inPlace = null) {
   const present = target.obsColumns;
   const presentSet = new Set(present);
   const absent = column => {
@@ -922,7 +1044,9 @@ async function planLabels(overlays, target, earlier) {
     }
     if (name === key) continue;
     const reason = absent(key);
-    if (reason === null) {
+    if (reason === null && inPlace !== null) {
+      rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: inPlaceRenameNote(key) }));
+    } else if (reason === null) {
       if (kept.has(name) || targets.has(name)) {
         rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: takenColumnNote(name) }));
         continue;
@@ -975,7 +1099,9 @@ async function planLabels(overlays, target, earlier) {
     // source is gone and only the shared target tells.
     const merged = shared || (hasFrom && hasTo && identity(category) !== identity(name));
     const kind = merged ? 'categories-merged' : 'categories-renamed';
-    if (hasFrom) {
+    if (hasFrom && inPlace !== null && !inPlace.relabels(before)) {
+      rows.push(labelRow(kind, labelText(name), 'not-applied', { column: after, from: [labelText(category)], note: inPlaceRelabelNote(after) }));
+    } else if (hasFrom) {
       if (!byColumn.has(before)) byColumn.set(before, { column, renames: [] });
       byColumn.get(before).renames.push([category, name]);
       renamed.push({ kind: 'category', column: after, from: labelText(category), to: labelText(name) });
@@ -1117,15 +1243,18 @@ function openingPalette(held, count) {
  * the apply's other changes, `unchanged` when they are the same,
  * `not-applied` (with the reason) for a column the dataset lacks, a MuData
  * modality's column, a column that is not categorical, or one with none of
- * the categories recolored.
+ * the categories recolored. A save into the folder (`inPlace`) writes no
+ * colors over the folder's own `uns['<column>_colors']`: not applied, a
+ * copy does it.
  *
  * @param {Map<string, {colors: Map<string, string>, labels: Map<string, unknown>}>} recolored
  * @param {CopyTarget} target
  * @param {{replaced: Map, relabels: Map, rename: Map}} labels - `planLabels`'
  * @param {Map<string, string>} earlierNames - Columns earlier applies renamed, old name to new
+ * @param {ReturnType<typeof inPlaceOwned>|null} [inPlace]
  * @returns {Promise<{rows: object[], recolor: Map<string, string[]>}>}
  */
-async function planColumnColors(recolored, target, labels, earlierNames) {
+async function planColumnColors(recolored, target, labels, earlierNames, inPlace = null) {
   const present = new Set(target.obsColumns);
   const wouldHold = await nextColors(target, labels, [], new Map());
   const rows = [];
@@ -1161,6 +1290,10 @@ async function planColumnColors(recolored, target, labels, earlierNames) {
     const holds = wouldHold.has(after) ? wouldHold.get(after) : await heldColors(target, after);
     if (sameArray(holds, shown)) {
       rows.push(row(after, 'unchanged', note));
+      continue;
+    }
+    if (inPlace !== null && target.unsKeys.includes(`${after}_colors`) && !inPlace.has(`uns/${after}_colors`)) {
+      rows.push(row(after, 'not-applied', inPlaceRecolorNote(after)));
       continue;
     }
     recolor.set(after, shown);
@@ -1283,6 +1416,7 @@ async function planUserFields(fields, target, nObs, unknown, recolors) {
     candidates.push({
       kind: 'user-field', domain: 'field-overlays', name: field.key, column: made.column, cells: made.cells, note: null, colors,
       recolored: field.kind === 'category' && recolored !== undefined && recolored.size > 0,
+      id: `field:${field.source}:${field.id}`,
     });
   }
   return candidates;
@@ -1296,7 +1430,7 @@ function planHighlights(highlights, nObs, unknown) {
     for (const group of page.groups) {
       const name = uniqueColumn(highlightColumn(page.name, page.id, group.label, group.id), taken);
       const made = membershipColumn(group.cells, nObs, unknown);
-      candidates.push({ kind: 'highlight', domain: 'highlights', name, column: made.column, cells: made.cells, note: null });
+      candidates.push({ kind: 'highlight', domain: 'highlights', name, column: made.column, cells: made.cells, note: null, id: `highlight:${page.id}:${group.id}` });
     }
   }
   return candidates;
@@ -1448,11 +1582,20 @@ function expressionValuesOf(value, step) {
  * @param {string} options.version - Cellucid's version (the provenance's `cellucid_version`)
  * @param {string} [options.appliedAt] - When (canonical ISO time, UTC)
  * @param {boolean} [options.overwrite=false]
+ * @param {boolean} [options.inPlace=false] - A save into the Zarr folder the dataset was opened from, not a
+ *   copy (its mode: `save`)
+ * @param {ReadonlySet<string>} [options.mountedOnPath] - A save into the folder's: the computed results mounted at
+ *   any step from the tracker's opening to the step (`removedInPlace`)
  * @returns {Promise<{plan: object, changes: object, provenance: object|null, leftOut: string[],
- *   computed: {written: object[], left: object[]}}>} `computed`: the computed elements the copy writes
- *   (`written`) and the ones it leaves out (`left`), each `{slot, key, modality}`
+ *   computed: {written: object[], left: object[]}, save: InPlaceSave|null, kept: string[]}>} `computed`: the computed
+ *   elements the copy writes (`written`) and the ones it leaves out (`left`), each `{slot, key, modality}`; `save`: in
+ *   place, what the save writes, replaces and removes (`data/anndata/write/in-place.js` `InPlaceSave`, `changes` its
+ *   own); `kept`: in place, the `uns` keys the folder holds of its own that a copy would write over (colors)
  */
-export async function planAnnDataCopy({ choice, valueOf, target: stored, sessionSha256, version, appliedAt = new Date().toISOString(), overwrite = false }) {
+export async function planAnnDataCopy({
+  choice, valueOf, target: stored, sessionSha256, version, appliedAt = new Date().toISOString(), overwrite = false,
+  inPlace = false, mountedOnPath = new Set(),
+}) {
   const { live, step } = choice;
   const hashes = valuesAt(live, step);
   const root = valuesAt(live, live.rootId);
@@ -1466,8 +1609,10 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
   for (const record of applied) for (const column of record.columns) owners.set(column, record.step);
   const earlierRenames = applied.flatMap(record => record.renamed);
 
+  // In a save into the folder, what earlier saves into it wrote and it holds as they wrote it: all it may replace.
+  const owned = inPlace ? inPlaceOwned(stored) : null;
   // The computed elements first: everything after is planned against the object with them written.
-  const decided = decideComputed(valueOf('computed'), stored, overwrite);
+  const decided = decideComputed(valueOf('computed'), stored, overwrite, owned);
   const computedObs = new Set(decided.flatMap(each => each.decided)
     .filter(entry => entry.ref.slot === 'obs' && entry.ref.modality === null && (entry.status === 'write' || entry.status === 'replace'))
     .map(entry => entry.ref.key));
@@ -1478,14 +1623,18 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
   };
 
   const overlays = valueOf('field-overlays');
-  const labels = await planLabels(overlays, target, earlierRenames);
+  const labels = await planLabels(overlays, target, earlierRenames, owned === null ? null : {
+    relabels: column => computedObs.has(column) || owned.has(elementKey({ slot: 'obs', key: column })),
+  });
   // An element by a labeling's categories is held to the column as the labels plan leaves it.
-  await followLabelings(decided, { target, labels });
-  const computed = computedRows(decided, stored);
+  await followLabelings(decided, { target, labels, inPlace: owned });
+  const removed = owned === null ? null : removedInPlace(decided, stored, owned, mountedOnPath);
+  const computed = computedRows(decided, stored, removed);
   const analyses = await planAnalyses(valueOf('analysis'), stored, {
     overwrite,
     matrix: valueOf('mapping')?.expression ?? 'X',
     taken: computed.written.filter(ref => ref.slot === 'uns' && ref.modality === null).map(ref => ref.key),
+    inPlace: owned,
   });
   const presentAfter = new Set([...target.obsColumns.filter(name => !labels.rename.has(name)), ...labels.rename.values()]);
   const oldNameOf = new Map([...labels.rename].map(([from, to]) => [to, from]));
@@ -1499,16 +1648,30 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
       kind: candidate.kind, domain: candidate.domain, name, column: null, from: [], cells: candidate.cells, status, note,
     });
     if (candidate.column === null) return out('not-applied');
-    if (!presentAfter.has(name)) {
-      columns.push({ name, column: candidate.column });
+    const take = (replaces = null) => {
+      columns.push({ name, column: candidate.column, id: candidate.id, replaces });
       written.push({ name, colors: candidate.colors ?? null });
+    };
+    if (owned !== null) {
+      // A column the folder holds in another letter case is the same folder on a file system that folds case.
+      const folded = [...presentAfter].find(held => held !== name && folderKey(held) === folderKey(name));
+      if (folded !== undefined) return out('not-applied', foldedElementNote({ slot: 'obs', key: name }, folded));
+    }
+    if (!presentAfter.has(name)) {
+      take();
       return out('write');
     }
-    if (!owners.has(name)) return out('not-applied', takenColumnNote(name));
+    // In a save into the folder, a column an earlier save into it wrote is its own to replace.
+    const inFolder = owned?.get(elementKey({ slot: 'obs', key: name })) ?? null;
+    if (!owners.has(name) && inFolder === null) return out('not-applied', owned === null ? takenColumnNote(name) : folderOwnColumnNote(name));
     if (sameColumn(await target.column(oldNameOf.get(name) ?? name), candidate.column)) return out('unchanged');
+    if (owned !== null) {
+      if (inFolder === null) return out('not-applied', folderOwnColumnNote(name));
+      take(inFolder.id);
+      return out('replace', REPLACED_IN_PLACE_NOTE);
+    }
     if (overwrite) {
-      columns.push({ name, column: candidate.column });
-      written.push({ name, colors: candidate.colors ?? null });
+      take();
       return out('replace', `Written by an earlier apply (step ${owners.get(name)}); replaced.`);
     }
     return out('not-applied', ownedNote(name, owners.get(name)));
@@ -1530,7 +1693,7 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
   const highlightRows = [];
   for (const candidate of planHighlights(valueOf('highlights'), nObs, unknown)) highlightRows.push(await settle(candidate));
   const columnColors = await planColumnColors(focusedColumnRecolors(valueOf('colors') ?? null, valueOf('views') ?? null), target, labels,
-    new Map(earlierRenames.filter(entry => entry.kind === 'column').map(entry => [entry.from, entry.to])));
+    new Map(earlierRenames.filter(entry => entry.kind === 'column').map(entry => [entry.from, entry.to])), owned);
   // Whether any colors went with a column: a field's, or a recolored dataset column's.
   const colorsWent = recoloredWritten || columnColors.rows.some(row => row.status !== 'not-applied');
   // Whether a Marker genes result went as scanpy keeps it.
@@ -1558,7 +1721,7 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     rows,
   };
   validateRecord('ApplyPlan', plan, 'plan');
-  const writesAnything = rows.some(row => row.status === 'write' || row.status === 'replace');
+  const writesAnything = rows.some(row => row.status === 'write' || row.status === 'replace' || row.status === 'remove');
 
   // The changes a copy writes: relabeled and renamed columns in their
   // places, then the planned columns (replacing one of the same name).
@@ -1568,7 +1731,7 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     obs.push(to === undefined ? { name, column } : { name: to, from: name, column });
   }
   for (const [from, to] of labels.rename) if (!labels.replaced.has(from)) obs.push({ name: to, from, column: null });
-  obs.push(...columns);
+  obs.push(...columns.map(({ name, column }) => ({ name, column })));
 
   const leftOut = [];
   const varChanges = [];
@@ -1580,11 +1743,12 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     } else {
       if (!Array.isArray(target.geneNames)) throw new TypeError('The copy target names no genes of the matrix the data mapping reads.');
       const rowOf = new Map(target.geneNames.map((name, row) => [name, row]));
-      const taken = new Set(target.keysOf({ slot: frame.slot, modality: frame.modality }));
+      // A save into the folder takes a column held in another letter case for the same (a file system may fold case).
+      const taken = new Set(target.keysOf({ slot: frame.slot, modality: frame.modality }).map(key => (inPlace ? folderKey(key) : key)));
       const columnOf = geneSetColumns(valueOf('gene-sets').sets);
       for (const [name, entry] of geneSets.writes) {
         const column = columnOf.get(name);
-        if (taken.has(column) && geneSets.rows.find(each => each.name === name)?.status !== 'replace') {
+        if (taken.has(inPlace ? folderKey(column) : column) && geneSets.rows.find(each => each.name === name)?.status !== 'replace') {
           leftOut.push(`The gene set "${name}" has no ${frame.slot} column: the ${frame.slot} column "${column}" is the dataset's own.`);
           continue;
         }
@@ -1596,7 +1760,7 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
           else values[row] = 1;
         }
         if (missing.length > 0) leftOut.push(`The gene set "${name}" names ${formatCountOf(missing.length, 'gene')} the dataset does not have (${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''}), left out of its ${frame.slot} column.`);
-        varChanges.push({ name: column, column: { kind: 'booleans', values } });
+        varChanges.push({ name: column, column: { kind: 'booleans', values }, id: `gene-set:${name}` });
       }
     }
   }
@@ -1624,15 +1788,143 @@ export async function planAnnDataCopy({ choice, valueOf, target: stored, session
     if (analyses.record !== null) cellucid[ANALYSES_KEY] = analyses.record;
     cellucid[HISTORY_APPLIED_KEY] = JSON.stringify([...applied, provenance]);
   }
-  const changes = { obs, var: varChanges };
+  const changes = { obs, var: varChanges.map(({ name, column }) => ({ name, column })) };
   if (frame !== null) {
     changes.varAxis = frame.varAxis;
     if (frame.modality !== null) changes.varModality = frame.modality;
   }
   const uns = { ...await colorChanges(target, labels, written, columnColors.recolor), ...analyses.uns };
+  // What the `follows` rule takes off the object a copy leaves out, a modality's of the modality's uns; a save into
+  // the folder removes it (`inPlaceSaveOf`).
+  const modalityUns = {};
+  if (owned === null) {
+    for (const { ref, status } of decided.flatMap(each => each.decided)) {
+      if (status !== 'remove') continue;
+      if (ref.modality === null) uns[ref.key] = null;
+      else (modalityUns[ref.modality] ??= {})[ref.key] = null;
+    }
+  }
+  const inFolder = owned === null ? null : inPlaceSaveOf({ decided, removed, labels, columns, varChanges, frame, uns, owned, stored, leftOut });
+  const save = inFolder?.save ?? null;
+  // A copy is another file: the record of what saves into this folder wrote stays with the folder.
+  if (owned === null && stored.cellucid !== null && stored.cellucid !== undefined && Object.hasOwn(stored.cellucid, IN_PLACE_KEY)) {
+    cellucid[IN_PLACE_KEY] = null;
+  }
   if (Object.keys(uns).length > 0) changes.uns = uns;
+  if (Object.keys(modalityUns).length > 0) changes.modalityUns = modalityUns;
   if (Object.keys(cellucid).length > 0) changes.cellucid = cellucid;
-  return { plan, changes, provenance, leftOut, computed: { written: computed.written, left: computed.left } };
+  if (save !== null) save.changes = changes;
+  return { plan, changes, provenance, leftOut, computed: { written: computed.written, left: computed.left }, save, kept: inFolder?.kept ?? [] };
+}
+
+/**
+ * @typedef {Object} InPlaceSave - What a save into the folder writes (`data/anndata/write/in-place.js`'s)
+ * @property {Array<{slot: string, key: string, modality: string|null, id: string}>} write - Every element written,
+ *   with the id its marks name: a computed result's id, a column's or a value's own
+ * @property {Array<{slot: string, key: string, modality: string|null, id: string}>} replace - Of `write`, those an
+ *   earlier save into the folder wrote, with the id both marks name now
+ * @property {Array<{slot: string, key: string, modality: string|null, id: string}>} remove - Elements an earlier save
+ *   into the folder wrote that this one removes, with the id both marks name now
+ * @property {Object} changes - The plan's changes: no rename, no `uns` key removed, never `in_place`
+ */
+
+/**
+ * What a save into the folder writes, replaces and removes, from the plan's
+ * parts, each with the id its marks are to name; `uns` (the changes' `uns`)
+ * loses what the folder holds of its own (said in `leftOut`, and listed in
+ * `kept`: a copy writes it) and every removal (an earlier save's own value
+ * removed instead).
+ *
+ * @returns {{save: InPlaceSave, kept: string[]}}
+ */
+function inPlaceSaveOf({ decided, removed, labels, columns, varChanges, frame, uns, owned, stored, leftOut }) {
+  const kept = [];
+  const write = new Map();
+  const replace = [];
+  const remove = removed.map(({ ref, id }) => ({ ...ref, id }));
+  const put = (ref, id, replaces = null) => {
+    const name = elementKey(ref);
+    if (write.has(name)) return;
+    write.set(name, { ...ref, id });
+    if (replaces !== null) replace.push({ ...ref, id: replaces });
+  };
+  for (const { result, decided: entries } of decided) {
+    for (const entry of entries) {
+      if (entry.status === 'write' || entry.status === 'replace') put(entry.ref, result.id, entry.replaces);
+      // One an earlier save into the folder wrote that no longer follows its grouping (`followLabelings`).
+      else if (entry.status === 'remove') remove.push({ ...entry.ref, id: entry.replaces });
+    }
+  }
+  // A column relabeled in place is one this save writes (above), or one an earlier save into the folder wrote.
+  for (const name of labels.replaced.keys()) {
+    const ref = { slot: 'obs', key: name, modality: null };
+    if (write.has(elementKey(ref))) continue;
+    const inFolder = owned.get(elementKey(ref));
+    put(ref, inFolder.id, inFolder.id);
+  }
+  for (const { name, id, replaces } of columns) put({ slot: 'obs', key: name, modality: null }, id, replaces);
+  for (const { name, id } of varChanges) put({ slot: frame.slot, key: name, modality: frame.modality }, id);
+  for (const [key, value] of Object.entries(uns)) {
+    const ref = { slot: 'uns', key, modality: null };
+    const inFolder = owned.get(elementKey(ref)) ?? null;
+    // A key the folder holds in another letter case is the same file on a folder that folds case.
+    const held = stored.unsKeys.some(name => folderKey(name) === folderKey(key));
+    if (value === null || (held && inFolder === null)) {
+      delete uns[key];
+      if (value === null && inFolder !== null) remove.push({ ...ref, id: inFolder.id });
+      else if (held && value !== null) {
+        kept.push(key);
+        leftOut.push(folderOwnColorsNote(key));
+      }
+      continue;
+    }
+    put(ref, `uns:${key}`, held ? inFolder.id : null);
+  }
+  return { save: { write: [...write.values()], replace, remove, changes: null }, kept };
+}
+
+/**
+ * What a save into the folder does, grouped as its confirmation says it:
+ * the elements it adds, those it replaces and removes (each written by an
+ * earlier save into the folder), the changes only a copy makes (a rename,
+ * a relabel or a recolor of the folder's own), and what neither saves.
+ * Element names as `slot/key` (a modality's `<modality>:slot/key`).
+ *
+ * @param {{plan: {rows: object[]}, save: InPlaceSave, leftOut: string[], kept: string[]}} made - `planAnnDataCopy`'s,
+ *   in place
+ * @returns {{adds: string[], replaces: string[], removes: string[], copyOnly: string[], leftOut: string[]}}
+ */
+export function inPlaceSummary({ plan, save, leftOut, kept }) {
+  const replaced = new Set(save.replace.map(elementKey));
+  const names = save.write.map(elementKey);
+  const copyOnly = [];
+  const otherwise = [];
+  for (const row of plan.rows) {
+    if (row.status !== 'not-applied') continue;
+    if (row.note?.startsWith(FOLDER_NEVER)) copyOnly.push(copyOnlyWords(row));
+    else otherwise.push(`${row.name}: ${row.note}`);
+  }
+  const keptLines = new Set(kept.map(folderOwnColorsNote));
+  for (const key of kept) copyOnly.push(`uns['${key}']`);
+  for (const line of leftOut) if (!keptLines.has(line)) otherwise.push(line);
+  return {
+    adds: names.filter(name => !replaced.has(name)),
+    replaces: names.filter(name => replaced.has(name)),
+    removes: save.remove.map(elementKey),
+    copyOnly,
+    leftOut: otherwise,
+  };
+}
+
+/** A change only a copy makes, in a few words: "renaming cell_type to celltype". */
+function copyOnlyWords(row) {
+  switch (row.kind) {
+    case COMPUTED_KIND: return `removing ${row.name}`;
+    case 'column-renamed': return `renaming ${row.from[0]} to ${row.name}`;
+    case 'categories-merged': return `merging ${row.from[0]} into ${row.name} in ${row.column}`;
+    case 'categories-renamed': return `renaming ${row.from[0]} to ${row.name} in ${row.column}`;
+    default: return `recoloring ${row.name}`;
+  }
 }
 
 /**

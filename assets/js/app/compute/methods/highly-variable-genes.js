@@ -334,7 +334,7 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
   },
   // What each flavour's row cites, of the recipes of that flavour.
   cite: HVG_FLAVOR_IDS.flatMap(id => FLAVOR_SAID[id].cite.map(entry => ({ ...entry, when: params => params.flavor === id }))),
-  differsFromScanpy: [
+  differsFromReference: [
     'Exactly the number of genes asked is selected, in every batch too, ties going to the gene first in the file, where scanpy takes every gene tied with the last.',
     'A gene in fewer cells than Least cells of a gene (20) is not selected, as Single-cell Best Practices filters genes first; its statistics are still written.',
     'The default is the binomial deviance of the counts (scry\'s devianceFeatureSelection), which scanpy does not have.',

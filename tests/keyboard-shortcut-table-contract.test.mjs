@@ -28,10 +28,9 @@ import { sourceFiles } from './helpers/source-files.mjs';
 const ROOT = new URL('../', import.meta.url);
 const read = relative => readFile(new URL(relative, ROOT), 'utf8');
 
-const [viewerSource, highlightRenderer, modeUiSource, graphSource, indexHtml] = await Promise.all([
+const [viewerSource, highlightRenderer, graphSource, indexHtml] = await Promise.all([
   read('assets/js/rendering/viewer.js'),
   read('assets/js/rendering/highlight-renderer.js'),
-  read('assets/js/app/ui/modules/highlight/mode-ui.js'),
   read('assets/js/app/ui/modules/state/graph.js'),
   read('index.html'),
 ]);
@@ -196,11 +195,9 @@ test('the selection rows name the modifiers the one selection gate reads', () =>
   }
 });
 
+// What Escape does (a selection in progress first, then Select mode) is
+// walked on the mode UI itself in `highlight-selection-feedback-contract`.
 test('Escape cancels a selection, then leaves Select mode, as the Selection rows say', () => {
-  assert.match(
-    modeUiSource,
-    /listen\(documentOwner, 'keydown', event => \{\s*\n\s*if \(!isUnclaimedEscape\(event\)\) return;\s*\n\s*if \(!cancelActiveSelection\(\) && !leaveSelectMode\(\)\) return;/,
-  );
   for (const label of [/^cancel selection$/i, /^leave select mode$/i]) {
     const [row] = rowsSaying(label);
     assert.equal(row.group, 'selection');

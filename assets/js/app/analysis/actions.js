@@ -16,6 +16,15 @@
  * `readAnalysisAt` (`ComparisonModule.readPanelUI`), which unmakes a mode it
  * had to make, so the `analysis` domain is as it was.
  *
+ * An analysis whose numbers are Compute's (`analysis-modes.js` `computes`:
+ * Gene signature's scores) runs on them: `analysis.run` requires the steps
+ * its options name (`compute.score-genes` a set), each a step of its own
+ * that finds its result kept when its recipe is mounted, then the analysis
+ * reads what they made. The person's Run of such an analysis dispatches
+ * `analysis.run` (`ComparisonModule.requestRun`), the one path a person, an
+ * agent and a replay take; the analysis reads the computed data through
+ * the link given here (`ComparisonModule.computedResults`).
+ *
  * @module analysis/actions
  */
 
@@ -31,6 +40,8 @@ import { describeProvenance } from './shared/result-provenance.js';
 import { expandPagesWithDerived } from './shared/page-derivation-utils.js';
 import { downloadBlob } from '../utils/download.js';
 import { PLACES } from '../../words/place-names.js';
+import { dispatchFromControl } from '../actions/control-dispatch.js';
+import { specOfRead } from '../../data/kept/computed-format.js';
 
 /**
  * What an analysis's genes are read through of the data mapping
@@ -76,10 +87,14 @@ function plotWords(ui, view) {
  *   dockable: {place: Function},
  *   section: HTMLDetailsElement|null,
  *   describeOpenDataset: () => ({id: string|null, method: string|null, seed: number|null}|null),
- * }} owners
+ *   computed: {value: () => import('../compute/computed-value.js').ComputedValue, statusOf: (id: string) => ({made: boolean}|null),
+ *     subscribe: (listener: () => void) => () => void},
+ *   getAdapter: () => ({computedRead: Function, readUns: Function}|null),
+ * }} owners - `computed`: the page's computed data (`compute/computed-data.js`); `getAdapter`: the reader of the
+ *   dataset shown, which reads a computed element's values
  * @returns {() => void} Removes the actions and the recording.
  */
-export function installAnalysisActions({ actions, comparisonModule, dockable, section, describeOpenDataset }) {
+export function installAnalysisActions({ actions, comparisonModule, dockable, section, describeOpenDataset, computed, getAdapter }) {
   const windows = comparisonModule.getAnalysisWindowManager();
   const dataLayer = comparisonModule.dataLayer;
 
@@ -148,6 +163,18 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
       if (ui === null || ui === undefined) throw new ActionRefused(`${mode.title} is not available on this page.`, { code: 'unavailable' });
       return read({ mode, ui });
     });
+  }
+
+  /**
+   * The steps a run of an analysis takes first, as its options name them
+   * (`computes`), each its own step; none while Run is refused, so a refused
+   * run computes nothing. Read as the panel holds the analysis (a mode never
+   * made has nothing to compute).
+   */
+  function requiredByRun({ analysis, in: where }) {
+    const mode = modeNamed(analysis);
+    if (mode.computes === undefined) return [];
+    return readAnalysisAt(analysis, where, ({ ui }) => ui.requiredSteps(mode.computes));
   }
 
   /** The pages an analysis can be given, by name (base pages and "Rest of …"). */
@@ -373,11 +400,16 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
         throw error;
       }
       return { rows: ui.describeResult(1)?.total ?? 0, followed };
+    }, {
+      requires: requiredByRun,
     }),
-    // What a run would take, for the agent presence's heavy work (measured runs of this analysis).
-    actions.provideEstimate('analysis.run', ({ analysis, in: where }) => {
+    // What a run would take, for the agent presence's heavy work: measured runs of this analysis, and the steps it
+    // takes first, which the dispatcher prices by their own estimates (a gene score's price) and adds.
+    actions.provideEstimate('analysis.run', params => {
       try {
-        return readAnalysisAt(analysis, where, ({ ui }) => ui.estimateRun?.() ?? null);
+        const own = readAnalysisAt(params.analysis, params.in, ({ ui }) => ui.estimateRun?.() ?? null);
+        const requires = requiredByRun(params);
+        return requires.length === 0 ? own : { ms: own?.ms ?? null, bytes: own?.bytes ?? null, what: own?.what ?? '', requires };
       } catch {
         return null;
       }
@@ -573,6 +605,32 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
   }
 
   comparisonModule.setChangeRecorder(recordPersonChange);
+  // A person's Run of an analysis that runs on Compute's results: `analysis.run`, as an agent's.
+  comparisonModule.setRunRequester(ui => {
+    const located = comparisonModule.locateUI(ui);
+    if (located === null) return Promise.resolve(null);
+    const mode = analysisModeOfId(located.modeId);
+    return dispatchFromControl('analysis.run', { analysis: mode.name, in: located.where }, { failure: `${mode.title} could not run`, category: 'analysis' });
+  });
+  // What such an analysis reads of the computed data: the results mounted now, whether a result's values are in this
+  // browser, their changes, an element's values, and a record of `uns` as the reader presents it, a file's own or a
+  // computed one alike (a dendrogram the plots order their groups by).
+  comparisonModule.setComputedResults({
+    value: () => computed.value(),
+    statusOf: id => computed.statusOf(id),
+    subscribe: listener => computed.subscribe(listener),
+    async read(result, element, { signal = null } = {}) {
+      const adapter = getAdapter();
+      if (adapter === null) throw new Error('No dataset is shown to read a computed result of.');
+      const at = { slot: element.slot, key: element.key, modality: element.modality ?? null };
+      return specOfRead({ ...at, role: element.role }, await adapter.computedRead(result.id, at, { signal }));
+    },
+    readUns(path, { modality = null, signal = null } = {}) {
+      const adapter = getAdapter();
+      if (adapter === null) throw new Error('No dataset is shown to read a record of.');
+      return adapter.readUns(path, { modality, signal });
+    },
+  });
   // A person resized an expanded view: its remembered size is a step.
   const stopSizes = analysisViewSizes.onPersonResize((modeId, size) => {
     const mode = analysisModeOfId(modeId);
@@ -582,6 +640,8 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
 
   return () => {
     comparisonModule.setChangeRecorder(null);
+    comparisonModule.setRunRequester(null);
+    comparisonModule.setComputedResults(null);
     stopSizes();
     comparisonModule.setOpenDatasetDescriber(null);
     for (const remove of removers) remove();

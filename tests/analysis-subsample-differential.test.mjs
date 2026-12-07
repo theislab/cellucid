@@ -75,7 +75,9 @@ import {
   twoSampleDifferential,
 } from '../assets/js/app/analysis/operations/gene-statistics.js';
 import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
-import { SignaturePageScorer } from '../assets/js/app/analysis/stats/signature-score.js';
+import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { blocksOf, inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
+import { GENE_SCORE } from '../assets/js/numerics/programs/gene-score.js';
 import { mappingLatentOutlierPath } from '../assets/js/data/data-mapping-candidates.js';
 import { outlierQuantilesEstimate } from '../assets/js/data/outlier-quantile-source.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
@@ -381,17 +383,29 @@ async function checkOpening(view, opening, { label, stored, allCategories = true
     }
   }
 
-  // The mean signature score of every cell, by original position.
-  const scorer = new SignaturePageScorer({
-    method: 'mean',
-    geneCount: REFERENCE.signature.length,
-    cellIndices: Uint32Array.from({ length: k }, (_, i) => i),
-    pointCount: k,
+  // The mean signature score of every cell, by original position: the gene score's program (the scores Gene
+  // signature reads) over the open cells' columns of the signature's genes, as stored.
+  const signatureColumns = REFERENCE.signature.map(gene => view.columns[GENES.indexOf(gene)]);
+  const indptr = [0];
+  const indices = [];
+  const data = [];
+  for (const column of signatureColumns) {
+    for (let cell = 0; cell < k; cell++) {
+      if (column[cell] !== 0) {
+        indices.push(cell);
+        data.push(column[cell]);
+      }
+    }
+    indptr.push(indices.length);
+  }
+  const signatureMatrix = inMemoryMatrix({ format: 'csc', shape: [k, signatureColumns.length], indptr, indices, data });
+  const set = Int32Array.from(signatureColumns.keys());
+  const { outputs: { score: signature } } = runInline(GENE_SCORE, {
+    params: { flavor: 'mean', values: 'stored' },
+    inputs: { X: blocksOf(signatureMatrix, { genes: set }), scopeRow: new Uint32Array(0), totals: new Float64Array(0), setGenes: set },
   });
-  for (const gene of REFERENCE.signature) scorer.addGene(view.columns[GENES.indexOf(gene)]);
-  scorer.scoreCells(0, k);
   opening.kept.forEach((p, rank) => {
-    assert.equal(scorer.scores[positionOf.get(p)], opening.signature[rank], `${label}: signature of cell ${p}`);
+    assert.equal(signature[positionOf.get(p)], opening.signature[rank], `${label}: signature of cell ${p}`);
   });
 
   // The neighbor graph on the open cells: the induced subgraph, its

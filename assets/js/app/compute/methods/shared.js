@@ -1,15 +1,21 @@
 /**
  * @fileoverview Options and words several methods declare the same way,
  * each written once: the seed of a method that draws random numbers, the
- * graph a method reads, the expression matrix a method reads, whether that
- * matrix holds counts as a form sees it (and the choices that need counts
- * ruled out by it), the refusal of a run whose values were not what it read
- * them as, and what a run says of the values it left out.
+ * graph a method reads, the expression matrix a method reads (the counts
+ * first, or the mapped matrix first), whether that matrix holds counts as a
+ * form sees it (and the choices that need counts ruled out by it), the
+ * values a score reads, the refusal of a run whose values were not what it
+ * read them as, and what a run says of the values it left out.
  *
  * @module app/compute/methods/shared
  */
 
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
+import { PLACES, placePath } from '../../../words/place-names.js';
+import { targetSumArgument } from './define-method.js';
+
+/** Where the values a person looks at are set. */
+export const VALUES_PLACE = placePath(PLACES.dataMapping, PLACES.expressionValues);
 
 /** The largest seed: the kernels mix a seed as 32 bits. */
 const SEED_MOST = 0xffffffff;
@@ -35,6 +41,19 @@ export const MATRIX_OPTION = Object.freeze({
 });
 
 /**
+ * The expression matrix a method reads that computes from the values a
+ * person looks at (a score of a gene list): left to Automatic, the matrix
+ * the data mapping shows, of its modality. Its `automatic` says so to the
+ * run's plan and to the form (`candidates.js` `matrixRead`).
+ */
+export const MAPPED_MATRIX_OPTION = Object.freeze({
+  key: 'matrix', kind: 'expression', automatic: 'mapped', label: 'Matrix', default: null, advanced: true, scanpy: 'layer',
+  defaultText: 'The mapped matrix',
+  means: 'X, raw or layer:<name> (null: the matrix the data mapping shows).',
+  help: 'The matrix it reads. Left to Automatic, the matrix the data mapping shows, whose genes and values the plots and the analyses read.',
+});
+
+/**
  * Whether the matrix a form's record reads holds counts, as the form's
  * context says (`matrixRead`: the matrix named, else the one Automatic
  * reads, with whether it holds counts; `candidates.js` `matrixRead`, the
@@ -44,17 +63,19 @@ export const MATRIX_OPTION = Object.freeze({
  *
  * @param {Object|undefined} context - A form's (`render-options-form.js`)
  * @param {{matrix?: string|null}} record
+ * @param {'counts'|'mapped'} [automatic] - What the record's matrix left to Automatic reads (its option's `automatic`)
  * @returns {boolean|null}
  */
-export function formReadsCounts(context, record) {
-  const read = context?.matrixRead?.(record.matrix ?? null) ?? null;
+export function formReadsCounts(context, record, automatic = 'counts') {
+  const read = context?.matrixRead?.(record.matrix ?? null, automatic) ?? null;
   return typeof read?.counts === 'boolean' ? read.counts : null;
 }
 
 /**
  * Why a choice that models counts is ruled out (`unusable`) on the matrix a
- * form's record reads: it holds none. Null where it holds counts, or where
- * the form does not know.
+ * form's record reads (`MATRIX_OPTION`'s: the counts, else the mapped
+ * matrix, when left to Automatic): it holds none. Null where it holds
+ * counts, or where the form does not know.
  *
  * @param {Object|undefined} context
  * @param {{matrix?: string|null}} record
@@ -63,6 +84,32 @@ export function formReadsCounts(context, record) {
 export function ruledOutWithoutCounts(context, record) {
   return formReadsCounts(context, record) === false ? 'needs counts' : null;
 }
+
+/** As `ruledOutWithoutCounts`, of a record whose matrix left to Automatic is the mapped one (`MAPPED_MATRIX_OPTION`). */
+function mappedWithoutCounts(context, record) {
+  return formReadsCounts(context, record, 'mapped') === false ? 'needs counts' : null;
+}
+
+/**
+ * The values a score reads, of the matrix it reads: Automatic, those Data
+ * mapping › Expression values shows (normalised, log1p, both, or as stored;
+ * a matrix that holds no counts is shown as stored), so a score is of the
+ * values the plots and the analyses read; or as named. Normalising needs
+ * counts. A choice whose meaning is what the state shows now says the
+ * domain it reads (`reads`): a result of it is out of date when that
+ * changes (`resolve.js`).
+ */
+export const SCORE_VALUES_OPTION = Object.freeze({
+  key: 'values', kind: 'select', label: 'Values', default: 'auto', advanced: true, scanpy: null,
+  choices: [
+    { value: 'auto', label: `As in ${PLACES.expressionValues.name}`, reads: 'expression' },
+    { value: 'stored', label: 'As stored' },
+    { value: 'normalized', label: 'Normalized', unusable: mappedWithoutCounts },
+    { value: 'log1p', label: 'log1p' },
+    { value: 'normalized_log1p', label: 'Normalized · log1p', unusable: mappedWithoutCounts },
+  ],
+  help: `The values scored. Automatic: as ${VALUES_PLACE} shows them, so the score is of the values the plots and the analyses read, and it is out of date once that setting changes. Normalized scales each cell to the ${PLACES.expressionValues.name} target by its total count, and needs counts; log1p takes ln(1 + x).`,
+});
 
 /**
  * The refusal of a run whose matrix held values it cannot compute from
@@ -118,4 +165,24 @@ const CONNECTIVITIES_SUFFIX = '_connectivities';
  */
 export function neighborsNameOf(graph) {
   return graph.endsWith(CONNECTIVITIES_SUFFIX) && graph.length > CONNECTIVITIES_SUFFIX.length ? graph.slice(0, -CONNECTIVITIES_SUFFIX.length) : null;
+}
+
+/**
+ * The lines that make a score's values of the matrix a line reads, before
+ * its score (a recipe names the values it resolved, never Automatic):
+ * normalised to the recipe's target by each cell's total, then log1p,
+ * in place, as scanpy's `pp.normalize_total` and `pp.log1p` do.
+ *
+ * @param {{values?: string, target_sum?: number}} params - The recipe's
+ * @param {string} data - The variable the lines read
+ * @param {string[]} layer - The layer argument, where the matrix is a layer
+ * @returns {string[]}
+ */
+export function scoreValuesCode(params, data, layer) {
+  const lines = [];
+  if (params.values === 'normalized' || params.values === 'normalized_log1p') {
+    lines.push(`sc.pp.normalize_total(${[data, ...targetSumArgument(params.target_sum), ...layer].join(', ')})`);
+  }
+  if (params.values === 'log1p' || params.values === 'normalized_log1p') lines.push(`sc.pp.log1p(${[data, ...layer].join(', ')})`);
+  return lines;
 }

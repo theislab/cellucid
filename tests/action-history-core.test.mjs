@@ -17,6 +17,8 @@ import { pathTo } from '../assets/js/app/history/tree.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { stateFingerprint } from '../assets/js/app/state/domains/fingerprint.js';
 import { settle } from './helpers/virtual-time.mjs';
+import { onWaitingOnPerson } from '../assets/js/utils/person-wait.js';
+import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 
 /**
  * A page with three domains: labels (a map), a color, a camera number; plus the rest as constants.
@@ -759,7 +761,7 @@ test('idle resolves once no action, history operation or observed change is unde
   await asked;
 });
 
-test('idle does not wait for a question an implementation asks, nor one a dispatch it runs asks through it', async () => {
+test('idle does not wait for a question an implementation asks, one a dispatch it runs asks through it, nor any other answer of the person it awaits', async () => {
   const definition = (type, extra = {}) => defineAction({
     type, title: type, summary: 'A change.', group: 'Test',
     params: { type: 'object', additionalProperties: false, properties: {} },
@@ -770,6 +772,7 @@ test('idle does not wait for a question an implementation asks, nor one a dispat
     // A move of the history, which replays steps as internal dispatches.
     definition('outer.replay', { effect: 'history', touches: [] }),
     definition('inner.step'),
+    definition('person.pick'),
   ]) });
   const done = [];
   dispatcher.provide('download.large', async (params, { confirm }) => { await confirm('It downloads 2 GB.'); done.push('download'); });
@@ -803,6 +806,32 @@ test('idle does not wait for a question an implementation asks, nor one a dispat
     done.length = 0;
     questions.length = 0;
   }
+
+  // An answer no confirmer asks (a dialog of the page's own, the browser's file picker or permission prompt), awaited
+  // through ctx.waitOnPerson, of any origin: the dispatch waits for the person until it settles, answered or canceled,
+  // and the page counts a wait on the person meanwhile.
+  const waits = [];
+  const stopListening = onWaitingOnPerson(waiting => waits.push(waiting));
+  let answer = null;
+  dispatcher.provide('person.pick', async (params, { waitOnPerson }) => {
+    done.push(await waitOnPerson(new Promise((resolve, reject) => { answer = { resolve, reject }; })));
+  });
+  for (const answered of ['a file', 'canceled']) {
+    const dispatched = dispatcher.dispatch('person.pick', {}, { origin: 'user' });
+    await dispatcher.idle();
+    assert.notEqual(answer, null, `${answered}: idle resolved once the person was asked`);
+    assert.deepEqual(done, [], `${answered}: idle resolved before the person answered`);
+    assert.equal(waits.at(-1), true, `${answered}: the page waits on the person`);
+    if (answered === 'canceled') answer.reject(cancelled('user', 'Nothing was chosen.'));
+    else answer.resolve(answered);
+    await dispatched.catch(error => assert.ok(isCancellation(error) && answered === 'canceled', String(error)));
+    await dispatcher.idle();
+    assert.equal(waits.at(-1), false, `${answered}: the page waits on the person no more`);
+    assert.deepEqual(done, answered === 'canceled' ? [] : [answered]);
+    done.length = 0;
+    answer = null;
+  }
+  stopListening();
 });
 
 for (const ends of ['finishes', 'fails']) {
@@ -829,6 +858,33 @@ for (const ends of ['finishes', 'fails']) {
     assert.deepEqual(history.shownHashes(), (await stateFingerprint(page.domains)).domains, 'nothing differs from what the history shows');
   });
 }
+
+test('a change observed with work that answers it never came to be records nothing, and idle waits for that answer; the newer change is the step', async () => {
+  const { page, dispatcher, history } = setup();
+  await history.startTracker();
+  let answer;
+  const work = new Promise(resolve => { answer = resolve; });
+  // A slider let go on one value, then moved on before its work showed it: that let-go's work answers that its value
+  // never came to be, and the newer let-go's is what the state holds.
+  const first = dispatcher.recordObserved('category.rename', { from: 'A', to: 'chosen' }, {}, null, { after: work, person: true });
+  let idle = false;
+  const idleDone = history.idle().then(() => { idle = true; });
+  await settle();
+  assert.equal(idle, false, 'the change is under way until its work answers');
+  page.state.labels = { ...page.state.labels, a: 'newer' };
+  let showNewer;
+  const newerWork = new Promise(resolve => { showNewer = resolve; });
+  const newer = dispatcher.recordObserved('category.rename', { from: 'A', to: 'newer' }, {}, null, { after: newerWork, person: true });
+  answer(false);
+  assert.equal(await first, null, 'nothing recorded of the change that never came to be');
+  showNewer();
+  const step = await newer;
+  await idleDone;
+  assert.equal(history.active.steps.size, 2, 'one step');
+  assert.equal(history.active.steps.get(history.active.headId).params.to, 'newer', 'the step names what the state holds');
+  assert.equal(step.id, history.active.headId);
+  assert.deepEqual(history.shownHashes(), (await stateFingerprint(page.domains)).domains, 'nothing differs from what the history shows');
+});
 
 test('an action on what a person\'s change still settling touches is recorded after it, and neither is a change made outside the history', async () => {
   const { page, dispatcher, history } = setup();

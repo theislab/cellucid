@@ -50,7 +50,6 @@ import { executeOperation } from '../assets/js/app/analysis/operations/operation
 import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 import { createGroupSummaryContext, summarizeGenesByGroup } from '../assets/js/app/analysis/operations/group-expression-summary.js';
 import { taskGenes } from '../assets/js/app/analysis/shared/gene-stream-runner.js';
-import { momentsMatrixOf } from '../assets/js/app/analysis/shared/gene-moments-cache.js';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/analysis/scanpy-expression-transform.json', import.meta.url), 'utf8'));
 
@@ -178,8 +177,6 @@ test('words, units, keys and what a result keeps', () => {
   assert.match(describeValues(null, { counts: true }), /raw counts as stored/);
   assert.equal(valuesRecord(RAW_VALUES, null), null);
   assert.throws(() => valuesRecord(TRANSFORMS.normalized, null), TypeError);
-  assert.equal(momentsMatrixOf(null), 'mapped');
-  assert.equal(momentsMatrixOf(record), "mapped normalized by obs['total_counts'] (over all genes) to 10000 log1p");
 });
 
 test('a median target: its own key, words, formula and record; held while normalize is off, changing no value then', () => {
@@ -207,7 +204,6 @@ test('a median target: its own key, words, formula and record; held while normal
   assert.deepEqual(record, { normalize: true, log1p: true, totals: 'the sum of its 5 genes of X', target: { rule: 'median', sum: 2471.5, cells: 40_000 } });
   assert.equal(isValuesRecord(record), true);
   assert.equal(describeValues(record), 'ln(1 + x · 2,471.5 / cell total), cell totals from the sum of its 5 genes of X, 2,471.5 the median total of 40,000 cells');
-  assert.equal(momentsMatrixOf(record), 'mapped normalized by the sum of its 5 genes of X to 2471.5 log1p', 'the moments of two targets never mix');
   assert.deepEqual(valuesRecord(held, null), { normalize: false, log1p: true, totals: null, target: null });
 });
 

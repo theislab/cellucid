@@ -26,6 +26,12 @@
  *   (`my-datasets.js`, which forgets a dataset's handle with it); the Stored
  *   dialog counts them in My datasets' row and forgets them with the list
  *   (`listLocalFiles`, `forgetLocalFiles`, `onLocalFilesChange`).
+ * - **Written into**: a save into the Zarr folder a dataset was opened
+ *   from asks the browser for leave to write (`writePermission`:
+ *   `requestPermission` read-write, inside the person's click, only when not
+ *   given), and once it wrote, the folder's handle is kept again with what
+ *   the folder holds now (`keepWrittenFolder`), so a reopen does not find it
+ *   changed.
  * - **This tab's**: which local dataset this tab shows is in its
  *   sessionStorage, so its reload knows what to offer (`rememberTabDataset`,
  *   `tabLocalDataset`); never in the address.
@@ -200,6 +206,57 @@ export async function readPermissionOf(record) {
   } catch {
     return 'denied';
   }
+}
+
+/**
+ * Whether the browser lets the page write into a file or folder of this
+ * computer (`handle`): given already, or, with `ask`, asked of the person
+ * (`requestPermission` read-write, which the browser grants only inside the
+ * person's click: the Save of the dialog, or Allow of an agent's question).
+ * Resolves whether it is given; never throws: a handle that cannot be
+ * asked, or a refusal, is false.
+ *
+ * @param {FileSystemHandle} handle
+ * @param {{ask?: boolean, waitOnPerson?: <T>(answer: Promise<T>) => Promise<T>}} [options] - `waitOnPerson`: how
+ *   the prompt is held as a wait on the person, an action's own (`ctx.waitOnPerson`) inside one
+ * @returns {Promise<boolean>}
+ */
+export async function writePermission(handle, { ask = true, waitOnPerson = whileWaitingOnPerson } = {}) {
+  const mode = { mode: 'readwrite' };
+  try {
+    if (await handle.queryPermission(mode) === 'granted') return true;
+  } catch {
+    return false;
+  }
+  if (!ask) return false;
+  try {
+    return await waitOnPerson(Promise.resolve(handle.requestPermission(mode))) === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Keep again the handle of the folder the dataset `datasetId` was opened
+ * from, once the page wrote into it: with what it holds now (its files as a
+ * reopen reads them, `readFolderHandle`), so the next reopen finds it as
+ * kept. Resolves whether it was kept; never throws (a folder that cannot be
+ * read now keeps no handle, and is chosen again with Open…).
+ *
+ * @param {string} datasetId
+ * @param {FileSystemDirectoryHandle} handle
+ * @param {import('../../utils/indexed-db-store.js').KeyValueStore|null} [store]
+ * @returns {Promise<boolean>}
+ */
+export async function keepWrittenFolder(datasetId, handle, store = defaultStore()) {
+  let files;
+  try {
+    files = await readFolderHandle(handle);
+  } catch {
+    await forgetLocalFiles([datasetId], store);
+    return false;
+  }
+  return keepLocalFile(datasetId, { handle, files, kind: 'folder' }, store);
 }
 
 /**

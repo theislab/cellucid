@@ -13,6 +13,11 @@
  *   which integer arithmetic alone computes here
  *   (`helpers/exact-functions.mjs`), and `tablePow` within the relative
  *   error it states.
+ * - `logRounded` is the double nearest the true logarithm: over the whole
+ *   range, at counts and their products, around 1, at powers of two, and
+ *   on hard cases whose logarithm lies within 2^−50 of a unit of a halfway
+ *   point (`fixtures/numerics/log-hard-cases.json`, from CORE-MATH's list),
+ *   where `log` is not always the nearest.
  * - What is exact is exact: the logarithm of a power of the base, an
  *   integer power of an integer a double holds, the cube root of a cube,
  *   the exponent of every double and every power of two, the sine of a
@@ -37,17 +42,18 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  POW_TABLE, cbrt, cos, cosOfReduced, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log2, pow, powerOfTwo, sin, sinOfReduced,
-  tablePow,
+  POW_TABLE, cbrt, cos, cosOfReduced, exp, expOfNonPositive, expm1, exponentOf, log, log10, log1p, log2, logRounded, pow, powerOfTwo, sin,
+  sinOfReduced, tablePow,
 } from '../assets/js/numerics/det-math.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
-import { EXACT, exactCos, exactPow, exactSin, fixedOf, relativeErrorFrom, ulpsFrom } from './helpers/exact-functions.mjs';
+import { EXACT, exactCos, exactPow, exactSin, fixedOf, isNearest, relativeErrorFrom, ulpsFrom, ulpsFromHalfway } from './helpers/exact-functions.mjs';
 
 /** The functions of one argument that rise on all they are defined on. */
 const RISING = { exp, log, log1p, expm1, log2, log10, cbrt };
 /** The functions of one argument; `pow` takes two. */
 const FUNCTIONS = { ...RISING, sin, cos };
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/numerics/msun-reference.json', import.meta.url), 'utf8'));
+const LOG_HARD_CASES = JSON.parse(readFileSync(new URL('./fixtures/numerics/log-hard-cases.json', import.meta.url), 'utf8'));
 
 const WORD = new DataView(new ArrayBuffer(8));
 const doubleOf = hex => {
@@ -105,6 +111,14 @@ test('zeros, infinities, NaN and the ends of each range', () => {
   assert.equal(log(2.2250738585072014e-308), -708.3964185322641);
   assert.equal(log(1.7976931348623157e308), 709.782712893384);
   assert.equal(log(2), 0.6931471805599453);
+
+  // At 0, a negative number, NaN, Infinity and 1, logRounded answers what log answers.
+  for (const x of [0, -0, -1, -5e-324, -Infinity, NaN, Infinity, 1]) assert.ok(Object.is(logRounded(x), log(x)), `logRounded(${x})`);
+  assert.ok(Object.is(logRounded(1), 0));
+  assert.equal(logRounded(5e-324), -744.4400719213812);
+  assert.equal(logRounded(2.2250738585072014e-308), -708.3964185322641);
+  assert.equal(logRounded(1.7976931348623157e308), 709.782712893384);
+  assert.equal(logRounded(2), 0.6931471805599453);
 
   assert.equal(log1p(0), 0);
   assert.ok(Object.is(log1p(-0), -0));
@@ -348,6 +362,57 @@ test('pow is within one unit in the last place from the true power', () => {
   }
   assert.ok(worst < 1, `at most ${worst} units in the last place from the truth`);
   assert.ok(worst > 0.4, `the draws reach its hard cases (${worst})`);
+});
+
+/**
+ * Where `logRounded` is checked: doubles over the whole range (one in four subnormal), counts and products of two
+ * counts (what a statistic of cells takes the logarithm of), the 800 doubles around 1 (where `f − f²/2` lands on a
+ * halfway point and only `f³/3` decides), every power of two and the double below it, and the arguments of `log`'s
+ * reference vectors.
+ */
+function logRoundedDraws() {
+  const rng = makeStream(16);
+  const draws = [];
+  for (let i = 0; i < 2000; i++) {
+    const bits = (BigInt(rng.u32() & 0x7fffffff) << 32n) | BigInt(rng.u32());
+    WORD.setBigUint64(0, i % 4 === 0 ? bits & ((1n << 52n) - 1n) : bits);
+    const x = WORD.getFloat64(0);
+    if (Number.isFinite(x) && x > 0) draws.push(x);
+  }
+  for (let i = 0; i < 1000; i++) {
+    const count = 1 + rng.below(3_000_000);
+    draws.push(count, count * (1 + rng.below(3_000_000)));
+  }
+  for (let step = 1; step <= 400; step++) draws.push(stepped(1, step), stepped(1, -step));
+  for (let k = -1074; k <= 1023; k++) {
+    draws.push(powerOfTwo(k));
+    if (k > -1074) draws.push(stepped(powerOfTwo(k), -1));
+  }
+  draws.push(...REFERENCE.functions.log.map(([x]) => doubleOf(x)).filter(x => Number.isFinite(x) && x > 0));
+  // The logarithm of 1 is 0 exactly (above).
+  return draws.filter(x => x !== 1);
+}
+
+test('logRounded is the double nearest the true logarithm, the halfway cases too', () => {
+  let logOff = 0;
+  const draws = logRoundedDraws();
+  for (const x of draws) {
+    const truth = EXACT.log(x);
+    assert.ok(isNearest(logRounded(x), truth), `logRounded(${x}) = ${logRounded(x)} is the double nearest the logarithm`);
+    if (!isNearest(log(x), truth)) logOff++;
+  }
+  // log, within one unit, is not the nearest on some of them: the draws tell the two apart.
+  assert.ok(logOff > 0, `log is not the nearest on ${logOff} of ${draws.length}`);
+
+  // Each hard case's logarithm is within 2^−50 of the spacing of doubles from a halfway point: no estimate decides it.
+  assert.equal(LOG_HARD_CASES.x.length, 128);
+  for (const hex of LOG_HARD_CASES.x) {
+    const x = doubleOf(hex);
+    const truth = EXACT.log(x);
+    const value = logRounded(x);
+    assert.ok(isNearest(value, truth), `logRounded(${x}) = ${value} is the double nearest the logarithm`);
+    assert.ok(ulpsFromHalfway(value, truth) < 2 ** -50, `the logarithm of ${x} is near a halfway point`);
+  }
 });
 
 test('sin and cos: their edges, what is exact, their symmetries and their order', () => {

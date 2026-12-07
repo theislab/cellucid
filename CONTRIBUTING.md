@@ -353,10 +353,19 @@ too, so `playwright.config.mjs` leaves such a test out of every run but
 `CELLUCID_BROWSER_SET=alone`, which runs only them, and it says the machine's
 load beside its numbers. What a timed walk checks besides its times stays in
 a test of its own that every run holds (`compute-workflow-counts.spec.mjs`).
-The three workflow specs (`compute-workflow-counts.spec.mjs`,
-`compute-workflow-trajectory.spec.mjs`, `compute-workflow-embeddings.spec.mjs`)
-share `tests/browser/helpers/compute-workflow.mjs`: a row run priced and
-timed, values read by original position, the session saved, the price rule.
+The four workflow specs (`compute-workflow-counts.spec.mjs`,
+`compute-workflow-trajectory.spec.mjs`, `compute-workflow-embeddings.spec.mjs`
+and `compute-workflow-refine.spec.mjs`, workflow 3 on Suo) share
+`tests/browser/helpers/compute-workflow.mjs`: a row run priced and timed,
+values read by original position, the session saved, the price rule. Lane B's
+acceptance (`compute-quality.spec.mjs`) runs its methods from their rows with
+the same helper, and the specs that save into a folder of this computer in
+place (`anndata-in-place.spec.mjs`, `compute-quality.spec.mjs`,
+`compute-workflow-refine.spec.mjs`) open it from the private file system
+through `tests/browser/helpers/private-folder.mjs`. Every spec that opens Suo
+at full size opens it through `tests/browser/helpers/suo-sample.mjs` (by its
+link or from its folder, every cell open), and CI's `viewers` job runs those
+in its part `suo`.
 
 ### The type check
 

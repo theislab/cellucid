@@ -88,7 +88,7 @@ export const TSNE = defineMethod({
     },
     {
       ...SEED_OPTION,
-      help: 'The seed of the neighbor searches: of its own neighbors computed first, and of the layout\'s nearest cells its kept share counts. The layout itself draws nothing.',
+      help: 'The seed of the search of its own neighbors, computed first. The layout and its kept share draw nothing.',
     },
   ],
   inputs: [
@@ -132,13 +132,6 @@ export const TSNE = defineMethod({
     perplexity_tolerance: 'Tolerance of the perplexity search',
     dimensions: 'Columns of the start',
     kept_neighbors: 'Neighbors the kept share counts',
-    kept_exact: 'Exact search of the layout\'s neighbors',
-    kept_trees: 'Trees of the layout\'s search',
-    kept_columns_searched: 'Neighbors searched in the layout',
-    kept_columns_joined: 'Neighbors joined a round in the layout',
-    kept_leaf_size: 'Leaf size of the layout\'s search',
-    kept_rounds: 'Rounds of the layout\'s search, at most',
-    kept_delta: 'The layout\'s search stops under this share of entries changed',
   },
   summary: [
     { key: 'cells', label: 'Cells', type: 'integer' },
@@ -205,7 +198,7 @@ export const TSNE = defineMethod({
     // The learning rate of each phase from the cells: Belkina et al.'s rule.
     { text: 'Belkina, A. C. et al. Automated optimized parameters for T-distributed stochastic neighbor embedding improve visualization and analysis of large datasets. Nat. Commun. 10, 5415 (2019).', doi: '10.1038/s41467-019-13055-y', when: params => params.learning_rate === null },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The layout is FIt-SNE\'s (the repulsion interpolated on a grid and convolved by FFT) with openTSNE\'s optimiser, not scikit-learn\'s Barnes-Hut t-SNE.',
     'Its defaults are openTSNE\'s and Kobak & Berens\': a start from the latent\'s principal components scaled to a spread of 0.0001, 250 iterations exaggerated by 12 then 500, momentum 0.8, and a learning rate of the cells over the exaggeration in each phase. scanpy runs 1,000 iterations at a learning rate of 1000, which leaves a large dataset unconverged.',
     'Its affinities are read from neighbors of its own (tsne_neighbors, three times the perplexity) computed first and kept; scanpy\'s t-SNE searches its neighbors inside the call and keeps none. Where the perplexity is more than the other cells, it is lowered to a third of them, as openTSNE lowers it.',

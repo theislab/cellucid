@@ -152,6 +152,7 @@ const REQUESTS = {
   computedStreamSpill: 'reads a run\'s scratch back from the computed store, which is no element of the dataset',
   computedDropSpill: 'lets a run\'s scratch go, which is no element of the dataset',
   computedRecord: 'asks the computed store whether a result is kept, and reads no element',
+  storedReadBytes: 'prices what reads of the file\'s own elements fetch from its store; a plan asks it of no computed element',
   computedRefer: 'records who refers to results',
   mount: 'is the mount',
   mounted: 'answers the mount',
@@ -175,6 +176,7 @@ const REQUESTS = {
   readStoredOutlierQuantiles: 'reads quantiles the file stores of its own fields',
   storedOutlierQuantilesBytes: 'prices quantiles the file stores of its own fields',
   writeAnnDataCopy: 'writes the stored root, held to its twin by the copy test below',
+  writeInPlace: 'writes elements of the stored root into a folder as a copy writes them (anndata-in-place-contract holds it)',
   // A gene is read the same with elements mounted beside the matrix.
   getMatrixColumn: { calls: () => [['X', 1], ['X', 4]] },
   readVarNames: { calls: ({ axis }) => [[axis, null]] },
@@ -279,6 +281,7 @@ const REQUESTS = {
   storedKeys: 'answers the keys the file stores, which a mounted element is never among (compute-reads-contract holds them to anndata\'s)',
   storedElementFits: 'answers what an element the file stores is, which a mounted element is never among (paga-record-contract holds it)',
   storedRoot: 'answers the root the file stores, which a mounted element is never (paga-record-contract holds it)',
+  writtenObsKeys: 'answers what the file\'s own records say Cellucid wrote into it, which a mount never changes (anndata-cellucid-metadata-contract holds it)',
 };
 const OBS = ['leiden', 'pseudotime', 'n_neighbors', 'is_root', 'batch', 'depth'];
 /** Columns of obsm read as fields of the cells (`reader/obsm-fields.js`): an array's, and a frame's by name. */

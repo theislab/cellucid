@@ -1,7 +1,7 @@
 /**
  * Pseudobulk differential expression held to edgeR and limma
- * (`stats/pseudobulk.js` `pseudobulkLimma`, `stats/edger-normalization.js`,
- * `stats/limma.js`): TMM factors and log-CPM as `normLibSizes(method =
+ * (`stats/pseudobulk.js` `pseudobulkLimma`, `numerics/linear-models/edger.js`,
+ * `numerics/linear-models/limma.js`): TMM factors and log-CPM as `normLibSizes(method =
  * "TMM")` and `cpm(log = TRUE, prior.count = 2)`, the per-gene fit as
  * `lmFit`, the moderation as `eBayes(trend = TRUE)` with `fitFDist`, at
  * 1e-6 (p-values relative), on the cases of
@@ -18,8 +18,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { pairedUnits, pseudobulkLimma, pseudobulkUnits, unitLibrarySizes } from '../assets/js/app/analysis/stats/pseudobulk.js';
-import { logCpm, tmmNormFactors } from '../assets/js/app/analysis/stats/edger-normalization.js';
-import { eBayes, lmFit } from '../assets/js/app/analysis/stats/limma.js';
+import { logCpm, logCpmWorkLength, tmmNormFactors, tmmWorkLength } from '../assets/js/numerics/linear-models/edger.js';
+import { ascendingOrderScratch } from '../assets/js/numerics/numeric-order.js';
+import { LIMMA_ROW, LIMMA_VALUE, eBayes, limmaRowAt, limmaValueAt, limmaWorkLength, lmFit } from '../assets/js/numerics/linear-models/limma.js';
 
 const FIXTURE = new URL('./fixtures/analysis/pseudobulk-limma-reference.json', import.meta.url);
 const text = readFileSync(FIXTURE, 'utf8');
@@ -91,9 +92,12 @@ for (const { name, input, expected } of cases) {
           close(sum, libraries[k], `column sum ${k}`);
         }
       }
-      const { factors } = tmmNormFactors(fitSums, input.genes, fitCount, libraries);
+      const factors = new Float64Array(fitCount);
+      const scratch = ascendingOrderScratch(input.genes);
+      tmmNormFactors(fitSums, input.genes, fitCount, libraries, factors, new Float64Array(tmmWorkLength(input.genes, fitCount)), new Uint32Array(scratch.order), new Uint32Array(scratch.keys));
       factors.forEach((factor, k) => close(factor, expected.normFactors[k], `TMM factor ${k}`));
-      const values = logCpm(fitSums, input.genes, fitCount, libraries.map((library, k) => library * expected.normFactors[k]));
+      const values = new Float64Array(input.genes * fitCount);
+      logCpm(fitSums, input.genes, fitCount, libraries, expected.normFactors, values, new Float64Array(logCpmWorkLength(fitCount)));
       const expectedValues = numbers(expected.values);
       values.forEach((value, i) => {
         if (!Number.isNaN(expectedValues[i])) close(value, expectedValues[i], `log-CPM ${i}`);
@@ -115,23 +119,26 @@ for (const { name, input, expected } of cases) {
       if (input.sides[unit] === 1) row[columns - 1] = 1;
       design.push(...row);
     }
-    const fit = lmFit(values, keep.length, fitCount, Float64Array.from(design), columns, columns - 1);
+    const work = new Float64Array(limmaWorkLength(keep.length, fitCount, columns));
+    const fitted = (key, at) => work[limmaRowAt(LIMMA_ROW[key], keep.length) + at];
+    lmFit(values, keep.length, fitCount, Float64Array.from(design), columns, columns - 1, work);
     for (const key of ['coefficient', 'stdevUnscaled', 'sigma', 'dfResidual', 'Amean']) {
-      fit[key].forEach((value, row) => close(value, number(expected[key][row]), `${key} of gene ${keep[row]}`));
+      keep.forEach((gene, at) => close(fitted(key, at), number(expected[key][at]), `${key} of gene ${gene}`));
     }
-    const moderated = eBayes(fit, { trend: true });
-    close(moderated.dfPrior, number(expected.dfPrior[0]), 'prior df');
-    for (const [key, actual] of [['s2Prior', moderated.s2Prior], ['s2Post', moderated.s2Post], ['t', moderated.t], ['dfTotal', moderated.dfTotal]]) {
-      actual.forEach((value, row) => close(value, number(expected[key][row]), `${key} of gene ${keep[row]}`));
+    const dfResidual = keep.map((gene, at) => fitted('dfResidual', at));
+    eBayes(work, keep.length, fitCount, columns);
+    close(work[limmaValueAt(LIMMA_VALUE.dfPrior, keep.length)], number(expected.dfPrior[0]), 'prior df');
+    for (const key of ['s2Prior', 's2Post', 't', 'dfTotal']) {
+      keep.forEach((gene, at) => close(fitted(key, at), number(expected[key][at]), `${key} of gene ${gene}`));
     }
-    moderated.pValue.forEach((value, row) => close(value, number(expected.pValue[row]), `p of gene ${keep[row]}`, { relative: true }));
+    keep.forEach((gene, at) => close(fitted('pValue', at), number(expected.pValue[at]), `p of gene ${gene}`, { relative: true }));
 
     // The whole fit from the units' sums, as the analysis runs it.
     const { genes, model } = fitOf(input);
     const kept = new Set(keep);
     for (let gene = 0; gene < input.genes; gene++) {
       const row = keep.indexOf(gene);
-      assert.equal(genes.expressed[gene], kept.has(gene) && fit.dfResidual[row] >= 0 ? 1 : 0, `gene ${gene} in the fit`);
+      assert.equal(genes.expressed[gene], kept.has(gene) && dfResidual[row] >= 0 ? 1 : 0, `gene ${gene} in the fit`);
       if (row < 0) {
         assert.ok(Number.isNaN(genes.pValue[gene]), `gene ${gene} untested`);
         continue;

@@ -164,6 +164,15 @@ test('a slider paints and works once per frame and commits on release', () => {
   slider.input.dispatch('change');
   assert.deepEqual(inputs, [40, 55], 'release flushes the pending frame');
   assert.deepEqual(commits, [55]);
+  // An owner that ends a drag on its own event (a window's pointerup, before the slider's change) runs the move now.
+  slider.input.value = '70';
+  slider.input.dispatch('input');
+  slider.flush();
+  assert.deepEqual(inputs, [40, 55, 70], 'flush runs the move no frame has run yet');
+  assert.equal(slider.readout.textContent, '70%');
+  slider.flush();
+  runFrames();
+  assert.deepEqual(inputs, [40, 55, 70], 'a flushed move runs once: neither a second flush nor the frame runs it again');
 });
 
 test('coalesceToFrame keeps only the latest arguments and can be cancelled', () => {

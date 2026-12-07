@@ -5,7 +5,10 @@
  * written from the options a run resolved and from what it read
  * (`methods/lines.js` `inputsRead`), as a recipe holds them.
  *
- * `scripts/generate-method-lines.py` runs every chain, and
+ * A chain is of one language, its steps' references' (Python, or R for
+ * miloR's and scry's lines), and loads the packages its steps' references
+ * name (`referencePackage`): `scripts/generate-method-lines.py` runs every
+ * chain where those packages are installed, and
  * `tests/compute-method-lines-contract.test.mjs` holds the lines to the ones
  * it ran. Run as a program, this module prints the chains as JSON, which is
  * how the Python script reads them.
@@ -15,7 +18,7 @@
 
 import { pathToFileURL } from 'node:url';
 
-import { resolvedParams } from '../../assets/js/app/compute/methods/define-method.js';
+import { referenceLanguage, referenceOf, referencePackage, resolvedParams } from '../../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../../assets/js/app/compute/methods/index.js';
 import { inputsRead } from '../../assets/js/app/compute/methods/lines.js';
 
@@ -31,16 +34,31 @@ const matrix = (slot = 'X', key = null) => ({ matrix: read(slot, key) });
 
 /**
  * A step: the method's lines at the options that are not at their default
- * (with the values a run resolves), of what it read; `before`, Python that
- * puts the object where the case starts; `holds`, a Python expression that
- * is true once the lines ran.
+ * (with the values a run resolves), of what it read; `before`, lines of the
+ * same language that put the object where the case starts; `holds`, an
+ * expression of it that is true once the lines ran. `reference`: the
+ * language of its lines and the package they load (null: none to load).
  */
 function step(method, asked, inputs, holds, before = []) {
   const declared = methodOf(method);
   const recipe = { inputs: Object.entries(inputs).map(([role, input]) => ({ role, ...input })) };
   for (const { role } of recipe.inputs) if (!declared.inputs.some(input => input.role === role)) throw new TypeError(`Method '${method}' has no input '${role}'.`);
-  const code = declared.code(resolvedParams(declared, asked, null), inputsRead(recipe, id => RESULTS[id]));
-  return { method, before, code, holds };
+  const params = resolvedParams(declared, asked, null);
+  const code = declared.code(params, inputsRead(recipe, id => RESULTS[id]));
+  const reference = referenceOf(declared, params);
+  return { method, before, code, holds, reference: { language: referenceLanguage(reference), package: referencePackage(reference) } };
+}
+
+/**
+ * A chain as the script runs it: its language, the one of every step's
+ * reference, and the packages they load, each by the name its lines call it
+ * (`{scanpy: 'sc'}`), beside the chain's `needs`.
+ */
+function chain({ id, dataset, needs, steps }) {
+  const languages = new Set(steps.map(({ reference }) => reference.language));
+  if (languages.size !== 1) throw new TypeError(`Chain '${id}' mixes the languages ${[...languages].join(' and ')}: a chain's lines run in one interpreter.`);
+  const packages = Object.fromEntries(steps.flatMap(({ reference }) => (reference.package === null ? [] : [[reference.package.name, reference.package.as]])));
+  return { id, dataset, language: [...languages][0], packages, needs, steps: steps.map(({ reference, ...rest }) => rest) };
 }
 
 /** What each method writes, as `holds`. */
@@ -66,6 +84,18 @@ const root = { root: read('obs', 'clusters') };
 const groups = { groups: read('obs', 'clusters') };
 const CLUSTERS = Object.freeze({ groups: 'clusters' });
 const own = (key = 'connectivities') => `adata.obsp["mine"] = adata.obsp["${key}"]`;
+
+/** A gene list of Pancreas' endocrine markers, by another case and with a name it does not hold, as a person may type it. */
+const ENDOCRINE_GENES = Object.freeze({ name: 'Endocrine', genes: ['ins2', 'Gcg', 'Sst', 'Ppy', 'Ghrl', 'NOTAGENE'] });
+/** A recipe's gene list: the genes found, as the dataset names them, and those it does not hold. */
+const ENDOCRINE_FOUND = Object.freeze({ gene_list: { name: 'Endocrine', genes: ['Ins2', 'Gcg', 'Sst', 'Ppy', 'Ghrl'] }, gene_list_missing: ['NOTAGENE'] });
+const scored = key => `"${key}" in adata.obs and np.isfinite(adata.obs["${key}"]).all()`;
+const genesScore = (asked, holds, inputs = matrix(), before = []) => step('score-genes', { gene_list: ENDOCRINE_GENES, ...ENDOCRINE_FOUND, ...asked }, { ...inputs, genes: read('var', null) }, holds, before);
+/** The cell cycle's lists as a recipe holds them: the genes found of Tirosh's, as the dataset names them, and those it does not. */
+const cycleOf = (s, sMissing, g2m, g2mMissing) => ({
+  s_genes: { name: 'S phase (Tirosh 2016)', genes: s }, s_genes_missing: sMissing, g2m_genes: { name: 'G2/M phase (Tirosh 2016)', genes: g2m }, g2m_genes_missing: g2mMissing,
+});
+const PHASES = 'set(adata.obs["phase"]) <= {"G1", "S", "G2M"} and np.isfinite(adata.obs["S_score"]).all()';
 
 /** Palantir's diffusion maps under its own keys. */
 const diffusion = { diffusion: read('obsm', 'DM_EigenVectors', MADE, { keys: { components: 'DM_EigenVectors', multiscaled: 'DM_EigenVectors_multiscaled', evals: 'DM_EigenValues' } }) };
@@ -98,11 +128,57 @@ const mask = { mask: read('var', 'highly_variable', MADE) };
 const pca = (asked, inputs = {}, holds = 'adata.obsm["X_pca"].shape == (adata.n_obs, 50)') => step('pca', { values: 'log1p', target_sum: 10000, ...asked }, { ...matrix(), ...mask, ...inputs }, holds);
 const samples = 'adata.obs["sample"] = pd.Categorical(np.where(np.arange(adata.n_obs) % 2, "a", "b"))';
 
+/** A batch planted in Pancreas: every other cell, so the batches mix everywhere. */
+const batches = 'adata.obs["batch"] = pd.Categorical(np.where(np.arange(adata.n_obs) % 2, "a", "b"))';
+/** Batch mixing's own neighbors, as a run makes them first: three times the perplexity and one, under their own name. */
+const mixingNeighbors = (perplexity, cells = 'all', data = cells === 'all' ? 'adata' : 'subset') => step(
+  'neighbors', { n_neighbors: 3 * perplexity + 1, key_added: 'batch_mixing_neighbors', cells }, { rep: read('obsm', 'X_pca') },
+  `${data}.obsp["batch_mixing_neighbors_distances"].shape[0] == ${data}.n_obs`,
+);
+/** Batch mixing of the planted batch, of its own neighbors made first (and of `labels`, a cell type field, where given). */
+const mixing = (asked, holds, labels = {}) => step(
+  'batch-mixing', { batch_key: 'batch', ...asked },
+  { graph: read('obsp', 'batch_mixing_neighbors_distances', MADE, { directed: true }), batch: read('obs', 'batch'), ...labels }, holds,
+);
 /**
- * The chains. `needs`: the Python packages a chain imports beside scanpy
- * and its own dependencies.
+ * scib's scaled index (0 to 1) is over a half for the planted batch, mixed
+ * everywhere, and for Pancreas' types, apart (its cLISI is scaled the other
+ * way: 1 where a cell's neighbors are of its type).
+ */
+const mixed = name => `0.5 < ${name} <= 1`;
+
+/**
+ * Eight samples planted in Pancreas, as R: the odd ones of the condition
+ * `stim`, the even ones of `ctrl`, the ninth sample of a third condition
+ * no test compares, and a covariate (the first four samples and the rest)
+ * that decides no condition.
+ */
+const PLANTED_SAMPLES = Object.freeze([
+  'planted <- (seq_len(ncol(sce)) - 1) %% 9',
+  'sce$sample <- factor(paste0("s", planted))',
+  'sce$condition <- factor(ifelse(planted == 8, "other", ifelse(planted %% 2 == 1, "stim", "ctrl")))',
+  'sce$batch <- factor(ifelse(planted < 4, "first", "second"))',
+]);
+const COMPARED = Object.freeze({ field: 'condition', categories: ['ctrl', 'stim'] });
+const enrichment = (asked, holds, before = []) => step(
+  'condition-enrichment', { condition: COMPARED, sample_key: 'sample', ...asked },
+  {
+    distances: read('obsp', 'condition_enrichment_neighbors_distances', MADE, { directed: true }), graph: read('obsp', 'condition_enrichment_neighbors_connectivities', MADE),
+    rep: read('obsm', 'X_pca'), condition: read('obs', 'condition'), ...(asked.sample_key === false ? {} : { samples: read('obs', 'sample') }),
+    ...(typeof asked.covariate === 'string' ? { covariate: read('obs', asked.covariate) } : {}),
+  },
+  holds, before,
+);
+/** What miloR's test answers: a row a neighbourhood, of the samples of the two conditions compared. */
+const TESTED = 'nrow(res) == ncol(miloR::nhoods(milo)) && all(c("logFC", "PValue", "SpatialFDR") %in% names(res)) && nrow(design) == 8';
+
+/**
+ * The chains. `needs`: the packages a chain loads beside its steps'
+ * references, the dataset's opener (scanpy and anndata; R's
+ * SingleCellExperiment) and their own dependencies: what a reference calls
+ * only for some of its options (igraph, scikit-misc).
  *
- * @type {ReadonlyArray<{id: string, dataset: 'pancreas'|'pbmc', needs: string[], steps: ReturnType<typeof step>[]}>}
+ * @type {ReadonlyArray<ReturnType<typeof chain>>}
  */
 export const CHAINS = Object.freeze([
   {
@@ -204,6 +280,23 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
+    id: 'the graph tools: purity, propagation and agreement of labelings, and a layout\'s quality', dataset: 'pancreas', needs: [], steps: [
+      step('label-purity', { labels: 'clusters' }, { labels: read('obs', 'clusters'), ...graph('connectivities') }, 'adata.obs["clusters_purity"].dropna().between(0, 1).all() and adata.obs["clusters_purity"].notna().sum() > 3600'),
+      step('label-propagation', { labels: 'clusters', unlabeled: { field: 'clusters', categories: ['Ngn3 low EP'] } },
+        { labels: read('obs', 'clusters'), unlabeled: read('obs', 'clusters'), ...graph('connectivities') },
+        'adata.obs["clusters_propagated"].notna().sum() > 3600 and "Ngn3 low EP" not in adata.obs["clusters_propagated"].cat.categories and adata.obs["clusters_propagated_confidence"].dropna().between(0, 1).all()'),
+      step('label-agreement', { labels: 'clusters', reference: 'clusters_coarse' }, { labels: read('obs', 'clusters'), reference: read('obs', 'clusters_coarse') },
+        'adata.uns["clusters_vs_clusters_coarse_agreement"]["ari"] > 0.5 and adata.obs["clusters_vs_clusters_coarse_agreement"].sum() > 0'),
+      step('label-agreement', { labels: 'clusters', reference: 'clusters_coarse', matching: 'majority', key_added: 'majority' }, { labels: read('obs', 'clusters'), reference: read('obs', 'clusters_coarse') },
+        'adata.obs["clusters_vs_clusters_coarse_agreement_majority"].all()'),
+      step('layout-quality', { split: true }, { embedding: read('obsm', 'X_umap'), graph: read('obsp', 'layout_quality_neighbors_distances', MADE, { directed: true }) },
+        'adata.obs["umap_quality"].between(0, 1).all() and adata.obs["umap_torn"].between(0, 1).all() and adata.obs["umap_crushed"].between(0, 1).all()',
+        ['sc.pp.neighbors(adata, n_neighbors=15, use_rep="X_pca", key_added="layout_quality_neighbors")']),
+      step('layout-quality', { cells: SOME }, { embedding: read('obsm', 'X_umap_3d'), graph: read('obsp', 'distances', FILE, { directed: true }) },
+        subset('subset.obs["umap_3d_quality"].between(0, 1).all()'), ['sc.pp.neighbors(adata, n_neighbors=15, use_rep="X_pca")']),
+    ],
+  },
+  {
     id: 't-SNE from neighbors of its own', dataset: 'pancreas', needs: [], steps: [
       tsne({}, 'X_pca', 'adata.obsm["X_tsne"].shape == (adata.n_obs, 2) and adata.uns["tsne"]["params"]["perplexity"] == 30'),
       tsne({ perplexity: 10, learning_rate: 800, random_state: 3, key_added: 'X_mine' }, 'X_pca', 'adata.obsm["X_mine"].shape == (adata.n_obs, 2) and adata.uns["X_mine"]["params"]["learning_rate"] == 800', [], [0, 30]),
@@ -211,7 +304,7 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
-    id: 'Palantir, and gene trends along its lineages', dataset: 'pancreas', needs: ['palantir'], steps: [
+    id: 'Palantir, and gene trends along its lineages', dataset: 'pancreas', needs: [], steps: [
       palantirMaps(),
       step('palantir', { root: DUCTAL }, { ...root, ...diffusion }, HOLDS.palantir),
       // Cellucid's maps hold a row of NaN for a cell with no edge, on which Palantir's own search stops: its line leaves it out.
@@ -223,7 +316,7 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
-    id: 'Palantir\'s results of other keys', dataset: 'pancreas', needs: ['palantir'], steps: [
+    id: 'Palantir\'s results of other keys', dataset: 'pancreas', needs: [], steps: [
       palantirMaps(),
       step('palantir', { root: CELL, terminal_states: ENDOCRINE }, {
         ...root, terminals: read('obs', 'clusters'),
@@ -236,7 +329,7 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
-    id: 'gene trends along one lineage', dataset: 'pancreas', needs: ['palantir'], steps: [
+    id: 'gene trends along one lineage', dataset: 'pancreas', needs: [], steps: [
       step('diffmap', {}, graph('connectivities'), HOLDS.diffmap),
       dpt({}, graph('connectivities')),
       trends({ pseudotime: 'dpt_pseudotime', lineages: ['all'] }, { ...selected, pseudotime: read('obs', 'dpt_pseudotime', MADE) }, 'all', [marked]),
@@ -244,10 +337,36 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
-    id: 'Palantir of some of the cells', dataset: 'pancreas', needs: ['palantir'], steps: [
+    id: 'Palantir of some of the cells', dataset: 'pancreas', needs: [], steps: [
       step('palantir-diffmap', { cells: SOME, n_eigs: 5 }, { rep: read('obsm', 'X_pca') }, subset('adata.obsm["DM_EigenVectors_multiscaled"].shape[1] == 4')),
       step('palantir-diffmap', {}, { rep: read('obsm', 'X_pca') }, '"DM_EigenVectors_multiscaled" in adata.obsm'),
       step('palantir', { cells: SOME, root: CELL }, { ...root, ...diffusion }, subset(HOLDS.palantir)),
+    ],
+  },
+  {
+    id: 'a gene list scored by UCell, by scanpy\'s module score, and the cell cycle', dataset: 'pancreas', needs: [], steps: [
+      genesScore({ flavor: 'ucell', values: 'stored', max_rank: 1500 }, scored('Endocrine')),
+      genesScore({ flavor: 'module', values: 'normalized_log1p', target_sum: 10000, key_added: 'module' }, scored('module')),
+      // Of the values the line before made: as stored now.
+      step('score-genes-cell-cycle', { ...cycleOf(['Mcm5', 'Pcna', 'Cenpu'], ['MCM2'], ['Cdk1', 'Top2a', 'Fam64a'], ['NDC80']), values: 'stored' }, { ...matrix(), s: read('var', null), g2m: read('var', null) }, PHASES),
+    ],
+  },
+  {
+    id: 'a gene list\'s mean z-score, mean and median', dataset: 'pancreas', needs: [], steps: [
+      genesScore({ flavor: 'mean_z', values: 'log1p' }, scored('Endocrine')),
+      genesScore({ flavor: 'mean', values: 'stored', key_added: 'mean' }, scored('mean')),
+      genesScore({ flavor: 'median', values: 'stored', key_added: 'median' }, scored('median')),
+    ],
+  },
+  {
+    id: 'the cell cycle of counts, and a gene list of a layer of some of the cells', dataset: 'pbmc', needs: [], steps: [
+      step('score-genes-cell-cycle', { ...cycleOf(['MCM5', 'PCNA', 'TYMS'], [], ['CDK1', 'TOP2A', 'MKI67', 'CENPF'], []), values: 'normalized_log1p', target_sum: 10000 },
+        { ...matrix(), s: read('var', null), g2m: read('var', null) }, PHASES),
+      {
+        ...step('score-genes', { gene_list: { name: 'T cells', genes: ['CD3E', 'CD3D', 'IL7R'] }, gene_list_missing: [], values: 'stored', matrix: 'layer:counts', cells: { field: 'sample', categories: ['a'] } },
+          { ...matrix('layers', 'counts'), genes: read('var', null) }, `${subset(scored('T cells'))} and subset.n_obs < adata.n_obs`),
+        before: [samples, 'adata.layers["counts"] = adata.X.copy()'],
+      },
     ],
   },
   {
@@ -291,6 +410,16 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
+    id: 'doublets by a sample field, and as one sample with its threshold given', dataset: 'pbmc', needs: [], steps: [
+      {
+        ...step('scrublet', { batch_key: 'sample' }, { ...matrix(), samples: read('obs', 'sample') },
+          'adata.uns["scrublet"]["batched_by"] == "sample" and sorted(adata.uns["scrublet"]["batches"]) == ["a", "b"] and adata.obs["doublet_score"].notna().all()'),
+        before: [samples],
+      },
+      step('scrublet', { batch_key: false, threshold: 0.3, n_prin_comps: 20 }, matrix(), 'adata.uns["scrublet"]["threshold"] == 0.3 and "batches" not in adata.uns["scrublet"]'),
+    ],
+  },
+  {
     id: 'a selection by seurat\'s cut-offs', dataset: 'pbmc', needs: [], steps: [genesBy('seurat', { target_sum: 10000, n_top_genes: null })],
   },
   {
@@ -311,6 +440,31 @@ export const CHAINS = Object.freeze([
       pca({ matrix: 'raw', use_mask: false, n_comps: 5, cells: { field: 'sample', categories: ['a'] } }, { ...matrix('raw'), mask: read('raw.var', null) }, 'subset.obsm["X_pca"].shape[1] == 5 and subset.n_vars > 500'),
     ],
   },
-]);
+  {
+    id: 'the dendrogram of a labeling on a stored latent', dataset: 'pancreas', needs: [], steps: [
+      step('dendrogram', { groupby: 'clusters' }, { ...groups, rep: read('obsm', 'X_pca') }, 'adata.uns["dendrogram_clusters"]["linkage"].shape == (7, 4) and len(adata.uns["dendrogram_clusters"]["categories_ordered"]) == 8'),
+      step(
+        'dendrogram', { groupby: 'clusters', n_pcs: 10, cor_method: 'kendall', linkage_method: 'average', key_added: 'mine' },
+        { ...groups, rep: read('obsm', 'X_pca', FILE, { columns: [0, 10] }) },
+        'adata.uns["mine"]["cor_method"] == "kendall" and adata.uns["mine"]["linkage_method"] == "average" and adata.uns["mine"]["linkage"].shape == (7, 4)',
+      ),
+    ],
+  },
+  {
+    id: 'batch mixing of a planted batch, and of cell types in some of the cells', dataset: 'pancreas', needs: [], steps: [
+      { ...mixingNeighbors(30), before: [batches] },
+      mixing({}, mixed('ilisi')),
+      mixingNeighbors(10, SOME),
+      mixing({ perplexity: 10, label_key: 'clusters', use_rep: 'X_pca', cells: SOME }, `${mixed('ilisi')} and ${mixed('clisi')}`, { labels: read('obs', 'clusters') }),
+    ],
+  },
+  {
+    id: 'condition enrichment across planted samples, with a covariate, and with no samples', dataset: 'pancreas', needs: [], steps: [
+      enrichment({}, TESTED, PLANTED_SAMPLES),
+      enrichment({ covariate: 'batch', prop: 0.2, n_pcs: 20 }, `${TESTED} && identical(colnames(design), c("sample", "batch", "condition"))`),
+      enrichment({ sample_key: false }, 'length(logratio) == ncol(miloR::nhoods(milo)) && all(is.finite(logratio))'),
+    ],
+  },
+].map(chain));
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) process.stdout.write(JSON.stringify(CHAINS));

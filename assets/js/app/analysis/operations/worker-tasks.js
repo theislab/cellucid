@@ -9,13 +9,12 @@
  * - **Marker genes** (the genes panel): a marker context a worker keeps for
  *   a run (`MARKERS_SET_CONTEXT`), the statistics of a batch of genes against
  *   it, released when the run ends however it ends.
- * - **UCell** (gene signatures): the range of cells a worker scores.
  * - **Gene routes** (`data/gene-delivery.js`, `analysis/data/gene-route.js`):
  *   the genes a run computes come from the AnnData reader worker over a port
  *   of the run's route (`GENE_ROUTE_OPEN`), never through the page. A task
  *   names its genes by their delivery (`payload.delivery`, `{route, id,
  *   generation}`) instead of carrying them: `takeDelivery` answers what
- *   arrived (`columns`, `ranges` or `block`) once it has, or null for a
+ *   arrived (`columns` or `block`) once it has, or null for a
  *   delivery made for an older generation of this worker's port (the pool
  *   replaced the worker it went to), which never comes: the task then answers
  *   `{lost: true}` and the run reads those genes again.
@@ -40,12 +39,11 @@ import {
   isCategoricalCodes,
   missingCategoryCode
 } from '../../../data/categorical-storage-contract.js';
-import { createUcellContext, ucellAddGenes, ucellFinish, ucellSetValues } from './ucell.js';
 
 
 /**
  * A worker's analysis tasks, with the state its runs keep between them (gene
- * routes, a marker context, a UCell context): one for each worker.
+ * routes, a marker context): one for each worker.
  *
  * @returns {{runTask: (type: string, task: Object) => Object, takeDelivery: (delivery: Object) => Promise<Object|null>}}
  */
@@ -204,9 +202,8 @@ export function createWorkerTasks() {
   /**
    * Statistics of a batch of genes for every tested group of the marker
    * context against its reference (`groupMarkers`), packed gene-major: gene
-   * `k`'s value for group `g` is at `k * groupCount + g`, `nAll` holds each
-   * gene's measured grouped cells, and `moments` each gene's `mean, m2,
-   * nonZero, n` over every cell (four numbers a gene).
+   * `k`'s value for group `g` is at `k * groupCount + g`, and `nAll` holds
+   * each gene's measured grouped cells.
    *
    * `columns` are the genes in every cell: dense Float32Arrays, or samples of
    * their non-zero entries `{length, indices, values}`. Either way the kernel
@@ -291,7 +288,6 @@ export function createWorkerTasks() {
       nIn: new Uint32Array(genes * groupCount),
       nOut: new Uint32Array(genes * groupCount),
       nAll: new Uint32Array(genes),
-      moments: new Float64Array(genes * 4)
     };
     const options = {
       method,
@@ -313,27 +309,8 @@ export function createWorkerTasks() {
       packed.nIn.set(result.nIn, at);
       packed.nOut.set(result.nOut, at);
       packed.nAll[gene] = result.nAll;
-      const { mean, m2, nonZero, n } = result.column;
-      packed.moments.set([mean, m2, nonZero, n], gene * 4);
     }
     return packed;
-  }
-
-  // ============================================================================
-  // UCell (gene signature) Worker State
-  // ============================================================================
-
-  /**
-   * The range of cells this worker scores for a UCell run (operations/ucell.js):
-   * set by UCELL_SET_CONTEXT, fed by UCELL_ADD_GENES, released by UCELL_FINISH
-   * or, when the run stops before it finishes, by UCELL_CLEAR.
-   * @type {ReturnType<typeof createUcellContext>|null}
-   */
-  let ucellContext = null;
-
-  function requireUcellContext(type) {
-    if (ucellContext === null) throw new Error(`${type}: no UCell context is held`);
-    return ucellContext;
   }
 
   /**
@@ -364,36 +341,6 @@ export function createWorkerTasks() {
       }
       case 'MARKERS_COMPUTE_GENES':
         return computeMarkerGenes(payload);
-      case 'UCELL_SET_CONTEXT': {
-        const { cellCount, setGeneCount, geneCount, sets, maxRank, slots = null, ranges = null, inline = null } = payload;
-        // The set genes' entries in this worker's cells: those delivered over
-        // the run's route, and those only the page holds (user-defined copies).
-        const parts = [];
-        if (ranges !== null) parts.push({ slots, ranges });
-        if (inline !== null) parts.push(inline);
-        ucellContext = createUcellContext({
-          cellCount,
-          setValues: ucellSetValues(cellCount, setGeneCount, parts),
-          setGeneCount,
-          geneCount,
-          sets,
-          maxRank
-        });
-        return { cells: ucellContext.cellCount };
-      }
-      case 'UCELL_ADD_GENES':
-        ucellAddGenes(requireUcellContext(type), payload.ranges);
-        return { added: payload.ranges.pointers.length - 1 };
-      case 'UCELL_CLEAR': {
-        const released = ucellContext !== null;
-        ucellContext = null;
-        return { released };
-      }
-      case 'UCELL_FINISH': {
-        const scores = ucellFinish(requireUcellContext(type));
-        ucellContext = null;
-        return { scores };
-      }
       default:
         // Use the shared operation handler
         return executeOperation(type, payload);

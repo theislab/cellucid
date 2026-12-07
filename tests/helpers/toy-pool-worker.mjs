@@ -13,8 +13,7 @@
 
 import { KERNEL_PASS, KERNEL_RUN } from '../../assets/js/app/worker-pool/task-types.js';
 import { deliverToMember, runMember } from '../../assets/js/numerics/engine/member.js';
-import { programOf } from './program-of.mjs';
-import { loadPrograms } from '../../assets/js/numerics/programs/index.js';
+import { programLoader } from './program-of.mjs';
 import { toWire } from '../../assets/js/utils/error-wire.js';
 import { TOYS } from './toy-programs.mjs';
 
@@ -26,8 +25,7 @@ if (new URL(import.meta.url).searchParams.get('clock') === 'virtual') {
   };
 }
 
-const programs = [...await loadPrograms(), ...TOYS];
-const load = async id => programOf(programs, id);
+const load = programLoader(TOYS);
 
 const grantsBelow = Number(new URL(import.meta.url).searchParams.get('grantsBelow') ?? Infinity);
 if (grantsBelow < Infinity) {

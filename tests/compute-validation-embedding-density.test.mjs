@@ -63,7 +63,7 @@ const BY_GROUP = Object.freeze({ rho: 0.9995, error: 0.015 });
 function densityOf(embedding, dims, { codes = null, categories = null, key = dims === 2 ? 'X_umap' : 'X_umap_3d', options = {} } = {}) {
   const cells = embedding.length / dims;
   const params = { ...METHOD.options.defaults(), basis: key, groupby: codes === null ? null : 'clusters', ...options };
-  const shape = { cells, embedding: { key, dims }, labeling: codes === null ? null : { key: 'clusters', categories: categories.length } };
+  const shape = { cells, embeddings: { embedding: { key, dims } }, labeling: codes === null ? null : { key: 'clusters', categories: categories.length } };
   shape.sized = finished(EMBEDDING_DENSITY_KERNEL.sizedBy.sizes(shape, { embedding, groups: codes }));
   const resolved = METHOD.kernel.resolve(params, shape);
   const entry = {
@@ -182,7 +182,7 @@ test('embedding-density is the method whose kernel this file validates', () => {
 });
 
 test('embedding-density: its recipe records the embedding read, its groups, its dimensions, the grid points to a width and the cut', () => {
-  const shape = { cells: 900, embedding: { key: 'X_tsne', dims: 3 }, labeling: { key: 'sample', categories: 4 }, sized: null };
+  const shape = { cells: 900, embeddings: { embedding: { key: 'X_tsne', dims: 3 } }, labeling: { key: 'sample', categories: 4 }, sized: null };
   const { params, seed, columns } = EMBEDDING_DENSITY_KERNEL.resolve({ ...METHOD.options.defaults(), groupby: 'sample' }, shape);
   assert.deepEqual(params, { basis: 'X_tsne', groupby: 'sample', dimensions: 3, per_width: 5, cut: 4 });
   assert.equal(seed, null);
@@ -358,7 +358,7 @@ test('embedding-density on a page: Automatic reads the dataset\'s embedding, the
   const result = indexOf(page.computed.value()).byId.get(outcome.result);
   const [again] = await resolver.recipePlans({ id: result.id, recipe: result.recipe }, () => null);
   const [priced] = await resolver.runPlans(METHOD, { ...METHOD.options.defaults(), groupby: 'cell_type' }, { pricing: true });
-  assert.deepEqual(again.shape.embedding, { key: 'X_umap_2d', dims: 2 });
+  assert.deepEqual(again.shape.embeddings, { embedding: { key: 'X_umap_2d', dims: 2 } });
   assert.deepEqual(again.shape.sized, priced.shape.sized);
   assert.equal(again.shape.sized.frames.length, GROUPS.length * 15);
   // A plan whose embedding was not in this browser when it was made is sized when its chain opens, alike.

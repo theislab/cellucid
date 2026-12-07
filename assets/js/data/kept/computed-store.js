@@ -17,6 +17,11 @@
  * is kept with its entries (a file that small is counted as a megabyte or
  * more by one engine: measured, 40_decisions_compute.md).
  *
+ * A result is found by what it is filed under (the dataset's file and
+ * its id), and read where its record says its bytes are: a folder of this
+ * computer a save wrote into has another identity, and its results are
+ * filed under it with their bytes where they were (`refile`).
+ *
  * **Writing** (`claim` → `put` … → `finish`, or `abort`). `claim(id)` takes
  * the result's writing lock, so two tabs asked for the same result make it
  * once: the second waits and is answered the first one's record. Each `put`
@@ -110,7 +115,7 @@ import { encodingAttributes as encoding } from '../anndata/write/element-writer.
 import { zarrV2Dtype } from '../../formats/zarr/format-v2.js';
 import { isArrayNode, isGroup } from '../../formats/store.js';
 import { setWorkingSet } from '../memory-budget.js';
-import { keptCatalog } from './catalog.js';
+import { keptCatalog, keptKey } from './catalog.js';
 import {
   COMPUTED_DIRECTORY, CodeFacts, RESULT_BLOB, ValueFacts, arrayDigest, blobSums, directoryPath, elementDigest, filedUnder,
   isSource, nextArrayStart, requireElementSpec, requireResultId, resultPath, sameElement, sourceLength, sourceType, unsLeaf,
@@ -431,10 +436,28 @@ export function createComputedStore({ identity, opening, about = null, environme
    */
   async function recordOf(id) {
     if (memory.has(id)) return memory.get(id).record;
+    const record = await filedRecord(id);
+    return record !== null && !writtenByOtherCode(record) ? record : null;
+  }
+
+  /**
+   * The catalog's record of the result `id` of this dataset, whatever code
+   * wrote it, or null: found by what it is filed under (the dataset and
+   * the id), not by where its bytes are (a result filed anew under a
+   * folder's later identity keeps its bytes where they were: `refile`).
+   */
+  async function filedRecord(id) {
     const where = await filed();
     if (where.folder === null) return null;
-    const record = await catalog.byPath(resultPath(where.directory, id));
-    return record !== null && record.id === id && !writtenByOtherCode(record) ? record : null;
+    const record = await catalog.byKey(keptKey({ address: where.address, fileKey: where.fileKey, kind: 'computed', id }));
+    return record !== null && record.id === id && typeof record.path === 'string' ? record : null;
+  }
+
+  /** The file of a kept result's bytes, at its record's path (`resultPath`) from the storage's root. */
+  async function resultFile(path) {
+    const [, directory, name] = path.split('/');
+    const root = await storageRoot(environment);
+    return (await (await (await root.getDirectoryHandle(COMPUTED_DIRECTORY)).getDirectoryHandle(directory)).getFileHandle(name)).getFile();
   }
 
   /**
@@ -465,6 +488,47 @@ export function createComputedStore({ identity, opening, about = null, environme
     }
     // Told again meanwhile, or another copy: what is here now is not what was settled.
     if (scopes.get(digest) === entry && entry.tells === 0 && scopes.delete(digest)) countScopes();
+  }
+
+  /**
+   * The dataset's identity is `to` from now on: a folder of this computer
+   * a save wrote into (`data/anndata/write/in-place.js`; its identity is
+   * every file's name, size and time) holds what it held, so every result
+   * kept of it is still its own. Each is filed under `to` with its entries,
+   * the scopes they name and every holder of them (`catalog.refile`, one
+   * transaction), its bytes where they are; the store files under `to` from
+   * then on and writes new results in the folder it holds. Every question
+   * asked of the store meanwhile waits for it. Resolves to how many results
+   * were filed anew; one the catalog could not file leaves the store as it
+   * was.
+   *
+   * @param {Object} to
+   * @returns {Promise<number>}
+   */
+  async function refile(to) {
+    requireOpen();
+    let count = 0;
+    const before = filed();
+    filing = (async () => {
+      const where = await before;
+      if (where.folder === null || to === null || to === undefined) return where;
+      try {
+        const under = await filedUnder(to, opening);
+        if (under.fileKey === where.fileKey) return where;
+        const records = new Map();
+        for (const record of await catalog.ofFile(where)) {
+          if (record.kind !== 'computed') continue;
+          records.set(record.path, { ...record, key: under.fileKey, fileKey: under.fileKey, address: under.address, item: `computed:${under.fileKey}`, file: under.file });
+        }
+        count = await catalog.refile(where, under, records, { results: true });
+        identity = to;
+        return { ...where, fileKey: under.fileKey, address: under.address, persist: under.persist, file: under.file };
+      } catch {
+        return where;
+      }
+    })();
+    await filing;
+    return count;
   }
 
   /** Hold the kept result at `path` for this store (once). */
@@ -505,6 +569,18 @@ export function createComputedStore({ identity, opening, about = null, environme
       return { write: token };
     };
     if (where.folder === null) return begin(null, () => {}, () => {});
+    // Kept already in the folder of an identity the dataset was filed under before (`refile`): read where it is.
+    const found = await filedRecord(id);
+    if (found !== null && found.path !== resultPath(where.directory, id)) {
+      if (!writtenByOtherCode(found)) {
+        await hold(id, found.path);
+        await catalog.touch([found.path]).catch(() => {});
+        return { record: found };
+      }
+      // Written by other code: made again in this store's folder, unless a tab of that code still reads it.
+      if (((await heldLocks(locks)).get(found.path) ?? 0) > 0) return begin(null, () => {}, () => {});
+      await removeKeptNow(environment, found.path);
+    }
     const path = resultPath(where.directory, id);
     let release = () => {};
     let releaseWriting = () => {};
@@ -917,8 +993,7 @@ export function createComputedStore({ identity, opening, about = null, environme
       let reader;
       if (stored.inline !== null) reader = bytesReader(stored.inline);
       else {
-        const where = await filed();
-        const file = await (await where.folder.getFileHandle(record.path.slice(record.path.lastIndexOf('/') + 1))).getFile();
+        const file = await resultFile(record.path);
         if (file.size < stored.size) throw new Error('The result\'s bytes are shorter than its record says.');
         reader = blobReader(file);
       }
@@ -1266,11 +1341,10 @@ export function createComputedStore({ identity, opening, about = null, environme
     record: recordOf,
     /** Whether the result `id` is kept here by other code (another layout, another kernel of its method): never read, made again. */
     async writtenByOtherCode(id) {
-      const where = await filed();
-      if (where.folder === null) return false;
-      const record = await catalog.byPath(resultPath(where.directory, requireResultId(id)));
+      const record = await filedRecord(requireResultId(id));
       return record !== null && writtenByOtherCode(record);
     },
+    refile,
     /**
      * What `holder` refers to from now on: the results `ids` of this
      * dataset, computed on the scopes `scopeDigests`. `holder`: `{id, kind:

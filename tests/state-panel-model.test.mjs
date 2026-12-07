@@ -29,6 +29,10 @@ test('how long ago: now, minutes, hours, days, then the date', () => {
   const old = formatAgo(Date.UTC(2026, 0, 15, 12), now, 'en-GB');
   assert.deepEqual(old, { short: '15 Jan', long: 'on 15 January 2026' });
   assert.deepEqual(formatAgo(now + 5000, now), { short: 'now', long: 'just now' }, 'a clock ahead is now');
+  // A count that rounds into the next unit is said in it.
+  assert.deepEqual(formatAgo(now - (59 * 60_000 + 40_000), now), { short: '1 h', long: '1 hour ago' });
+  assert.deepEqual(formatAgo(now - (23 * 3_600_000 + 40 * 60_000), now), { short: '1 d', long: '1 day ago' });
+  assert.deepEqual(formatAgo(now - (6 * 86_400_000 + 20 * 3_600_000), now, 'en-GB').short, new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' }).format(new Date(now - (6 * 86_400_000 + 20 * 3_600_000))));
 });
 
 test('tour plan: the opening first, camera steps fly unless motion is reduced, flags in the caption', () => {

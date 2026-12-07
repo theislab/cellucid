@@ -27,7 +27,6 @@
  * | the cell visibility mask (cells hidden by hand) | added cells shown | first rows |
  * | a category or range highlight group | takes the added cells in its category or range that are visible (`takeInNewlyOpenCells`) | cells past the end leave; a group left empty goes (said) |
  * | any other highlight group (made by hand) | unchanged (it names its cells) | likewise |
- * | an analysis's scores (`registries/derived-results.js`) | unchanged (they name their cells) | cells past the end leave |
  * | colors, visibility, highlight array | made again from the field shown and the filters | likewise |
  * | identity, priority | the new opening's | the new opening's |
  *
@@ -357,9 +356,8 @@ export class DataStateOpenCellsMethods {
     if (allShown) recordUnfilteredVisibility(this.categoryTransparency, this.cellVisibilityMask);
     this.filteredCount = { shown: n, total: n };
 
-    // Highlight groups and scores name their cells: those past the end leave.
+    // Highlight groups name their cells: those past the end leave.
     if (!grown) {
-      this._derivedResults.keepCellsBelow(n);
       for (const page of this.highlightPages) {
         page.highlightedGroups = page.highlightedGroups.filter(group => {
           const cells = cellsBelow(group.cellIndices, n);
@@ -387,7 +385,7 @@ export class DataStateOpenCellsMethods {
    * open cell `order[j]` before. Every per-cell array moves with its cells;
    * what was derived from every cell (statistics, counts, centroids) is made
    * again in the new order, as opening them in it makes it; highlight groups
-   * and scores name the cells' new positions. Synchronous; the caller
+   * name the cells' new positions. Synchronous; the caller
    * publishes (`publishResizedCells`).
    *
    * @this {import('../core/data-state.js').DataState}
@@ -494,7 +492,6 @@ export class DataStateOpenCellsMethods {
     for (const page of this.highlightPages) {
       for (const group of page.highlightedGroups) group.cellIndices = movedCells(group.cellIndices, positionOf);
     }
-    this._derivedResults.moveCells(positionOf);
     this.highlightArray = new Uint8Array(n);
     this._highlightedCellIndices = new Uint32Array(0);
     this._invalidateHighlightCountCache?.();

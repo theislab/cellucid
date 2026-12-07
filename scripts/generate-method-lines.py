@@ -5,22 +5,39 @@ A method says the lines that ask its reference for the same (``code`` in
 writes them in chains of steps on Pancreas (``cellucid-datasets``, a file
 with one stored graph and no neighbors record) and on the PBMC (10x counts),
 and this script runs each chain as it stands: the dataset opened, each step's
-``before`` (what puts the object where the case starts) and its lines in one
-namespace of ``sc``, ``np``, ``pd``, ``palantir`` and ``adata``, and the
-step's ``holds`` true after them. ``tests/fixtures/compute/method-lines.json``
+``before`` (what puts the object where the case starts) and its lines, and
+the step's ``holds`` true after them. ``tests/fixtures/compute/method-lines.json``
 keeps the lines with the packages each chain ran on;
 ``tests/compute-method-lines-contract.test.mjs`` holds the methods' lines to
 it, so a line changed is a line run again.
 
-The lines of the deviance selection are R (Bioconductor scry) and are not run.
+A chain is of its references' language and loads the packages its steps'
+references name (each method's ``reference``, by its row of
+``REFERENCE_PACKAGES`` in ``methods/define-method.js``), beside its
+``needs``. It runs in the first reference environment of its language that
+has all of them installed (``.environments/`` beside the workspace's
+repositories, or ``CELLUCID_ENVIRONMENTS``):
 
-The script itself needs the standard library and node. It runs the chains in
-the environments of the references (``.environments/`` beside the workspace's
-repositories, or ``CELLUCID_ENVIRONMENTS``): ``datasets`` and
-``compute-references`` (scanpy 1.11.5, the latter with scikit-misc) and
-``palantir-ref`` (scanpy 1.12, with igraph and Palantir), each chain in the
-first that has the packages it needs. Nothing at test time imports any of
-them. From the repository root::
+- Python: ``datasets`` (scanpy 1.11.5 with pynndescent 0.6, which scanpy's
+  own neighbors above 8,192 points need: ``compute-references``' pynndescent
+  0.7 answers a ``csr_array`` that scanpy 1.11.5 cannot read), then
+  ``compute-references`` (scanpy 1.11.5 with scikit-misc; no GPL package),
+  then ``palantir-ref`` (scanpy 1.12, with what is GPL or needs it, run as
+  black boxes: igraph, Palantir, scib). A Python chain's lines run in one
+  namespace of ``sc``, ``np``, ``pd``, ``adata`` (the dataset as anndata
+  opens it) and each other package its references load, bound to the name
+  its lines call it by (``palantir``, ``scib``).
+- R: ``r`` (edgeR, limma, SingleCellExperiment), then ``milor-ref`` (miloR,
+  in a library of its own over ``r``), each by its ``bin/Rscript``. An R
+  chain's lines run on ``sce``, the dataset as a SingleCellExperiment of its
+  cells' fields (colData) and latent spaces (reducedDims), exported once by
+  the first Python environment (``scripts/lib/method-lines-worker.R``).
+
+The lines of the deviance selection (Bioconductor scry) are in no chain: no
+reference environment installs scry.
+
+The script itself needs the standard library and node. Nothing at test time
+runs any of the environments. From the repository root::
 
     python3 scripts/generate-method-lines.py           # run and write
     python3 scripts/generate-method-lines.py --check   # run and compare, write nothing
@@ -34,14 +51,18 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CASES = ROOT / "scripts" / "lib" / "method-line-cases.mjs"
+R_WORKER = ROOT / "scripts" / "lib" / "method-lines-worker.R"
 TARGET = ROOT / "tests" / "fixtures" / "compute" / "method-lines.json"
 DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid-datasets"))
-ENVIRONMENTS = ("datasets", "compute-references", "palantir-ref")
-#: What an environment says of itself: the packages a line's result may depend on.
+#: The reference environments of each language, in the order a chain is offered to them, and each one's interpreter.
+ENVIRONMENTS = {"python": ("datasets", "compute-references", "palantir-ref"), "r": ("r", "milor-ref")}
+INTERPRETERS = {"python": Path("venv", "bin", "python"), "r": Path("bin", "Rscript")}
+#: What a Python environment says of itself: the packages a line's result may depend on (R's: the worker's).
 NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc", "fa2_modified")
 ABOUT = (
     "The lines of the methods of Compute that were run (scripts/generate-method-lines.py), in chains on Pancreas and "
@@ -59,27 +80,32 @@ def environments_folder() -> Path:
     raise SystemExit("No .environments folder is above this checkout: set CELLUCID_ENVIRONMENTS.")
 
 
+def open_dataset(name: str):
+    """A chain's dataset as its file opens, as anndata."""
+    import anndata
+    import scanpy as sc
+
+    if name == "pancreas":
+        return anndata.read_zarr(DATASETS / "anndata" / "pancreas.zarr")
+    adata = sc.read_10x_h5(DATASETS / "anndata" / "pbmc10k_v3_filtered_feature_bc_matrix.h5")
+    adata.var_names_make_unique()
+    return adata
+
+
 def run_chain(chain: dict) -> str | None:
     """Run one chain in this interpreter: None, or what failed."""
+    import importlib
+
     import matplotlib
 
     matplotlib.use("Agg")
-    import anndata
     import numpy as np
     import pandas as pd
     import scanpy as sc
 
     sc.settings.verbosity = 0
-    if chain["dataset"] == "pancreas":
-        adata = anndata.read_zarr(DATASETS / "anndata" / "pancreas.zarr")
-    else:
-        adata = sc.read_10x_h5(DATASETS / "anndata" / "pbmc10k_v3_filtered_feature_bc_matrix.h5")
-        adata.var_names_make_unique()
-    namespace = {"sc": sc, "np": np, "pd": pd, "adata": adata}
-    if "palantir" in chain["needs"]:
-        import palantir
-
-        namespace["palantir"] = palantir
+    namespace = {"sc": sc, "np": np, "pd": pd, "adata": open_dataset(chain["dataset"])}
+    namespace.update({name: importlib.import_module(package) for package, name in chain["packages"].items()})
     for at, step in enumerate(chain["steps"]):
         where = f"{chain['id']}, step {at + 1} ({step['method']})"
         source = "\n".join([*step["before"], step["code"]])
@@ -96,7 +122,7 @@ def run_chain(chain: dict) -> str | None:
 def worker() -> int:
     """Run the chains on standard input that this environment has the packages of, one line of JSON a chain."""
     import warnings
-    from importlib.metadata import PackageNotFoundError, version
+    from importlib.metadata import PackageNotFoundError, packages_distributions, version
     from importlib.util import find_spec
 
     warnings.filterwarnings("ignore")
@@ -106,13 +132,62 @@ def worker() -> int:
             packages[name] = version(name)
         except PackageNotFoundError:
             continue
+    distributions = packages_distributions()
     out, sys.stdout = sys.stdout, sys.stderr
     print(json.dumps({"packages": packages}), file=out, flush=True)
     for chain in json.load(sys.stdin):
-        if any(find_spec(need) is None for need in chain["needs"]):
+        if any(find_spec(name) is None for name in ["scanpy", "anndata", *chain["packages"], *chain["needs"]]):
             continue
-        print(json.dumps({"id": chain["id"], "problem": run_chain(chain)}), file=out, flush=True)
+        # Each reference's version under the name its row is keyed by (sklearn: scikit-learn's).
+        loaded = {name: version(distributions[name][0]) for name in chain["packages"]}
+        print(json.dumps({"id": chain["id"], "problem": run_chain(chain), "packages": loaded}), file=out, flush=True)
     return 0
+
+
+def export(dataset: str, folder: Path) -> int:
+    """Write a dataset's cells for R: their names, fields and latent spaces (``scripts/lib/method-lines-worker.R`` reads them)."""
+    import numpy as np
+    import pandas as pd
+
+    adata = open_dataset(dataset)
+    folder.mkdir(parents=True, exist_ok=True)
+    fields = {}
+    for key, column in adata.obs.items():
+        if isinstance(column.dtype, pd.CategoricalDtype):
+            fields[key] = {"categories": [str(c) for c in column.cat.categories], "codes": column.cat.codes.tolist()}
+        elif pd.api.types.is_bool_dtype(column) or pd.api.types.is_numeric_dtype(column):
+            fields[key] = {"values": [None if pd.isna(v) else v for v in column.tolist()]}
+        else:
+            fields[key] = {"values": [None if pd.isna(v) else str(v) for v in column.tolist()]}
+    latent = {}
+    for key, value in adata.obsm.items():
+        array = np.asarray(value.to_numpy() if isinstance(value, pd.DataFrame) else value, dtype="<f8")
+        if array.ndim != 2:
+            continue
+        array.tofile(folder / f"{key}.f64")
+        latent[key] = list(array.shape)
+    cells = {"names": adata.obs_names.tolist(), "obs": fields, "obsm": latent}
+    (folder / "cells.json").write_text(json.dumps(cells, separators=(",", ":")), encoding="utf-8")
+    return 0
+
+
+def interpreter(folder: Path, language: str, name: str) -> Path:
+    """The interpreter of a reference environment."""
+    return folder / name / INTERPRETERS[language]
+
+
+def offer(command: list[str], left: list[dict], name: str, ran: dict[str, dict], problems: list[str]) -> None:
+    """Offer the chains left to one environment's worker; keep what it ran."""
+    done = subprocess.run(command, input=json.dumps(left), capture_output=True, text=True)
+    if done.returncode != 0:
+        problems.append(f"{name}: {done.stderr[-2000:]}")
+        return
+    head, *answers = (json.loads(line) for line in done.stdout.splitlines())
+    for answer in answers:
+        ran[answer["id"]] = {**head["packages"], **answer["packages"]}
+        print(f"{name}: {answer['id']}: {'ran' if answer['problem'] is None else 'FAILED'}", flush=True)
+        if answer["problem"] is not None:
+            problems.append(answer["problem"])
 
 
 def main() -> int:
@@ -120,9 +195,12 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="run and compare with the committed file, write nothing")
     parser.add_argument("--only", default=None, help="the chains whose id holds this, with --check")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--export", nargs=2, metavar=("DATASET", "FOLDER"), help=argparse.SUPPRESS)
     arguments = parser.parse_args()
     if arguments.worker:
         return worker()
+    if arguments.export is not None:
+        return export(arguments.export[0], Path(arguments.export[1]))
     if arguments.only is not None and not arguments.check:
         parser.error("--only runs some of the chains, which is no file to write: add --check")
     chains = json.loads(subprocess.run(["node", str(CASES)], check=True, capture_output=True, text=True).stdout)
@@ -131,25 +209,32 @@ def main() -> int:
     if not (DATASETS / "anndata").is_dir():
         raise SystemExit(f"{DATASETS} holds no datasets: set CELLUCID_DATASETS_ROOT.")
     folder = environments_folder()
+    script = str(Path(__file__).resolve())
+    pythons = [python for name in ENVIRONMENTS["python"] if (python := interpreter(folder, "python", name)).exists()]
     ran: dict[str, dict] = {}
     problems: list[str] = []
-    for name in ENVIRONMENTS:
-        left = [chain for chain in chains if chain["id"] not in ran]
-        python = folder / name / "venv" / "bin" / "python"
-        if not left or not python.exists():
-            continue
-        done = subprocess.run([str(python), "-W", "ignore", str(Path(__file__).resolve()), "--worker"], input=json.dumps(left),
-                              capture_output=True, text=True)
-        if done.returncode != 0:
-            problems.append(f"{name}: {done.stderr[-2000:]}")
-            continue
-        head, *answers = (json.loads(line) for line in done.stdout.splitlines())
-        for answer in answers:
-            ran[answer["id"]] = head["packages"]
-            print(f"{name}: {answer['id']}: {'ran' if answer['problem'] is None else 'FAILED'}", flush=True)
-            if answer["problem"] is not None:
-                problems.append(answer["problem"])
-    problems += [f"{chain['id']}: no environment has {', '.join(chain['needs'])}" for chain in chains if chain["id"] not in ran]
+    with tempfile.TemporaryDirectory(prefix="method-lines-") as exported:
+        # An R chain reads its dataset as the first Python environment opens it, exported once.
+        for dataset in sorted({chain["dataset"] for chain in chains if chain["language"] == "r"}):
+            if not pythons:
+                break
+            done = subprocess.run([str(pythons[0]), "-W", "ignore", script, "--export", dataset, str(Path(exported, dataset))],
+                                  capture_output=True, text=True)
+            if done.returncode != 0:
+                problems.append(f"the export of {dataset} for R: {done.stderr[-2000:]}")
+        for language, names in ENVIRONMENTS.items():
+            for name in names:
+                left = [chain for chain in chains if chain["language"] == language and chain["id"] not in ran]
+                runner = interpreter(folder, language, name)
+                if not left or not runner.exists():
+                    continue
+                command = ([str(runner), "-W", "ignore", script, "--worker"] if language == "python"
+                           else [str(runner), str(R_WORKER), exported])
+                offer(command, left, name, ran, problems)
+    problems += [
+        f"{chain['id']}: no {chain['language']} environment has {', '.join([*chain['packages'], *chain['needs']])}"
+        for chain in chains if chain["id"] not in ran
+    ]
     if problems:
         print("\n\n".join(problems), file=sys.stderr)
         return 1

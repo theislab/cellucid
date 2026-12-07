@@ -55,9 +55,10 @@
  *   action that is not a read) passes the confirmer first (`setConfirmer`,
  *   the agent presence: the person's permission settings), with the
  *   action's estimate of its work when its owner gives one
- *   (`provideEstimate`: time and bytes from what this page measured; an
- *   estimate that finds the action refused refuses it before anyone is
- *   asked). The
+ *   (`provideEstimate`: time and bytes from what this page measured, with
+ *   those of the actions it names its run requires first, which run under
+ *   its go-ahead; an estimate that finds the action refused refuses it
+ *   before anyone is asked). The
  *   confirmer allows it, refuses it with its own sentence, or asks the
  *   person, and the agent waits; subscribers hear `asking` when the person
  *   is asked and `answered` when they answered (the relay tells a waiting
@@ -65,7 +66,10 @@
  *   definition's `confirm`) is asked about before the action runs, or, for
  *   a definition with `confirmAt: 'handler'`, by its implementation
  *   (`ctx.confirm(detail)`) once it knows what it costs (a download's size,
- *   `detail`); never when nothing costs (a copy already kept). Heavy work
+ *   `detail`); never when nothing costs (a copy already kept). An action
+ *   that writes files and finds it writes into the dataset's own folder
+ *   instead asks that, of its own kind (`ctx.confirmDatasetWrite(detail)`,
+ *   `writes-dataset`). Heavy work
  *   an implementation finds only once it runs (what restoring a saved
  *   state reads, the cells' totals a new matrix needs) is asked about then
  *   (`ctx.heavy(estimate)`), as an estimate given at the start would have
@@ -73,7 +77,11 @@
  *   fetch an address its parameters name (`opensLinks`: a dataset's link)
  *   asks, by its implementation and before anything is requested, about an
  *   address the person has not seen in this tab (`ctx.confirmLink(address)`,
- *   the kind `unseen-link`). Without a
+ *   the kind `unseen-link`). Any other answer an implementation awaits
+ *   of the person (a dialog of the page's own, the browser's file picker
+ *   or permission prompt) it awaits through `ctx.waitOnPerson(answer)`, so
+ *   its dispatch waits for the person meanwhile, as one the confirmer asks
+ *   does (`idle`). Without a
  *   confirmer an action with `confirm` is refused; a refusal changes
  *   nothing. Only an agent's action is asked about, and what any other
  *   origin that is not a click in the page publishes (`confirm:
@@ -114,6 +122,7 @@ import { isSteplessEffect } from './catalog.js';
 import { awaitWithSignal, cancel, cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { whileWaitingOnPerson } from '../../utils/person-wait.js';
 
 export const ACTION_ORIGINS = Object.freeze([
   'user', 'agent', 'host', 'session', 'replay', 'startup',
@@ -256,9 +265,10 @@ export function createActionDispatcher({ catalog }) {
    * what `stop` reaches and `idle` waits for. `asking`: how many of the
    * person's answers it waits for now (asked at its start, by its
    * implementation, or about heavy work an internal dispatch it runs finds:
-   * `askConfirmer`). `preparing`: its long work runs now, holding no state.
-   * `requiring`: the dispatch of the action it requires that it waits for
-   * now, or null. `planned`: for an action that prepares, from its plan
+   * `askConfirmer`; or a question of the page's own or the browser's its
+   * implementation awaits: `ctx.waitOnPerson`). `preparing`: its long work
+   * runs now, holding no state. `requiring`: the dispatch of the action it
+   * requires that it waits for now, or null. `planned`: for an action that prepares, from its plan
    * until it lands, the recorder that took its reading (`{recorder}`), else
    * null.
    */
@@ -291,25 +301,57 @@ export function createActionDispatcher({ catalog }) {
    */
   async function askConfirmer(works, request) {
     const { definition, params, meta, detail } = request;
-    let asked = false;
+    /** @type {(() => void)|null} Ends the wait on the person once they answered: set when the confirmer asks them. */
+    let answered = null;
     let yes = false;
     const asking = () => {
-      if (asked) return;
-      asked = true;
-      for (const work of works) work.asking++;
-      runningChanged();
+      if (answered !== null) return;
+      answered = waitingOnPerson(works);
       emit({ kind: 'asking', type: definition.type, params, meta, detail });
     };
     try {
       yes = await confirmer({ ...request, asking });
       return yes;
     } finally {
-      if (asked) {
-        for (const work of works) work.asking--;
-        runningChanged();
+      if (answered !== null) {
+        answered();
         emit({ kind: 'answered', type: definition.type, params, meta, allowed: yes === true });
       }
     }
+  }
+  /**
+   * Count each of `works` as waiting for the person from now until the
+   * returned function is called (`busy`): what every wait of a dispatch on
+   * the person's answer goes through, the confirmer's question and
+   * `ctx.waitOnPerson` alike.
+   */
+  function waitingOnPerson(works) {
+    for (const work of works) work.asking++;
+    runningChanged();
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      for (const work of works) work.asking--;
+      runningChanged();
+    };
+  }
+  /**
+   * The `ctx.waitOnPerson(answer)` a handler awaits the person's answer
+   * through when the confirmer does not ask it: a dialog of the page's own
+   * (where a save goes, what it writes into a folder), the browser's file
+   * picker, its permission prompt. Its dispatch waits for the person until
+   * `answer` settles, as one the confirmer asks does (`idle` passes it, and
+   * so does every caller of `idle`: a host, a test, the State panel's step
+   * revealer), and the page counts it as a wait on the person
+   * (`utils/person-wait.js`). Settles as `answer` does.
+   */
+  function personWaitFor(work) {
+    return answer => {
+      if (typeof answer?.then !== 'function') return Promise.reject(new TypeError('What a handler waits on the person for is a promise'));
+      const answered = waitingOnPerson([work]);
+      return whileWaitingOnPerson(Promise.resolve(answer).finally(answered));
+    };
   }
   /** Each `ctx.heavy` this dispatcher made → its asker given the dispatches that wait on it too (`heavyAskerFor`). */
   const heavyAskers = new WeakMap();
@@ -351,13 +393,18 @@ export function createActionDispatcher({ catalog }) {
     return waits;
   }
 
-  /** The work an action would do, as its owner estimates it (null when it gives none or fails to). */
+  /**
+   * The work an action would do, as its owner estimates it (null when it
+   * gives none or fails to); one that names the actions its run requires
+   * first (`requires`) with theirs added (`withRequired`).
+   */
   async function estimateOf(definition, params, signal, meta) {
     const estimator = estimators.get(definition.type);
     if (estimator === undefined) return null;
     try {
       const estimate = await estimator(params, { signal, meta });
-      return estimate ?? null;
+      if (estimate === null || estimate === undefined) return null;
+      return estimate.requires === undefined ? estimate : await withRequired(estimate, signal, meta);
     } catch (error) {
       // An estimate that finds the action refused refuses it before the person is asked:
       // never a card approved for a squash of someone else's steps that is then refused.
@@ -365,6 +412,36 @@ export function createActionDispatcher({ catalog }) {
       console.error(`[actions] the estimate of ${definition.type} failed`, error);
       return null;
     }
+  }
+
+  /**
+   * An estimate whose run requires actions first (`requires`, as its
+   * implementation's `requires` will name them: an analysis's run scores its
+   * gene sets first), with each one's estimate added, since they run under
+   * its go-ahead: the time and the bytes summed (null where none is known),
+   * and each said after its own words, by its title, with its own.
+   *
+   * @param {{ms: number|null, bytes: number|null, what: string, requires: Array<{type: string, params?: object}>}} estimate
+   * @param {AbortSignal|null} signal
+   * @param {object} meta
+   * @returns {Promise<{ms: number|null, bytes: number|null, what: string}>}
+   */
+  async function withRequired({ requires, ...own }, signal, meta) {
+    const parts = [own];
+    const said = [];
+    for (const { type, params = {} } of requires) {
+      const definition = catalog.get(type);
+      const estimate = await estimateOf(definition, params, signal, meta);
+      parts.push(estimate);
+      said.push(typeof estimate?.what === 'string' && estimate.what !== '' ? `${definition.title} (${estimate.what})` : definition.title);
+    }
+    const total = key => {
+      const known = parts.map(part => part?.[key]).filter(Number.isFinite);
+      return known.length === 0 ? null : known.reduce((sum, value) => sum + value, 0);
+    };
+    const ownWords = typeof own.what === 'string' && own.what !== '' ? own.what : null;
+    const firstWords = said.length === 0 ? null : `${ownWords === null ? 'First' : 'first'} ${said.join('; ')}`;
+    return { ms: total('ms'), bytes: total('bytes'), what: [ownWords, firstWords].filter(part => part !== null).join('; ') };
   }
 
   /**
@@ -459,6 +536,28 @@ export function createActionDispatcher({ catalog }) {
   }
 
   /**
+   * The `ctx.confirmDatasetWrite(detail)` a handler of an action that writes
+   * files (`confirm: 'writes-file'`, asked at the handler) asks with instead
+   * when it writes into the folder the dataset was opened from: of the kind
+   * `writes-dataset` (a setting of its own: allowing files to be written
+   * never allows the person's data to be written into), with what it adds,
+   * replaces and removes in the sentence the card shows. Only an agent is
+   * asked; any other origin is the person's own choice, asked in the page.
+   * Rejects with the refusal when declined.
+   */
+  function datasetWriteAskerFor(definition, params, meta, signal, work) {
+    return detail => {
+      if (definition.confirm !== 'writes-file' || definition.confirmAt !== 'handler') {
+        return Promise.reject(new TypeError(`"${definition.type}" writes no file it asks about at its handler (confirm 'writes-file', confirmAt: 'handler')`));
+      }
+      if (typeof detail !== 'string' || detail.length === 0) {
+        return Promise.reject(new TypeError('What a write into the dataset does is one sentence'));
+      }
+      return confirmIfNeeded(definition, params, meta, { signal, work, atHandler: true, detail, kind: 'writes-dataset' });
+    };
+  }
+
+  /**
    * The `ctx.confirmReplacing(detail)` a handler of an action that replaces
    * the dataset shown (`effect: 'dataset'`) asks with when the work on it is
    * not kept in this browser (`app/unkept-work-guard.js`): of the kind
@@ -543,9 +642,12 @@ export function createActionDispatcher({ catalog }) {
     const confirm = askerFor(definition, exactParams, exactMeta, signal, work);
     const confirmLink = linkAskerFor(definition, exactParams, exactMeta, signal, work);
     const confirmReplacing = replaceAskerFor(definition, exactParams, exactMeta, signal, work);
+    const confirmDatasetWrite = datasetWriteAskerFor(definition, exactParams, exactMeta, signal, work);
     let started = null;
     const heavy = heavyAskerFor(definition, exactParams, exactMeta, signal, () => started, work);
-    const ctx = { signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, heavy, ongoing: ongoingFor(exactMeta) };
+    const ctx = {
+      signal, meta: exactMeta, confirm, confirmLink, confirmReplacing, confirmDatasetWrite, heavy, waitOnPerson: personWaitFor(work), ongoing: ongoingFor(exactMeta),
+    };
     try {
       // An action another one requires runs under that one's go-ahead, which was asked with the whole run's estimate.
       if (chained === null) started = await awaitWithSignal(confirmIfNeeded(definition, exactParams, exactMeta, { signal, work }), signal);
@@ -861,7 +963,8 @@ export function createActionDispatcher({ catalog }) {
    * for one), so the step reads the same as a dispatched one. `after`, when
    * the change set off work that changes state too (an analysis's redraw,
    * its run after a delay), resolves once that work has settled: the step is
-   * recorded then and holds all of it (`recorder.observed`). `person`: the
+   * recorded then and holds all of it (`recorder.observed`), unless it
+   * resolves `false` (the change never came to be). `person`: the
    * change is the person's own act by construction (a press, a drag, a
    * control's event that a restore never fires), never work an action set
    * off.
@@ -893,8 +996,10 @@ export function createActionDispatcher({ catalog }) {
     /**
      * @param {string} type
      * @param {(params: object, ctx: {signal: AbortSignal, meta: object, confirm: (detail: string|null) => Promise<void>,
+     *   confirmDatasetWrite: (detail: string) => Promise<void>,
      *   confirmLink: (address: string) => Promise<void>,
      *   heavy: (estimate: {ms: number|null, bytes: number|null, what: string}|null) => Promise<void>,
+     *   waitOnPerson: <T>(answer: Promise<T>) => Promise<T>,
      *   planned?: unknown, prepared?: unknown}) => unknown} handler
      *   `ctx.confirm`: for a `confirmAt: 'handler'` action, ask the person now
      *   (an agent's action only; refused: `ActionRefused` code `declined`);
@@ -902,6 +1007,9 @@ export function createActionDispatcher({ catalog }) {
      *   an address the person has not seen in this tab (an agent's only);
      *   `ctx.heavy`: work found once it runs, asked as heavy work is (an
      *   agent's action only, unless its start was judged heavy already);
+     *   `ctx.waitOnPerson`: every other wait on the person's answer (a dialog
+     *   of the page's, the browser's file picker or permission prompt), so the
+     *   dispatch waits for the person meanwhile, not for work (`idle`);
      *   `ctx.planned`, `ctx.prepared`: for an action that prepares, what its
      *   `plan` and its `prepare` answered
      * @param {{
@@ -940,7 +1048,11 @@ export function createActionDispatcher({ catalog }) {
      * What an action of `type` would do, estimated by the owner of its
      * state from what this page measured (`{ms, bytes, what}`: the time it
      * would take, the bytes it would download, one short phrase; each null
-     * when not known). The agent presence judges heavy work by it. An
+     * when not known). An action whose implementation requires others
+     * first, which its own estimate does not cover, names them
+     * (`requires: [{type, params}]`, as its `requires` stage will): their
+     * estimates are added to its own, since they run under its go-ahead.
+     * The agent presence judges heavy work by it. An
      * estimator that throws `ActionRefused` refuses the action there, before
      * the person is asked about it (it checks what the implementation would
      * refuse: a squash of steps not the agent's own, a locked branch).
@@ -1034,9 +1146,11 @@ export function createActionDispatcher({ catalog }) {
      * is too. One waiting for the person's go-ahead (at its start, from its
      * implementation, for heavy work a dispatch it runs finds) is not, from
      * the moment it waits until the person answers: it waits for a person,
-     * not for work. Nor is one whose long work runs (`prepare`), or that
-     * waits for such a required action: that work holds no state, and what
-     * awaits `idle` in the page (the history's `idle`, a step revealed)
+     * not for work. Nor is one whose implementation awaits an answer the
+     * confirmer does not ask (`ctx.waitOnPerson`: a dialog of the page's, the
+     * browser's file picker or permission prompt), while it awaits it. Nor
+     * is one whose long work runs (`prepare`), or that waits for such a
+     * required action: that work holds no state, and what awaits `idle` in the page (the history's `idle`, a step revealed)
      * would wait minutes for it; `whenPrepared` waits for it. Judged again
      * whenever a dispatch ends, or begins or stops waiting for the person or
      * preparing. What a control's caller waits for (a test, a host); never

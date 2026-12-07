@@ -96,5 +96,67 @@
       ],
       "positional": false
     }
+  ],
+  "keys": [
+    {
+      "kind": "sce",
+      "name": "PCA",
+      "key": "X_pca"
+    },
+    {
+      "kind": "sce",
+      "name": "DiffusionMap",
+      "key": "X_diffmap"
+    },
+    {
+      "kind": "sce",
+      "name": "umap",
+      "key": "X_umap"
+    },
+    {
+      "kind": "sce",
+      "name": "Diffmap",
+      "key": "X_Diffmap"
+    },
+    {
+      "kind": "sce",
+      "name": "X_umap",
+      "key": "X_umap"
+    },
+    {
+      "kind": "sce",
+      "name": "X_pca",
+      "key": "X_pca"
+    },
+    {
+      "kind": "sce",
+      "name": "scanvi",
+      "key": "X_scanvi"
+    },
+    {
+      "kind": "seurat",
+      "name": "PCA",
+      "key": "X_PCA"
+    },
+    {
+      "kind": "seurat",
+      "name": "umap",
+      "key": "X_umap"
+    },
+    {
+      "kind": "seurat",
+      "name": "X_umap_2d",
+      "key": "X_umap_2d"
+    },
+    {
+      "kind": "seurat",
+      "name": "scanvi",
+      "key": "X_scanvi"
+    },
+    {
+      "kind": "seurat",
+      "name": "x_umap",
+      "key": "X_x_umap"
+    }
   ]
 }

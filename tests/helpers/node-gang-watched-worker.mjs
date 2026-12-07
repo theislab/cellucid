@@ -30,6 +30,7 @@ import { TOYS } from './toy-programs.mjs';
 
 if (new URL(import.meta.url).searchParams.get('clock') === 'still') Object.defineProperty(performance, 'now', { configurable: true, value: () => 0 });
 
+// Every program loaded before the first run, so what a run makes and allocates holds none of a module's load.
 const programs = [...await loadPrograms(), ...TOYS];
 const load = async id => programOf(programs, id);
 

@@ -393,7 +393,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     return null;
   }
 
-  /** Why Run is refused for these options now: what the dataset lost first, then the analysis's own reason. @private */
+  /** Why Run is refused for these options now: what the dataset lost first, then the analysis's own reason. @protected */
   _runBlockerNow(options) {
     return this._goneReason(options) ?? this._getRunBlocker(options);
   }

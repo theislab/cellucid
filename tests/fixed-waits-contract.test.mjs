@@ -161,6 +161,13 @@ const ALLOWED_FIXED_WAITS = Object.freeze([
     reason: 'No background retry behind a shown notice: the absence of requests over a window is the subject.',
   },
   {
+    file: 'tests/browser/compute-gestures.spec.mjs',
+    source: 'await new Promise(resolve => setTimeout(resolve, 500));',
+    count: 1,
+    kind: 'time',
+    reason: 'A slow read (the field the Scrub\'s let-go recolors by, half a second late) is the subject: the history\'s idle, asked as the slider is let go, must wait for the step that read precedes.',
+  },
+  {
     file: 'tests/browser/compute-rows.spec.mjs',
     source: 'await new Promise(resolve => setTimeout(resolve, 2 * PRICE_AFTER_MS));',
     count: 1,

@@ -13,7 +13,6 @@ import test from 'node:test';
 import { orderByKey } from '../assets/js/utils/radix-order.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { fieldCsv, highlightsCsv, inOriginalOrder } from '../assets/js/app/exports/cell-exports.js';
-import { DerivedResultsRegistry } from '../assets/js/app/registries/derived-results.js';
 import { BOOLEAN_FLAG_MISSING, decodeAnnDataBooleanFlags } from '../assets/js/data/anndata-value-kinds.js';
 import { codeBooleanColumn, codeDiscoveredColumn } from '../assets/js/data/discovered-categories.js';
 import { rowChunks } from '../assets/js/data/anndata/subsample-plan.js';
@@ -77,25 +76,6 @@ test('values named by original position order more cells than a Map holds', () =
   for (const k of [0, 1, 7919, n - 1]) {
     const open = (() => { for (let p = 0; p < n; p++) if (identity.originalAt(p) === k) return p; return -1; })();
     assert.equal(ordered[k], open % 1000);
-  }
-});
-
-test('a score moves with its cells to new positions, past a Map\'s size, without a pair per cell', () => {
-  const n = PAST_SET_LIMIT;
-  const registry = new DerivedResultsRegistry();
-  const cells = new Uint32Array(n);
-  const values = new Float32Array(n);
-  for (let i = 0; i < n; i++) { cells[i] = i; values[i] = i % 4096; }
-  registry.replaceOwned('signature', { scores: [{ key: 'score', cells, values }] });
-  const positionOf = priorityOrder(n);
-  registry.moveCells(positionOf);
-  const [moved] = registry.getScores();
-  assert.equal(moved.cells.length, n);
-  for (let k = 1; k < n; k++) assert.ok(moved.cells[k - 1] < moved.cells[k]);
-  // Cell c went to positionOf[c] with its value.
-  for (const c of [0, 1, 2, 4097, n - 1]) {
-    const at = moved.cells.indexOf(positionOf[c]);
-    assert.equal(moved.values[at], c % 4096);
   }
 });
 

@@ -12,8 +12,9 @@
  * perplexity⌋ + 1 neighbors, made first by the run where it is not here:
  * `perplexityNeighbors`):
  *
- * - the start: the latent's first two principal components
- *   (`latent-start.js`), of the latent the neighbors were made from;
+ * - the start: the latent's first two principal components, of the
+ *   latent the neighbors were made from, as every layout's PCA start
+ *   (`layout-start.js` `latentStartSteps`, `checkLatentStart`);
  * - the affinities P: openTSNE's perplexity kernel on the neighbors'
  *   distances (`neighbor-weights.js` `NEIGHBOR_GRAPH_WEIGHTS`), at the
  *   perplexity openTSNE takes on these cells (`perplexityOn`);
@@ -21,10 +22,9 @@
  *   the attraction reads a row's neighbours near it in memory, and P in the
  *   file's order is let go before the layout runs;
  * - the layout (`tsne-layout.js`, FIt-SNE with openTSNE's optimiser);
- * - how faithful it is: each cell's 15 nearest in the layout
- *   (`latent-columns.js` then a neighbor search of the layout's rows, which
- *   permutes what it reads) against its 15 nearest in the latent, its
- *   neighbors' distances (`kept-share.js`).
+ * - how faithful it is: each cell's 15 nearest in the layout, exactly
+ *   (`layout-neighbors.js`, through the space tree), against its 15 nearest
+ *   in the latent, its neighbors' distances (`kept-share.js`).
  *
  * **The grid's room.** The layout's buffers hold a grid of `boxesMost`
  * boxes an axis, and the grid an iteration uses follows the layout's span,
@@ -44,14 +44,13 @@ import { pow } from '../../../numerics/det-math.js';
 import { fftLengthAtLeast } from '../../../numerics/fft.js';
 import { GRAPH_ORDER } from '../../../numerics/programs/graph-order.js';
 import { KEPT_SHARE } from '../../../numerics/programs/kept-share.js';
-import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
-import { LATENT_START } from '../../../numerics/programs/latent-start.js';
-import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
-import { NEIGHBOR_SEARCH } from '../../../numerics/programs/neighbor-search.js';
-import { NEIGHBOR_GRAPH_WEIGHTS, PERPLEXITY_BISECTION } from '../../../numerics/programs/neighbor-weights.js';
+import { LAYOUT_NEIGHBORS } from '../../../numerics/programs/layout-neighbors.js';
+import { exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
+import { PERPLEXITY_SEARCHES } from '../../../numerics/perplexity.js';
+import { NEIGHBOR_GRAPH_WEIGHTS } from '../../../numerics/programs/neighbor-weights.js';
 import { ORDERED_GRAPH } from '../../../numerics/programs/ordered-graph.js';
 import { TSNE_LAYOUT } from '../../../numerics/programs/tsne-layout.js';
-import { searchOf, searchRecipe } from './neighbors.js';
+import { LATENT_START_PROGRAMS, checkLatentStart, latentStartSteps } from './layout-start.js';
 
 /** The dimensions of a t-SNE: two (FIt-SNE's grid in three is about 50 times the work, and neither openTSNE nor FIt-SNE offers it). */
 const DIMENSIONS = 2;
@@ -67,8 +66,8 @@ const TSNE_FIXED = Object.freeze({ momentum: 0.8, startStd: 1e-4, boxesLeast: 50
 /** The neighbors a cell's kept share counts, in the latent and in the layout. */
 export const KEPT_NEIGHBORS = 15;
 
-/** The prefix of what the recipe records of the search of the layout's nearest cells (`searchRecipe`'s keys). */
-const KEPT_PREFIX = 'kept_';
+/** What the kept share counts: the share alone, of the layout's 15 nearest. */
+const KEPT_SHARE_PARAMS = Object.freeze({ k: KEPT_NEIGHBORS, dim: DIMENSIONS, split: false });
 
 /**
  * The perplexity t-SNE's affinities are computed at on `cells` cells,
@@ -152,13 +151,6 @@ function layoutAt(params, shape) {
   return layoutOf(params, boxesMost, boxesPricedOf(params, shape, boxesMost));
 }
 
-/** The search of the layout's nearest cells: its program and parameters, from what the recipe records of it. */
-function keptSearchOf(params, seed) {
-  const recorded = Object.fromEntries(Object.entries(params).filter(([key]) => key.startsWith(KEPT_PREFIX) && key !== 'kept_neighbors')
-    .map(([key, value]) => [key.slice(KEPT_PREFIX.length), value]));
-  return searchOf({ ...recorded, dimensions: DIMENSIONS }, params.kept_neighbors, seed);
-}
-
 /** The iterations at which the divergence is estimated: every `kl_every`, and the last. */
 export function divergenceIterations(params) {
   const iterations = params.early_exaggeration_iter + params.n_iter;
@@ -169,7 +161,7 @@ export function divergenceIterations(params) {
 }
 
 export const TSNE_KERNEL = Object.freeze({
-  programs: Object.freeze([LATENT_COLUMNS, LATENT_START, NEIGHBOR_GRAPH_WEIGHTS, GRAPH_ORDER, ORDERED_GRAPH, TSNE_LAYOUT, NEIGHBOR_SEARCH, NEIGHBOR_EXACT, KEPT_SHARE]),
+  programs: Object.freeze([...LATENT_START_PROGRAMS, NEIGHBOR_GRAPH_WEIGHTS, GRAPH_ORDER, ORDERED_GRAPH, TSNE_LAYOUT, LAYOUT_NEIGHBORS, KEPT_SHARE]),
 
   /**
    * @param {{perplexity: number, early_exaggeration: number, exaggeration: number, learning_rate: number|null,
@@ -179,7 +171,7 @@ export const TSNE_KERNEL = Object.freeze({
    * @returns {{params: Object, seed: number|null, columns: {}}}
    */
   resolve(params, shape) {
-    const { perplexity, early_exaggeration, exaggeration, learning_rate, early_exaggeration_iter, n_iter, random_state } = params;
+    const { perplexity, early_exaggeration, exaggeration, learning_rate, early_exaggeration_iter, n_iter } = params;
     if (typeof shape.distances !== 'boolean') throw new TypeError('t-SNE reads the distances of its neighbors, and the plan says nothing of them.');
     // The affinities are of distances: a graph of weights alone has none to read.
     if (!shape.distances) throw new KernelRefusal('no-distances');
@@ -188,7 +180,6 @@ export const TSNE_KERNEL = Object.freeze({
     if (cells < 2) throw new KernelRefusal('too-few-cells', { cells });
     // A perplexity under a third reads no neighbour (openTSNE's ⌊3p⌋): there is nothing to hold a cell near.
     if (perplexityOn(perplexity, cells) === 0) throw new KernelRefusal('no-neighbors-read', { perplexity });
-    const search = searchRecipe({ cells, dimensions: DIMENSIONS, k: KEPT_NEIGHBORS });
     const said = {
       perplexity,
       perplexity_used: perplexityOn(perplexity, cells),
@@ -198,21 +189,20 @@ export const TSNE_KERNEL = Object.freeze({
       boxes_least: TSNE_FIXED.boxesLeast,
       box_width: TSNE_FIXED.boxWidth,
       kl_every: TSNE_FIXED.klEvery,
-      perplexity_steps: PERPLEXITY_BISECTION.steps,
-      perplexity_tolerance: PERPLEXITY_BISECTION.tolerance,
+      perplexity_steps: PERPLEXITY_SEARCHES.openTSNE.steps,
+      perplexity_tolerance: PERPLEXITY_SEARCHES.openTSNE.tolerance,
       dimensions: shape.width,
       kept_neighbors: KEPT_NEIGHBORS,
-      ...Object.fromEntries(Object.entries(search).map(([key, value]) => [`${KEPT_PREFIX}${key}`, value])),
     };
-    // Only the search of the layout's nearest cells draws: an exact one draws nothing.
-    const resolved = { params: said, seed: search.exact ? null : random_state, columns: {} };
+    // Nothing draws: the start is the latent's principal components and the layout's nearest cells are found exactly,
+    // so the seed is that of the neighbors made first alone, which their own recipe records.
+    const resolved = { params: said, seed: null, columns: {} };
     // The programs' own checks of their parameters and of a run of this size, before anything is read.
-    shapeOf(LATENT_START, { d: shape.width, dim: DIMENSIONS }, { latent: cells * shape.width });
+    checkLatentStart(shape, DIMENSIONS);
     shapeOf(NEIGHBOR_GRAPH_WEIGHTS, { kernel: 'perplexity', perplexity: said.perplexity_used }, { neighborsIndptr: cells + 1, neighborsIndices: 0, neighborsDistances: 0 });
     shapeOf(TSNE_LAYOUT, layoutAt(said, shape), { indptr: cells + 1, indices: 0, data: 0, perm: cells, inv: cells, start: cells * DIMENSIONS });
-    const kept = keptSearchOf(said, resolved.seed);
-    shapeOf(kept.program, kept.params, { latent: cells * DIMENSIONS });
-    shapeOf(KEPT_SHARE, { k: KEPT_NEIGHBORS, dim: DIMENSIONS }, { indptr: cells + 1, indices: 0, data: 0, near: cells * KEPT_NEIGHBORS, positions: cells * DIMENSIONS });
+    shapeOf(LAYOUT_NEIGHBORS, { k: KEPT_NEIGHBORS, dim: DIMENSIONS }, { positions: cells * DIMENSIONS });
+    shapeOf(KEPT_SHARE, KEPT_SHARE_PARAMS, { indptr: cells + 1, indices: 0, data: 0, near: cells * KEPT_NEIGHBORS, positions: cells * DIMENSIONS });
     return resolved;
   },
 
@@ -225,17 +215,11 @@ export const TSNE_KERNEL = Object.freeze({
    *   columns is read through a copy of those
    */
   chain(resolved, shape, fed = {}) {
-    const { params, seed } = resolved;
+    const { params } = resolved;
     const n = shape.cells;
     const entries = shape.entriesMost ?? null;
-    const d = params.dimensions;
-    const width = fed.rep?.width ?? d;
-    /** @type {Array<{program: Object, params: Object, inputLengths: Record<string, number|null>, links: Record<string, {step: number, output: string}>}>} */
-    const steps = [];
-    const copied = width !== d;
-    if (copied) steps.push({ program: LATENT_COLUMNS, params: { width, columns: d }, inputLengths: { from: n * width }, links: {} });
-    const start = steps.length;
-    steps.push({ program: LATENT_START, params: { d, dim: DIMENSIONS }, inputLengths: copied ? {} : { latent: n * d }, links: copied ? { latent: { step: 0, output: 'latent' } } : {} });
+    // The start: the first two principal components of the latent the neighbors were made from, as a layout's PCA start.
+    const { steps, rep, start } = latentStartSteps(n, params.dimensions, DIMENSIONS, fed);
     const weights = steps.length;
     steps.push({
       program: NEIGHBOR_GRAPH_WEIGHTS,
@@ -259,26 +243,22 @@ export const TSNE_KERNEL = Object.freeze({
       inputLengths: {},
       links: {
         indptr: { step: ordered, output: 'rowStart' }, indices: { step: ordered, output: 'column' }, data: { step: ordered, output: 'weight' },
-        perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' }, start: { step: start, output: 'start' },
+        perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' }, start,
       },
     });
-    // The search permutes the rows it reads: it reads a copy of the layout, which is given as it was made.
-    const copy = steps.length;
-    steps.push({ program: LATENT_COLUMNS, params: { width: DIMENSIONS, columns: DIMENSIONS }, inputLengths: {}, links: { from: { step: layout, output: 'positions' } } });
-    const kept = keptSearchOf(params, seed);
     const near = steps.length;
-    steps.push({ program: kept.program, params: kept.params, inputLengths: {}, links: { latent: { step: copy, output: 'latent' } } });
+    steps.push({ program: LAYOUT_NEIGHBORS, params: { k: params.kept_neighbors, dim: DIMENSIONS }, inputLengths: {}, links: { positions: { step: layout, output: 'positions' } } });
     const share = steps.length;
     steps.push({
       program: KEPT_SHARE,
-      params: { k: KEPT_NEIGHBORS, dim: DIMENSIONS },
+      params: KEPT_SHARE_PARAMS,
       inputLengths: { indptr: n + 1, indices: entries, data: entries },
-      links: { near: { step: near, output: 'knnIndices' }, positions: { step: layout, output: 'positions' } },
+      links: { near: { step: near, output: 'near' }, positions: { step: layout, output: 'positions' } },
     });
     return {
       steps,
       takes: {
-        rep: copied ? { step: 0, parts: { values: 'from' }, optional: {} } : { step: start, parts: { values: 'latent' }, optional: {} },
+        rep,
         graph: [
           { step: weights, parts: { indptr: 'neighborsIndptr', indices: 'neighborsIndices', data: 'neighborsDistances' }, optional: {} },
           { step: share, parts: { indptr: 'indptr', indices: 'indices', data: 'data' }, optional: {} },
@@ -342,7 +322,7 @@ export const TSNE_KERNEL = Object.freeze({
    */
   summary({ resolved, shape, summaries, read }) {
     const { params } = resolved;
-    const [weights, , , layout, , , kept] = summaries.slice(-7);
+    const [weights, , , layout, , kept] = summaries.slice(-6);
     // The estimate at each iteration it was made; none where no two cells are placed, which is a divergence of 0.
     const estimated = new Map();
     for (let at = 0; at + 1 < read.kl.length; at += 2) estimated.set(read.kl[at], read.kl[at + 1]);

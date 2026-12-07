@@ -16,7 +16,8 @@
  * - `compute.list`, `compute.result`: the results and one result, as plain
  *   data, with the history's word on which are out of date and why, and a
  *   result's diagnostics' tables (`diagnostics.js`, the numbers its plots
- *   are drawn from);
+ *   are drawn from); with `by`, each column of the cells it wrote by the
+ *   categories of a field (`diagnostics.js` `tableBy`);
  * - `compute.options`: every option of a method (`methods/index.js`
  *   `optionAnswers`), those its agent tool leaves out among them;
  * - `compute.price`: what a method would cost here, never a refusal for
@@ -31,23 +32,25 @@ import { reportActionFailure } from '../actions/control-dispatch.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { ActionRefused } from '../actions/dispatcher.js';
 import { listNames, quoteName } from '../actions/targets/names.js';
-import { ELEMENT_SLOTS, geneAxisOfSlot, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
+import { ELEMENT_SLOTS, geneAxisOfSlot, presentedRef, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
 import { readHandoff } from '../../numerics/engine/handoff.js';
 import { geneNamesColumn, labelingCandidates } from './candidates.js';
 import { indexOf } from './computed-value.js';
-import { diagnosticOf, diagnosticsOf, rankedGenes } from './diagnostics.js';
-import { TARGET_SUM, outputsOf, resolvedParams, withheldParams } from './methods/define-method.js';
+import { diagnosticOf, diagnosticsOf, rankedGenes, tableBy } from './diagnostics.js';
+import { TARGET_SUM, outputsOf, referenceName, referenceOf, resolvedParams, withheldParams } from './methods/define-method.js';
 import { recipeRows } from './describe.js';
 import { createLanding, dispatchShowAction } from './landing.js';
 import { METHODS, citeLines, methodOf, optionAnswers, resultMethodOf } from './methods/index.js';
 import { inputsRead } from './methods/lines.js';
-import { landingMs, priceRun as priceOf } from './price.js';
+import { landingKindOf, landingMs, priceRun as priceOf } from './price.js';
 import { createComputeQueue } from './queue.js';
 import { createPushes } from './pushes.js';
 import { createResolver } from './resolve.js';
 import { createResultReads, resultName } from './results.js';
 import { createComputeRun } from './run.js';
+import { createComputeSearch } from './search.js';
+import { STRUCTURES } from './structures.js';
 
 /**
  * What `compute.result` says of one element, from what its record keeps about it.
@@ -95,7 +98,7 @@ function snakeElement(/** @type {ReturnType<typeof elementAbout>} */ said) {
  * }} owners - `makeJob`: makes the running computation's job (a page without notifications gives its own); `getAdapter()`: the adapter of the dataset shown; `getHistory()`: its history; `datasetKey()`:
  *   what names the dataset shown in a result's recipe; `overlay`: what draws a graph of groups landed with Show (the
  *   PAGA graph's controls), null on a page that draws none
- * @returns {Readonly<{queue: object, priceRun: Function, results: Function, result: Function, diagnostic: Function, geneNames: Function,
+ * @returns {Readonly<{queue: object, priceRun: Function, search: ReturnType<typeof createComputeSearch>, results: Function, result: Function, diagnostic: Function, geneNames: Function,
  *   fileResultKeys: Function, showActions: Function, make: Function, reapplyMs: Function, remove: () => void}>}
  */
 export function installCompute({ actions, state, viewer, computed, getAdapter, getHistory, datasetKey, overlay = null, makeJob = undefined }) {
@@ -123,6 +126,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
   }
 
   const run = createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater });
+  // What the plot's gestures ask before they dispatch a step (`search.js`).
+  const search = createComputeSearch({ queue, resolver, state, run });
   computed.provide({ make: run.make, lands: landing.lands });
 
   /**
@@ -135,11 +140,12 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
   const priceRun = (type, params = {}, options = {}) => priceOf(resolver, type, params, options);
 
   /**
-   * One result with everything its details show. `withheld`: said for an
-   * agent while the dataset is set to names and summaries only, its recipe
-   * and its scanpy line without a median target's sum (`withheldParams`:
-   * scanpy's own `target_sum=None` is the median), and the steps its stale
-   * reasons quote as the data guard lets them out.
+   * One result with everything its details show, what it stands for named
+   * from the params its line is written from, so the title and the line
+   * agree. `withheld`: said for an agent while the dataset is set to names
+   * and summaries only, its recipe and its line without a median target's
+   * sum (`withheldParams`: scanpy's own `target_sum=None` is the median),
+   * and the steps its stale reasons quote as the data guard lets them out.
    */
   function details(name, { withheld = false } = {}) {
     const row = reads.row(name, { withheld });
@@ -150,6 +156,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     const recipe = withheld ? withheldParams(result.recipe.params) : result.recipe.params;
     // What the recipe that ran says: what a run resolved (an Automatic choice, a target) over what was asked.
     const params = resolvedParams(method, result.asked.params, recipe);
+    const reference = referenceOf(method, params);
     const diagnostics = diagnosticsOf(method, result.recipe.params);
     // A list a plot of its details draws (a divergence by iteration) is read there, in its plot and its table, and is
     // no list of its own among the numbers.
@@ -161,8 +168,10 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
       summary,
       summaryRows: method.summary.filter(entry => Object.hasOwn(summary, entry.key) && !(entry.type === 'numbers' && drawnLists.has(entry.key))).map(entry => ({ key: entry.key, label: entry.label, value: summary[entry.key], unit: entry.unit })),
       notes: result.summary === null ? [] : method.notes(summary),
-      scanpy: method.code(params, inputsRead(result.recipe, id => byId.get(id))),
-      differsFromScanpy: [...method.differsFromScanpy],
+      // A pushed array stands for nothing: no name, no line.
+      reference: reference === null ? null : referenceName(reference),
+      referenceLine: method.code(params, inputsRead(result.recipe, id => byId.get(id))),
+      differsFromReference: [...method.differsFromReference],
       cite: citeLines(method, params),
       elementsAbout: result.elements.map(elementAbout),
       // The plots its details draw (each says whether it reads the results computed from it), and whether its values
@@ -178,7 +187,10 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     removers.push(actions.provide(method.action, (params, ctx) => handler(params, /** @type {any} */ (ctx)), stages));
     removers.push(actions.provideEstimate(method.action, async (params, { signal, meta }) => {
       // A step applied again in its place computes nothing: it costs what landing its result does.
-      if (meta?.rewrite !== null && meta?.rewrite !== undefined) return { ms: landingMs(outputsOf(method, { ...method.options.defaults(), ...params }).length), bytes: null, what: `lands ${method.title} again` };
+      if (meta?.rewrite !== null && meta?.rewrite !== undefined) {
+        const outputs = outputsOf(method, { ...method.options.defaults(), ...params });
+        return { ms: landingMs(landingKindOf(method, outputs), outputs.length), bytes: null, what: `lands ${method.title} again` };
+      }
       const price = await priceRun(method.action, params, { signal });
       return { ms: price.ms, bytes: price.downloadBytes, what: price.words };
     }));
@@ -372,14 +384,50 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     return out;
   }
 
-  removers.push(actions.provide('compute.result', async ({ result: name, top = 20, component }, { meta }) => {
+  /**
+   * Each column of the cells a result wrote by the categories of the field
+   * `by` (`diagnostics.js` `tableBy`), at most `top` rows each with how many
+   * it has in all: both read at the result's cells, a labeling's and the
+   * field's categories as the dataset presents them now, a column of
+   * numbers as the result holds it. Refused for a field that is no labeling
+   * a computation reads, and for a result that wrote no column of the
+   * cells; none for a result whose values are not here (reading never
+   * computes).
+   */
+  async function tablesBy(result, method, by, top, signal) {
+    const fields = labelingCandidates(state).map(field => field.key);
+    if (!fields.includes(by)) {
+      throw new ActionRefused(`${quoteName(by)} is no categorical field of the dataset or its computed results; by names one of ${listNames(fields)}.`, { code: 'bad-params', type: 'compute.result' });
+    }
+    const columns = outputsOf(method, result.recipe.params).filter(output => STRUCTURES[output.structure].slot === 'obs');
+    if (columns.length === 0) {
+      throw new ActionRefused(`${quoteName(resultName(result))} wrote no column of the cells to table by ${quoteName(by)}; its numbers and tables are its own.`, { code: 'bad-params', type: 'compute.result' });
+    }
+    if (computed.statusOf(result.id)?.made !== true) return [];
+    const groups = await obsAtScope(result, by, 'codes', signal);
+    const out = [];
+    for (const output of columns) {
+      // Every output the recipe writes is mounted with it.
+      const { key } = presentedRef(/** @type {NonNullable<ReturnType<typeof elementOfRole>>} */ (elementOfRole(result, method, output.role)));
+      const column = STRUCTURES[output.structure].encoding === 'categorical'
+        ? { key, ...(await obsAtScope(result, key, 'codes', signal)) }
+        : { key, read: await readRole(result, method, output.role, signal) };
+      const table = await tableBy(column, groups, signal);
+      out.push({ column: key, columns: table.columns, rows: table.rows.slice(0, top), of: table.rows.length });
+    }
+    return out;
+  }
+
+  removers.push(actions.provide('compute.result', async ({ result: name, top = 20, component, by }, { meta, signal }) => {
     const all = details(name, { withheld: meta?.summariesOnly === true });
     const result = indexOf(computed.value()).byId.get(all.id);
+    const method = resultMethodOf(result.method);
     return {
       result: all.result, method: all.method, state: all.state, recipe: all.recipe, elements: all.elementsAbout.map(snakeElement), summary: all.summary,
-      genes: await genesOf(result, resultMethodOf(result.method), { top, component }),
-      tables: await tablesOf(result, resultMethodOf(result.method), top),
-      notes: all.notes, scanpy: all.scanpy, differs_from_scanpy: all.differsFromScanpy, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons,
+      genes: await genesOf(result, method, { top, component }),
+      tables: await tablesOf(result, method, top),
+      ...(by === undefined ? {} : { by: await tablesBy(result, method, by, top, signal) }),
+      notes: all.notes, reference: all.reference, reference_line: all.referenceLine, differs_from_reference: all.differsFromReference, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons,
     };
   }));
 
@@ -409,6 +457,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
   return Object.freeze({
     queue,
     priceRun,
+    /** A search on the queue that answers numbers and makes no step (`search.js`): `search(type, params, asked)`, `price(…)`. */
+    search,
     /** The mounted results as rows (`results.js`). */
     results: () => reads.rows(),
     /** One result with its recipe in words, its numbers, the scanpy line and the differences. */
@@ -431,7 +481,9 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     reapplyMs: type => {
       const method = run.methodOfAction(type);
       // Its recipe is not known here: the elements its defaults write.
-      return method === null ? null : landingMs(outputsOf(method, method.options.defaults()).length);
+      if (method === null) return null;
+      const outputs = outputsOf(method, method.options.defaults());
+      return landingMs(landingKindOf(method, outputs), outputs.length);
     },
     remove() {
       for (const remove of removers.splice(0)) remove();

@@ -1970,7 +1970,7 @@ export class DataLayer {
   /**
    * The load the data layer reads from: it changes whenever the dataset (or
    * its expression mapping) is replaced, so what was computed from one load
-   * is never served for another (`shared/gene-moments-cache.js`).
+   * is never served for another.
    * @returns {number}
    */
   getDatasetGeneration() {

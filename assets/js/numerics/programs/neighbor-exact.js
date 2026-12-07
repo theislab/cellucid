@@ -57,8 +57,11 @@ export const unitRowEnd = (S, u) => Math.min(S.n, (u + 1) * S.rowUnit);
 /** The null pointer of a 64-bit memory, whose pointers are BigInts: one, made with the module. */
 const NONE_WIDE = 0n;
 
-/** No buffer: the kernels' null pointer, of the type the memory's pointers have (a constant: a unit makes none). */
-export const nonePointer = at => (typeof at.latent === 'bigint' ? NONE_WIDE : 0);
+/**
+ * No buffer: the kernels' null pointer, of the type of `pointer`, any pointer of the run (`c.at.<buffer>`): a number
+ * in a 32-bit memory, a BigInt in a 64-bit one (a constant: a unit makes none).
+ */
+export const nonePointer = pointer => (typeof pointer === 'bigint' ? NONE_WIDE : 0);
 
 /**
  * A small latent for an example: `n` cells of `d` dimensions around a few
@@ -142,7 +145,7 @@ export const NEIGHBOR_EXACT = defineProgram({
         const queries = unitRowEnd(c.S, u) - from;
         if (c.step === 0) count.fill(0, 0, queries);
         const stretch = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
-        const none = nonePointer(c.at);
+        const none = nonePointer(c.at.latent);
         const j0 = c.step * stretch;
         c.x.exact_rows(
           c.at.latent, d, k, none, c.at.finite, none, from, queries, j0, Math.min(n, j0 + stretch),

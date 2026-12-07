@@ -140,6 +140,74 @@ export const EMBEDDINGS_RUNS = Object.freeze([
 ]);
 
 /**
+ * The fixture of the clusterings' and scores' rows: 400 cells of four
+ * planted types and two batches, with scanpy's stored twin of every element
+ * a sub-clustering, a ladder's rung, a gene score, the cell cycle and the
+ * dendrogram write (`scripts/generate-clustering-fixtures.py`):
+ * `leiden_R` (the T cells refined at 0.5), `leiden_r0.5`, `T markers`, `S_score`,
+ * `G2M_score`, `phase` and `dendrogram_cell_type`, beside `X_pca`, `X_umap`
+ * and the neighbors of `X_pca`.
+ */
+export const CLUSTERING_FIXTURE = 'compute-clustering-first-class.h5ad';
+export const CLUSTERING_CELLS = 400;
+
+/**
+ * The computations of the clusterings' rows on their fixture, in order. The
+ * file stores a twin of each, so each is numbered as one (`leiden_R_2`,
+ * `leiden_r0.5_2` beside the ladder's `leiden`, `T markers_2`, `S_score_2`
+ * with the rest of its set, `dendrogram_cell_type_2`). The score is the one
+ * Gene signature's run of that set with scanpy's module score requires
+ * (`signature-options.js` `signatureComputes`), so the analysis reads it
+ * and computes nothing; the cell cycle takes Tirosh et al.'s lists, of which
+ * the file holds the first ten genes each.
+ */
+export const CLUSTERING_RUNS = Object.freeze([
+  { type: 'compute.leiden', params: { restrict_to: { field: 'cell_type', categories: ['T'] }, resolution: 0.5 } },
+  { type: 'compute.leiden', params: { resolutions: [0.5, 1] } },
+  { type: 'compute.score-genes', params: { gene_list: { name: 'T markers', genes: ['CD3E', 'CD3D', 'IL7R', 'CD2'] }, flavor: 'module', ctrl_size: 50, n_bins: 25, random_state: 0 } },
+  { type: 'compute.score-genes-cell-cycle', params: {} },
+  { type: 'compute.dendrogram', params: { groupby: 'cell_type', use_rep: 'X_pca' } },
+]);
+
+/**
+ * The fixture of the quality checks' and graph tools' rows: 400 cells of
+ * four planted types in four samples, the first two controls and the last
+ * two stimulated (the NK cells enriched there), a clustering that mostly
+ * follows the types and an annotation of the types (a third of the cells
+ * none, one in eight given another type), with
+ * the stored twin of every element doublets, layout quality, label purity,
+ * label propagation, labeling agreement, batch mixing and condition
+ * enrichment write (`scripts/generate-quality-fixtures.py`): scanpy's
+ * Scrublet by sample (`doublet_score`, `predicted_doublet`, `scrublet`),
+ * `umap_quality` with its Split and its other dimension's, `cell_type_purity`,
+ * `annotation_propagated` with its confidence, `cluster_vs_cell_type_agreement`
+ * (a column and a record), `sample_lisi`, and `condition_enrichment_logfc`,
+ * `_significant`, its record and its index cells, beside `X_pca`, `X_umap`,
+ * `X_umap_3d` and the neighbors of `X_pca`.
+ */
+export const QUALITY_FIXTURE = 'compute-quality-first-class.h5ad';
+export const QUALITY_CELLS = 400;
+
+/**
+ * The computations of the quality rows on their fixture, in order. The file
+ * stores a twin of each set of keys, so each set is numbered as one
+ * (`doublet_score_2` with the rest of its set, `umap_quality_2`, …). Layout
+ * quality compares `X_umap` with its other dimension (the second layout
+ * left to Automatic) with Split; it, batch mixing and condition enrichment
+ * make neighbors of their own first. Doublets take as many principal
+ * components as the file's twin was made with.
+ */
+export const QUALITY_RUNS = Object.freeze([
+  { type: 'compute.scrublet', params: { batch_key: 'sample', n_prin_comps: 10 } },
+  { type: 'compute.layout-quality', params: { basis: 'X_umap', basis2: null, split: true } },
+  { type: 'compute.label-purity', params: { labels: 'cell_type' } },
+  { type: 'compute.label-propagation', params: { labels: 'annotation' } },
+  { type: 'compute.label-agreement', params: { labels: 'cluster', reference: 'cell_type' } },
+  { type: 'compute.batch-mixing', params: { batch_key: 'sample', label_key: 'cell_type' } },
+  { type: 'compute.condition-enrichment', params: { condition: { field: 'condition', categories: ['ctrl', 'stim'] }, sample_key: 'sample' } },
+]);
+
+/**
  * Each fixture of the matrix: the cells it opens with, the computations that
  * make its computed twins, the categorical field its walks group by, and
  * whether a session of it is applied in R too (`r`; workflow 1's spec
@@ -151,6 +219,8 @@ export const FIRST_CLASS_FIXTURES = Object.freeze({
   [RAW_FIXTURE]: Object.freeze({ cells: RAW_CELLS, runs: RAW_RUNS, groups: 'sample', r: false }),
   [TRAJECTORY_FIXTURE]: Object.freeze({ cells: TRAJECTORY_CELLS, runs: TRAJECTORY_RUNS, groups: 'cell_type', r: true }),
   [EMBEDDINGS_FIXTURE]: Object.freeze({ cells: EMBEDDINGS_CELLS, runs: EMBEDDINGS_RUNS, groups: 'cell_type', r: true }),
+  [CLUSTERING_FIXTURE]: Object.freeze({ cells: CLUSTERING_CELLS, runs: CLUSTERING_RUNS, groups: 'cell_type', r: true }),
+  [QUALITY_FIXTURE]: Object.freeze({ cells: QUALITY_CELLS, runs: QUALITY_RUNS, groups: 'cell_type', r: true }),
 });
 
 /** The walks of a column of an `obsm` element: a field of the cells. */
@@ -172,6 +242,14 @@ const KEPT_WALKS = Object.freeze([
   { id: 'anndata', says: 'Save AnnData writes it, anndata reads it, cellucid-python and cellucid-r write the same onto the dataset, and each opens again' },
 ]);
 
+/** The walks of a column of flags: a field of two values, missing where a cell has none. */
+const FLAGS_WALKS = Object.freeze([
+  { id: 'listed', says: 'it is a field of the dataset' },
+  { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+  { id: 'filter', says: 'hiding one of its values hides those cells, and showing it brings them back' },
+  { id: 'highlight-page', says: 'a highlight page made from one of its values holds every cell of that value' },
+]);
+
 const NUMBERS_WALKS = Object.freeze([
   { id: 'listed-continuous', says: 'it is a continuous field of the dataset' },
   { id: 'color-continuous', says: 'the view is colored by it, every cell given a value, with its legend' },
@@ -183,13 +261,15 @@ const NUMBERS_WALKS = Object.freeze([
 
 /**
  * @type {ReadonlyArray<{fixture: string, structure: string, run: string, stored: {slot: string, key: string}, computed: {slot: string, key: string},
- *   own?: number, floats?: 'own'|null, reopened?: string, walks: ReadonlyArray<{id: string, says: string, refused?: boolean, diagnostic?: string}>}>} `fixture`:
+ *   own?: number, floats?: 'own'|null, reopened?: string, again?: Object, walks: ReadonlyArray<{id: string, says: string, refused?: boolean, diagnostic?: string}>}>} `fixture`:
  *   the file the row runs on (a key of `FIRST_CLASS_FIXTURES`); `run`: the computation of the fixture's runs that
  *   makes the computed twin, by its action (the rows of one are a test); `stored`: the file's own element, with the `column` of
  *   an `obsm` element that is walked as a field, the `columns` of its layout, the `graph` a sizes element is of;
  *   `own`: the extents, from the last, its method chooses for itself (a stored and a computed one differ in them);
  *   `floats`: 'own' where the file's floats are of another width;
- *   `reopened`: the walk a reopened file asks of it, where it is not its structure's own; `refused`: what the walk asks for is refused, of both twins alike; `diagnostic`: the one the walk draws
+ *   `reopened`: the walk a reopened file asks of it, where it is not its structure's own; `again`: the params its own
+ *   computation is run again with to put other labels under its key, so a Marker genes result made again of them differs
+ *   (Leiden's resolution 2 when not said); `refused`: what the walk asks for is refused, of both twins alike; `diagnostic`: the one the walk draws
  */
 export const FIRST_CLASS_MATRIX = Object.freeze([
   {
@@ -574,5 +654,249 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
     // scanpy writes float64, Cellucid float32.
     floats: 'own',
     walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  // The clusterings' and scores' rows: a refinement and a ladder's rung are clusterings as Leiden's is, a score and
+  // the cell cycle's scores numbers of the cells, the phase a labeling, the dendrogram a record by its labeling.
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.leiden',
+    stored: { slot: 'obs', key: 'leiden_R' },
+    computed: { slot: 'obs', key: 'leiden_R_2' },
+    walks: [
+      { id: 'listed', says: 'it is a categorical field of the dataset' },
+      { id: 'counted', says: 'once it is read, the field list says as many categories as it has' },
+      { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of its categories hides that category\'s cells, and showing it brings them back' },
+      { id: 'rename', says: 'a category of it is renamed, and Undo takes the name back' },
+      { id: 'merge', says: 'two of its categories are made one from its legend, every cell of both in it, and Undo takes it back' },
+      { id: 'summary', says: 'another field is summarized by its categories' },
+      { id: 'markers', says: 'Marker genes run on it: every one of its categories has its genes, and the run is out of date once other clusters are computed under its key, not when another result lands' },
+      { id: 'composition', says: 'Composition runs on it as the field of cell types' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.leiden',
+    stored: { slot: 'obs', key: 'leiden_r0.5' },
+    computed: { slot: 'obs', key: 'leiden_r0.5_2' },
+    walks: [
+      { id: 'listed', says: 'a rung of the ladder is a categorical field of the dataset' },
+      { id: 'counted', says: 'once it is read, the field list says as many categories as it has' },
+      { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of its categories hides that category\'s cells, and showing it brings them back' },
+      { id: 'scrub', says: 'colored by it, the Scrub\'s slider moves over its ladder, recoloring the view, and letting go records one coloring step' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.score-genes',
+    stored: { slot: 'obs', key: 'T markers' },
+    computed: { slot: 'obs', key: 'T markers_2' },
+    // scanpy writes float64, Cellucid float32.
+    floats: 'own',
+    walks: [
+      ...NUMBERS_WALKS,
+      { id: 'signature', says: 'Gene signature of the set it scored finds it computed, computes nothing, and plots it by each cell type' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.score-genes-cell-cycle',
+    stored: { slot: 'obs', key: 'phase' },
+    computed: { slot: 'obs', key: 'phase_2' },
+    walks: [
+      { id: 'listed', says: 'the phase is a categorical field of the dataset' },
+      { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of its phases hides those cells, and showing it brings them back' },
+      { id: 'composition', says: 'Composition runs on it as the field of cell types' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.score-genes-cell-cycle',
+    stored: { slot: 'obs', key: 'S_score' },
+    computed: { slot: 'obs', key: 'S_score_2' },
+    floats: 'own',
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: CLUSTERING_FIXTURE,
+    structure: 'uns.hierarchy',
+    run: 'compute.dendrogram',
+    stored: { slot: 'uns', key: 'dendrogram_cell_type' },
+    computed: { slot: 'uns', key: 'dendrogram_cell_type_2' },
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'dendrogram', says: 'its Computed details draw the tree over its groups, the order in a table' },
+      { id: 'dotplot', says: 'the dot plot of its groups ordered by a dendrogram takes its order, and says it is its' },
+      // No list of the page reads a dendrogram: the dataset reopened is saved again, and its copy holds it.
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  // The quality checks' and graph tools' rows, on the quality fixture.
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.scrublet',
+    stored: { slot: 'obs', key: 'doublet_score' },
+    computed: { slot: 'obs', key: 'doublet_score_2' },
+    // scanpy writes float64, Cellucid float32.
+    floats: 'own',
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.flags',
+    run: 'compute.scrublet',
+    stored: { slot: 'obs', key: 'predicted_doublet' },
+    computed: { slot: 'obs', key: 'predicted_doublet_2' },
+    walks: [...FLAGS_WALKS, { id: 'composition', says: 'Composition runs on it as the field of cell types' }, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'uns.record',
+    run: 'compute.scrublet',
+    stored: { slot: 'uns', key: 'scrublet' },
+    computed: { slot: 'uns', key: 'scrublet_2' },
+    // No list of the page reads a record of doublets: the dataset reopened is saved again, and its copy holds it.
+    reopened: 'saved',
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'score-distribution', says: 'its Computed details draw the scores by sample, a row a sample in a table' },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
+    ],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.layout-quality',
+    stored: { slot: 'obs', key: 'umap_quality' },
+    computed: { slot: 'obs', key: 'umap_quality_2' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.layout-quality',
+    stored: { slot: 'obs', key: 'umap_torn' },
+    computed: { slot: 'obs', key: 'umap_torn_2' },
+    walks: [NUMBERS_WALKS[0], NUMBERS_WALKS[1], ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.layout-quality',
+    stored: { slot: 'obs', key: 'umap_vs_umap_3d_quality' },
+    computed: { slot: 'obs', key: 'umap_vs_umap_3d_quality_2' },
+    walks: [NUMBERS_WALKS[0], NUMBERS_WALKS[1], ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.label-purity',
+    stored: { slot: 'obs', key: 'cell_type_purity' },
+    computed: { slot: 'obs', key: 'cell_type_purity_2' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.label-propagation',
+    stored: { slot: 'obs', key: 'annotation_propagated' },
+    computed: { slot: 'obs', key: 'annotation_propagated_2' },
+    // Its own computation again of another labeling puts other labels under its key (another alpha can fill the same
+    // labels, and a Marker genes result made again of them is the one already shown).
+    again: { labels: 'cluster' },
+    walks: [
+      { id: 'listed', says: 'it is a categorical field of the dataset' },
+      { id: 'counted', says: 'once it is read, the field list says as many categories as it has' },
+      { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of its categories hides that category\'s cells, and showing it brings them back' },
+      { id: 'rename', says: 'a category of it is renamed, and Undo takes the name back' },
+      { id: 'markers', says: 'Marker genes run on it: every one of its categories has its genes, and the run is out of date once other labels are carried under its key, not when another result lands' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.label-propagation',
+    stored: { slot: 'obs', key: 'annotation_propagated_confidence' },
+    computed: { slot: 'obs', key: 'annotation_propagated_2_confidence' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.flags',
+    run: 'compute.label-agreement',
+    stored: { slot: 'obs', key: 'cluster_vs_cell_type_agreement' },
+    computed: { slot: 'obs', key: 'cluster_vs_cell_type_agreement_2' },
+    walks: [...FLAGS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'uns.record',
+    run: 'compute.label-agreement',
+    stored: { slot: 'uns', key: 'cluster_vs_cell_type_agreement' },
+    computed: { slot: 'uns', key: 'cluster_vs_cell_type_agreement_2' },
+    reopened: 'saved',
+    walks: [{ id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS.filter(walk => walk.id !== 'reread')],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.batch-mixing',
+    stored: { slot: 'obs', key: 'sample_lisi' },
+    computed: { slot: 'obs', key: 'sample_lisi_2' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.condition-enrichment',
+    stored: { slot: 'obs', key: 'condition_enrichment_logfc' },
+    computed: { slot: 'obs', key: 'condition_enrichment_logfc_2' },
+    walks: [...NUMBERS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'obs.flags',
+    run: 'compute.condition-enrichment',
+    stored: { slot: 'obs', key: 'condition_enrichment_significant' },
+    computed: { slot: 'obs', key: 'condition_enrichment_significant_2' },
+    walks: [...FLAGS_WALKS, ...KEPT_WALKS],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'uns.record',
+    run: 'compute.condition-enrichment',
+    stored: { slot: 'uns', key: 'condition_enrichment' },
+    computed: { slot: 'uns', key: 'condition_enrichment_2' },
+    reopened: 'saved',
+    walks: [{ id: 'result', says: 'the result that holds it lists it among its elements' }, ...KEPT_WALKS.filter(walk => walk.id !== 'reread')],
+  },
+  {
+    fixture: QUALITY_FIXTURE,
+    structure: 'uns.cells',
+    run: 'compute.condition-enrichment',
+    stored: { slot: 'uns', key: 'condition_enrichment_index' },
+    computed: { slot: 'uns', key: 'condition_enrichment_index_2' },
+    // As many as the refined sampling finds.
+    own: 1,
+    walks: [
+      { id: 'cells', says: 'each cell it names is a cell of the dataset, and none is named twice' },
+      { id: 'highlight-cells', says: 'the cells it names are highlighted as a group of a page, as many as it names, and Undo takes the group back' },
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      ...KEPT_WALKS,
+    ],
   },
 ].map(row => Object.freeze({ fixture: FIRST_CLASS_FIXTURE, ...row, walks: Object.freeze(row.walks.map(walk => Object.freeze(walk))) })));

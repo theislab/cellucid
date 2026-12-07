@@ -47,16 +47,12 @@ import os from 'node:os';
 
 import { expect, test } from './helpers/test.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
-import { serveDatasets, skipWithoutSample } from './helpers/datasets-host.mjs';
+import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
-import { serveIsolated } from './helpers/isolation.mjs';
-import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
-import { openCollapsedPanels } from './helpers/panels.mjs';
-import { dismissWelcome } from './helpers/welcome.mjs';
+import { SUO_CELLS as CELLS, openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from '../../scripts/lib/browser-launch.mjs';
 import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
 
-const CELLS = 561_947;
 /** What the frames of the walk's own looks are counted under: its pictures, and a button's name read by the test. */
 const WALK = 'the walk\'s own looks';
 /** What the frames of the layout with nothing done are counted under. */
@@ -88,33 +84,12 @@ const shownNow = page => page.evaluate(() => ({
   field: window._cellucidState.getActiveField?.()?.key ?? null,
 }));
 
-/**
- * Suo opened as a person's browser opens it, every cell of it, at rest, its panels open; answers what draws it.
- *
- * @param {import('@playwright/test').Page} page
- * @param {import('@playwright/test').BrowserContext} context
- * @param {string} catalog - The datasets' host
- */
-async function openSuo(page, context, catalog) {
-  await serveIsolated(context, true);
-  await page.goto(`${DEPLOYED_APP_ORIGIN}/?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo`, { waitUntil: 'domcontentloaded' });
-  const renderer = await requireHardwareRenderer(page);
-  await dismissWelcome(page);
-  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 240_000 }).toBeGreaterThan(0);
-  await whenActionsDone(page);
-  if (await page.evaluate(() => window._cellucidState.pointCount) !== CELLS) await act(page, 'cells.open', { mode: 'all' });
-  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 240_000 }).toBe(CELLS);
-  await whenActionsDone(page);
-  await waitForPageAtRest(page);
-  await openCollapsedPanels(page);
-  return renderer;
-}
-
 test('with a UMAP of Suo under way the page answers, a second method waits and is cancelled, and the results land as asked', { tag: BROWSER_ALONE_TAG }, async ({ page, context }, testInfo) => {
   test.setTimeout(14 * 60_000);
-  const server = await serveDatasets();
+  const server = await serveSuo();
   try {
-    const renderer = await openSuo(page, context, `http://127.0.0.1:${server.address().port}/`);
+    await openSuo(page, server, { context, isolated: true, deployed: true, panels: true });
+    const renderer = await requireHardwareRenderer(page);
 
     const panel = page.locator('#page-analysis-section');
     await panel.scrollIntoViewIfNeeded();
@@ -327,15 +302,16 @@ test('with a UMAP of Suo under way the page answers, a second method waits and i
     await header('computed').click();
     await look(page, testInfo, 'suo-two-results', 'computed');
   } finally {
-    server.close();
+    await stopServing(server);
   }
 });
 
 test('a QC metrics result of every Suo cell opens its diagnostics, draws each and changes its picks within a frame, and a result landing beside it draws none of it again', { tag: BROWSER_ALONE_TAG }, async ({ page, context }) => {
   test.setTimeout(10 * 60_000);
-  const server = await serveDatasets();
+  const server = await serveSuo();
   try {
-    const renderer = await openSuo(page, context, `http://127.0.0.1:${server.address().port}/`);
+    await openSuo(page, server, { context, isolated: true, deployed: true, panels: true });
+    const renderer = await requireHardwareRenderer(page);
     const qc = await act(page, 'compute.qc-metrics', {});
     expect(qc.refused, qc.refused).toBeUndefined();
     await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
@@ -410,6 +386,6 @@ test('a QC metrics result of every Suo cell opens its diagnostics, draws each an
     expect(kept, 'the open row and its plot are not drawn again when another result lands').toEqual({ row: true, plot: true });
     expect(tasks.filter(task => task.ms > FRAME_BUDGET_MS), 'every task of the page while its diagnostics draw').toEqual([]);
   } finally {
-    server.close();
+    await stopServing(server);
   }
 });

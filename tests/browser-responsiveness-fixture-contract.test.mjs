@@ -37,8 +37,9 @@ test('a spec measuring main-thread holds reads its dataset over HTTP', async () 
   );
   for (const { name, source } of specs) {
     assert.doesNotMatch(source, /\.route\(|fulfillFile|serveSyntheticCatalog|serveAnnData/, `${name} routes its data`);
-    // Over HTTP: a fixture of its own (`served-fixture.mjs`), or the datasets repository's host (`datasets-host.mjs`).
-    assert.match(source, /writeServedFixture|serveDatasets/, `${name} serves its dataset over HTTP`);
+    // Over HTTP: a fixture of its own (`served-fixture.mjs`), or the datasets repository's host (`datasets-host.mjs`,
+    // Suo's through `suo-sample.mjs`).
+    assert.match(source, /writeServedFixture|serveDatasets|serveSuo/, `${name} serves its dataset over HTTP`);
   }
 });
 

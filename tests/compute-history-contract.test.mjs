@@ -6,7 +6,8 @@
  * history):
  *
  * - undo, redo, a branch and a delete across a computed step present each
- *   state's results and compute nothing; a step applied again in its place
+ *   state's results and compute nothing (a ladder's step its every rung,
+ *   as one); a step applied again in its place
  *   lands and computes nothing; values that left this browser are made
  *   again when they are read;
  * - what a step read is what it recorded: it is out of date when that
@@ -60,9 +61,9 @@ test('replayed on another dataset, a step computes there under the names free th
   const recipe = indexOf(page.computed.value()).byId.get(umap.id).recipe;
   // Its PAGA, read only for a PAGA start, is none.
   assert.deepEqual(recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['neighbors_2_connectivities', 'result'], [LATENT.key, 'file'], [null, 'file']]);
-  // Clusters left to the mapped graph read this dataset's own.
+  // Clusters left to the mapped graph read this dataset's own, and of every cell refine no categories.
   const leiden = indexOf(page.computed.value()).byKey.get('obs/leiden_2').result;
-  assert.deepEqual(leiden.recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file']]);
+  assert.deepEqual(leiden.recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file'], [null, 'file']]);
   assert.equal(historyProblem(page.history), null);
 });
 
@@ -141,6 +142,63 @@ test('undo, redo and a branch across computed steps present each state\'s result
   await compute.queue.whenIdle();
   assert.deepEqual(events.filter(words => !words.startsWith('progress')), ['queued leiden make', 'started leiden make', 'ended leiden make done']);
   assert.deepEqual(compute.results().map(row => row.state), ['ready', 'ready']);
+});
+
+test('a ladder is one step: Undo takes every rung back and Redo brings them, computing nothing; out of date names every rung; a rung is made again and run again as a run of its resolution', async t => {
+  const page = await openComputePage(t);
+  const { compute, history } = page;
+  await page.act('compute.neighbors', {});
+  await page.act('compute.leiden', { resolutions: [0.5, 1, 2] });
+  await compute.queue.whenIdle();
+  const events = heard(compute);
+  const names = () => compute.results().map(row => row.result);
+  const rungs = ['obs/leiden_r0.5', 'obs/leiden', 'obs/leiden_r2'];
+  assert.deepEqual(names(), ['obsp/connectivities', ...rungs]);
+  await history.undo();
+  assert.deepEqual(names(), ['obsp/connectivities'], 'one Undo takes the ladder back whole');
+  await history.redo();
+  assert.deepEqual(names(), ['obsp/connectivities', ...rungs]);
+  assert.deepEqual(events, [], 'a move computes nothing');
+
+  // A rung's row runs again as a run of its resolution: that result, here, so nothing is computed or recorded.
+  const row = compute.results().find(each => each.result === 'obs/leiden_r2');
+  assert.deepEqual([row.asked.type, row.asked.params.resolution, row.asked.params.resolutions], ['compute.leiden', 2, null]);
+  const steps = stepsOf(history).length;
+  assert.equal((await page.dispatcher.dispatch(row.asked.type, row.asked.params)).step, null);
+  assert.equal(stepsOf(history).length, steps);
+
+  // Its bytes removed for room, a rung is listed as not made and made again alone, from its recipe, to the same values.
+  const record = (await keptCatalog(page.disk.environment).list()).find(each => each.id === row.id);
+  await history.undo();
+  assert.deepEqual(await removeComputedResults([`result:${record.path}`], page.disk.environment), { removed: 1, held: 0 });
+  await history.redo();
+  assert.deepEqual(compute.results().map(each => [each.result, each.state]), [['obsp/connectivities', 'ready'], ...rungs.map(name => [name, name === 'obs/leiden_r2' ? 'not-made' : 'ready'])]);
+  await compute.make(row.id);
+  await compute.queue.whenIdle();
+  assert.deepEqual(events.filter(words => !words.startsWith('progress')), ['queued leiden make', 'started leiden make', 'ended leiden make done'], 'one rung made, as a run of its own');
+  assert.deepEqual(compute.results().map(each => each.state), ['ready', 'ready', 'ready', 'ready'], 'its values are those the state names');
+
+  // The graph it read replaced: the ladder's step is out of date, and so is every rung it made.
+  await page.act('compute.neighbors', { n_neighbors: 7 });
+  assert.deepEqual(compute.results().filter(each => rungs.includes(each.result)).map(each => each.state), ['out-of-date', 'out-of-date', 'out-of-date']);
+  assert.equal(historyProblem(history), null);
+});
+
+test('replayed on another dataset, a ladder computes its rungs there under the names free there, and a later step that names a rung reads the one the replay made', async t => {
+  const source = await openComputePage(t);
+  await source.act('compute.leiden', { resolutions: [0.5, 1] });
+  await source.act('compute.paga', { groups: 'leiden' });
+  const plan = replayPlanOf(source.history.snapshot());
+  assert.deepEqual(plan.steps.map(step => step.type), ['compute.neighbors', 'compute.leiden', 'compute.paga']);
+
+  // The other dataset stores a graph and a column under the names the source's steps wrote.
+  const page = await openComputePage(t, { dataset: { n: 400, graph: true, labels: true } });
+  await page.history.replay({ ...plan, name: 'Elsewhere' });
+  await page.compute.queue.whenIdle();
+  assert.deepEqual(page.compute.results().map(row => row.result).filter(name => name.startsWith('obs/')), ['obs/leiden_r0.5', 'obs/leiden_2']);
+  const paga = page.compute.results().find(row => row.method === 'paga');
+  assert.equal(paga.asked.params.groups, 'leiden_2', 'the rung the source named is the one this replay made, never the file\'s of that name');
+  assert.equal(historyProblem(page.history), null);
 });
 
 test('a step is out of date when what it read changes, and a delete applies a computed step again without computing', async t => {

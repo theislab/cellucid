@@ -45,6 +45,15 @@ export class LocalUserDirDataSource {
     /** @type {DatasetMetadata|null} */
     this._metadata = null;
 
+    /**
+     * The handle of the file or folder this dataset was read from, where the
+     * browser gave one: a save into the folder writes through it, never
+     * through a handle kept for the dataset's id, which a copy of the
+     * dataset shares.
+     * @type {FileSystemHandle|null}
+     */
+    this._openedHandle = null;
+
     /** @type {import('./anndata-file-source.js').AnnDataFileSource|null} */
     this._annDataSource = null;
 
@@ -127,7 +136,7 @@ export class LocalUserDirDataSource {
    * completely; a superseded selection never publishes.
    * @private
    */
-  async _adopt(candidateSource, load, describe) {
+  async _adopt(candidateSource, load, describe, openedHandle) {
     const selectionEpoch = ++this._selectionEpoch;
     cancel(this._reading, 'superseded', 'A newer local selection replaced this one.');
     const reading = new AbortController();
@@ -145,6 +154,7 @@ export class LocalUserDirDataSource {
       this.datasetId = candidateSource.datasetId;
       this.directoryPath = describe(candidateSource);
       this._metadata = metadata;
+      this._openedHandle = openedHandle;
       this._adoptionEpoch += 1;
       adopted = true;
       return metadata;
@@ -166,9 +176,10 @@ export class LocalUserDirDataSource {
    * (`defaultDatasetIdOf`: two files of one name holding other data are
    * two datasets).
    * @param {File} file
+   * @param {{handle?: FileSystemHandle|null}} [options] - `handle`: the file's, where the browser gave it
    * @returns {Promise<DatasetMetadata>}
    */
-  async loadFromFile(file) {
+  async loadFromFile(file, { handle = null } = {}) {
     if (!file || typeof file.name !== 'string' || fileFormatOfName(file.name) === null) {
       throw new DataSourceError(
         `Not a file Cellucid opens. Expected a name ending in ${filePickerAccept().split(',').join(' or ')}.`,
@@ -182,7 +193,8 @@ export class LocalUserDirDataSource {
         signal,
         preferFileName: true,
       }),
-      source => source.filename
+      source => source.filename,
+      handle
     );
   }
 
@@ -193,9 +205,10 @@ export class LocalUserDirDataSource {
    * (`uns['cellucid']['id']`), else `<format>_<folder name>_<structure>`
    * (`defaultDatasetIdOf`).
    * @param {FileList|File[]} files
+   * @param {{handle?: FileSystemHandle|null}} [options] - `handle`: the folder's, where the browser gave it
    * @returns {Promise<DatasetMetadata>}
    */
-  async loadFromFolder(files) {
+  async loadFromFolder(files, { handle = null } = {}) {
     if (!files || files.length === 0 || folderFormatOfPaths(pathsOf(files)) === null) {
       throw new DataSourceError(
         `The chosen folder is not a folder Cellucid opens: it holds none of the files that make ${folderKinds()}. ` +
@@ -211,7 +224,8 @@ export class LocalUserDirDataSource {
         signal,
         preferFileName: true,
       }),
-      source => source.filename
+      source => source.filename,
+      handle
     );
   }
 
@@ -276,6 +290,15 @@ export class LocalUserDirDataSource {
     return this._annDataSource;
   }
 
+  /**
+   * The handle of the file or folder the adopted dataset was read from, or
+   * null where the browser gave none (a file input).
+   * @returns {FileSystemHandle|null}
+   */
+  getOpenedHandle() {
+    return this._openedHandle;
+  }
+
   /** @private */
   _cleanup() {
     this._annDataSource?.clear();
@@ -283,6 +306,7 @@ export class LocalUserDirDataSource {
     this.datasetId = null;
     this.directoryPath = null;
     this._metadata = null;
+    this._openedHandle = null;
   }
 
   /**

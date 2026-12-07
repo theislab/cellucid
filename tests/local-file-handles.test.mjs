@@ -8,7 +8,8 @@
  * gone or when it changed (a gone or changed one is forgotten). My datasets
  * lists the datasets they open and forgets them; a tab notes which local dataset it shows,
  * in its own sessionStorage, so its reload can offer it. Browsers without
- * handles keep and offer nothing.
+ * handles keep and offer nothing. A save into a folder asks leave to write
+ * only when not given, and keeps the folder again as it is once written.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -18,6 +19,7 @@ import {
   forgetLocalFiles,
   heldBy,
   keepLocalFile,
+  keepWrittenFolder,
   keptLocalFile,
   listLocalFiles,
   localHandlesAvailable,
@@ -26,6 +28,7 @@ import {
   readPermissionOf,
   rememberTabDataset,
   tabLocalDataset,
+  writePermission,
 } from '../assets/js/app/library/local-file-handles.js';
 
 function mapStore() {
@@ -228,6 +231,43 @@ test('a folder is kept with the digest of every file\'s path, size and time, and
     return true;
   });
   assert.equal(await keptLocalFile('zarr_cells', store), null);
+});
+
+test('a folder written into is kept again as it is now, so a reopen finds it; leave to write is asked only when not given', async () => {
+  const store = mapStore();
+  let contents = { '.zgroup': fileOf('.zgroup', 1), '.zmetadata': fileOf('.zmetadata', 9) };
+  const handle = folderHandle('cells.zarr', () => contents);
+  // As a picked folder gives them: files of their own, each with its path below the folder.
+  const picked = Object.entries(contents).map(([name, file]) => Object.defineProperty(fileOf(name, file.size), 'webkitRelativePath', { value: `cells.zarr/${name}` }));
+  assert.equal(await keepLocalFile('zarr_cells', { handle, files: picked, kind: 'folder' }, store), true);
+  // A save wrote into it: the consolidated metadata rewritten, a file added.
+  contents = { ...contents, '.zmetadata': fileOf('.zmetadata', 12, T0 + 1), 'added.json': fileOf('added.json', 3) };
+  assert.equal(await keepWrittenFolder('zarr_cells', handle, store), true);
+  const record = await keptLocalFile('zarr_cells', store);
+  assert.equal(record.held.files, 3);
+  assert.deepEqual((await readKeptLocalFile('zarr_cells', record, { store })).map(file => file.webkitRelativePath),
+    ['cells.zarr/.zgroup', 'cells.zarr/.zmetadata', 'cells.zarr/added.json']);
+  // A folder that cannot be listed now keeps no handle: it is chosen again with Open….
+  const gone = { ...handle, values: async function* values() { yield* []; throw Object.assign(new Error('gone'), { name: 'NotFoundError' }); } };
+  assert.equal(await keepWrittenFolder('zarr_cells', gone, store), false);
+  assert.equal(await keptLocalFile('zarr_cells', store), null);
+
+  const asked = [];
+  const writable = (query, answer) => ({
+    queryPermission: async ({ mode }) => { asked.push(['query', mode]); if (query instanceof Error) throw query; return query; },
+    requestPermission: async ({ mode }) => { asked.push(['request', mode]); if (answer instanceof Error) throw answer; return answer; },
+  });
+  assert.equal(await writePermission(writable('granted', 'denied')), true);
+  assert.deepEqual(asked.splice(0), [['query', 'readwrite']]);
+  assert.equal(await writePermission(writable('prompt', 'granted')), true);
+  assert.deepEqual(asked.splice(0), [['query', 'readwrite'], ['request', 'readwrite']]);
+  // Refused, asked outside a click (the browser throws), not asked at all, or a handle that cannot be asked: false.
+  assert.equal(await writePermission(writable('prompt', 'denied')), false);
+  assert.equal(await writePermission(writable('prompt', Object.assign(new Error('no click'), { name: 'SecurityError' }))), false);
+  asked.splice(0);
+  assert.equal(await writePermission(writable('prompt', 'granted'), { ask: false }), false);
+  assert.deepEqual(asked.splice(0), [['query', 'readwrite']]);
+  assert.equal(await writePermission(writable(new TypeError('no permissions here'), 'granted')), false);
 });
 
 test('the kept files are listed, most recently opened first, and forgotten by key or all at once', async () => {

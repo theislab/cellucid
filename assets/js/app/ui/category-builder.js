@@ -17,7 +17,7 @@ import { setControlAvailability } from '../utils/control-availability.js';
 import { bindDropZone } from './components/drop-zone.js';
 import { StyleManager } from '../../utils/style-manager.js';
 import { rgbToCss } from '../../data/palettes.js';
-import { pageFieldColor } from '../registries/user-defined-fields.js';
+import { pageFieldPalette } from '../registries/user-defined-fields.js';
 import { ICONS, bindDisclosure, createIconButton } from './components/controls.js';
 import { formatCount, formatCountOf, formatOpenCells, formatCompactCount } from '../../utils/format-units.js';
 import { FieldSource, OverlapStrategy, UNASSIGNED_LABEL } from '../utils/field-constants.js';
@@ -1206,7 +1206,9 @@ export class CategoryBuilder {
     categoriesWrap.className = 'preview-categories';
     // Each page's category in its page's color, the rest the palette's: the
     // colors the field is made with (`pageFieldPalette`), so the preview is
-    // the result.
+    // the result. One palette serves every row (a category's color depends
+    // only on those before it), made once the rows say how many there are.
+    const swatches = [];
     const pageColors = this._droppedPages.map(page => requireHexColor(
       this._state.getHighlightPageColor(page.pageId),
       `Highlight page "${page.pageId}" color`
@@ -1236,8 +1238,7 @@ export class CategoryBuilder {
 
       const swatch = this._document.createElement('span');
       swatch.className = 'preview-swatch';
-      // The color the category takes: its page's, else the palette's of its place.
-      StyleManager.setVariable(swatch, '--preview-swatch-color', rgbToCss(pageFieldColor(pageColors, colorIndex)));
+      swatches.push({ swatch, colorIndex });
 
       const label = this._document.createElement('span');
       label.className = 'preview-label';
@@ -1324,6 +1325,12 @@ export class CategoryBuilder {
         colorIndex: categoriesWrap.childElementCount,
         uncovered: true
       });
+    }
+
+    // The color each category takes: its page's, else the palette's of its place.
+    const palette = pageFieldPalette(pageColors, Math.max(pageColors.length, ...swatches.map(({ colorIndex }) => colorIndex + 1)));
+    for (const { swatch, colorIndex } of swatches) {
+      StyleManager.setVariable(swatch, '--preview-swatch-color', rgbToCss(palette[colorIndex]));
     }
 
     const stats = this._document.createElement('div');

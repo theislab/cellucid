@@ -16,15 +16,22 @@ import { isObjectRecord } from '../../../utils/exact-record.js';
 import { optionValuesWords } from '../../analysis/options/option-schema.js';
 import { STRUCTURES, namingElement } from '../structures.js';
 import {
-  COMPUTED_HELP, COMPUTED_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, citesOf, isSharedOption, isToolOption, methodTipKey, parameterGrid, referenceCall,
+  COMPUTED_HELP, COMPUTED_TIP, GESTURES_HELP, GESTURES_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, citesOf, isSharedOption, isToolOption, methodTipKey, parameterGrid, referenceCall,
   referenceOf, resolvedParams,
 } from './define-method.js';
+import { BATCH_MIXING } from './batch-mixing.js';
+import { CONDITION_ENRICHMENT } from './condition-enrichment.js';
+import { DENDROGRAM_METHOD } from './dendrogram.js';
 import { DIFFMAP } from './diffmap.js';
 import { DRAW_GRAPH } from './draw-graph.js';
 import { DPT } from './dpt.js';
 import { EMBEDDING_DENSITY_METHOD } from './embedding-density.js';
 import { GENE_TRENDS } from './gene-trends.js';
 import { HIGHLY_VARIABLE_GENES } from './highly-variable-genes.js';
+import { LABEL_AGREEMENT_METHOD } from './label-agreement.js';
+import { LABEL_PROPAGATION } from './label-propagation.js';
+import { LABEL_PURITY_METHOD } from './label-purity.js';
+import { LAYOUT_QUALITY } from './layout-quality.js';
 import { LEIDEN } from './leiden.js';
 import { NEIGHBORS } from './neighbors.js';
 import { PAGA_METHOD } from './paga.js';
@@ -33,13 +40,16 @@ import { PALANTIR } from './palantir.js';
 import { PCA } from './pca.js';
 import { QC_FLAGS_METHOD } from './qc-flags.js';
 import { QC_METRICS_METHOD } from './qc-metrics.js';
+import { SCORE_GENES_CELL_CYCLE } from './score-genes-cell-cycle.js';
+import { SCORE_GENES } from './score-genes.js';
+import { SCRUBLET } from './scrublet.js';
 import { TSNE } from './tsne.js';
 import { UMAP } from './umap.js';
 
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, SCORE_GENES, SCORE_GENES_CELL_CYCLE, SCRUBLET, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -64,8 +74,8 @@ export function methodOf(id) {
  * title, the outputs a result of it may hold (a result holds one of them),
  * a label for each value its recipe records, the numbers it answers, and
  * that nothing is to be known before relying on it, plotted or ranked, or
- * differs from scanpy (its values are the notebook's own). It stands for
- * nothing (`reference`).
+ * differs from a reference (its values are the notebook's own). It stands
+ * for nothing (`reference`).
  */
 const PUSHED_OUTPUTS = Object.freeze([
   Object.freeze({ role: 'embedding', slot: 'obsm', structure: 'obsm.embedding', final: true, when: null, writtenWhen: null, each: null, cellTotals: false }),
@@ -101,7 +111,7 @@ export const PUSHED_METHOD = Object.freeze({
   ranked: null,
   /** The scanpy line of a result: none, a pushed array stands for no scanpy call. @returns {string} */
   code: () => '',
-  differsFromScanpy: Object.freeze([]),
+  differsFromReference: Object.freeze([]),
   cite: Object.freeze([]),
   refusals: Object.freeze({}),
 });
@@ -196,14 +206,16 @@ export function familiesWithMethods() {
 /**
  * What a method needs first, in words: "Computes neighbors first when there
  * is no neighbor graph.", or, of a maker whose options it sets, that it
- * computes its own; '' when it needs nothing.
+ * computes its own; '' when it needs nothing. Inputs that one run of a maker
+ * fills (a graph and its distances, both under the option `graph`) are said
+ * once.
  */
 export function requiresSentence(method) {
-  return method.inputs
+  return [...new Set(method.inputs
     .filter(input => input.makes !== null)
     .map(input => (input.makes.sets === undefined
       ? `Computes ${methodOf(input.makes.method).title} first when there is no ${INPUT_KINDS[input.kind].words}.`
-      : `Computes ${methodOf(input.makes.method).title} of its own first, and reuses them while they fit.`))
+      : `Computes ${methodOf(input.makes.method).title} of its own first, and reuses them while they fit.`)))]
     .join(' ');
 }
 
@@ -319,6 +331,7 @@ export const SHARED_OPTIONS_HEADING = 'Options every method has';
 /** The headings of the guide a family's row and the Computed row link to. */
 const FAMILY_ROWS_HEADING = 'Running a method';
 const COMPUTED_HEADING = 'The Computed list';
+const DRAWING_HEADING = 'Drawing on the plot';
 
 /** The heading of a method's section in the guide (`METHODS_GUIDE_PAGE`): its title, as a heading. */
 export const guideHeading = method => upperFirst(method.title);
@@ -347,6 +360,7 @@ export function methodTips() {
   }
   tips[COMPUTED_TIP] = { title: 'Computed', body: [COMPUTED_HELP], links: link(COMPUTED_HEADING) };
   tips[STATUS_TIP] = { title: 'What a run costs', body: [...STATUS_HELP], links: link(FAMILY_ROWS_HEADING) };
+  tips[GESTURES_TIP] = { title: 'Draw on the plot', body: [...GESTURES_HELP], links: link(DRAWING_HEADING) };
   for (const method of METHODS) {
     const heading = guideHeading(method);
     tips[methodTipKey(method.id)] = { title: heading, body: [method.tip, requiresSentence(method)].filter(text => text !== ''), links: link(heading) };

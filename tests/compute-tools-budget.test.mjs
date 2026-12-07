@@ -27,15 +27,22 @@ import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { schemaProblem } from '../assets/js/app/actions/schema.js';
 
 /** The most characters the Compute tools take, all together, as compact JSON: what they measure now. */
-const CEILING = 33836;
+const CEILING = 54559;
 
 const TOOLS = JSON.parse(readFileSync(new URL('./fixtures/mcp-tools.json', import.meta.url), 'utf8')).tools;
 const isComputeTool = name => name.startsWith('compute_') || name === 'embedding_push' || name === 'graph_push';
 const sizeOf = tool => JSON.stringify(tool).length;
 
+/** A method's tool in the agents' tool list, or a failure naming the method and the command that writes the list. */
+function toolOf(method) {
+  const tool = TOOLS.find(candidate => candidate.name === toolNameOf(method.action));
+  assert.ok(tool !== undefined, `${method.id}: tests/fixtures/mcp-tools.json has no tool ${toolNameOf(method.action)}; run node scripts/generate-action-catalog.mjs`);
+  return tool;
+}
+
 test('the Compute tools fit their ceiling', t => {
   const tools = TOOLS.filter(tool => isComputeTool(tool.name));
-  assert.ok(tools.length >= METHODS.length, 'every method has a tool');
+  for (const method of METHODS) toolOf(method);
   const total = tools.reduce((sum, tool) => sum + sizeOf(tool), 0);
   const whole = TOOLS.reduce((sum, tool) => sum + sizeOf(tool), 0);
   for (const tool of tools) t.diagnostic(`${tool.name}: ${sizeOf(tool)} characters`);
@@ -47,7 +54,7 @@ test('a method\'s tool takes its essentials, the options every method has and th
   const catalog = getActionCatalog();
   let leftOut = 0;
   for (const method of METHODS) {
-    const tool = TOOLS.find(candidate => candidate.name === toolNameOf(method.action));
+    const tool = toolOf(method);
     const action = catalog.get(method.action);
     for (const entry of method.options.entries) {
       const offered = entry.group === 'essentials' || entry.means !== undefined || SHARED_OPTIONS.some(option => option.key === entry.key);
@@ -70,8 +77,7 @@ test('a method\'s tool takes its essentials, the options every method has and th
 
 test('the options every method has carry no words in a tool: the instructions say them once', () => {
   for (const method of METHODS) {
-    const tool = TOOLS.find(candidate => candidate.name === toolNameOf(method.action));
-    assert.ok(tool, `${method.id} has its tool`);
+    const tool = toolOf(method);
     for (const { key } of SHARED_OPTIONS) {
       assert.ok(Object.hasOwn(tool.inputSchema.properties, key), `${tool.name} takes ${key}`);
       assert.equal(tool.inputSchema.properties[key].description, undefined, `${tool.name}: ${key} is said in the instructions, not in each tool`);

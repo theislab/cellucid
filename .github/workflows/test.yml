@@ -207,44 +207,47 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
         browser: [chromium, firefox, webkit]
-        shard: ["1/11", "2/11", "3/11", "4/11", "5/11", "6/11", "7/11", "8/11", "9/11", "10/11", "11/11"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
         exclude:
           - os: windows-latest
             browser: webkit
         include:
           - os: macos-latest
             browser: webkit
-            shard: "1/11"
+            shard: "1/12"
           - os: macos-latest
             browser: webkit
-            shard: "2/11"
+            shard: "2/12"
           - os: macos-latest
             browser: webkit
-            shard: "3/11"
+            shard: "3/12"
           - os: macos-latest
             browser: webkit
-            shard: "4/11"
+            shard: "4/12"
           - os: macos-latest
             browser: webkit
-            shard: "5/11"
+            shard: "5/12"
           - os: macos-latest
             browser: webkit
-            shard: "6/11"
+            shard: "6/12"
           - os: macos-latest
             browser: webkit
-            shard: "7/11"
+            shard: "7/12"
           - os: macos-latest
             browser: webkit
-            shard: "8/11"
+            shard: "8/12"
           - os: macos-latest
             browser: webkit
-            shard: "9/11"
+            shard: "9/12"
           - os: macos-latest
             browser: webkit
-            shard: "10/11"
+            shard: "10/12"
           - os: macos-latest
             browser: webkit
-            shard: "11/11"
+            shard: "11/12"
+          - os: macos-latest
+            browser: webkit
+            shard: "12/12"
 
     # The control walk runs in the `control-walk` job below, not in these
     # shards (`playwright.config.mjs`, `CELLUCID_CONTROL_WALK`).
@@ -333,7 +336,7 @@ jobs:
       # about one of those choices sets its own. See the web developer docs,
       # "Testing, CI and release process".
       - name: Record the WebGL2 runtime through the Linux display server
-        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/11'
+        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/12'
         run: >-
           xvfb-run --auto-servernum --
           npm run test:browser --
@@ -342,7 +345,7 @@ jobs:
           tests/browser/webgl2-runtime.spec.mjs
 
       - name: Record the WebGL2 runtime
-        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/11'
+        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/12'
         run: >-
           npm run test:browser --
           --project=${{ matrix.browser }}
@@ -360,11 +363,13 @@ jobs:
       # one workload proven to degrade the shared host GPU service in an
       # absolute-final singleton. Multiple host-terminal files are rejected so
       # future stress growth must use separate CI shards. Even those largest
-      # shards are capped at nine real browsers. The matrix's shards keep every
-      # engine on every runner at eight or fewer and every shard at 48 files or
-      # fewer (six files a process; `browser-shard-capacity-contract` holds
-      # every shard to it): Playwright splits by test order, and
-      # the process-intensive files all fall into the first shard. Tests are neither retried nor
+      # shards are capped at nine real browsers. The matrix runs the fewest
+      # shards at which every shard of every engine fits those processes on
+      # every runner (48 files at most, six a process): Playwright splits by
+      # test count, so a shard of many small files is what overflows, and
+      # `browser-shard-capacity-contract` plans every count and names the one
+      # to set when the specs outgrow this one. The process-intensive files all
+      # fall into the first shard. Tests are neither retried nor
       # skipped, mocked, or given more time.
       - name: Run the selected headed Firefox shard in bounded processes
         if: matrix.browser == 'firefox' && runner.os == 'Linux'
@@ -560,8 +565,16 @@ jobs:
   # copies read by Python (`anndata-copy-cross-language`) needs the same Python
   # and runs here too. The siblings are checked out inside the workspace of
   # this repository, and named by their roots.
+  #
+  # The job runs in two parts, each with the same setup and its own budget.
+  # A spec that opens Suo at full size (`helpers/suo-sample.mjs`: 561,947
+  # cells, a walk of its gestures, doublets of every sample and a save of the
+  # whole) computes for many minutes on a runner's few cores; those specs run
+  # in the part `suo`, and every other in `packages`
+  # (`browser-workflow-sharding-contract` holds the rule: each spec in the
+  # part the helper it imports says, every one once).
   viewers:
-    name: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages
+    name: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages (${{ matrix.part }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -569,6 +582,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         browser: [chromium]
+        part: [packages, suo]
 
     env:
       CELLUCID_REQUIRE_VIEWERS: "1"
@@ -677,6 +691,7 @@ jobs:
           echo "CELLUCID_R=$(which R)" >> "$GITHUB_ENV"
 
       - name: Run the viewer specs against the real packages
+        if: matrix.part == 'packages'
         timeout-minutes: 60
         run: >-
           npm run test:browser --
@@ -692,14 +707,35 @@ jobs:
           tests/browser/compute-workflow-trajectory.spec.mjs
           tests/browser/compute-workflow-embeddings.spec.mjs
           tests/browser/compute-first-class-embeddings.spec.mjs
+          tests/browser/compute-first-class-clustering.spec.mjs
+          tests/browser/compute-first-class-quality.spec.mjs
           tests/browser/compute-long-day.spec.mjs
           tests/browser/obsm-column-fields.spec.mjs
+          tests/browser/anndata-in-place.spec.mjs
+          tests/browser/compute-gestures.spec.mjs
+          tests/browser/analysis-signature-run.spec.mjs
+          tests/browser/compute-quality.spec.mjs
+
+      - name: Run the viewer specs that open Suo at full size against the real packages
+        if: matrix.part == 'suo'
+        timeout-minutes: 60
+        run: >-
+          npm run test:browser --
+          --project=${{ matrix.browser }}
           tests/browser/compute-scale.spec.mjs
           tests/browser/compute-never-blocking.spec.mjs
+          tests/browser/compute-clustering-suo.spec.mjs
+          tests/browser/compute-workflow-refine.spec.mjs
 
       - name: Run the contract test of Python reading the web app's copies
+        if: matrix.part == 'packages'
         timeout-minutes: 10
         run: node --test tests/anndata-copy-cross-language.test.mjs
+
+      - name: Run the contract test of Python and R reading the folders a save into them wrote
+        if: matrix.part == 'packages'
+        timeout-minutes: 20
+        run: node --test tests/anndata-in-place-cross-language.test.mjs
 
       - *record-linux-host
       - *upload-failure-evidence

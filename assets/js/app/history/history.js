@@ -103,10 +103,13 @@ import { isObjectRecord } from '../../utils/exact-record.js';
  * Keep only what a timeline needs of an outcome (counts, names), never arrays
  * of cells: its scalars; `arrays`, the stored arrays the step made, each by
  * its slot and key (`replay.js` `arraysOfOutcome`: a replay compares them
- * with the keys it made here); and `resolved`, what a computation's recipe
- * resolved (its params: choices and numbers, never cells), which its label
- * is said from (`definitions/compute.js`), so a label said again from the
- * step reads what the run did.
+ * with the keys it made here); of a computation that made several results
+ * (a ladder), `rungs`, each kept as an outcome is, in order (its arrays
+ * read from them: `compute/computed-value.js` `arraysMadeBy`); and
+ * `resolved`, what a computation's recipe resolved (its params: choices
+ * and numbers, never cells), which its label is said from
+ * (`definitions/compute.js`), so a label said again from the step reads
+ * what the run did.
  */
 function summarizeOutcome(outcome) {
   if (outcome === null || outcome === undefined || typeof outcome !== 'object') return null;
@@ -114,7 +117,8 @@ function summarizeOutcome(outcome) {
   for (const [key, value] of Object.entries(outcome)) {
     if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) out[key] = value;
   }
-  const arrays = arraysOfOutcome(outcome);
+  if (Array.isArray(outcome.rungs)) out.rungs = outcome.rungs.map(summarizeOutcome).filter(rung => rung !== null);
+  const arrays = Array.isArray(outcome.rungs) ? null : arraysOfOutcome(outcome);
   if (arrays !== null) out.arrays = arrays;
   if (isObjectRecord(outcome.resolved)) out.resolved = structuredClone(outcome.resolved);
   return Object.keys(out).length ? out : null;
@@ -1348,7 +1352,10 @@ export function createHistory({
      * it has ended, finished or failed, so its step holds all of it, and
      * until then an action or a move on its domains waits for it
      * (`observedRecorded`). Work that failed is its owner's to report; the
-     * person's change is a step all the same.
+     * person's change is a step all the same. Work that resolves `false`
+     * says the change never came to be (a slider let go on a value its
+     * work never showed, a newer move having taken over): nothing is
+     * recorded.
      */
     observed({ definition, params, meta, outcome = null, after = null, person = false }) {
       if (restoringDepth > 0 || active === null) return Promise.resolve(null);
@@ -1358,7 +1365,8 @@ export function createHistory({
       if (person) for (const token of openTokens) for (const id of touches) token.meanwhile.add(id);
       const tracker = active;
       if (after !== null) {
-        const recorded = Promise.resolve(after).then(() => undefined, () => undefined).then(() => recordObservedNow(tracker, { definition, params, meta, outcome }));
+        const recorded = Promise.resolve(after).then(made => made !== false, () => true)
+          .then(made => (made ? recordObservedNow(tracker, { definition, params, meta, outcome }) : null));
         const done = recorded.then(() => undefined, () => undefined).then(() => { pendingObserved.delete(done); });
         pendingObserved.set(done, touches);
         return recorded;

@@ -385,6 +385,7 @@ function mountRootRow(page, { withPseudotime = false } = {}) {
       getHistory: () => null,
       viewer,
       getAdapter: () => manager.getSource(manager.getCurrentSourceType()).getAnnDataSource(manager.getCurrentDatasetId()).getAdapter(),
+      refreshView: () => {},
     });
     const host = document.createElement('div');
     host.className = 'compute-root-example';

@@ -9,8 +9,13 @@
  *   the colors each category is shown in, in the view in focus, so a pull
  *   writes them as `uns['<key>_colors']`) and continuous fields, copied or
  *   pushed (`continuous`);
- * - the scores and gene sets the shown analyses hold, and the gene sets a
- *   notebook pushed (`registries/derived-results.js`);
+ * - every obs column a computation made (origin `computed`, id the key the
+ *   page finds it by, `obs/<key>`): Leiden's labels, a score (Gene
+ *   signature's among them), a count, a flag, as the page lists it
+ *   (`categorical` or `continuous`, by its field's kind), so a notebook's
+ *   pull writes it under its key;
+ * - the gene sets of the shown marker genes result and those a notebook
+ *   pushed (`registries/derived-results.js`);
  * - the cells the filters leave visible (`visibility`), and the cells open
  *   (`subset`, the dataset's cell identity).
  *
@@ -22,6 +27,14 @@
  *
  * `resync` is the snapshot: every field a session restore left unloaded is
  * read first, then every result is sent and the `results` inventory ends it.
+ * A computed column not read yet is read in the background only when its
+ * result's values are in this browser (`computed-data.js` `statusOf`):
+ * reading one that is not would have the page make it again, a run nobody
+ * asked for. Once sent, a column whose field the page releases
+ * (`state/managers/field/residency.js`) stays as the host holds it until its
+ * result or what the host is told of it (its name, categories, colors)
+ * changes; then it is read again. A field whose read fails is not read
+ * again until the page lists it anew.
  * It runs after the dataset opened and whenever the channel opens again. A
  * host thus always holds every result as of the last event it read, and
  * answers from that without asking: a notebook widget hears the viewer only
@@ -47,11 +60,13 @@
  */
 
 import { FieldKind, FieldSource } from '../utils/field-constants.js';
+import { elementKey, indexOf } from '../compute/computed-value.js';
 import { geneIdentities } from '../analysis/shared/gene-sets.js';
 import { randomHex } from '../../utils/byte-text.js';
 import { defaultCategoryColors } from '../utils/category-state.js';
 import { hexOfBytes } from '../../utils/hex-color.js';
 import { debounce } from '../../utils/debounce.js';
+import { isCancellation } from '../../utils/abort.js';
 
 /** How long a burst of changes may go quiet before its results are sent. */
 const SETTLE_MS = 120;
@@ -120,17 +135,49 @@ function drawEpoch() {
 }
 
 /**
+ * The meta of an obs field's result: its key as the page shows it, its
+ * categories and the colors they are shown in (a categorical), and who made
+ * it. Null for a field the protocol carries no result of (a categorical
+ * whose categories are not listed yet, any kind but the two).
+ */
+function fieldMeta(field, id, origin) {
+  const key = cleanText(field.key, id);
+  if (field.kind === FieldKind.CATEGORY) {
+    if (!Array.isArray(field.categories)) return null;
+    // The colors go in the fingerprint with the rest of meta: a recolor sends the field again.
+    return { key, categories: field.categories.map(category => String(category)), colors: shownColors(field), origin };
+  }
+  return field.kind === FieldKind.CONTINUOUS ? { key, origin } : null;
+}
+
+/** The result kind of an obs field of the kind `kind`. */
+function resultKindOf(kind) {
+  return kind === FieldKind.CATEGORY ? 'categorical' : 'continuous';
+}
+
+/**
  * @param {{
  *   state: Object,
  *   viewerHostSource: Object,
  *   getCellIdentity: () => import('../../data/cell-identity.js').CellIdentity,
+ *   computed: {
+ *     mounted: () => import('../compute/computed-value.js').ComputedValue,
+ *     statusOf: (id: string) => {made: boolean}|null,
+ *     subscribe: (listener: () => void) => () => void,
+ *   },
  * }} options
  *   The host's dataset the viewer shows comes from
- *   `viewerHostSource.getShownHostDataset()`.
+ *   `viewerHostSource.getShownHostDataset()`. `computed` is the page's
+ *   computed data (`app/compute/computed-data.js`): what the reader
+ *   presents, whether a result's values are in this browser, and a word
+ *   after every mount.
  */
-export function createViewerHostResults({ state, viewerHostSource, getCellIdentity }) {
+export function createViewerHostResults({ state, viewerHostSource, getCellIdentity, computed }) {
   if (typeof getCellIdentity !== 'function') {
     throw new TypeError('Viewer host results need the open dataset\'s cell identity');
+  }
+  if (typeof computed?.mounted !== 'function' || typeof computed.statusOf !== 'function' || typeof computed.subscribe !== 'function') {
+    throw new TypeError('Viewer host results need the page\'s computed data');
   }
   let epoch = drawEpoch();
   let revision = 0;
@@ -148,9 +195,11 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
   let visibility = { cells: null, digest: 0 };
   let colorBy = null;
   let started = false;
-  /** Whether the last pass met a user-defined field not read yet, and whether it is being read. */
-  let unloaded = false;
+  /** The fields the last pass found to read before they are sent, and the read under way. */
+  let unread = [];
   let loading = null;
+  /** Fields whose read failed: not read again (a field listed anew is another object). */
+  const unreadable = new WeakSet();
 
   const accepts = type => viewerHostSource.acceptsEvent(type);
 
@@ -158,12 +207,78 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     return field._operation?.type === NOTEBOOK_PUSH_OPERATION ? 'notebook' : 'user';
   }
 
+  /** The item of a loaded obs field (`extra` leads its fingerprint), or null when it carries none. */
+  function fieldItem(field, id, origin, extra) {
+    const meta = fieldMeta(field, id, origin);
+    if (meta === null) return null;
+    const values = field.kind === FieldKind.CATEGORY ? field.codes : field.values;
+    if (!ArrayBuffer.isView(values)) return null;
+    return { kind: resultKindOf(field.kind), id, meta, cells: null, values, fingerprint: [...extra, values, JSON.stringify(meta)] };
+  }
+
+  /**
+   * The computed obs column `field` is, by the key the page finds it by:
+   * its id on the channel and its result's id; null for any other field (a
+   * file's own column, one the open file stores whole, a column of an obsm
+   * element).
+   */
+  function computedColumnOf(field, mounted) {
+    if (field._isUserDefined === true) return null;
+    const key = field._originalKey || field.key;
+    if (typeof key !== 'string' || !state.isComputedArray('obs', key)) return null;
+    const id = elementKey({ slot: 'obs', key });
+    const found = indexOf(mounted).byKey.get(id);
+    return found === undefined ? null : { id, result: found.result.id };
+  }
+
+  /**
+   * The obs fields' items: each user-defined field and each computed column
+   * the page has read. A field not read yet is in `toRead` when it is read
+   * to be sent: a user-defined one, or a computed column whose values are in
+   * this browser and whose result was not sent as it stands; a computed
+   * column sent as it stands and released since is `kept` (present, not sent
+   * again).
+   */
+  function fieldItems() {
+    const items = [];
+    const toRead = [];
+    const mounted = computed.mounted();
+    for (const field of state.getFields() ?? []) {
+      if (field === null || field === undefined || field._isDeleted === true) continue;
+      if (field._isUserDefined === true) {
+        if (field._fieldSource !== FieldSource.OBS) continue;
+        if (field.loaded !== true) {
+          if (!unreadable.has(field)) toRead.push(field);
+          continue;
+        }
+        const item = fieldItem(field, field._userDefinedId, fieldOrigin(field), []);
+        if (item !== null) items.push(item);
+        continue;
+      }
+      const column = computedColumnOf(field, mounted);
+      if (column === null) continue;
+      if (field.loaded === true) {
+        const item = fieldItem(field, column.id, 'computed', [column.result]);
+        if (item !== null) items.push(item);
+        continue;
+      }
+      const kind = resultKindOf(field.kind);
+      const meta = fieldMeta(field, column.id, 'computed');
+      const previous = sent.get(itemKey(kind, column.id));
+      if (meta !== null && previous !== undefined && previous.fingerprint[0] === column.result && previous.fingerprint[2] === JSON.stringify(meta)) {
+        items.push({ kind, id: column.id, kept: true, fingerprint: previous.fingerprint });
+      } else if (meta !== null && computed.statusOf(column.result)?.made === true && !unreadable.has(field)) {
+        toRead.push(field);
+      }
+    }
+    return { items, toRead };
+  }
+
   /**
    * Every result now, in subset positions: highlights, user-defined fields,
-   * derived scores and gene sets, visibility, the open cells.
+   * computed obs columns, gene sets, visibility, the open cells.
    */
   function collect() {
-    unloaded = false;
     const identity = getCellIdentity();
     const items = [];
     items.push({
@@ -195,53 +310,11 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
         });
       }
     }
-    for (const field of state.getFields() ?? []) {
-      if (field?._isUserDefined !== true || field._isDeleted === true || field._fieldSource !== FieldSource.OBS) continue;
-      if (field.loaded !== true) {
-        unloaded = true;
-        continue;
-      }
-      if (field.kind === FieldKind.CATEGORY) {
-        const meta = {
-          key: cleanText(field.key, field._userDefinedId),
-          categories: field.categories.map(category => String(category)),
-          // In the fingerprint with the rest of meta: a recolor sends the field again.
-          colors: shownColors(field),
-          origin: fieldOrigin(field),
-        };
-        items.push({
-          kind: 'categorical',
-          id: field._userDefinedId,
-          meta,
-          cells: null,
-          values: field.codes,
-          fingerprint: [field.codes, JSON.stringify(meta)],
-        });
-      } else if (field.kind === FieldKind.CONTINUOUS && ArrayBuffer.isView(field.values)) {
-        const meta = { key: cleanText(field.key, field._userDefinedId), origin: fieldOrigin(field) };
-        items.push({
-          kind: 'continuous',
-          id: field._userDefinedId,
-          meta,
-          cells: null,
-          values: field.values,
-          fingerprint: [field.values, JSON.stringify(meta)],
-        });
-      }
-    }
+    const fields = fieldItems();
+    unread = fields.toRead;
+    items.push(...fields.items);
     const derived = state.getDerivedResults();
     const genes = geneIdentities(state.varData);
-    for (const score of derived.getScores()) {
-      const meta = { key: score.key, origin: score.origin };
-      items.push({
-        kind: 'continuous',
-        id: score.id,
-        meta,
-        cells: score.cells,
-        values: score.values,
-        fingerprint: [score.cells, score.values, JSON.stringify(meta)],
-      });
-    }
     for (const entry of derived.getGeneSets()) {
       // By identifier (the var index), as every gene crossing a boundary,
       // with the names the viewer shows beside them only when they differ
@@ -329,19 +402,18 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     reportColorBy(false);
     if (!accepts('result')) return null;
     const collected = collect();
-    if (unloaded && loading === null) {
-      // Restored, not read yet: read in the background, then sent.
-      loading = loadUserDefinedFields()
-        .catch(error => console.error('[ViewerHostResults] Reading a restored field failed:', error))
-        .finally(() => {
-          loading = null;
-          schedule();
-        });
+    if (unread.length > 0 && loading === null) {
+      // Not read yet (restored, or computed and not shown): read in the background, then sent.
+      loading = readFields(unread).finally(() => {
+        loading = null;
+        schedule();
+      });
     }
     const present = new Set();
     for (const item of collected.items) {
       const key = itemKey(item.kind, item.id);
       present.add(key);
+      if (item.kept === true) continue;
       const previous = sent.get(key);
       if (previous !== undefined && sameFingerprint(previous.fingerprint, item.fingerprint)) continue;
       // One result the protocol refuses (a label it cannot carry) is
@@ -383,13 +455,22 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
     };
   }
 
-  /** Read every user-defined obs field a session restore left unloaded. */
-  async function loadUserDefinedFields() {
-    const fields = state.getFields() ?? [];
-    for (let index = 0; index < fields.length; index++) {
-      const field = fields[index];
-      if (field?._isUserDefined === true && field._isDeleted !== true && field.loaded !== true) {
+  /**
+   * Read each of `fields` the page still lists and has not read. One that
+   * fails is reported and not read again (one the page stopped may be read
+   * again); the others are still read.
+   */
+  async function readFields(fields) {
+    for (const field of fields) {
+      const index = (state.getFields() ?? []).indexOf(field);
+      if (index < 0 || field.loaded === true) continue;
+      try {
         await state.ensureFieldLoaded(index, { silent: true });
+      } catch (error) {
+        // A read the page stopped (another dataset, the open cells changed) is no failure of the field.
+        if (isCancellation(error)) continue;
+        unreadable.add(field);
+        console.error(`[ViewerHostResults] Reading the field "${field.key}" to send it failed:`, error);
       }
     }
   }
@@ -409,6 +490,8 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
       schedule();
     }),
     state.getDerivedResults().onChange(schedule),
+    // A computed result mounted, made or gone (`computed-data.js` `subscribe`).
+    computed.subscribe(schedule),
   ];
 
   const api = Object.freeze({
@@ -428,7 +511,10 @@ export function createViewerHostResults({ state, viewerHostSource, getCellIdenti
         }
         return;
       }
-      await loadUserDefinedFields();
+      // Nothing counts as sent while the fields are read (a computed column
+      // released since is read again), and every result is sent after.
+      sent.clear();
+      await readFields(fieldItems().toRead);
       sent.clear();
       visibilityDirty = true;
       colorBy = null;

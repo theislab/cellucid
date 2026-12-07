@@ -5,27 +5,27 @@
 import { workerScript } from '../js/workers/worker-script.js';
 
 /** @returns {URL} assets/js/data/anndata-reader-worker.js */
-export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.3b96e0b00a83.js');
+export const annDataReaderWorkerScript = () => workerScript(import.meta.url, '../js/data/anndata-reader-worker.js', './anndata-reader-worker.7d1c29420580.js');
 /** @returns {URL} assets/js/app/ui/modules/benchmark/generation-worker.js */
-export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.4768122938b8.js');
+export const benchmarkGenerationWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/benchmark/generation-worker.js', './generation-worker.1a7392ff57de.js');
 /** @returns {URL} assets/js/app/worker-pool/pool-worker.js */
-export const poolWorkerScript = () => workerScript(import.meta.url, '../js/app/worker-pool/pool-worker.js', './pool-worker.026332b98404.js');
+export const poolWorkerScript = () => workerScript(import.meta.url, '../js/app/worker-pool/pool-worker.js', './pool-worker.78c17b5d6f3c.js');
 /** @returns {URL} assets/js/formats/io/decode-worker.js */
-export const decodeWorkerScript = () => workerScript(import.meta.url, '../js/formats/io/decode-worker.js', './decode-worker.005075c5becf.js');
+export const decodeWorkerScript = () => workerScript(import.meta.url, '../js/formats/io/decode-worker.js', './decode-worker.09ccfcdfde2c.js');
 /** @returns {URL} assets/js/app/ui/modules/figure-export/utils/figure-export-worker.js */
-export const figureExportWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/figure-export/utils/figure-export-worker.js', './figure-export-worker.c5ef64adbeaf.js');
+export const figureExportWorkerScript = () => workerScript(import.meta.url, '../js/app/ui/modules/figure-export/utils/figure-export-worker.js', './figure-export-worker.16f8d83853ce.js');
 /** @returns {URL} assets/js/formats/rds/gunzip-worker.js */
 export const gunzipWorkerScript = () => workerScript(import.meta.url, '../js/formats/rds/gunzip-worker.js', './gunzip-worker.70ea28391739.js');
 /** @returns {URL} assets/js/formats/text/matrix-market-entries.js */
-export const matrixMarketEntriesScript = () => workerScript(import.meta.url, '../js/formats/text/matrix-market-entries.js', './matrix-market-entries.bf2dba389d2c.js');
+export const matrixMarketEntriesScript = () => workerScript(import.meta.url, '../js/formats/text/matrix-market-entries.js', './matrix-market-entries.b78495b2639a.js');
 /** @returns {URL} assets/js/app/analysis/plots/point-raster-worker.js */
 export const pointRasterWorkerScript = () => workerScript(import.meta.url, '../js/app/analysis/plots/point-raster-worker.js', './point-raster-worker.b65a779d574b.js');
 /** @returns {URL} assets/js/rendering/high-perf/spatial-tree-worker.js */
-export const spatialTreeWorkerScript = () => workerScript(import.meta.url, '../js/rendering/high-perf/spatial-tree-worker.js', './spatial-tree-worker.329b0cf0fa3b.js');
+export const spatialTreeWorkerScript = () => workerScript(import.meta.url, '../js/rendering/high-perf/spatial-tree-worker.js', './spatial-tree-worker.639c58f79077.js');
 /** @returns {URL} assets/js/data/anndata/subset-entries.js */
-export const subsetEntriesScript = () => workerScript(import.meta.url, '../js/data/anndata/subset-entries.js', './subset-entries.37ed8a143963.js');
+export const subsetEntriesScript = () => workerScript(import.meta.url, '../js/data/anndata/subset-entries.js', './subset-entries.0a3a43f92517.js');
 /** @returns {URL} assets/js/formats/zarr/encode-task.js */
-export const zarrEncodeTaskScript = () => workerScript(import.meta.url, '../js/formats/zarr/encode-task.js', './encode-task.ec00243d7f06.js');
+export const zarrEncodeTaskScript = () => workerScript(import.meta.url, '../js/formats/zarr/encode-task.js', './encode-task.49770a76824f.js');
 /** @returns {URL} assets/wasm/codecs.wasm */
 export const codecsWasm = () => new URL('../wasm/codecs.wasm?v=86e4d83f8d06', import.meta.url);
 /** @returns {URL} assets/wasm/numerics.wasm */

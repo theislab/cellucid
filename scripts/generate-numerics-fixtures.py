@@ -24,6 +24,15 @@ what the reference implementations compute on them, for
     three resolutions, scikit-learn's spectral clustering, and scikit-learn's
     adjusted Rand index of each against the planted labels.
 
+``layout.coarse`` and ``layout.restricted``
+    For a refinement (Leiden's ``restrict_to``): a labeling that joins the
+    planted groups two by two (``A``, ``B``, ``C``), and for some of its
+    categories the subgraph of scanpy's graph their cells induce, as scanpy's
+    ``restrict_adjacency`` cuts it, networkx's Louvain communities of it at
+    resolution 1 with their modularity and adjusted Rand index against the
+    planted groups, and the column scanpy's ``rename_groups`` writes of those
+    communities (the categories refined joined by ``-``, then the community).
+
 No reference here is GPL software: umap-learn, scanpy, scikit-learn, SciPy,
 numpy and networkx are BSD-licensed. Arrays are stored as base64 of their
 little-endian bytes (``{"type", "base64"}``). The datasets are drawn from
@@ -151,6 +160,32 @@ def umap_learn_layout(latent, graph, start, min_dist, n_epochs):
     return embedding.astype(np.float32)
 
 
+def restricted_reference(graph, coarse, names, planted, chosen):
+    """A refinement of the categories ``chosen`` of ``coarse``: scanpy's subgraph of them, Louvain's communities of it and scanpy's column."""
+    import anndata
+    import networkx as nx
+    import pandas as pd
+    from scanpy.tools._utils_clustering import rename_groups, restrict_adjacency
+    from sklearn.metrics import adjusted_rand_score
+
+    adata = anndata.AnnData(obs=pd.DataFrame({"coarse": pd.Categorical.from_codes(coarse, names)}, index=[f"c{i}" for i in range(len(coarse))]))
+    sub, inside = restrict_adjacency(adata, "coarse", restrict_categories=chosen, adjacency=graph)
+    network = nx.from_scipy_sparse_array(sp.csr_matrix(sub))
+    communities = nx.community.louvain_communities(network, weight="weight", resolution=1.0, seed=0)
+    labels = np.zeros(sub.shape[0], dtype=np.int64)
+    for community, members in enumerate(communities):
+        labels[list(members)] = community
+    column = rename_groups(adata, "coarse", key_added=None, restrict_categories=chosen, restrict_indices=inside, groups=labels)
+    return {
+        "categories": chosen,
+        "cells": int(inside.sum()),
+        "labels": packed(labels, "u16"),
+        "modularity": float(nx.community.modularity(network, communities, weight="weight", resolution=1.0)),
+        "adjustedRand": float(adjusted_rand_score(planted[inside], labels)),
+        "scanpyColumn": [str(label) for label in column],
+    }
+
+
 def build():
     from sklearn.cluster import SpectralClustering
     from sklearn.manifold import trustworthiness
@@ -211,6 +246,9 @@ def build():
             "modularity": float(nx.community.modularity(network, communities, weight="weight", resolution=resolution)),
             "adjustedRand": float(adjusted_rand_score(planted, labels)),
         })
+    coarse_names = ["A", "B", "C"]
+    coarse = planted // 2
+    restricted = [restricted_reference(graph, coarse, coarse_names, planted, chosen) for chosen in (["B"], ["C", "A"])]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         spectral = SpectralClustering(n_clusters=6, affinity="precomputed", random_state=0).fit_predict(graph)
@@ -230,10 +268,12 @@ def build():
         ],
         "louvain": louvain,
         "spectral": {"labels": packed(spectral, "u8"), "adjustedRand": float(adjusted_rand_score(planted, spectral))},
+        "coarse": {"categories": coarse_names, "codes": packed(coarse, "u8")},
+        "restricted": restricted,
     }
 
     return {
-        "about": "References for the neighbour graph's weights, the UMAP layout and the Leiden clusters: umap-learn, scanpy, scikit-learn and networkx on two small seeded datasets. Arrays are base64 of little-endian bytes. Written by scripts/generate-numerics-fixtures.py.",
+        "about": "References for the neighbour graph's weights, the UMAP layout and the Leiden clusters, of every cell and of some categories: umap-learn, scanpy, scikit-learn and networkx on two small seeded datasets. Arrays are base64 of little-endian bytes. Written by scripts/generate-numerics-fixtures.py.",
         "versions": {name: version(name) for name in ("scanpy", "umap-learn", "scikit-learn", "networkx", "numpy")},
         "weights": weights,
         "layout": layout,

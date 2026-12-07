@@ -385,8 +385,6 @@ export const viewContextViewerSyncMethods = {
     this._renameRegistry.clear();
     this._deleteRegistry.clear();
     this._userDefinedFields.clear();
-    // Scores name cells of the reading they were computed on.
-    this._derivedResults?.clearScores();
     getFieldRegistry().invalidate();
 
     // The cells and the positions of the layout the live view opens on;

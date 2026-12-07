@@ -20,6 +20,18 @@
  * cell, about 0.65 s for Suo, and a run started before it was counted that
  * frame as its own.
  *
+ * Two kinds of frame are kept. The gap between two animation frames is what
+ * the page drew, the main thread's work and the drawing's together: a
+ * browser that draws WebGL in software (headless Chromium's SwiftShader)
+ * leaves gaps of a quarter of a second between the frames of a Suo recolour
+ * with no script of the page's in them, so a spec that times drawing runs
+ * its browser on the GPU. **The page's main-thread frames** are the frames
+ * that held its thread, read where the engine says them (Chromium's Long
+ * Animation Frames API, which reports exactly the frames longer than 50 ms,
+ * with the scripts that ran in them): what a person feels as a page that
+ * does not answer, and what the frame bar holds where the engine has it.
+ * Each is counted under what the run was doing when the frame started.
+ *
  * The frame callback records the frame's time and nothing else. Anything it
  * did besides would be script inside the very frames it measures: reading
  * the memory model there (`_cellucidMemory`, which sums every holder of
@@ -32,26 +44,108 @@
  * result (`sampledMs`), so a record says what its own sampling cost the
  * page.
  *
- * `measureRun` and `endFrames` run in the page (`page.evaluate`), so they
- * use nothing from this module's scope: everything of the page they reach
- * through `scope`, the page's global object unless a test hands it a
- * stand-in.
+ * `installFrameWatch`, `measureRun` and `endFrames` run in the page
+ * (`page.evaluate`), so they use nothing from this module's scope:
+ * `page.evaluate` hands over a function's source alone. The frames' watch
+ * is one implementation, put in the page by `installFrameWatch`
+ * (`scope.__cellucidFrameWatch`), which a run's measurement starts and
+ * `watchFrames` starts around anything else a person does. Everything of
+ * the page they reach through `scope`, the page's global object unless a
+ * test hands it a stand-in.
  */
 import { waitForPageAtRest } from './dataset-ready.mjs';
 
 /**
- * Dispatch the Compute action `type` with `params` in the page and measure
- * it, its frames watched on until `endFrames`. It waits for the run before
- * to have left the queue, so none of that run's events count in this one.
+ * Put the frames' watch in the page, once (`scope.__cellucidFrameWatch`):
+ * `start(doing)` watches the frames from now on, each counted under what is
+ * being done (`set(doing)` changes it), until `end()`, which answers the
+ * longest gap between animation frames, the longest by what was being
+ * done, and the main-thread frames over 50 ms (null where the engine does
+ * not say them).
  *
- * @param {{type: string, params: Object}} request
+ * @param {unknown} [_] - Nothing (what `page.evaluate` hands)
  * @param {any} [scope] - The page's global object (a stand-in in tests)
  */
-export async function measureRun({ type, params }, scope = globalThis) {
-  if (scope.__computeRunFrames !== undefined) throw new Error('A run\'s frames are still watched: end them first.');
+export function installFrameWatch(_, scope = globalThis) {
+  if (scope.__cellucidFrameWatch !== undefined) return;
+  /** The watch under way, or null. */
+  let watch = null;
+  const observes = scope.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame') === true;
+  scope.__cellucidFrameWatch = Object.freeze({
+    start(doing) {
+      if (watch !== null) throw new Error('A run\'s frames are still watched: end them first.');
+      const now = scope.performance.now();
+      watch = { doing, changes: [[now, doing]], frames: {}, longFrames: [], observer: null, last: now };
+      const mine = watch;
+      if (observes) {
+        // Each frame over 50 ms the page's thread was held, with the script that held it longest (where it was).
+        const keep = entries => {
+          for (const entry of entries) {
+            const top = [...(entry.scripts ?? [])].sort((a, b) => b.duration - a.duration)[0];
+            mine.longFrames.push({
+              at: entry.startTime, ms: entry.duration, blockingMs: entry.blockingDuration,
+              script: top === undefined ? null : `${Math.round(top.duration)} ms ${top.sourceFunctionName || top.invoker || ''} ${top.sourceURL ? top.sourceURL.split('/').pop() : ''}`.trim(),
+            });
+          }
+        };
+        mine.observer = new scope.PerformanceObserver(list => keep(list.getEntries()));
+        mine.observer.observe({ type: 'long-animation-frame' });
+        mine.keep = keep;
+      }
+      const frame = time => {
+        if (watch !== mine) return;
+        mine.frames[mine.doing] = Math.max(mine.frames[mine.doing] ?? 0, time - mine.last);
+        mine.last = time;
+        scope.requestAnimationFrame(frame);
+      };
+      scope.requestAnimationFrame(frame);
+    },
+    set(doing) {
+      if (watch === null || watch.doing === doing) return;
+      watch.doing = doing;
+      watch.changes.push([scope.performance.now(), doing]);
+    },
+    doing: () => watch?.doing ?? null,
+    end() {
+      if (watch === null) throw new Error('No run\'s frames are watched.');
+      const ended = watch;
+      watch = null;
+      if (ended.observer !== null) {
+        ended.keep(ended.observer.takeRecords());
+        ended.observer.disconnect();
+      }
+      // What was being done when a main-thread frame started.
+      const doingAt = at => {
+        let doing = ended.changes[0][1];
+        for (const [from, what] of ended.changes) if (from <= at) doing = what;
+        return doing;
+      };
+      const [longestFrameWhile, longestFrameMs] = Object.entries(ended.frames).sort((a, b) => b[1] - a[1])[0] ?? ['no frame', 0];
+      const longFrames = ended.observer === null ? null : ended.longFrames
+        .map(({ at, ms, blockingMs, script }) => ({ doing: doingAt(at), ms: Math.round(ms), blockingMs: Math.round(blockingMs), script }));
+      return { longestFrameMs, longestFrameWhile, frames: ended.frames, longFrames };
+    },
+  });
+}
+
+/**
+ * Dispatch the Compute action `type` with `params` in the page and measure
+ * it, its frames watched on until `endFrames` (`installFrameWatch` first).
+ * With `search`, the search a gesture asks for the step `params` would be
+ * (`app/compute/search.js`: its ladders, share and sides) is measured
+ * instead, priced and computed as the gesture prices and computes it; its
+ * outcome is the search's answer. It waits for the run before to have left
+ * the queue, so none of that run's events count in this one.
+ *
+ * @param {{type: string, params: Object, search?: Object|null}} request
+ * @param {any} [scope] - The page's global object (a stand-in in tests)
+ */
+export async function measureRun({ type, params, search = null }, scope = globalThis) {
+  const watch = scope.__cellucidFrameWatch;
+  if (watch.doing() !== null) throw new Error('A run\'s frames are still watched: end them first.');
   const compute = scope._cellucidCompute;
   await compute.queue.whenIdle();
-  const price = await compute.priceRun(type, params);
+  const price = search === null ? await compute.priceRun(type, params) : await compute.search.price(type, params, search);
   let countedBytes = 0;
   /** By part, its numbering left out (`compute read matrix 3`): the most it counted. @type {Record<string, number>} */
   const countedParts = {};
@@ -72,14 +166,12 @@ export async function measureRun({ type, params }, scope = globalThis) {
     sampledMs = Math.max(sampledMs, scope.performance.now() - began);
   };
   const steps = new Map();
-  /** @type {Record<string, number>} The longest frame by what the run was doing. */
-  const frames = {};
-  const watch = { doing: 'before the run', frames, watching: true };
   const off = compute.queue.subscribe(event => {
     const now = scope.performance.now();
-    if (event.run.step !== null) watch.doing = event.run.steps[event.run.step].method;
-    else if (event.kind === 'ended') watch.doing = 'after the run';
-    else if (!watch.doing.startsWith('landing') && watch.doing !== 'before the run') watch.doing = `landing ${watch.doing}`;
+    const doing = watch.doing();
+    if (event.run.step !== null) watch.set(event.run.steps[event.run.step].method);
+    else if (event.kind === 'ended') watch.set('after the run');
+    else if (!doing.startsWith('landing') && doing !== 'before the run') watch.set(`landing ${doing}`);
     for (const [at, step] of event.run.steps.entries()) {
       const seen = steps.get(at) ?? { method: step.method, startedAt: null, endedAt: null, reused: false };
       if (step.state === 'running' && seen.startedAt === null) seen.startedAt = now;
@@ -91,27 +183,19 @@ export async function measureRun({ type, params }, scope = globalThis) {
     }
   });
   const offMemory = scope._cellucidMemoryChanges(sampleMemory);
-  let last = scope.performance.now();
-  const frame = now => {
-    frames[watch.doing] = Math.max(frames[watch.doing] ?? 0, now - last);
-    last = now;
-    if (watch.watching) scope.requestAnimationFrame(frame);
-  };
-  scope.__computeRunFrames = watch;
-  scope.requestAnimationFrame(frame);
+  watch.start('before the run');
   const startedAt = scope.performance.now();
   try {
-    const { outcome } = await scope._cellucidActions.dispatch(type, params);
+    const outcome = search === null ? (await scope._cellucidActions.dispatch(type, params)).outcome : await compute.search.search(type, params, search);
     const ms = scope.performance.now() - startedAt;
     await compute.queue.whenIdle();
     return {
-      price: { ms: price.ms, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, words: price.words, steps: price.steps },
+      price: { ms: price.ms, startMs: price.startMs, downloadBytes: price.downloadBytes, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, upTo: price.upTo, words: price.words, steps: price.steps },
       ms, countedBytes, countedParts, sampledMs, outcome,
       steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
     };
   } catch (error) {
-    watch.watching = false;
-    delete scope.__computeRunFrames;
+    watch.end();
     throw error;
   } finally {
     offMemory();
@@ -120,32 +204,62 @@ export async function measureRun({ type, params }, scope = globalThis) {
 }
 
 /**
- * Stop watching the frames of the run `measureRun` started: its longest
- * frame, and the longest by what it was doing.
+ * Stop watching the frames `measureRun` (or `watchFrames`) started: the
+ * longest gap between animation frames and the longest by what was being
+ * done, and the main-thread frames over 50 ms by what was being done (null
+ * where the engine does not say them).
  *
  * @param {unknown} [_] - Nothing (what `page.evaluate` hands)
  * @param {any} [scope] - The page's global object (a stand-in in tests)
  */
 export function endFrames(_, scope = globalThis) {
-  const watch = scope.__computeRunFrames;
-  if (watch === undefined) throw new Error('No run\'s frames are watched.');
-  watch.watching = false;
-  delete scope.__computeRunFrames;
-  const [longestFrameWhile, longestFrameMs] = Object.entries(watch.frames).sort((a, b) => b[1] - a[1])[0] ?? ['no frame', 0];
-  return { longestFrameMs, longestFrameWhile, frames: watch.frames };
+  return scope.__cellucidFrameWatch.end();
 }
 
 /**
- * Dispatch one Compute action in `page` and measure it: from the page at
- * rest, to the page at rest again once the run has landed.
+ * Dispatch one Compute action in `page` and measure it (with `search`, the
+ * search a gesture asks for it: `measureRun`): from the page at rest, to the
+ * page at rest again once the run has landed.
  *
  * @param {import('@playwright/test').Page} page
  * @param {string} type
  * @param {Object} params
+ * @param {{search?: Object|null}} [options]
  */
-export async function runMeasured(page, type, params) {
+export async function runMeasured(page, type, params, { search = null } = {}) {
   await waitForPageAtRest(page, { timeout: 240_000 });
-  const run = await page.evaluate(measureRun, { type, params });
+  await page.evaluate(installFrameWatch, null);
+  const run = await page.evaluate(measureRun, { type, params, search });
   await waitForPageAtRest(page, { timeout: 240_000 });
   return { ...run, ...await page.evaluate(endFrames, null) };
+}
+
+/**
+ * The frames of what `act` does in `page` (a person's gesture, a save),
+ * counted under `doing`: from the page at rest, to the page at rest again.
+ * Answers `act`'s answer, the time from its start to its end, and the
+ * frames (`endFrames`).
+ *
+ * @template T
+ * @param {import('@playwright/test').Page} page
+ * @param {string} doing
+ * @param {() => Promise<T>} act
+ * @returns {Promise<{answer: T, ms: number, longestFrameMs: number, longestFrameWhile: string,
+ *   frames: Record<string, number>, longFrames: Array<{doing: string, ms: number, blockingMs: number, script: string|null}>|null}>}
+ */
+export async function watchFrames(page, doing, act) {
+  await waitForPageAtRest(page, { timeout: 240_000 });
+  await page.evaluate(installFrameWatch, null);
+  await page.evaluate(what => window.__cellucidFrameWatch.start(what), doing);
+  const from = performance.now();
+  let answer;
+  try {
+    answer = await act();
+  } catch (error) {
+    await page.evaluate(endFrames, null).catch(() => {});
+    throw error;
+  }
+  const ms = performance.now() - from;
+  await waitForPageAtRest(page, { timeout: 240_000 });
+  return { answer, ms, ...await page.evaluate(endFrames, null) };
 }

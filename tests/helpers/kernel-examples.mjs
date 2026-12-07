@@ -9,7 +9,9 @@
  * `obsm` element as the reader hands them over (`fillRowsBackwards`), a
  * matrix as the blocks of `numerics/pass/blocks.js` `blocksOf`, then the
  * kernel's
- * `elements` and `summary` as `app/compute/run.js` takes them: an output
+ * `elements` and `summary` as `app/compute/run.js` takes them (the
+ * outputs it gives handed over as the engine made them, each read as the
+ * store reads it once the elements are made, `madeOfHanded`): an output
  * stream the engine keeps aside taken into this thread and read back from
  * it, a method in two parts run on two chains, the second handed what it
  * reads of the first at the length it was made); and said as
@@ -20,10 +22,11 @@
  * `tests/compute-kernel-examples.test.mjs` runs it on Node's threads, and
  * `tests/browser/compute-determinism-*.spec.mjs` in each engine.
  */
-import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, runChain } from '../../assets/js/app/compute/chain.js';
+import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, runChain, secondPartMade } from '../../assets/js/app/compute/chain.js';
 import { elementsOf, keysAt, outputsOf, summaryOf } from '../../assets/js/app/compute/methods/define-method.js';
 import { passGenesOf, readsObsmRows } from '../../assets/js/app/compute/price.js';
 import { openChain } from '../../assets/js/app/worker-pool/kernel-run.js';
+import { isHandoff } from '../../assets/js/data/kept/computed-format.js';
 import { openTarget } from '../../assets/js/data/kept/handoff.js';
 import { fillHandoff, fillStream, heldRows, readHandoff, rowsSource } from '../../assets/js/numerics/engine/handoff.js';
 import { blocksOf } from '../../assets/js/numerics/pass/blocks.js';
@@ -111,6 +114,52 @@ function aboutOf(element) {
   return { sizes, missing };
 }
 
+/**
+ * What a run of `method` made of `context` (`app/compute/run.js` takes the
+ * same): its elements and summary, with what the store says of each
+ * categorical; or what it read and cannot compute from.
+ *
+ * @param {Object} method
+ * @param {Object} context - What its kernel makes them of (`run.js` `madeContext`)
+ * @returns {{elements?: Object[], summary?: Object, ended: Object|null}}
+ */
+export function madeOf(method, context) {
+  const ended = method.kernel.ended?.(context) ?? null;
+  if (ended !== null) return { ended };
+  return madeOfElements(method, context, elementsOf(method, context));
+}
+
+/** A run's elements, and its summary with what the store says of each categorical (`madeOf`). */
+function madeOfElements(method, context, elements) {
+  // The elements are in the order of the outputs the recipe writes.
+  const about = Object.fromEntries(outputsOf(method, context.resolved.params).map((output, at) => [output.role, aboutOf(elements[at])]));
+  return { elements, summary: summaryOf(method, { ...context, about }), ended: null };
+}
+
+/** A value with every handoff in it read into an array of its own, as the store reads an element a run hands it. */
+async function readHanded(value) {
+  if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value;
+  if (isHandoff(value)) return readHandoff(value, null);
+  if (Array.isArray(value)) return Promise.all(value.map(readHanded));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) out[key] = await readHanded(item);
+  return out;
+}
+
+/**
+ * `madeOf` of a run on the engine, as `app/compute/run.js` stores one: the
+ * kernel makes its elements of the outputs as the engine handed them over
+ * (a kernel that reads an output's values in the page declares it among
+ * its `reads`), and the store reads each handoff of them.
+ */
+async function madeOfHanded(method, context) {
+  const ended = method.kernel.ended?.(context) ?? null;
+  if (ended !== null) return { ended };
+  const elements = [];
+  for (const element of elementsOf(method, context)) elements.push(await readHanded(element));
+  return madeOfElements(method, context, elements);
+}
+
 /** The rows of a piece of `fillRowsBackwards`: a few, so that an example's array is several pieces. */
 const ROWS_A_PIECE = 64;
 
@@ -142,7 +191,7 @@ async function fillRowsBackwards(target, array, cells, stop) {
  *
  * @param {ReturnType<typeof exampleEntry>} entry
  * @param {{slotEntries?: number}} [how] - The entries a block of a stream holds
- * @returns {Promise<{elements?: Object[], summary?: Object, ended: Object|null, workers: number, transport: string}>}
+ * @returns {Promise<{elements?: Object[], summary?: Object, rungs?: Array<Object>, ended: Object|null, workers: number, transport: string}>}
  */
 export async function runOnChain(entry, { slotEntries } = {}) {
   const { sources, passes } = examplePasses(entry, slotEntries);
@@ -153,6 +202,8 @@ export async function runOnChain(entry, { slotEntries } = {}) {
   let offset = 0;
   /** The inputs of the second part handed over from the first. */
   let carried = [];
+  /** What the second part is handed from the page, made of what the first made (`secondPartMade`). */
+  let fromPage = [];
   /** By `<step>:<stream>`: the rows of an output stream the engine kept aside, taken into this thread. */
   const kept = new Map();
   try {
@@ -162,7 +213,6 @@ export async function runOnChain(entry, { slotEntries } = {}) {
     let made = null;
     for (const at of steps.steps) {
       if (at === steps.part) {
-        const part = partSteps(plan.steps, steps, from => outputs.get(from.step)[from.output].length);
         // What the run reads of the first part read into this thread, as the run reads it: its chain closes.
         const wanted = outputsWanted(steps);
         for (const first of steps.steps.filter(step => step < steps.part)) {
@@ -172,10 +222,12 @@ export async function runOnChain(entry, { slotEntries } = {}) {
           }
           outputs.set(first, read);
         }
+        const part = partSteps(plan.steps, steps, from => outputs.get(from.step)[from.output].length, secondPartMade(steps, step => outputs.get(step)));
         await chain.close();
         chain = await openChain(part.steps);
         offset = steps.part;
         carried = part.carried;
+        fromPage = part.given;
       } else {
         // What the method gives or reads that the engine holds no longer once this step starts.
         for (const { step, output } of outputsLeaving(steps, at, heldOn(chain, offset))) {
@@ -207,6 +259,12 @@ export async function runOnChain(entry, { slotEntries } = {}) {
         }
         const given = entry.arrays[fill.role]?.[fill.part];
         const array = given ?? (fill.part === 'positions' ? Int32Array.from({ length: entry.shape.expression.genes }, (_, gene) => gene) : undefined);
+        // An input the run read nothing of (no labeling named) is handed over empty, as the page's run hands it
+        // (`run.js`, `emptyFill`).
+        if (array === undefined && entry.inputs[fill.role]?.key === null) {
+          inputs[fill.input] = emptyFill;
+          continue;
+        }
         if (array === undefined) throw new Error(`${entry.method.id}: its example gives no array for the part '${fill.part}' of its input '${fill.role}'.`);
         inputs[fill.input] = readsObsmRows(entry.method, fill)
           ? (target, stop) => fillRowsBackwards(target, array, entry.shape.cells, stop)
@@ -216,26 +274,27 @@ export async function runOnChain(entry, { slotEntries } = {}) {
         if (answer !== undefined) filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
       }
       for (const empty of steps.empties.filter(each => each.step === at)) inputs[empty.input] = emptyFill;
+      for (const each of [...steps.given, ...fromPage].filter(one => one.step === at)) inputs[each.input] = (target, stop) => fillHandoff(target, each.values, stop);
       const ran = await chain.run(at - offset, { inputs, signal: null });
       outputs.set(at, ran.outputs);
       summaries.push(ran.summary);
       made = ran.made;
     }
-    // The outputs a method gives, read into this thread before the chain closes (the store reads them there).
-    const handed = arraysOf(steps, at => outputs.get(at));
-    const arrays = {};
-    for (const [role, parts] of Object.entries(handed)) {
-      arrays[role] = {};
-      for (const [part, handoff] of Object.entries(parts)) arrays[role][part] = ArrayBuffer.isView(handoff) ? handoff : await readHandoff(handoff, null);
-    }
+    // The outputs a method gives, as the engine hands them over (read by the store once the elements are made), and
+    // what it reads of them into this thread, before the chain closes.
+    const arrays = arraysOf(steps, at => outputs.get(at));
     const read = await arraysRead(steps, at => outputs.get(at));
     const context = { resolved: entry.resolved, shape: entry.shape, keys: entry.keys, inputs: entry.inputs, arrays, summaries, read, filled };
-    const ended = entry.method.kernel.ended?.(context) ?? null;
     const { workers, transport } = made;
-    if (ended !== null) return { ended, workers, transport };
-    const elements = elementsOf(entry.method, context);
-    const about = Object.fromEntries(outputsOf(entry.method, entry.resolved.params).map((output, at) => [output.role, aboutOf(elements[at])]));
-    return { elements, summary: summaryOf(entry.method, { ...context, about }), ended, workers, transport };
+    // A ladder: each rung made of its share of what the chain made, as the page's run makes it, from the arrays read.
+    if (entry.rungs !== undefined) {
+      const rungs = [];
+      for (const [at, rung] of entry.rungs.entries()) {
+        rungs.push(await madeOfHanded(entry.method, { ...context, resolved: rung.resolved, keys: rung.keys, ...entry.method.kernel.sweepSplit(context, at, entry.rungs.length) }));
+      }
+      return { rungs, ended: null, workers, transport };
+    }
+    return { ...(await madeOfHanded(entry.method, context)), workers, transport };
   } finally {
     await chain.close();
   }

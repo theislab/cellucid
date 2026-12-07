@@ -155,7 +155,7 @@ export const GENE_TRENDS = defineMethod({
     { text: 'Setty, M. et al. Characterization of cell fate probabilities in single-cell data with Palantir. Nat. Biotechnol. 37, 451-460 (2019).', doi: '10.1038/s41587-019-0068-4' },
     { text: 'Cleveland, W. S. Robust locally weighted regression and smoothing scatterplots. J. Am. Stat. Assoc. 74, 829-836 (1979).', doi: '10.1080/01621459.1979.10481038' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'A trend is each bin\'s mean expression smoothed by a local linear regression over the bins (weighed by their cells), not a Gaussian process fitted to every cell (Palantir\'s mellon) or a GAM.',
     'It follows the values the analyses show (counts normalised and log1p taken), not MAGIC-imputed values.',
     'A lineage of a Palantir pseudotime weighs every cell by its fate probability, as Palantir\'s GAM trends do, where its Gaussian-process trends keep the cells of a lineage\'s mask; each lineage\'s trend ends where its own cells (a fate above 0.7) end.',

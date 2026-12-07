@@ -2,9 +2,9 @@
 # limma lmFit + eBayes(trend = TRUE), on fixed small fixtures.
 #
 # Writes tests/fixtures/analysis/pseudobulk-limma-reference.json. The web app's pseudobulk
-# fit (assets/js/app/analysis/stats/pseudobulk.js, limma.js,
-# edger-normalization.js) is held to every number in it at 1e-6 by
-# tests/analysis-pseudobulk-limma.test.mjs.
+# fit (assets/js/app/analysis/stats/pseudobulk.js over
+# assets/js/numerics/linear-models/: edger.js, limma.js, limma-trend.js) is held
+# to every number in it at 1e-6 by tests/analysis-pseudobulk-limma.test.mjs.
 #
 # Run from the web repository with Bioconductor edgeR and limma installed:
 #

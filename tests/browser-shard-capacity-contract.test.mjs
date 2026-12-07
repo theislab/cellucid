@@ -1,26 +1,31 @@
 /**
- * Every CI browser shard of the real spec inventory fits the bounded runner.
+ * The CI browser jobs run as many shards as the real spec inventory needs,
+ * and every shard fits the bounded runner.
  *
  * `scripts/run-browser-shard-bounded.mjs` refuses a shard whose files need
  * more browser processes than its runner allows ("increase the CI shard
  * count"). That refusal is decided by the spec files themselves, so a new
- * spec can push a shard over its bound without touching the workflow. This
- * plans every shard of both browser jobs' matrices (`browsers`, with the
- * control walk set apart, and `control-walk`, the walk alone: the
- * `CELLUCID_CONTROL_WALK` each job sets), for every engine of the job on
- * every runner the matrix uses, from Playwright's own sharding -- the same
- * plan the runner makes -- so the overflow is caught here instead of in CI.
+ * spec can push a shard over its bound without touching the workflow. So
+ * the browser job's shard count follows the specs by a rule: it is the
+ * fewest at which every shard of every engine fits its bounded processes on
+ * every runner the matrix uses (Playwright shards by test count, and the
+ * files a shard holds are what overflow). This plans every shard of every
+ * count up to a few past the workflow's, with the control walk set apart
+ * (`CELLUCID_CONTROL_WALK`, as the job sets it), from Playwright's own
+ * sharding -- the same plan the runner makes -- and fails naming the count
+ * and the lines of the workflow to change when the matrix is not that
+ * count. The walk job runs a shard for each of the walk's files
+ * (`browser-workflow-sharding-contract`), and each of its shards fits too.
  * The browser job's shards hold no file of the walk, and the walk job's
  * shards hold each of its files, one a shard.
  *
- * One listing a job plans every shard of every project
+ * One listing a job plans every shard of every count and project
  * (`tests/helpers/shard-plan-reporter.mjs`, Playwright's `createTestGroups`
  * and `filterForShard` replicated for the pinned version), and real
- * `--shard` listings of one engine (every other shard and the last: every
- * boundary between two shards) are compared with their plans, test for
- * test, so a change of Playwright's sharding is caught: 6 processes for the
- * browser job and 4 for the walk job, which load the walk's files alone. A
- * listing of each of the 21 shards in a process of its own is too slow under
+ * `--shard` listings of one engine at the workflow's count (every other
+ * shard and the last: every boundary between two shards) are compared with
+ * their plans, test for test, so a change of Playwright's sharding is
+ * caught. A listing of each shard in a process of its own is too slow under
  * load (measured: 38_decisions_testing_and_hosted_runners.md).
  */
 
@@ -42,11 +47,21 @@ import {
   shouldIsolateProcessIntensiveFiles,
 } from '../scripts/run-browser-shard-bounded.mjs';
 import { PINNED_PLAYWRIGHT_VERSION } from './helpers/shard-plan-reporter.mjs';
+import { readWorkflow } from './helpers/workflow.mjs';
 
 const repositoryRoot = fileURLToPath(new URL('../', import.meta.url));
 const playwrightCli = createRequire(import.meta.url).resolve('@playwright/test/cli');
 
 const shardPlanReporter = fileURLToPath(new URL('./helpers/shard-plan-reporter.mjs', import.meta.url));
+
+/** The runners CI's matrices use, as `RUNNER_OS` names them. */
+const RUNNERS = ['Linux', 'macOS', 'Windows'];
+
+/**
+ * How many counts past the workflow's are planned when its count does not
+ * fit: each costs a plan of every test, in the one listing.
+ */
+const COUNTS_PAST = 8;
 
 /** Run Playwright's CLI on the repository; resolve its stdout. */
 function playwright(args, env) {
@@ -88,44 +103,39 @@ function listedTests(report, testDir) {
   return tests.sort();
 }
 
-/** The text of the job `id` of the workflow: from its key to the next job's. */
-function jobOf(workflow, id) {
-  const job = new RegExp(`\\n  ${id}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|$)`).exec(workflow)?.[1];
-  assert.ok(job, `the workflow has the job ${id}`);
-  return job;
-}
+/** The shards `1/n` to `n/n`. */
+const sharesOf = total => Array.from({ length: total }, (_, at) => `${at + 1}/${total}`);
 
 /**
- * A browser job's matrix: its shards, its engines, and the
- * `CELLUCID_CONTROL_WALK` it runs with.
+ * A browser job of the workflow (read as YAML): its shards, its engines,
+ * and the `CELLUCID_CONTROL_WALK` it runs with.
  */
 function browserJob(workflow, id) {
-  const job = jobOf(workflow, id);
-  const shards = /\n\s+shard: (\[[^\]\n]+\])\n/.exec(job);
-  const projects = /\n\s+browser: \[([^\]\n]+)\]\n/.exec(job);
-  const controlWalk = /\n\s+CELLUCID_CONTROL_WALK: ([a-z]+)\n/.exec(job);
-  assert.ok(shards && projects && controlWalk, `the ${id} matrix lists its shards and engines, and its job sets CELLUCID_CONTROL_WALK`);
-  return {
-    id,
-    shards: JSON.parse(shards[1]),
-    projects: projects[1].split(',').map(project => project.trim()),
-    controlWalk: controlWalk[1],
-  };
+  const job = workflow.jobs[id];
+  assert.ok(job, `the workflow has the job ${id}`);
+  const { shard: shards, browser: projects } = job.strategy?.matrix ?? {};
+  const controlWalk = job.env?.CELLUCID_CONTROL_WALK;
+  assert.ok(Array.isArray(shards) && Array.isArray(projects) && typeof controlWalk === 'string',
+    `the ${id} matrix lists its shards and engines, and its job sets CELLUCID_CONTROL_WALK`);
+  const total = shards.length;
+  assert.deepEqual(shards, sharesOf(total), `the ${id} shards are every share of one count`);
+  return { id, shards, total, projects, controlWalk };
 }
 
 const CONTROL_WALK_FILE = /[\\/]control-walk-\d+-of-\d+\.spec\.mjs$/;
 
 /**
- * Every shard of `job` planned from one listing, and real `--shard` listings
- * of `compared` (every other shard and the last) beside their plans.
+ * One listing of `job`'s specs planning every shard of each count of
+ * `totals`, and real `--shard` listings of `compared` at the job's own count
+ * (every other shard and the last) beside their plans.
  */
-async function planJob(job, compared, cacheRoot) {
+async function planJob(job, totals, compared, cacheRoot) {
   const planFile = join(cacheRoot, `${job.id}.json`);
   const environment = { PWTEST_CACHE_DIR: join(cacheRoot, 'cache'), CELLUCID_CONTROL_WALK: job.controlWalk };
   await playwright(['--list', `--reporter=${shardPlanReporter}`], {
     ...environment,
     CELLUCID_SHARD_PLAN_OUTPUT: planFile,
-    CELLUCID_SHARD_PLAN_TOTAL: String(job.shards.length),
+    CELLUCID_SHARD_PLAN_TOTALS: totals.join(','),
   });
   const plan = JSON.parse(await readFile(planFile, 'utf8'));
   assert.equal(plan.version, PINNED_PLAYWRIGHT_VERSION, 'the plan replicates the installed Playwright');
@@ -143,28 +153,55 @@ async function planJob(job, compared, cacheRoot) {
   return { reports, comparisons };
 }
 
-// Playwright lists the specs eleven times here, each a process of its own (five of them the walk's
+/**
+ * Every shard of `job`'s engines at `total` shards on every runner: what
+ * does not fit its bounded processes (the runner's own refusal, by shard),
+ * and the files of each Linux shard (the inventories are the same on every
+ * runner; only the limits differ).
+ */
+function shardsAt(reports, job, total) {
+  const refused = [];
+  const inventories = [];
+  for (const runnerOs of RUNNERS) {
+    const environment = { RUNNER_OS: runnerOs };
+    const limits = resolveBrowserShardLimits(environment);
+    for (const project of job.projects) {
+      for (const shard of sharesOf(total)) {
+        const inventory = extractBoundedShardInventory(reports.get(`${project} ${shard}`), project);
+        if (runnerOs === 'Linux') inventories.push({ project, shard, inventory });
+        const isolate = shouldIsolateProcessIntensiveFiles(project, environment) && inventory.some(item => item.intensive);
+        try {
+          partitionBrowserShardInventory(inventory, isolate, limits);
+        } catch (error) {
+          refused.push(`${runnerOs} ${project} ${shard}: ${error.message}`);
+        }
+      }
+    }
+  }
+  return { refused, inventories };
+}
+
+// Playwright lists the specs nine times here, each a process of its own (four of them the walk's
 // files alone): slow on hosted runners and on a machine at work, past the suite's fence for a
 // hung test. Nothing here waits for anything but those processes, so this fence is only for one of
 // them hanging.
-test('every browser shard of the CI matrix fits its runner\'s bounded processes', { timeout: 600_000 }, async () => {
-  const workflow = await readFile(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8');
+test('the browser job runs the fewest shards at which every shard fits its runner\'s bounded processes, and every walk shard fits', { timeout: 600_000 }, async () => {
+  const workflow = readWorkflow('test.yml');
   // The engine compared with real listings: in the browser job, the one
   // whose files carry the isolation tags.
+  const browsers = browserJob(workflow, 'browsers');
+  const walk = browserJob(workflow, 'control-walk');
+  assert.deepEqual([browsers.controlWalk, walk.controlWalk], ['apart', 'only']);
   const jobs = [
-    { job: browserJob(workflow, 'browsers'), compared: 'webkit' },
-    { job: browserJob(workflow, 'control-walk'), compared: 'chromium' },
+    { job: browsers, compared: 'webkit', totals: Array.from({ length: browsers.total + COUNTS_PAST }, (_, at) => at + 1) },
+    { job: walk, compared: 'chromium', totals: [walk.total] },
   ];
-  assert.deepEqual(jobs.map(({ job }) => job.controlWalk), ['apart', 'only']);
-  for (const { job, compared } of jobs) {
-    assert.ok(job.shards.length > 0);
-    assert.ok(job.projects.includes(compared), `${job.id} runs ${compared}`);
-  }
+  for (const { job, compared } of jobs) assert.ok(job.projects.includes(compared), `${job.id} runs ${compared}`);
 
   const cacheRoot = await mkdtemp(join(tmpdir(), 'cellucid-shard-capacity-'));
   const planned = new Map();
   try {
-    for (const { job, compared } of jobs) planned.set(job.id, await planJob(job, compared, cacheRoot));
+    for (const { job, totals, compared } of jobs) planned.set(job.id, await planJob(job, totals, compared, cacheRoot));
   } finally {
     await rm(cacheRoot, { recursive: true, force: true });
   }
@@ -176,39 +213,30 @@ test('every browser shard of the CI matrix fits its runner\'s bounded processes'
     }
   }
 
-  const walkFiles = [];
-  for (const { job } of jobs) {
-    const { reports } = planned.get(job.id);
-    let files = 0;
-    for (const runnerOs of ['Linux', 'macOS', 'Windows']) {
-      const environment = { RUNNER_OS: runnerOs };
-      const limits = resolveBrowserShardLimits(environment);
-      for (const project of job.projects) {
-        for (const shard of job.shards) {
-          const inventory = extractBoundedShardInventory(reports.get(`${project} ${shard}`), project);
-          if (runnerOs === 'Linux') files += inventory.length;
-          const walk = inventory.filter(item => CONTROL_WALK_FILE.test(item.file));
-          if (job.controlWalk === 'apart') {
-            assert.deepEqual(walk, [], `${job.id} ${project} shard ${shard} holds no control-walk file`);
-          } else {
-            assert.deepEqual(walk, inventory, `${job.id} ${project} shard ${shard} holds the control walk alone`);
-            assert.equal(inventory.length, 1, `${job.id} ${project} shard ${shard} is one share of the walk`);
-            if (runnerOs === 'Linux') walkFiles.push(inventory[0].file);
-          }
-          const isolate = shouldIsolateProcessIntensiveFiles(project, environment)
-            && inventory.some(item => item.intensive);
-          assert.doesNotThrow(
-            () => partitionBrowserShardInventory(inventory, isolate, limits),
-            `${runnerOs} ${job.id} ${project} shard ${shard} must fit its bounded processes`,
-          );
-        }
-      }
-    }
-    assert.ok(files > 0, `the ${job.id} shards hold the spec files`);
+  // The browser job: the fewest shards at which every shard fits, and none of them a file of the walk.
+  const { reports } = planned.get(browsers.id);
+  const atCount = shardsAt(reports, browsers, browsers.total);
+  const fewest = jobs[0].totals.find(total => shardsAt(reports, browsers, total).refused.length === 0);
+  const fix = fewest === undefined
+    ? `no count up to ${browsers.total + COUNTS_PAST} fits; at ${browsers.total}: ${atCount.refused[0]}`
+    : `in .github/workflows/test.yml, set the browsers job's matrix shard to ${JSON.stringify(sharesOf(fewest))}, `
+      + `its include to a macos-latest webkit row for each, and its steps' matrix.shard == '1/${browsers.total}' to '1/${fewest}'`
+      + (atCount.refused.length > 0 ? ` (at ${browsers.total}, ${atCount.refused[0]})` : ` (${browsers.total} fits, and so do fewer)`);
+  assert.equal(browsers.total, fewest, `the browser job runs the fewest shards at which every shard of every engine fits its bounded processes on every runner: ${fix}`);
+  for (const { project, shard, inventory } of atCount.inventories) {
+    assert.deepEqual(inventory.filter(item => CONTROL_WALK_FILE.test(item.file)), [], `browsers ${project} shard ${shard} holds no control-walk file`);
   }
-  // Each of the walk's spec files is one shard of the walk job.
+  assert.ok(atCount.inventories.some(({ inventory }) => inventory.length > 0), 'the browsers shards hold the spec files');
+
+  // The walk job: each of its shards one walk file, and each of the walk's files a shard.
+  const walkShards = shardsAt(planned.get(walk.id).reports, walk, walk.total);
+  assert.deepEqual(walkShards.refused, [], 'every walk shard fits its bounded processes');
+  for (const { project, shard, inventory } of walkShards.inventories) {
+    assert.equal(inventory.length, 1, `control-walk ${project} shard ${shard} is one share of the walk`);
+    assert.ok(CONTROL_WALK_FILE.test(inventory[0].file), `control-walk ${project} shard ${shard} holds the control walk alone`);
+  }
   const specFiles = (await readdir(new URL('./browser/', import.meta.url)))
     .filter(file => CONTROL_WALK_FILE.test(`/${file}`))
     .map(file => `tests/browser/${file}`);
-  assert.deepEqual([...walkFiles].sort(), specFiles.sort(), 'the walk job runs each of the walk\'s files once');
+  assert.deepEqual(walkShards.inventories.map(({ inventory }) => inventory[0].file).sort(), specFiles.sort(), 'the walk job runs each of the walk\'s files once');
 });

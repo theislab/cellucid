@@ -13,7 +13,10 @@
  *   `<!-- /options:<id> -->` in the web app analysis pages, lists every
  *   option's label and default in form order, exactly as the schema states
  *   them (checked when the cellucid-python docs tree is present, as
- *   `info-tips-contract.test.mjs` checks the tip links).
+ *   `info-tips-contract.test.mjs` checks the tip links);
+ * - a labeling may declare an explicit none, `false`: no field, chosen,
+ *   apart from null (Automatic, or none chosen yet on a labeling a person
+ *   must name), in its words, its action parameter and its values.
  */
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
@@ -24,14 +27,14 @@ import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
-import { choicesOf, defineOptions, describeValue, isSentenceCase, sameOptionValue } from '../assets/js/app/analysis/options/option-schema.js';
+import { choicesOf, defineOptions, describeValue, isSentenceCase, optionValuesWords, sameOptionValue } from '../assets/js/app/analysis/options/option-schema.js';
 import { assertActionSchema, schemaProblem } from '../assets/js/app/actions/schema.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { followedParamSchema, optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
 import { arraysNamed, namesMapped } from '../assets/js/app/actions/param-names.js';
 import { mapParams } from '../assets/js/app/history/replay.js';
 import { METHODS } from '../assets/js/app/compute/methods/index.js';
-import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
+import { defineMethod, parameterGrid } from '../assets/js/app/compute/methods/define-method.js';
 import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
 import { DE_OPTIONS } from '../assets/js/app/analysis/options/de-options.js';
@@ -407,9 +410,17 @@ test('a required option may be null in a draft and never in a record that runs; 
   assert.doesNotThrow(() => declare({ kind: 'variable', types: ['continuous_obs'], default: null, required: true }));
   assert.throws(() => declare({ kind: 'cell', default: null, required: 'yes' }), TypeError);
   assert.throws(() => declare({ kind: 'cell', default: { field: 'clusters', category: 'Ductal', cell: null }, required: true }), TypeError);
-  for (const kind of ['latent', 'graph', 'labeling', 'categories', 'result']) {
+  for (const kind of ['latent', 'graph', 'labeling', 'result']) {
     assert.throws(() => declare({ kind, default: null, required: true, ...(kind === 'labeling' ? { automatic: 'none' } : {}) }), TypeError, `${kind}: its null is a choice`);
   }
+  // Categories a person must name (a condition and the two compared): null is none named yet, refused in a record that
+  // runs, said as not chosen; ones a method may find for itself keep their null a choice.
+  const compared = declare({ kind: 'categories', default: null, required: true });
+  assert.equal(compared.validate({ k: null }, undefined, null, { draft: true }).valid, true);
+  assert.match(compared.validate({ k: null }).errors[0], /^K is needed: a categorical field and its categories/);
+  assert.deepEqual(compared.validate({ k: { field: 'sex', categories: ['F', 'M'] } }).errors, []);
+  assert.equal(describeValue(compared.entry('k'), null), 'Not chosen');
+  assert.equal(describeValue(declare({ kind: 'categories', default: null, defaultText: 'Found automatically' }).entry('k'), null), 'Found automatically');
 });
 
 test('a cell and categories in words: each form its own, never a raw value', () => {
@@ -448,4 +459,186 @@ test('the action parameters of a cell and of categories: what a replay maps, and
     mapCategory: (field, label) => `${field}:${label}`,
   });
   assert.deepEqual(mapped, { root: { field: 'leiden', category: 'clusters:Ductal', cell: 12 }, terminal: { field: 'annotation', categories: ['cell_type:Alpha', 'cell_type:Beta'] } });
+});
+
+// ---------------------------------------------------------------------------
+// A labeling's explicit none, and a labeling a person must name.
+// ---------------------------------------------------------------------------
+
+/** A labeling a person must name, one sample among its values; one left to the sample field, with none of its own. */
+const SAMPLES = defineOptions({
+  id: 'samples-kinds',
+  groups: [],
+  options: [
+    {
+      key: 'batch_key', kind: 'labeling', required: true, label: 'Sample field', tip: 'compute-cells', group: 'essentials', default: null,
+      explicitNone: { label: 'One sample', means: 'the cells are one sample' },
+    },
+    { key: 'groupby', kind: 'labeling', automatic: 'sample', label: 'Groups', tip: 'compute-cells', group: 'essentials', default: null },
+  ],
+});
+
+test('a labeling\'s explicit none is false, a value of its own: chosen apart from null, which a required labeling refuses to run', () => {
+  const draft = SAMPLES.defaults();
+  assert.deepEqual(draft, { batch_key: null, groupby: null });
+  const context = { labelingRefusal: key => (key === 'sample_ID' ? null : `there is no obs field "${key}"`) };
+  // A draft holds null; a record that runs names a field or says one sample, never null.
+  assert.deepEqual(SAMPLES.validate(draft, context, null, { draft: true }).errors, []);
+  const needed = SAMPLES.validate(draft, context).errors;
+  assert.equal(needed.length, 1);
+  // The refusal is its option's, and says the explicit none is a choice beside a field.
+  const offersNone = reason => reason.startsWith('Sample field ') && reason.includes('one sample');
+  assert.ok(offersNone(needed[0]), needed[0]);
+  for (const value of [false, 'sample_ID']) assert.deepEqual(SAMPLES.normalize({ ...draft, batch_key: value }, context).batch_key, value);
+  // A field is held to the data as any labeling is: refused as the data refuses it, naming the option.
+  const absent = SAMPLES.refuse('batch_key', 'cell_type', draft, context);
+  assert.ok(absent !== null && absent.includes(context.labelingRefusal('cell_type')) && absent.includes(SAMPLES.entry('batch_key').label), absent);
+  for (const value of [true, '', 0]) {
+    const reason = SAMPLES.refuse('batch_key', value, draft, context);
+    assert.ok(reason !== null && offersNone(reason) && !reason.includes('Automatic'), `${JSON.stringify(value)}: ${reason}`);
+  }
+  // A labeling with no explicit none takes no false; Automatic is its null.
+  const automaticOnly = SAMPLES.refuse('groupby', false, draft, context);
+  assert.ok(automaticOnly !== null && automaticOnly.includes('Automatic') && !automaticOnly.includes('false'), automaticOnly);
+  assert.equal(SAMPLES.refuse('groupby', null, draft, context), null);
+  assert.equal(sameOptionValue(false, null), false, 'one sample is no default a form holds');
+
+  // Said in words: false by its own label, a required labeling's null apart from Automatic, never a raw value; and the
+  // values an agent reads say false where it is one, and null only where null runs.
+  const batch = SAMPLES.entry('batch_key');
+  const groupby = SAMPLES.entry('groupby');
+  const words = [describeValue(batch, false), describeValue(batch, null), describeValue(groupby, null)];
+  assert.equal(words[0], batch.explicitNone.label);
+  assert.equal(new Set(words).size, words.length, JSON.stringify(words));
+  assert.ok(words.every(text => typeof text === 'string' && text !== 'false' && text !== 'null'), JSON.stringify(words));
+  assert.equal(describeValue(batch, 'sample_ID'), 'sample_ID');
+  assert.equal(SAMPLES.describeDefault('batch_key'), describeValue(batch, null));
+  const takes = optionValuesWords(batch, { none: 'null' });
+  assert.ok(takes.includes('false') && takes.includes(batch.explicitNone.label) && !takes.includes('null'), takes);
+  assert.ok(optionValuesWords(groupby, { none: 'null' }).endsWith('null'));
+
+  // Declared only where it means something: on a labeling, in words, where null does not already read none; a
+  // labeling a person must name has no Automatic.
+  const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'K', tip: 'compute-cells', group: 'essentials', default: null, ...entry }] });
+  const none = { label: 'One sample', means: 'the cells are one sample' };
+  assert.doesNotThrow(() => declare({ kind: 'labeling', required: true }));
+  assert.doesNotThrow(() => declare({ kind: 'labeling', automatic: 'cluster', explicitNone: none }));
+  assert.throws(() => declare({ kind: 'labeling', required: true, automatic: 'sample' }), /automatic says what a labeling left to Automatic is .* a required one has none/);
+  assert.throws(() => declare({ kind: 'labeling' }), /automatic says what a labeling left to Automatic is/);
+  assert.throws(() => declare({ kind: 'labeling', automatic: 'none', explicitNone: none }), /explicitNone says no field, which its null left to Automatic reads already/);
+  assert.throws(() => declare({ kind: 'pseudotime', explicitNone: none }), /explicitNone is \{ label, means \} on a labeling or embedding/);
+  for (const odd of [{ label: 'one sample', means: 'the cells' }, { label: 'One sample' }, { label: 'One sample', means: '' }, { ...none, value: false }, 'One sample']) {
+    assert.throws(() => declare({ kind: 'labeling', required: true, explicitNone: odd }), /explicitNone is \{ label, means \}/, JSON.stringify(odd));
+  }
+  assert.throws(() => declare({ kind: 'genes', automatic: 'sample' }), /automatic says what a labeling, an embedding or a matrix left to Automatic is, on those only/);
+  // A matrix says what its null reads: the counts (left out) or the mapped matrix.
+  assert.doesNotThrow(() => declare({ kind: 'expression', automatic: 'mapped' }));
+  assert.throws(() => declare({ kind: 'expression', automatic: 'sample' }), /automatic says what a matrix left to Automatic is \(counts or mapped\)/);
+});
+
+test('an embedding may be none in so many words and left to the other dimension of another: false apart from null, said and taken as such', () => {
+  const declare = (extra, other = {}) => defineOptions({
+    id: 'x', groups: [], options: [
+      { key: 'basis', kind: 'embedding', label: 'Layout', tip: 'compute-cells', group: 'essentials', default: null, ...other },
+      { key: 'basis2', kind: 'embedding', label: 'Second layout', tip: 'compute-cells', group: 'essentials', default: false, ...extra },
+    ],
+  });
+  const none = { label: 'None', means: 'the first layout alone' };
+  const schema = declare({ explicitNone: none, automatic: { otherDimensionOf: 'basis' } });
+  const context = { embeddingRefusal: key => (key === 'X_umap_3d' ? null : `there is no embedding "${key}"`) };
+  const defaults = schema.defaults();
+  assert.deepEqual(defaults, { basis: null, basis2: false });
+  // None, Automatic (the other dimension) and a key are each a value a record that runs holds; any other is refused.
+  for (const value of [false, null, 'X_umap_3d']) assert.equal(schema.refuse('basis2', value, defaults, context), null, JSON.stringify(value));
+  const absent = schema.refuse('basis2', 'X_tsne', defaults, context);
+  assert.ok(absent !== null && absent.includes(context.embeddingRefusal('X_tsne')) && absent.includes(schema.entry('basis2').label), absent);
+  for (const value of [true, '', 0]) {
+    const reason = schema.refuse('basis2', value, defaults, context);
+    assert.ok(reason !== null && reason.includes('the first layout alone') && reason.includes('Automatic'), `${JSON.stringify(value)}: ${reason}`);
+  }
+  // An embedding with no explicit none takes no false.
+  assert.ok(schema.refuse('basis', false, defaults, context) !== null);
+  // In words: none by its label, apart from Automatic, the docs and an agent told false is a value.
+  const entry = schema.entry('basis2');
+  assert.deepEqual([describeValue(entry, false), describeValue(entry, null), describeValue(entry, 'X_umap_3d')], ['None', 'Automatic', 'X_umap_3d']);
+  assert.equal(schema.describeDefault('basis2'), 'None');
+  const takes = optionValuesWords(entry, { code: text => `\`${text}\``, none: 'null' });
+  assert.ok(takes.includes('`false` (None: the first layout alone)') && takes.endsWith('null'), takes);
+  // Its action parameter takes false beside a key and null, the key an obsm array a replay maps.
+  const parameter = optionParamSchema(entry);
+  assert.deepEqual(parameter.oneOf, [{ type: 'boolean', const: false }, { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm' }]);
+  assert.deepEqual(optionParamSchema(schema.entry('basis')).type, ['string', 'null']);
+  const definition = { params: { type: 'object', additionalProperties: false, properties: { basis2: parameter } } };
+  assertActionSchema(definition.params);
+  assert.deepEqual(arraysNamed(definition, { basis2: 'X_umap_3d' }), [{ slot: 'obsm', key: 'X_umap_3d' }]);
+  assert.deepEqual(arraysNamed(definition, { basis2: false }), []);
+  const replayed = value => mapParams(definition, { basis2: value }, { fields: [], categories: [], genes: [], arrays: [{ slot: 'obsm', from: 'X_umap_3d', to: 'X_umap_3d_2' }] }).basis2;
+  assert.deepEqual([replayed('X_umap_3d'), replayed(false), replayed(null)], ['X_umap_3d_2', false, null]);
+  // Declared only as it means something: the other dimension of another embedding option, never of itself.
+  assert.doesNotThrow(() => declare({ automatic: { otherDimensionOf: 'basis' } }, {}));
+  for (const odd of [{ otherDimensionOf: 'basis2' }, { otherDimensionOf: 3 }, { otherDimensionOf: 'basis', also: 1 }, 'basis']) {
+    assert.throws(() => declare({ automatic: odd }), /automatic is \{ otherDimensionOf: '<another embedding option>' \}/, JSON.stringify(odd));
+  }
+  assert.throws(() => declare({ automatic: { otherDimensionOf: 'missing' } }), /reads the other dimension of the embedding "missing" reads, which is no embedding option of "x"/);
+  assert.throws(() => declare({ automatic: { otherDimensionOf: 'basis' } }, { kind: 'latent' }), /which is no embedding option of "x"/);
+});
+
+test('a gene-sets option of one set holds one {name, genes}, a person names it before it runs, and says it by its name and size', () => {
+  const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'Gene list', tip: 'compute-cells', group: 'essentials', kind: 'gene-sets', ...entry }] });
+  const one = declare({ single: true, required: true, default: null });
+  const set = { name: 'T cells', genes: ['CD3E', 'CD8A'] };
+  assert.equal(one.refuse('k', set, {}), null);
+  // Nothing chosen, or a set with no gene yet: a draft holds it, a run is refused naming what it needs.
+  for (const unchosen of [null, { name: 'T cells', genes: [] }]) {
+    const needed = one.refuse('k', unchosen, {});
+    assert.ok(needed !== null && needed.includes(one.entry('k').label), needed);
+    assert.equal(one.refuse('k', unchosen, {}, undefined, { draft: true }), null);
+  }
+  for (const odd of [[set], { name: '', genes: ['A'] }, { name: 'A', genes: [''] }, { ...set, extra: 1 }, 'CD3E']) {
+    assert.match(one.refuse('k', odd, {}), /must be one gene set \{ name, genes \}/, JSON.stringify(odd));
+  }
+  assert.equal(describeValue(one.entry('k'), set), 'T cells (2 genes)');
+  assert.equal(describeValue(one.entry('k'), null), 'None');
+  // A default is a value of its kind; only one set can be required, and a list keeps its rules.
+  assert.doesNotThrow(() => declare({ single: true, default: set }));
+  assert.throws(() => declare({ single: true, default: [set] }), /has a default of its kind: one set \{ name, genes \}, or null/);
+  assert.throws(() => declare({ required: true, default: [] }), /required is true on a/);
+  assert.throws(() => declare({ kind: 'text', single: true, default: '' }), /single is true on a gene-sets option of one set/);
+  // Left to Automatic, one set the option names reads it: said by its name and size, a run of it needs nothing chosen.
+  const tirosh = { name: 'S phase', genes: ['MCM5', 'PCNA'] };
+  const automatic = declare({ single: true, default: null, automatic: tirosh });
+  assert.equal(automatic.refuse('k', null, {}), null);
+  assert.equal(describeValue(automatic.entry('k'), null), 'S phase (2 genes)');
+  // Its values in words offer nothing (Automatic's set) beside one set; a set a person must name offers no nothing.
+  const NOTHING = '<nothing>';
+  assert.ok(optionValuesWords(automatic.entry('k'), { none: NOTHING }).endsWith(NOTHING));
+  assert.ok(!optionValuesWords(one.entry('k'), { none: NOTHING }).includes(NOTHING));
+  for (const odd of [{ single: true, default: null, automatic: { name: 'S', genes: [] } }, { single: true, default: tirosh, automatic: tirosh }, { default: [], automatic: tirosh }]) {
+    assert.throws(() => declare(odd), /automatic is the gene set \{ name, genes \} its null reads/, JSON.stringify(odd));
+  }
+  const list = declare({ default: [] });
+  assert.equal(list.refuse('k', [set, { ...set, name: 'B' }], {}), null);
+  assert.match(list.refuse('k', set, {}), /must be a list of gene sets/);
+});
+
+test('the action parameter of a labeling with an explicit none takes false beside a field and null; a replay maps the field and leaves false', () => {
+  const definition = {
+    params: { type: 'object', additionalProperties: false, properties: Object.fromEntries(SAMPLES.entries.map(entry => [entry.key, optionParamSchema(entry)])) },
+  };
+  assertActionSchema(definition.params);
+  for (const value of [false, 'sample_ID', null]) assert.equal(schemaProblem(definition.params, { batch_key: value }), null, JSON.stringify(value));
+  for (const value of [true, '']) assert.notEqual(schemaProblem(definition.params, { batch_key: value }), null, JSON.stringify(value));
+  assert.notEqual(schemaProblem(definition.params, { groupby: false }), null, 'a labeling with no explicit none takes no false');
+  assert.deepEqual(arraysNamed(definition, { batch_key: 'sample_ID', groupby: 'cell_type' }), [{ slot: 'obs', key: 'sample_ID' }, { slot: 'obs', key: 'cell_type' }]);
+  assert.deepEqual(arraysNamed(definition, { batch_key: false }), []);
+  const replayed = value => mapParams(definition, { batch_key: value }, { fields: [{ from: 'sample_ID', to: 'donor' }], categories: [], genes: [], arrays: [] }).batch_key;
+  assert.equal(replayed('sample_ID'), 'donor');
+  assert.equal(replayed(false), false);
+  // A labeling with none keeps its parameter as it was.
+  assert.deepEqual(optionParamSchema(SAMPLES.entry('groupby'), { labelled: false }), { type: ['string', 'null'], minLength: 1, 'x-array': 'obs' });
+
+  // Every recipe check of a method walks it: a method's grid holds its explicit none, and a required labeling named.
+  const example = defineMethod(EXAMPLE_SPEC);
+  assert.ok(parameterGrid(example).some(params => params.groupby === false));
+  assert.equal(schemaProblem(optionParamSchema(example.options.entry('groupby')), false), null);
 });

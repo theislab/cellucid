@@ -227,14 +227,15 @@ export function largestOfRows(M, m, width, from, to, keys, best, at) {
  * @param {number} count
  * @param {number} width
  * @param {number} j
+ * @param {number} [at] - Where the first part lies in `best`
  * @returns {number}
  */
-export function largestKeyOf(best, count, width, j) {
+export function largestKeyOf(best, count, width, j, at = 0) {
   let size = -1;
   let key = -1;
   for (let part = 0; part < count; part++) {
-    const s = best[part * 2 * width + j];
-    const k = best[part * 2 * width + width + j];
+    const s = best[at + part * 2 * width + j];
+    const k = best[at + part * 2 * width + width + j];
     if (s > size || (s === size && s >= 0 && k < key)) {
       size = s;
       key = k;
@@ -260,18 +261,20 @@ export function largestKeyOf(best, count, width, j) {
  * @param {ArrayLike<number>} live
  * @param {Int32Array} columns - At least `m` values
  * @param {Float64Array} work - At least `symmetricEigenWorkLength(m)` values
+ * @param {number} [at] - Where `T` starts in its array
+ * @param {number} [liveAt] - Where `live` starts in its array
  * @returns {number}
  */
-export function rayleighRitz(T, m, block, live, columns, work) {
+export function rayleighRitz(T, m, block, live, columns, work, at = 0, liveAt = 0) {
   let size = 0;
-  for (let x = 0; x < m; x++) if (live[x] === 1) columns[size++] = x;
+  for (let x = 0; x < m; x++) if (live[liveAt + x] === 1) columns[size++] = x;
   // The matrix is built where the eigen problem reduces it (the work's first size², row-major), and its vectors are
   // answered over it.
   for (let x = 0; x < size; x++) {
     for (let y = x; y < size; y++) {
       const a = columns[x];
       const b = columns[y];
-      const value = Math.floor(a / block) === Math.floor(b / block) ? (T[a * m + b] + T[b * m + a]) / 2 : T[a * m + b];
+      const value = Math.floor(a / block) === Math.floor(b / block) ? (T[at + a * m + b] + T[at + b * m + a]) / 2 : T[at + a * m + b];
       work[x * size + y] = value;
       work[y * size + x] = value;
     }
@@ -311,10 +314,11 @@ export function ritzRank(work, size, count) {
  * @param {number} count
  * @param {Float64Array} W - A row a column of the basis, `width` values a row
  * @param {number} width
+ * @param {number} [at] - Where `W` starts in its array
  */
-export function ritzVectors(work, size, columns, count, W, width) {
+export function ritzVectors(work, size, columns, count, W, width, at = 0) {
   for (let c = 0; c < count; c++) {
-    for (let x = 0; x < size; x++) W[columns[x] * width + c] = work[c * size + x];
+    for (let x = 0; x < size; x++) W[at + columns[x] * width + c] = work[c * size + x];
   }
 }
 

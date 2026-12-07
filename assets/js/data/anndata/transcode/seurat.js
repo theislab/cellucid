@@ -10,7 +10,7 @@
  * | cells (the default assay's) | `obs` index |
  * | `meta.data` | `obs` columns |
  * | `active.ident` | `obs['active_ident']`, when not a column already |
- * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); one an apply wrote under its key (`sce.js` `recordedReductionKeys`); a frame of the names in its `misc$columns` |
+ * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); one already named `X_<r>` as itself; one an apply wrote under its key (`sce.js` `reductionKey`, `recordedReductionKeys`); a frame of the names in its `misc$columns`; two read as one key, the first |
  * | `graphs$<g>` | `obsp['<g>']` (`csc_matrix`, exact) |
  * | `images` (Visium, FOV) | `obsm['spatial']` (pixel coordinates) |
  * | each assay | a modality, `active.assay` first (several assays: MuData layout) |
@@ -46,7 +46,7 @@ import {
 } from './r-values.js';
 import { assembleColumns, cellsByFeatures, describeMatrix } from './r-matrices.js';
 import { RObjectRefusal } from './refusals.js';
-import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys } from './sce.js';
+import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys, reductionKey } from './sce.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { StringIndex } from '../../../utils/string-index.js';
 
@@ -295,6 +295,9 @@ export async function seuratModel(root, context) {
   const recorded = recordedReductionKeys(record, 'seurat', activeAssay);
 
   const obsm = [];
+  // Two reductions read as one key (an `umap` beside an `X_umap`): the first in the object's order is read, as
+  // cellucid-r reads it.
+  const readAs = new Map();
   for (const { name, value } of namedItems(attribute(root, 'reductions'))) {
     if (name === null || value?.kind !== 'S4') continue;
     const embedding = describeMatrix(attribute(value, 'cell.embeddings'));
@@ -302,7 +305,12 @@ export async function seuratModel(root, context) {
       notes.push(`reductions$${name} has no cell embeddings in the file.`);
       continue;
     }
-    const key = recorded.get(name) ?? `X_${name}`;
+    const key = reductionKey(name, 'seurat', recorded);
+    if (readAs.has(key)) {
+      notes.push(`reductions$${name} is read as obsm['${key}'], as reductions$${readAs.get(key)} is, and was not read.`);
+      continue;
+    }
+    readAs.set(key, name);
     // Seurat names an embedding's columns by its key; a table's own names are in the reduction's misc.
     const columns = strings(item(attribute(value, 'misc'), 'columns'));
     const names = columns !== null && columns.length === embedding.ncol && !positionalColumnNames(columns) ? { names: columns } : {};
@@ -310,7 +318,10 @@ export async function seuratModel(root, context) {
       obsm.push({ name: key, rows: nObs, columns: embedding.ncol, node: embedding.values, ...names });
     } else if (embedding.rownames !== null) {
       obsm.push({ name: key, rows: nObs, columns: embedding.ncol, values: await placedRows(embedding, cellIndex, nObs, scoped), ...names });
+    } else {
+      continue;
     }
+    readAs.set(key, name);
   }
   const spatial = await spatialOf(root, cellIndex, nObs, scoped, notes);
   if (spatial !== null && !obsm.some(entry => entry.name === 'spatial')) obsm.push(spatial);

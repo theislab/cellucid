@@ -1016,7 +1016,7 @@ test('the marker worker publishes probabilities, scores and effects, never U its
 
   // The worker's published contract carries no U in any container: the
   // score is the rank-sum z, AUROC is U / (n1 n2) in [0, 1]. A task's genes
-  // are packed gene-major, with each gene's moments over every cell.
+  // are packed gene-major.
   assert.deepEqual(
     Object.keys(result).sort(),
     [
@@ -1026,7 +1026,6 @@ test('the marker worker publishes probabilities, scores and effects, never U its
       'log2FoldChange',
       'meanInGroup',
       'meanOutGroup',
-      'moments',
       'nAll',
       'nIn',
       'nOut',

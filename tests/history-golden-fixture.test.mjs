@@ -16,10 +16,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
   HISTORY_GOLDEN_EXPECTED_PATH,
+  HISTORY_GOLDEN_MUDATA_SESSION_PATH,
   HISTORY_GOLDEN_SESSION_PATH,
   HISTORY_GOLDEN_STATE_PATH,
   buildHistoryGolden,
@@ -31,6 +33,7 @@ import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { METHODS, citeText, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { actionTypeOf, citesOf, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
 import { transformLineWords, transformOfOutcome } from '../assets/js/app/state/domains/expression.js';
+import { goldenAnalysisProblems } from './helpers/golden-analysis-results.mjs';
 
 const REGENERATE = 'Run node scripts/generate-history-golden.mjs (it writes the three copies).';
 
@@ -39,6 +42,20 @@ test('the golden reading names the session file it goes with', () => {
   const reading = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
   assert.equal(reading.sha256, session, `history-golden.expected.json. ${REGENERATE}`);
   assert.equal(reading.apply.provenance.session_sha256, session, `history-golden.expected.json. ${REGENERATE}`);
+});
+
+test('every analysis result of every golden passes the rules a page restores it by', async () => {
+  const goldens = [HISTORY_GOLDEN_SESSION_PATH, HISTORY_GOLDEN_STATE_PATH, HISTORY_GOLDEN_MUDATA_SESSION_PATH];
+  const problems = [];
+  let results = 0;
+  for (const golden of goldens) {
+    const read = await goldenAnalysisProblems(new Uint8Array(readFileSync(golden)));
+    results += read.results;
+    problems.push(...read.problems.map(problem => `${path.basename(golden)}: ${problem}`));
+  }
+  assert.deepEqual(problems, [],
+    `Make each result as its analysis exports it (\`_exportResult\`) in scripts/generate-history-golden.mjs. ${REGENERATE}`);
+  assert.ok(results > 0, 'the goldens hold analysis results to check');
 });
 
 test('the generator makes the same files again', async () => {

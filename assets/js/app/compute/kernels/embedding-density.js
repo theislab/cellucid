@@ -70,9 +70,9 @@ const SIZING_CELL_NS = Object.freeze({ '2D': 120, '2D by group': 205, '3D': 195,
 /** The groups a run is computed in: the categories of the labeling it reads (`shape.labeling`), else one. */
 const groupsOf = (grouped, shape) => (grouped ? Math.max(1, shape.labeling?.categories ?? 1) : 1);
 
-/** The embedding a plan reads (`shape.embedding`), checked. */
+/** The embedding a plan reads (`shape.embeddings`, by its input's role), checked. */
 function embeddingOf(shape) {
-  const { embedding } = shape;
+  const embedding = shape.embeddings?.embedding;
   if (embedding === null || embedding === undefined || typeof embedding.key !== 'string' || (embedding.dims !== 2 && embedding.dims !== 3)) {
     throw new TypeError('The embedding density reads an embedding of 2 or 3 columns, and the plan names none.');
   }
@@ -127,7 +127,7 @@ export const EMBEDDING_DENSITY_KERNEL = Object.freeze({
   sizedBy: Object.freeze({
     roles: Object.freeze(['embedding', 'groups']),
     /**
-     * @param {{cells: number, embedding: {dims: number}, labeling?: {categories: number}|null}} shape
+     * @param {{cells: number, embeddings: {embedding: {dims: number}}, labeling?: {categories: number}|null}} shape
      * @param {{embedding: Float32Array, groups: Int32Array|null}} read - In the scope's order
      * @returns {Generator<undefined, {frames: number[]}, void>}
      */
@@ -141,7 +141,7 @@ export const EMBEDDING_DENSITY_KERNEL = Object.freeze({
      * its time is measured in (the sizings of one dimension, by group or
      * not), and its time a cell before one is measured.
      *
-     * @param {{embedding: {dims: number}, labeling?: Object|null}} shape
+     * @param {{embeddings: {embedding: {dims: number}}, labeling?: Object|null}} shape
      * @returns {{series: string, cellNs: number}}
      */
     measured(shape) {
@@ -152,7 +152,7 @@ export const EMBEDDING_DENSITY_KERNEL = Object.freeze({
 
   /**
    * @param {Object} params - The method's options
-   * @param {{cells: number, embedding: {key: string, dims: number}, labeling?: {key: string, categories: number|null}|null}} shape
+   * @param {{cells: number, embeddings: {embedding: {key: string, dims: number}}, labeling?: {key: string, categories: number|null}|null}} shape
    * @returns {{params: Object, seed: null, columns: {}}}
    */
   resolve(params, shape) {
@@ -240,13 +240,13 @@ function exampleRun(rng, { n, d, groups }) {
     codes[2] = groups - 1;
   }
   const labeling = groups === null ? null : { key: 'clusters', categories: groups };
-  const shape = { cells: n, embedding: { key: d === 2 ? 'X_umap' : 'X_umap_3d', dims: d }, labeling };
+  const shape = { cells: n, embeddings: { embedding: { key: d === 2 ? 'X_umap' : 'X_umap_3d', dims: d } }, labeling };
   shape.sized = finished(EMBEDDING_DENSITY_KERNEL.sizedBy.sizes(shape, { embedding, groups: groups === null ? null : codes }));
   const categories = groups === null ? [] : Array.from({ length: groups }, (_, group) => `c${group}`);
   return {
     shape,
     inputs: {
-      embedding: { key: shape.embedding.key, parts: { values: embedding } },
+      embedding: { key: shape.embeddings.embedding.key, parts: { values: embedding } },
       groups: groups === null
         ? { key: null, parts: { codes: new Int32Array(0) } }
         : { key: 'clusters', parts: { codes }, answers: { codes: { categories } } },

@@ -8,9 +8,11 @@
  * keeps every gene's statistics for every group, so the filters, ranking and
  * the number shown re-apply at once without testing again
  * (`genes-panel/marker-selection.js`). It shows as a ranked list or a
- * heatmap (clustered or not); its one result line says what was compared,
- * and its (i) the groups not tested, pooled or tested on few cells, each
- * with why, and a cached answer with Recompute.
+ * heatmap (clustered or not; its groups, clustered, take their field's
+ * dendrogram when it orders them, `shared/dendrogram-order.js`); its one
+ * result line says what was compared, and its (i) the groups not tested,
+ * pooled or tested on few cells, each with why, the dendrogram the groups
+ * took or why they took none, and a cached answer with Recompute.
  *
  * @module ui/analysis-types/genes-panel-ui
  */
@@ -32,18 +34,15 @@ import { HEATMAP_VIEW_CHOICES, HEATMAP_VIEW_KEYS, HEATMAP_VIEW_SWITCHES, MARKER_
 import { listNames, namedError, quoteName } from '../../../actions/targets/names.js';
 import { countGeneFamilies, formatGmt, geneIdentities } from '../../shared/gene-sets.js';
 import { buttonClassName, createSegmented } from '../../../ui/components/controls.js';
-import {
-  createResultEnvelope,
-  readResultEnvelope,
-  requireDatasetGenes,
-  requireResultGroups
-} from '../../shared/analysis-result-session.js';
+import { createResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
+import { restoredResultPayload } from '../../shared/analysis-result-checks.js';
 import { formatBytes, formatDuration, formatCount, formatCountOf, formatPValue } from '../../../../utils/format-units.js';
 import { MARKER_RESULT_BYTES_PER_GROUP_GENE } from '../../genes-panel/marker-discovery-engine.js';
 import { residencyBudgetBytes } from '../../../../data/memory-budget.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 import { GENES_READ_PLACE } from '../../../../data/gene-read-plan.js';
-import { describeValues, isValuesRecord } from '../../../../data/expression-transform.js';
+import { describeValues } from '../../../../data/expression-transform.js';
+import { dendrogramOrderFact } from '../../shared/dendrogram-order.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { loadAppCode } from '../../../app-code.js';
 
@@ -326,7 +325,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   _ensureController() {
     if (this._controller === null) {
-      this._controller = new GenesPanelController({ dataLayer: this.dataLayer });
+      this._controller = new GenesPanelController({ dataLayer: this.dataLayer, records: () => this.comparisonModule?.computedResults?.() ?? null });
     }
     return this._controller;
   }
@@ -369,7 +368,9 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       if (this._show === 'clustered' && (this._heatmap.clusterRows || this._heatmap.clusterCols)) {
         const clusterable = this._clusterable(matrix);
         if (clusterable) {
-          clustering = await this._ensureController().cluster(matrix, { ...this._heatmap, signal });
+          // The columns' categories, which their field's dendrogram orders them by.
+          const groups = { grouping: metadata.grouping, categories: testedIndices.map(index => metadata.groupCategories[index]) };
+          clustering = await this._ensureController().cluster(matrix, { ...this._heatmap, signal, groups });
           matrix = this._ensureController().applyOrdering(matrix, clustering);
         }
       }
@@ -492,6 +493,8 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
         value: `${inWords(metadata.lowNGroups.map(group => groupWithCells(group, new Map())))} ${metadata.lowNGroups.length === 1 ? 'is' : 'are'} tested with fewer cells than ${MIN_CELLS_LABEL} (${SMALL_GROUPS.label}: ${SMALL_GROUP_LABELS.test}), so ${metadata.lowNGroups.length === 1 ? 'its' : 'their'} markers are less certain.`,
       });
     }
+    const ordered = dendrogramOrderFact(result.data?.clustering?.groupOrder ?? null, 'The groups are clustered by the genes shown instead.');
+    if (ordered !== null) facts.push(ordered);
     const actions = [];
     if (metadata.cached) {
       facts.push({ label: 'From memory', value: 'The same run was answered from memory. Recompute tests again.' });
@@ -501,7 +504,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       text: skipped === null
         ? `${tested} vs ${reference === null ? 'the rest' : 'a reference'}`
         : `${formatCount(metadata.testedCount)} of ${formatCountOf(metadata.testedCount + metadata.skippedGroups.length, 'group')} tested`,
-      tone: skipped !== null || metadata.lowNGroups.length > 0 ? 'warning' : 'muted',
+      tone: skipped !== null || metadata.lowNGroups.length > 0 || (result.data?.clustering?.groupOrder?.problem ?? null) !== null ? 'warning' : 'muted',
       facts,
       actions,
     };
@@ -1186,8 +1189,9 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
 
   /**
    * Restore a result written by `exportResult()`, with the groups it ran
-   * on: the column it grouped by is not asked for (`requireResultGroups`).
-   * Refused when it names a gene the open dataset lacks.
+   * on: the column it grouped by is not asked for. Refused when its payload
+   * breaks the rules of `shared/analysis-result-checks.js`, or names a gene
+   * the open dataset lacks.
    * @param {null|Object} envelope
    * @returns {Promise<void>}
    */
@@ -1196,17 +1200,7 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
       await this._discardFormResult();
       return;
     }
-    const payload = readResultEnvelope(envelope, 'markers');
-    const { stats, metadata } = payload ?? {};
-    if (
-      !Array.isArray(stats?.groups) || !Array.isArray(stats.genes) ||
-      typeof metadata?.groupBy !== 'string' || typeof metadata.matrix !== 'string' ||
-      typeof metadata.matrixLabel !== 'string' || typeof metadata.counts !== 'boolean' ||
-      !isValuesRecord(metadata.values)
-    ) {
-      throw new TypeError('A marker genes result must hold its statistics and metadata');
-    }
-    requireResultGroups(stats.groups, group => group?.groupId, 'The marker genes result');
+    const { stats, metadata } = restoredResultPayload(envelope, 'markers');
     await requireDatasetGenes(this.dataLayer, stats.genes, 'The marker genes result', metadata.matrix);
     const result = await this._buildResult(stats, metadata, this._requireOptions());
     await this._restoreAnalysisResult(result, envelope.provenance);

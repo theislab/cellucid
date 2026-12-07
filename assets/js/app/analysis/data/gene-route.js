@@ -100,11 +100,6 @@ export class GeneRoute {
     return this._generations[worker];
   }
 
-  /** Every worker's current generation. */
-  generations() {
-    return this._generations.slice();
-  }
-
   /**
    * The worker a batch of `genes` genes goes to: the one with the fewest
    * genes outstanding, so a slower worker is given fewer.

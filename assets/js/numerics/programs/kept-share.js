@@ -2,26 +2,40 @@
  * @fileoverview The share of each cell's nearest cells in a space that a
  * layout keeps among its nearest: how much of the neighbourhoods a 2-D or
  * 3-D picture of a latent space holds (Kobak & Berens 2019's "kNN
- * preservation"). What a layout method answers beside its picture, so a
- * person and an agent can read how faithful it is.
+ * preservation"), for each cell and over them all. What t-SNE answers
+ * beside its picture and what layout quality shows on the cells, so a
+ * person and an agent can read how faithful a layout is.
  *
- * Each cell's `k` nearest in the space are the `k` entries of its row of a
- * graph of distances (`indptr`, `indices`, `data`, `graph-input.js`) with
- * the smallest distance, a tie to the smaller cell, the cell itself and an
- * entry whose distance is not a number left out: a neighbors result's
- * `distances`, whose rows hold more than `k` (t-SNE's hold 3 × perplexity).
- * Its `k` nearest in the layout are `near` (`n` rows of `k`, −1 for none:
- * a neighbor search's lists of the layout's rows). A cell counts where it
- * is placed (its row of `positions` is finite) and both lists hold one;
- * of its space's nearest only the placed ones count, since no layout list
- * can hold another. Its kept neighbours are those of its space's nearest
- * that its layout list holds, out of the fewer of the two lists' lengths.
+ * **The two lists.** A cell's nearest in the space, `H`, are the `k`
+ * entries of its row of a graph of distances (`indptr`, `indices`, `data`,
+ * `graph-input.js`) with the smallest distance, a tie to the smaller cell,
+ * the cell itself, an entry whose distance is not a number and a cell with
+ * no place in the layout left out: fewer where the row holds fewer. Its
+ * nearest in the layout, `L`, are the cells named by the first `|H|` places
+ * of its row of `near` (a layout's lists, nearest first, −1 for none:
+ * `layout-neighbors.js`'s), so the two lists are of one size. A cell counts
+ * where it is placed (its row of `positions` is finite) and both lists hold
+ * one.
  *
- * Inputs: the graph, `near` (i32, n rows of `k`) and `positions` (f32, n
- * rows of `dim`). Output: none. Summary: `cells` (the cells counted),
- * `kept` and `listed` (the neighbours kept, and the most that could be),
- * whose quotient is the share. Every sum is of whole numbers, so the bytes
- * are the same on any gang and over either transport.
+ * **The share** of a cell is the cells of `L` that are in `H`, over the
+ * cells of `L`. With `split`, `near` holds `3k` places a row, and two more
+ * numbers tell a share's losses apart:
+ * - **torn**: the cells of `H` not even among the first `3|H|` places of
+ *   its row, over `|H|`: a neighbourhood the layout pulled apart;
+ * - **crushed**: the cells of `L` more than two steps away in the graph (in
+ *   no row of the cell and of the cells its row names), over `|L|`: cells
+ *   the layout brought in from elsewhere.
+ *
+ * Inputs: the graph, `near` (i32, `n` rows of `k`, or `3k` with `split`)
+ * and `positions` (f32, `n` rows of `dim`). Outputs: `share`, and with
+ * `split` `torn` and `crushed` (f32, a cell each, NaN where it does not
+ * count; empty without `split`). Summary: `cells` (the cells counted),
+ * `kept` and `listed` (the cells of the layout lists that are in the
+ * space's, and of the layout lists), whose quotient is the share over all
+ * cells; with `split` `held` (the cells of the space's lists), `torn` and
+ * `crushed` (their counts of cells). Every sum is of whole numbers and every
+ * value a cell's own, so the bytes are the same on any gang and over either
+ * transport.
  *
  * @module numerics/programs/kept-share
  */
@@ -34,6 +48,12 @@ import { exampleLatent } from './neighbor-exact.js';
 /** Rows one unit counts: a cut of the data, not of the workers. */
 const ROWS_A_UNIT = 4096;
 
+/** The places of a row of `near` with `split`, as many times `k`: torn counts a neighbour missing from these. */
+export const TORN_REACH = 3;
+
+/** The places a row of `near` holds. */
+const keptListed = ({ k, split }) => (split ? TORN_REACH * k : k);
+
 /** @returns {never} */
 function refuse(words) {
   throw new RangeError(`Program 'kept-share': ${words}`);
@@ -43,30 +63,41 @@ function refuse(words) {
 const unitFirst = u => u * ROWS_A_UNIT;
 const unitEnd = (S, u) => Math.min(S.n, (u + 1) * ROWS_A_UNIT);
 
+/** Whether entry `e` of a row of the graph is a step to another cell: not the cell `i` itself, its distance a number. */
+const stepAt = (indices, data, e, i) => indices[e] !== i && data[e] === data[e];
+
 export const KEPT_SHARE = defineProgram({
   id: 'kept-share',
   wasm: false,
 
   shape(params, lengths) {
-    const { k, dim } = params;
+    const { k, dim, split } = params;
     if (!Number.isSafeInteger(k) || k < 1) refuse(`k is ${String(k)}, not a whole number of 1 or more.`);
     if (dim !== 2 && dim !== 3) refuse(`a layout has 2 or 3 dimensions, not ${String(dim)}.`);
+    if (typeof split !== 'boolean') refuse(`split is ${String(split)}, not true or false.`);
     const { n, entriesMost } = graphShapeOf('kept-share', lengths);
-    if (lengths.near !== n * k) refuse(`the layout's lists hold ${formatCountOf(lengths.near ?? 0, 'entry', 'entries')}, not ${k} for each of the graph's ${formatCountOf(n, 'cell')}.`);
+    const listed = keptListed({ k, split });
+    if (lengths.near !== n * listed) refuse(`the layout's lists hold ${formatCountOf(lengths.near ?? 0, 'entry', 'entries')}, not ${listed} for each of the graph's ${formatCountOf(n, 'cell')}.`);
     if (lengths.positions !== n * dim) refuse(`the layout holds ${formatCountOf(lengths.positions ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'cell')}.`);
-    return { n, entriesMost, k, dim, units: Math.ceil(n / ROWS_A_UNIT) };
+    return { n, entriesMost, k, dim, split: split ? 1 : 0, listed, units: Math.ceil(n / ROWS_A_UNIT) };
   },
 
   buffers: S => ({
     ...graphBuffers(S),
-    near: { type: 'i32', length: S.n * S.k, role: 'input', row: S.k },
+    near: { type: 'i32', length: S.n * S.listed, role: 'input', row: S.listed },
     positions: { type: 'f32', length: S.n * S.dim, role: 'input', row: S.dim },
     // Whether each cell is placed (1: every value of its row finite): a byte a cell, which a row's entries read where
     // they lie, near each other in the cache.
     placed: { type: 'u8', length: S.n, role: 'state' },
+    share: { type: 'f32', length: S.n, role: 'output' },
+    torn: { type: 'f32', length: S.split * S.n, role: 'output' },
+    crushed: { type: 'f32', length: S.split * S.n, role: 'output' },
     // A row's nearest in the space so far, nearest first: their cells and distances.
     nearestCell: { type: 'i32', length: S.k, role: 'scratch' },
     nearestDistance: { type: 'f32', length: S.k, role: 'scratch' },
+    // The cells within two steps of the cell being counted, marked with its row plus one: a mark of another cell's is
+    // never its own, so nothing is cleared between cells.
+    within: { type: 'i32', length: S.split * S.n, role: 'scratch' },
   }),
 
   phases: {
@@ -87,28 +118,35 @@ export const KEPT_SHARE = defineProgram({
       },
     },
 
-    // A range of rows: the cells counted, the neighbours kept and the most that could be.
+    // A range of rows: each cell's share (torn, crushed); the cells counted, the cells kept, listed, held, torn, crushed.
     count: {
       units: S => S.units,
-      scratch: ['nearestCell', 'nearestDistance'],
-      sends: () => 0,
-      writes: () => {},
-      partial: 3,
+      scratch: ['nearestCell', 'nearestDistance', 'within'],
+      sends: (S, b) => b.share + b.torn + b.crushed,
+      writes(S, a, u, P, into) {
+        into.write('share', unitFirst(u), unitEnd(S, u));
+        if (S.split === 0) return;
+        into.write('torn', unitFirst(u), unitEnd(S, u));
+        into.write('crushed', unitFirst(u), unitEnd(S, u));
+      },
+      partial: 6,
       run(c, u) {
-        const { indptr, indices, data, near, placed, nearestCell, nearestDistance } = c.v;
-        const { k } = c.S;
+        const { indptr, indices, data, near, placed, share, torn, crushed, nearestCell, nearestDistance, within } = c.v;
+        const { k, listed, split } = c.S;
         const { part } = c;
         for (let i = unitFirst(u), end = unitEnd(c.S, u); i < end; i++) {
+          share[i] = NaN;
+          if (split === 1) {
+            torn[i] = NaN;
+            crushed[i] = NaN;
+          }
           if (placed[i] === 0) continue;
-          let inLayout = 0;
-          for (let at = i * k; at < (i + 1) * k; at++) if (near[at] >= 0) inLayout++;
-          if (inLayout === 0) continue;
           // The k nearest of the row by distance, a tie to the smaller cell: an insertion into a list kept sorted.
           let held = 0;
           for (let e = indptr[i]; e < indptr[i + 1]; e++) {
             const j = indices[e];
             const d = data[e];
-            if (j === i || !(d === d) || placed[j] === 0) continue;
+            if (!stepAt(indices, data, e, i) || placed[j] === 0) continue;
             if (held === k && (d > nearestDistance[k - 1] || (d === nearestDistance[k - 1] && j > nearestCell[k - 1]))) continue;
             let at = held < k ? held++ : k - 1;
             while (at > 0 && (nearestDistance[at - 1] > d || (nearestDistance[at - 1] === d && nearestCell[at - 1] > j))) {
@@ -119,11 +157,13 @@ export const KEPT_SHARE = defineProgram({
             nearestDistance[at] = d;
             nearestCell[at] = j;
           }
-          if (held === 0) continue;
+          // The layout's list of as many places, and of the cells of the space's how many it holds.
+          let laid = 0;
           let kept = 0;
-          for (let at = i * k; at < (i + 1) * k; at++) {
+          for (let at = i * listed, to = i * listed + held; at < to; at++) {
             const j = near[at];
             if (j < 0) continue;
+            laid++;
             for (let s = 0; s < held; s++) {
               if (nearestCell[s] === j) {
                 kept++;
@@ -131,22 +171,59 @@ export const KEPT_SHARE = defineProgram({
               }
             }
           }
+          if (laid === 0) continue;
+          share[i] = Math.fround(kept / laid);
           part[0]++;
           part[1] += kept;
-          part[2] += Math.min(held, inLayout);
+          part[2] += laid;
+          if (split === 0) continue;
+          // Torn: the space's cells not among the first 3|H| places.
+          let lost = 0;
+          for (let s = 0; s < held; s++) {
+            let found = false;
+            for (let at = i * listed, to = i * listed + TORN_REACH * held; at < to; at++) {
+              if (near[at] === nearestCell[s]) {
+                found = true;
+                break;
+              }
+            }
+            if (!found) lost++;
+          }
+          // Crushed: the layout's cells more than two steps away, after marking the cells within two.
+          const mark = i + 1;
+          for (let e = indptr[i]; e < indptr[i + 1]; e++) {
+            if (!stepAt(indices, data, e, i)) continue;
+            const m = indices[e];
+            within[m] = mark;
+            for (let f = indptr[m]; f < indptr[m + 1]; f++) if (stepAt(indices, data, f, m)) within[indices[f]] = mark;
+          }
+          let far = 0;
+          for (let at = i * listed, to = i * listed + held; at < to; at++) {
+            const j = near[at];
+            if (j >= 0 && within[j] !== mark) far++;
+          }
+          torn[i] = Math.fround(lost / held);
+          crushed[i] = Math.fround(far / laid);
+          part[3] += held;
+          part[4] += lost;
+          part[5] += far;
         }
       },
     },
   },
 
   *plan(S) {
-    if (S.units === 0) return { summary: { cells: 0, kept: 0, listed: 0 } };
+    if (S.units === 0) return { summary: summaryOf(S, [0, 0, 0, 0, 0, 0]) };
     yield ['place'];
-    const [cells, kept, listed] = yield ['count'];
-    return { summary: { cells, kept, listed } };
+    return { summary: summaryOf(S, yield ['count']) };
   },
 
-  work: S => [{ phase: 'place', count: S.n, calls: S.units === 0 ? 0 : 1 }, { phase: 'count', count: S.entriesMost + S.n * S.k, calls: S.units === 0 ? 0 : 1 }],
+  // The count reads the graph's entries and the lists' places; with split, two steps of the graph from each cell, its
+  // entries times a row's on average.
+  work: S => [
+    { phase: 'place', count: S.n, calls: S.units === 0 ? 0 : 1 },
+    { phase: 'count', count: S.entriesMost + S.n * S.listed + (S.split === 1 && S.n > 0 ? (S.entriesMost * S.entriesMost) / S.n : 0), calls: S.units === 0 ? 0 : 1 },
+  ],
 
   // One worker's nanoseconds for one cell placed, and for one entry of the graph or the lists counted, for a price
   // before this machine has run the program: what t-SNE's run at Suo took in the page (shared on 8 workers, handed over
@@ -164,42 +241,57 @@ export const KEPT_SHARE = defineProgram({
   examples: [
     {
       name: 'a graph of distances whose rows hold more than k, layout lists with gaps, ties of distance',
-      params: { k: 5, dim: 2 },
-      inputs: rng => exampleInputs(rng, { n: 9000, k: 5, dim: 2 }),
+      params: { k: 5, dim: 2, split: false },
+      inputs: rng => exampleInputs(rng, { n: 9000, k: 5, listed: 5, dim: 2 }),
     },
     {
       name: 'rows of the layout that are not finite, cells with no entry, a three-dimensional layout',
-      params: { k: 4, dim: 3 },
+      params: { k: 4, dim: 3, split: false },
       inputs: rng => {
-        const made = exampleInputs(rng, { n: 300, k: 4, dim: 3, alone: 5 });
+        const made = exampleInputs(rng, { n: 300, k: 4, listed: 4, dim: 3, alone: 5 });
         made.positions[17 * 3 + 1] = NaN;
         made.positions[120 * 3] = Infinity;
         return made;
       },
     },
     {
+      name: 'torn and crushed: lists of three times k, rows shorter than k, cells with no place',
+      params: { k: 6, dim: 2, split: true },
+      inputs: rng => {
+        const made = exampleInputs(rng, { n: 6000, k: 6, listed: 18, dim: 2, alone: 3, degree: 4 });
+        made.positions[40 * 2] = NaN;
+        return made;
+      },
+    },
+    {
       name: 'no cell',
-      params: { k: 3, dim: 2 },
+      params: { k: 3, dim: 2, split: true },
       inputs: () => ({ indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0), near: new Int32Array(0), positions: new Float32Array(0) }),
     },
   ],
 });
 
+/** The summary from the count's sums (`count`'s partials, in order). */
+function summaryOf(S, [cells, kept, listed, held, torn, crushed]) {
+  return S.split === 1 ? { cells, kept, listed, held, torn, crushed } : { cells, kept, listed };
+}
+
 /**
  * An example's inputs: a graph of distances (the example graph's weights,
  * some of them equal, and a cell listing itself), a layout, and layout
- * lists of `k` cells each, some of them its graph's neighbours, a few −1.
+ * lists of `listed` places each, some of them its graph's neighbours, a
+ * few −1.
  */
-function exampleInputs(rng, { n, k, dim, alone = 0 }) {
-  const graph = exampleGraph(rng, { n, groups: 6, degree: 3 * k, alone });
+function exampleInputs(rng, { n, k, listed, dim, alone = 0, degree = 3 * k }) {
+  const graph = exampleGraph(rng, { n, groups: 6, degree, alone });
   const data = Float32Array.from(graph.data, (w, at) => (at % 7 === 0 ? 0.5 : w));
   if (n > alone && graph.indptr[1] > 0) graph.indices[0] = 0;
-  const near = new Int32Array(n * k);
+  const near = new Int32Array(n * listed);
   for (let i = 0; i < n; i++) {
     const row = graph.indptr[i + 1] - graph.indptr[i];
-    for (let at = 0; at < k; at++) {
+    for (let at = 0; at < listed; at++) {
       const pick = rng.below(4);
-      near[i * k + at] = pick === 0 ? -1 : pick === 1 && row > 0 ? graph.indices[graph.indptr[i] + rng.below(row)] : rng.below(n);
+      near[i * listed + at] = pick === 0 ? -1 : pick === 1 && row > 0 ? graph.indices[graph.indptr[i] + rng.below(row)] : rng.below(n);
     }
   }
   return { indptr: graph.indptr, indices: graph.indices, data, near, positions: exampleLatent(rng, n, dim) };

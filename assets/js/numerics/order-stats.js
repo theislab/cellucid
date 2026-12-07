@@ -21,7 +21,8 @@
 export const MAD_NORMAL = 0.6744897501960817;
 
 /**
- * Median of the first `count` entries of `values`, reordering them.
+ * Median of the `count` entries of `values` from `from` (the first `count`
+ * by default), reordering them.
  *
  * A median is two order statistics, and an order statistic is one number
  * however it is found, so selecting it in place (Hoare's selection, expected
@@ -30,15 +31,16 @@ export const MAD_NORMAL = 0.6744897501960817;
  * in the same order as numpy's and R's `median`: the largest of the lower
  * half, then the selected middle.
  *
- * @param {Float64Array} values - Finite values; the first `count` are used
+ * @param {Float64Array} values - Finite values; the `count` from `from` are used
  * @param {number} count
+ * @param {number} [from] - Where the entries begin (a region of a caller's work)
  * @returns {number} NaN when `count` is zero
  */
-export function medianInPlace(values, count) {
+export function medianInPlace(values, count, from = 0) {
   if (count === 0) return NaN;
-  const middle = count >>> 1;
-  let low = 0;
-  let high = count - 1;
+  const middle = from + (count >>> 1);
+  let low = from;
+  let high = from + count - 1;
   while (low < high) {
     const pivot = values[(low + high) >>> 1];
     let i = low;
@@ -60,8 +62,8 @@ export function medianInPlace(values, count) {
   }
   const upper = values[middle];
   if (count % 2 === 1) return upper;
-  let lower = values[0];
-  for (let i = 1; i < middle; i++) {
+  let lower = values[from];
+  for (let i = from + 1; i < middle; i++) {
     if (values[i] > lower) lower = values[i];
   }
   return (lower + upper) / 2;

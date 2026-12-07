@@ -83,7 +83,7 @@ export const PAGA_METHOD = defineMethod({
     { text: 'Wolf, F. A. et al. PAGA: graph abstraction reconciles clustering with trajectory inference through a topology preserving map of single cells. Genome Biol. 20, 59 (2019).', doi: '10.1186/s13059-019-1663-x' },
     { text: 'Fruchterman, T. M. J. & Reingold, E. M. Graph drawing by force-directed placement. Softw. Pract. Exp. 21, 1129–1164 (1991).', doi: '10.1002/spe.4380211102' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The layout of the groups (pos) is made with the result by Cellucid\'s own Fruchterman–Reingold layout, not by igraph\'s in sc.pl.paga: the groups are placed elsewhere, joined alike.',
     'Of two pairs of groups with the same connectivity the tree takes the one of the smaller groups first; scipy\'s spanning tree takes the one its sort puts first, so where a tie decides it, the two trees can differ by an edge of the same connectivity.',
     'Where the neighbor graph has no distances beside it, each of its entries is counted as an edge both ways; scanpy needs the distances.',

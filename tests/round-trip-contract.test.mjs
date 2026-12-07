@@ -73,6 +73,38 @@ test.before(async () => {
   ({ encodeViewerResult: encodeViewerResultFrame } = await import('../assets/js/data/viewer-protocol.js'));
 });
 
+/**
+ * The page's computed data as the results publisher reads it
+ * (`app/compute/computed-data.js`): the results the reader presents, each
+ * made here or not, and a word after each mount. `mount` presents others
+ * and says so.
+ *
+ * @param {Array<{id: string, keys: string[], made?: boolean}>} [results] - Each result, by its obs keys
+ */
+function computedData(results = []) {
+  const listeners = new Set();
+  let mounted = null;
+  let made = null;
+  const api = {
+    mounted: () => mounted,
+    statusOf: id => (made.has(id) ? { made: made.get(id) } : null),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    mount(next) {
+      mounted = Object.freeze({
+        results: next.map(({ id, keys }) => ({ id, elements: keys.map(key => ({ slot: 'obs', key, modality: null })) })),
+        inputs: {},
+      });
+      made = new Map(next.map(({ id, made: isMade = true }) => [id, isMade]));
+      for (const listener of listeners) listener();
+    },
+  };
+  api.mount(results);
+  return api;
+}
+
 /** A DataState with a highlight page of two groups and one user-defined field. */
 function stateWithResults(pointCount = 6) {
   const state = new DataState({}, null);
@@ -98,7 +130,7 @@ test('every result reaches the host once, in original positions, and only what c
   // A subsample: the 6 open cells are rows 1, 3, 5, 7, 9, 11 of 12.
   const identity = createCellIdentity({ nObs: 12, kept: Uint32Array.of(1, 3, 5, 7, 9, 11) });
   const source = recordingSource();
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity, computed: computedData() });
   await results.resync();
   const sent = source.sent.filter(item => item.header);
   const byId = Object.fromEntries(sent.map(item => [item.header.id, item]));
@@ -156,7 +188,7 @@ test('every result reaches the host once, in original positions, and only what c
 test('a categorical result carries the colors it is shown in, in the view in focus, and goes again when they change', async () => {
   const state = stateWithResults();
   const source = recordingSource();
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }) });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }), computed: computedData() });
   await results.resync();
   const colorsSent = () => source.sent.filter(item => item.header?.id === 'user_cat_1').map(item => item.header.meta.colors);
   // Opened in Cellucid's own colors by position.
@@ -189,7 +221,7 @@ test('a dataset whose open cells are in priority order sends its results in orig
   const openOrder = Uint32Array.of(4, 0, 5, 2, 1, 3);
   const source = recordingSource();
   const results = createViewerHostResults({
-    state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6, openOrder }),
+    state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6, openOrder }), computed: computedData(),
   });
   await results.resync();
   const byId = Object.fromEntries(source.sent.filter(item => item.header).map(item => [item.header.id, item]));
@@ -211,12 +243,8 @@ test('a subsample opened in priority order sends every result in original positi
   // Rows 1, 3, 5, 7, 9, 11 of 12, opened in the order 11, 1, 9, 3, 7, 5.
   const identity = orderedCellIdentity({ nObs: 12, kept: [1, 3, 5, 7, 9, 11] });
   assert.deepEqual([...identity.openOrder], [11, 1, 9, 3, 7, 5]);
-  state.getDerivedResults().replaceOwned('signature', {
-    geneSets: [],
-    scores: [{ key: 'T score', cells: Uint32Array.of(0, 1), values: Float32Array.of(0.5, -1) }],
-  });
   const source = recordingSource();
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity, computed: computedData() });
   await results.resync();
   const byId = Object.fromEntries(source.sent.filter(item => item.header).map(item => [item.header.id, item]));
   // Open cells 0, 2 = rows 11, 9; open cells 2, 4 = rows 9, 7.
@@ -227,9 +255,6 @@ test('a subsample opened in priority order sends every result in original positi
   // Codes 0, 1, 255, 0, 1, 0 of open cells 0..5 (rows 11, 1, 9, 3, 7, 5), by row.
   assert.deepEqual([...byId.user_cat_1.cells], [1, 3, 5, 7, 9, 11]);
   assert.deepEqual([...byId.user_cat_1.values], [1, 0, 0, 1, 255, 0]);
-  // A score of open cells 0, 1 (rows 11, 1): ascending, values with their cells.
-  assert.deepEqual([...byId['signature:T score'].cells], [1, 11]);
-  assert.deepEqual([...byId['signature:T score'].values], [-1, 0.5]);
   results.dispose();
 });
 
@@ -237,7 +262,7 @@ test('each dataset a page opens is a new epoch; another dataset publishes nothin
   const state = stateWithResults();
   const identity = createCellIdentity({ nObs: 6 });
   const source = recordingSource();
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity, computed: computedData() });
   await results.resync();
   const first = source.sent.find(item => item.inventory).inventory;
   assert.match(first.epoch, /^[0-9a-f]{16}$/);
@@ -283,23 +308,122 @@ test('each dataset a page opens is a new epoch; another dataset publishes nothin
   results.dispose();
 });
 
-test('gene sets and scores an analysis holds are results too', async () => {
+test('the gene sets a marker genes result and a notebook hold are results too', async () => {
   const state = stateWithResults();
   const source = recordingSource();
   const results = createViewerHostResults({
-    state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }),
+    state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }), computed: computedData(),
   });
-  state.getDerivedResults().replaceOwned('signature', {
-    geneSets: [{ name: 'T', description: 'Gene signature', genes: ['CD3E', 'CD3D'] }],
-    scores: [{ key: 'T score', cells: Uint32Array.of(1, 3), values: Float32Array.of(0.5, -1) }],
-  });
+  state.getDerivedResults().replaceOwned('markers', { geneSets: [{ name: 'T', description: 'Marker genes', genes: ['CD3E', 'CD3D'] }] });
   state.getDerivedResults().upsertNotebookGeneSet({ name: 'B', description: '', genes: ['MS4A1'] });
+  // A Gene signature's scores are computed columns (origin `computed`): the derived results hold no score.
+  assert.throws(() => state.getDerivedResults().replaceOwned('signature', {}), /owner must be one of notebook, markers/);
   await results.resync();
   const byId = Object.fromEntries(source.sent.filter(item => item.header).map(item => [item.header.id, item]));
-  assert.deepEqual(byId['signature:T score'].header.meta, { key: 'T score', origin: 'analysis' });
-  assert.deepEqual([...byId['signature:T score'].values], [0.5, -1]);
-  assert.deepEqual(byId['signature:T'].header.meta.genes, ['CD3E', 'CD3D']);
+  assert.equal(byId['markers:T'].header.meta.origin, 'markers');
+  assert.deepEqual(byId['markers:T'].header.meta.genes, ['CD3E', 'CD3D']);
   assert.equal(byId.gene_set_1.header.meta.origin, 'notebook');
+  results.dispose();
+});
+
+test('every obs column a computation made goes as origin computed, read for it only when its values are here', async t => {
+  const state = stateWithResults();
+  t.mock.method(console, 'error', () => {});
+  // Leiden's labels, read; a count not read yet, made here; a pseudotime not
+  // in this browser; beside them the file's own `score` (stateWithResults).
+  const leiden = { key: 'leiden', kind: 'category', categories: ['0', '1'], codes: Uint8Array.of(1, 0, 1, 0, 0, 1), loaded: true };
+  const counts = { key: 'total_counts', kind: 'continuous', values: null, loaded: false };
+  const pseudotime = { key: 'dpt_pseudotime', kind: 'continuous', values: null, loaded: false };
+  state.obsData.fields.push(leiden, counts, pseudotime);
+  state.adoptComputedArrays({ obs: ['leiden', 'total_counts', 'dpt_pseudotime'], obsm: [], obsp: [] });
+  const computed = computedData([
+    { id: 'r-leiden', keys: ['leiden'] },
+    { id: 'r-qc', keys: ['total_counts'] },
+    { id: 'r-dpt', keys: ['dpt_pseudotime'], made: false },
+  ]);
+  const reads = [];
+  const failing = new Set();
+  state.ensureFieldLoaded = async index => {
+    const field = state.obsData.fields[index];
+    reads.push(field.key);
+    if (failing.has(field.key)) throw new Error('unreadable');
+    Object.assign(field, field.kind === 'category'
+      ? { codes: Uint8Array.of(1, 0, 1, 0, 0, 1), loaded: true }
+      : { values: Float32Array.of(10, 20, 30, 40, 50, 60), loaded: true });
+  };
+  const source = recordingSource();
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }), computed });
+  await results.resync();
+  const sentById = () => Object.fromEntries(source.sent.filter(item => item.header).map(item => [item.header.id, item]));
+  let byId = sentById();
+  // The pseudotime is not in this browser: reading it would run it again, so it is neither read nor sent.
+  assert.deepEqual(reads, ['total_counts']);
+  assert.ok(!('obs/dpt_pseudotime' in byId) && !('score' in byId));
+  // Each by the key the page finds it by, as the page lists it.
+  assert.deepEqual(byId['obs/leiden'].header.meta, { key: 'leiden', categories: ['0', '1'], colors: ['#ff9900', '#0077c8'], origin: 'computed' });
+  assert.equal(byId['obs/leiden'].header.kind, 'categorical');
+  assert.deepEqual([...byId['obs/leiden'].values], [1, 0, 1, 0, 0, 1]);
+  assert.deepEqual(byId['obs/total_counts'].header.meta, { key: 'total_counts', origin: 'computed' });
+  assert.deepEqual([...byId['obs/total_counts'].values], [10, 20, 30, 40, 50, 60]);
+
+  // The page releases both columns (residency): the host keeps them; nothing is read, sent or removed.
+  const quietPass = async () => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    state.emit('field:changed', {});
+    await settle();
+    t.mock.timers.runAll();
+    t.mock.timers.reset();
+  };
+  source.sent.length = 0;
+  Object.assign(leiden, { codes: null, loaded: false });
+  Object.assign(counts, { values: null, loaded: false });
+  await quietPass();
+  assert.deepEqual(source.sent, []);
+  assert.deepEqual(reads, ['total_counts']);
+
+  // Renamed while released: the host holds another name, so it is read and sent again, under the same id.
+  Object.assign(leiden, { key: 'clusters', _originalKey: 'leiden' });
+  state.emit('field:changed', {});
+  await until(() => source.sent.some(item => item.header?.id === 'obs/leiden'), 'the renamed column sent');
+  assert.deepEqual(reads, ['total_counts', 'clusters']);
+  assert.equal(sentById()['obs/leiden'].header.meta.key, 'clusters');
+
+  // The count made again under its key (Replace): another result, read and sent again.
+  source.sent.length = 0;
+  Object.assign(leiden, { codes: null, loaded: false });
+  computed.mount([{ id: 'r-leiden', keys: ['leiden'] }, { id: 'r-qc-2', keys: ['total_counts'] }, { id: 'r-dpt', keys: ['dpt_pseudotime'], made: false }]);
+  await until(() => source.sent.some(item => item.header?.id === 'obs/total_counts'), 'the count made again sent');
+  assert.deepEqual(reads, ['total_counts', 'clusters', 'total_counts']);
+  assert.deepEqual(source.sent.filter(item => item.header).map(item => item.header.id), ['obs/total_counts']);
+
+  // Leiden's result removed: its column leaves the page's list, and the host is told.
+  source.sent.length = 0;
+  state.obsData.fields.splice(state.obsData.fields.indexOf(leiden), 1);
+  state.adoptComputedArrays({ obs: ['total_counts', 'dpt_pseudotime'], obsm: [], obsp: [] });
+  computed.mount([{ id: 'r-qc-2', keys: ['total_counts'] }, { id: 'r-dpt', keys: ['dpt_pseudotime'], made: false }]);
+  await until(() => source.sent.some(item => item.removed), 'the removal sent');
+  assert.deepEqual(source.sent.map(item => item.removed?.id ?? item.header?.id), ['obs/leiden']);
+
+  // A field whose read fails is read once, not on every pass after it: a
+  // computed column and a person's own field alike.
+  const genes = { key: 'n_genes_by_counts', kind: 'continuous', values: null, loaded: false };
+  const restored = {
+    key: 'restored', kind: 'continuous', values: null, loaded: false,
+    _isUserDefined: true, _userDefinedId: 'user_obs_value_9', _fieldSource: 'obs', _operation: null, _sourceField: null,
+  };
+  state.obsData.fields.push(genes, restored);
+  state.adoptComputedArrays({ obs: ['total_counts', 'dpt_pseudotime', 'n_genes_by_counts'], obsm: [], obsp: [] });
+  failing.add('n_genes_by_counts').add('restored');
+  reads.length = 0;
+  computed.mount([
+    { id: 'r-qc-2', keys: ['total_counts', 'n_genes_by_counts'] }, { id: 'r-dpt', keys: ['dpt_pseudotime'], made: false },
+  ]);
+  await until(() => reads.length === 2, 'the two reads tried');
+  Object.assign(counts, { values: null, loaded: false });
+  await results.resync();
+  await quietPass();
+  // The resync read the count released since (nothing counts as sent then), never the two that failed.
+  assert.deepEqual(reads, ['n_genes_by_counts', 'restored', 'total_counts']);
   results.dispose();
 });
 
@@ -311,7 +435,7 @@ test('a gene set crosses by identifier, with the names shown beside it only when
     geneNames: { ids: ['ENSG00000198851', 'ENSG00000156738'] },
   };
   const source = recordingSource();
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }) });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 6 }), computed: computedData() });
   state.getDerivedResults().upsertNotebookGeneSet({ name: 'Markers', description: '', genes: ['MS4A1', 'CD3E'] });
   await results.resync();
   const set = source.sent.find(item => item.header?.kind === 'geneSet');

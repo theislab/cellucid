@@ -199,7 +199,7 @@ export const DRAW_GRAPH = defineMethod({
     { text: 'Barnes, J. & Hut, P. A hierarchical O(N log N) force-calculation algorithm. Nature 324, 446-449 (1986).', doi: '10.1038/324446a0' },
     ...START_CITES,
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The layout starts from the principal components of the latent space the graph was made from unless another start is asked, not from scanpy\'s random start (init_pos=None); a spectral start, which scanpy does not offer, is another choice, and a PAGA start is scanpy\'s.',
     'The repulsion is summed with a Barnes–Hut θ of 0.7 unless another is asked, where scanpy\'s call of fa2-modified fixes 1.2: at 1.2 the layout keeps fewer of each cell\'s neighbours than the exact sum does, and 0.7 is the largest θ that keeps as many. The scaling and the gravity, which scanpy fixes at 2 and 1, are options.',
     'A layout in 3 dimensions is offered, written as X_draw_graph_fa_3d with its record as uns draw_graph_3d; scanpy lays ForceAtlas2 out in 2 dimensions only, and writes every layout\'s record as uns draw_graph.',

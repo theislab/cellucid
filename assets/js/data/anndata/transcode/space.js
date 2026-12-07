@@ -813,6 +813,85 @@ async function forgetVersions(identity, environment, { current }) {
   return forgotten;
 }
 
+/**
+ * File every kept directory of the file whose identity was `from` under
+ * `to`: a folder of this computer that a save wrote into changed its
+ * identity (every file's name, size and time, `data/anndata/open.js`
+ * `folderIdentity`), and nothing a kept directory is made from changed (a
+ * save into a folder adds elements and rewrites only the documents that
+ * list them: `write/in-place.js`), so what is kept of the folder as it was
+ * is right for it as it is. Each directory's manifest is written again
+ * under the identity it is filed under now, and its record moves with it
+ * (`catalog.refile`); its bytes stay where they are.
+ *
+ * A directory is filed under the file's identity, or under an identity
+ * made of it: a download's, a file's kept parts' (`downloadIdentity`,
+ * `{parts}`), filed anew here; any other (a gene index's group,
+ * `kept-column-index.js`) is filed anew by `rekey(manifest)`, which answers
+ * the identity it was filed under (checked against its manifest's digest)
+ * and the one it is filed under now, or null. A directory none of these
+ * names stays as it is. Under the space's queue, as every change of what
+ * is kept here. Resolves to how many directories were filed anew; never
+ * throws.
+ *
+ * @param {Object} from
+ * @param {Object} to
+ * @param {{environment?: Object, rekey?: (manifest: Object) => ({was: Object, now: Object}|null)}} [options]
+ * @returns {Promise<number>}
+ */
+export function refileKept(from, to, { environment = globalThis, rekey = () => null } = {}) {
+  return oneAtATime(() => refileDirectories(from, to, environment, rekey)).catch(() => 0);
+}
+
+async function refileDirectories(from, to, environment, rekey) {
+  const was = await fileFields(from);
+  const now = await fileFields(to);
+  if (was.fileKey === now.fileKey) return 0;
+  const parent = await parentDirectory(environment, false);
+  if (parent === null) return 0;
+  const catalog = keptCatalog(environment);
+  // What is filed under the file itself, or under an identity made of it, and what is filed there instead.
+  const made = new Map();
+  for (const [before, after] of [[from, to], [downloadIdentity(from), downloadIdentity(to)], [{ parts: from }, { parts: to }]]) {
+    made.set(await identityDigest(before), after);
+  }
+  const source = { was: await identityDigest(from), now: await identityDigest(to) };
+  const records = new Map();
+  for (const record of await catalog.ofFile(was)) {
+    if (record.path !== pathOf(record.id)) continue;
+    let folder;
+    let read;
+    try {
+      folder = await parent.getDirectoryHandle(record.id);
+      read = await manifestOf(folder);
+    } catch {
+      continue;
+    }
+    const manifest = read?.manifest ?? null;
+    if (manifest === null || manifest.key !== record.key) continue;
+    let identity = made.get(manifest.key) ?? null;
+    if (identity === null) {
+      const named = rekey(manifest);
+      if (named === null || await identityDigest(named.was) !== manifest.key) continue;
+      identity = named.now;
+    }
+    const filed = {
+      ...manifest,
+      key: await identityDigest(identity),
+      ...now,
+      // The file it is of, as the Session panel counts files.
+      ...(manifest.source === source.was ? { source: source.now } : {}),
+    };
+    const size = await writeManifest(folder, filed);
+    records.set(record.path, {
+      ...recordOf(record.id, filed, { bytes: record.bytes - read.size + size, saves: record.saves, costMs: record.cost?.ms ?? null, now: record.used }),
+      ...(record.byReference === undefined ? {} : { byReference: record.byReference }),
+    });
+  }
+  if (records.size === 0) return 0;
+  return catalog.refile(was, now, records);
+}
+
 /** The directories this page holds for the tab's life, each with what lets it go. */
 const heldByPage = new Map();
 

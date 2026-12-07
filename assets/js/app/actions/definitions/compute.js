@@ -32,7 +32,7 @@ import { isToolOption, pythonLiteral, resolvedParams } from '../../compute/metho
 import { ELEMENT_SLOT_NAMES } from '../../../data/anndata/element-slots.js';
 import { STRUCTURES } from '../../compute/structures.js';
 import { OPTION_KINDS, sameOptionValue } from '../../analysis/options/option-schema.js';
-import { optionParamSchema } from './analysis.js';
+import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, GENE_SET, optionParamSchema } from './analysis.js';
 import { VISIBLE_CELLS_READS, arraysOfVisibleCells } from './params.js';
 
 const GROUP = 'Compute';
@@ -143,6 +143,15 @@ export function anySummarySchema(methods) {
   };
 }
 
+/**
+ * A value of an option of a method: a choice, a number, a flag, nothing, a
+ * list of choices, or one of the records an option holds (one cell of a
+ * category, some categories of a field, one gene set).
+ */
+const OPTION_VALUE = Object.freeze({
+  oneOf: [{ type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: 'string' } }, CELL_OF_CATEGORY, CATEGORIES_OF_FIELD, GENE_SET],
+});
+
 /** A value a recipe resolved, as a step answers it: a choice, a number, a flag, or a list of them. */
 const RESOLVED_VALUE = Object.freeze({ type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: ['string', 'number', 'boolean'] } });
 
@@ -170,25 +179,59 @@ const ELEMENT = Object.freeze({
   },
 });
 
-/** What a method's step answers: the result it made, where it was written, and the numbers the method answers. */
-function resultOf(method) {
+/** The result a step made, by its id, its name and where it was written: what each of a ladder's rungs is too. */
+const MADE = Object.freeze({
+  result: { type: 'string', description: 'The result\'s id: the hash of what it was computed from.' },
+  name: { type: 'string', description: 'The name it was written under.' },
+  arrays: { type: 'array', items: ELEMENT, description: 'The elements it wrote, each by its slot and key.' },
+});
+
+/** What a step answers beside the results it made: how it was asked and computed, and what its landing did. */
+function saidOf(method) {
   return {
+    notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
+    followed: { type: 'string', description: 'The data mapping\'s roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.' },
+    labelings: { type: 'array', items: { type: 'string' }, description: 'The obs fields its groupings read, one left to Automatic as it resolved.' },
+    shown: { type: 'boolean', description: 'With show: whether it was shown as asked; true unasked when a view that showed no embedding shows the one computed. False when something else was done in the view meanwhile, or as its notes say (its values not in this browser, another view in focus, no dataset shown); Show on its row shows it then.' },
+    resolved: resolvedSchema(method),
+    cite: { type: 'string', description: 'What to cite for it, the references apart by "; ".' },
+  };
+}
+
+/**
+ * What a method's step answers: the result it made, where it was written,
+ * and the numbers the method answers. A method with a sweep answers one of
+ * two forms: a run of one value that, or a ladder's, its results one a
+ * value (`rungs`, ascending, each the result, its name, its elements and
+ * its numbers), its recipe's values said once without the value each rung
+ * sets (`methods/define-method.js`, "A sweep").
+ */
+function resultOf(method) {
+  // A number answered only for some recipes (its `when`) is not required.
+  const numbers = Object.fromEntries(method.summary.map(entry => [entry.key, summarySchema(entry)]));
+  const always = method.summary.filter(entry => entry.when === null).map(entry => entry.key);
+  const said = saidOf(method);
+  const one = {
     type: 'object', additionalProperties: false,
-    // A number answered only for some recipes (its `when`) is not required.
-    required: ['result', 'name', 'arrays', ...method.summary.filter(entry => entry.when === null).map(entry => entry.key), 'notes', 'resolved', 'cite'],
+    required: ['result', 'name', 'arrays', ...always, 'notes', 'resolved', 'cite'],
+    properties: { ...MADE, ...numbers, ...said },
+  };
+  if (method.sweep === null) return one;
+  const { each, list } = method.sweep;
+  const rung = {
+    type: 'object', additionalProperties: false,
+    required: [each, 'result', 'name', 'arrays', ...always],
+    properties: { [each]: { type: 'number', description: `The ${method.options.entry(each).label.toLowerCase()} of this result.` }, ...MADE, ...numbers },
+  };
+  const ladder = {
+    type: 'object', additionalProperties: false,
+    required: ['rungs', 'notes', 'resolved', 'cite'],
     properties: {
-      result: { type: 'string', description: 'The result\'s id: the hash of what it was computed from.' },
-      name: { type: 'string', description: 'The name it was written under.' },
-      arrays: { type: 'array', items: ELEMENT, description: 'The elements it wrote, each by its slot and key.' },
-      ...Object.fromEntries(method.summary.map(entry => [entry.key, summarySchema(entry)])),
-      notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
-      followed: { type: 'string', description: 'The data mapping\'s roles it read (knn, latent, expression), apart by spaces: an input left to Automatic, the matrix it reads, what its cells follow.' },
-      labelings: { type: 'array', items: { type: 'string' }, description: 'The obs fields its groupings read, one left to Automatic as it resolved.' },
-      shown: { type: 'boolean', description: 'With show: whether it was shown as asked; true unasked when a view that showed no embedding shows the one computed. False when something else was done in the view meanwhile, or as its notes say (its values not in this browser, another view in focus, no dataset shown); Show on its row shows it then.' },
-      resolved: resolvedSchema(method),
-      cite: { type: 'string', description: 'What to cite for it, the references apart by "; ".' },
+      rungs: { type: 'array', minItems: 1, items: rung, description: `With ${list}: a result a value, ascending, each as a run of that value alone makes it.` },
+      ...said,
     },
   };
+  return { oneOf: [one, ladder] };
 }
 
 /** The pseudocode of a method's step: its action with the options that are not at their default. */
@@ -433,7 +476,7 @@ export const computeActions = Object.freeze([
   defineAction({
     type: 'compute.result',
     title: 'Read a computed result',
-    summary: 'One computed result: what it was computed from, the elements it wrote, the numbers its method answers, the scanpy line that asks for the same, where it differs from scanpy, and whether it is stale.',
+    summary: 'One computed result: what it was computed from, the elements it wrote, the numbers its method answers, the package or paper it stands for with its lines, where it differs, and whether it is stale.',
     group: GROUP,
     params: {
       type: 'object', additionalProperties: false, required: ['result'],
@@ -441,13 +484,14 @@ export const computeActions = Object.freeze([
         result: RESULT,
         top: TOP,
         component: { type: 'integer', minimum: 1, description: 'PCA: the component whose top genes it answers.' },
+        by: { type: 'string', minLength: 1, description: 'A categorical field: each column of the cells it wrote by its categories (a number\'s mean and quartiles, a labeling\'s cells a category).' },
       },
     },
     reads: [],
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['result', 'method', 'state', 'recipe', 'elements', 'summary', 'notes', 'scanpy', 'differs_from_scanpy', 'cite', 'stale', 'stale_reasons'],
+      required: ['result', 'method', 'state', 'recipe', 'elements', 'summary', 'notes', 'reference', 'reference_line', 'differs_from_reference', 'cite', 'stale', 'stale_reasons'],
       properties: {
         result: { type: 'string' },
         method: RESULT_METHOD,
@@ -499,15 +543,28 @@ export const computeActions = Object.freeze([
             },
           },
         },
+        by: {
+          type: 'array', description: 'With by: a table a column of the cells it wrote, a row a category of that field among its cells (most cells, or the highest mean, first; cells in none last), at most top rows; none for a result that is not made.',
+          items: {
+            type: 'object', additionalProperties: false, required: ['column', 'columns', 'rows', 'of'],
+            properties: {
+              column: { type: 'string', description: 'The obs column it tables.' },
+              columns: { type: 'array', items: { type: 'string' }, description: 'Numbers: group, cells, mean, median, q25, q75, without_value. A labeling: group, cells, <column>_<category> each, without_value.' },
+              rows: { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'null'] } } },
+              of: { type: 'integer', minimum: 0, description: 'How many rows the table has in all.' },
+            },
+          },
+        },
         notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
-        scanpy: { type: 'string', description: 'The lines that ask for the same in the package it stands for.' },
-        differs_from_scanpy: { type: 'array', items: { type: 'string' } },
+        reference: { type: ['string', 'null'], description: 'What it stands for, by name: the package whose function its lines call, as its authors write it, or the paper whose code they follow; null for an array a notebook pushed, which stands for nothing.' },
+        reference_line: { type: 'string', description: 'The lines that ask for the same in what it stands for, at its recipe; empty where it stands for nothing.' },
+        differs_from_reference: { type: 'array', items: { type: 'string' }, description: 'Where its results differ from what it stands for.' },
         cite: { type: 'array', items: { type: 'string' } },
         ...STALENESS,
       },
     },
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Read the computed ${quote.bare(params.result)}`,
-    code: params => `compute_result(${JSON.stringify(params.result)})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Read the computed ${quote.bare(params.result)}${params.by === undefined ? '' : ` by ${quote.bare(params.by)}`}`,
+    code: params => `compute_result(${JSON.stringify(params.result)}${params.by === undefined ? '' : `, by=${JSON.stringify(params.by)}`})`,
   }),
   defineAction({
     type: 'compute.options',
@@ -534,7 +591,7 @@ export const computeActions = Object.freeze([
               min: { type: 'number' },
               above: { type: 'number', description: 'A number it must be more than.' },
               max: { type: 'number' },
-              default: { type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: 'string' } },
+              default: OPTION_VALUE,
               default_text: { type: 'string', description: 'What the default stands for, where that follows the data.' },
               help: { type: 'string', description: 'What it does, as its (i) says it.' },
               in_tool: { type: 'boolean', description: 'Whether the method\'s agent tool lists it.' },
@@ -563,8 +620,8 @@ export const computeActions = Object.freeze([
             type: 'object', additionalProperties: false, required: ['option', 'value'],
             properties: {
               option: { type: 'string', minLength: 1 },
-              // Any value an option of a method takes but the cells (a parameter of their own): a word, a number, a truth or nothing, or a list of choices.
-              value: { type: ['string', 'number', 'boolean', 'null', 'array'], items: { type: 'string' } },
+              // Any value an option of a method takes but the cells (a parameter of their own).
+              value: OPTION_VALUE,
             },
           },
         },

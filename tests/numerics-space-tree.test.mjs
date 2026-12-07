@@ -1,6 +1,8 @@
 /**
- * The space tree and its Barnes–Hut sums (`assets/js/numerics/space-tree.js`,
- * `programs/space-tree.js`): what ForceAtlas2's repulsion is summed on.
+ * The space tree, its Barnes–Hut sums and its nearest points
+ * (`assets/js/numerics/space-tree.js`, `programs/space-tree.js`,
+ * `programs/layout-neighbors.js`): what ForceAtlas2's repulsion is summed
+ * on, and what a layout's kept share counts.
  *
  * - The codes: the cells' bits interleaved, the box's far face in its last
  *   cells, every code 0 where the points are at one place.
@@ -16,6 +18,13 @@
  *   falling with θ.
  * - The program: rows with no place, a tree smaller than the one before it
  *   in the same buffers, what is refused, nothing made by a call.
+ * - The nearest: each node's box its points' least and greatest values;
+ *   every point's `k` nearest those of a search of every pair, an equal
+ *   distance to the smaller row, whatever the tree's leaves, levels and cut
+ *   and on sets made to tie and to round at the cells' faces; points at one
+ *   place measured a few at a time, not a pair each; the program's lists by
+ *   row, −1 past the points there are and for a row with no place, which no
+ *   list names; what it refuses.
  *
  * The same bits on gangs, transports and engines: the program's examples
  * (`numerics-programs.test.mjs` and the determinism specs).
@@ -24,10 +33,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { LAYOUT_NEIGHBORS, examplePositions } from '../assets/js/numerics/programs/layout-neighbors.js';
 import { SPACE_TREE } from '../assets/js/numerics/programs/space-tree.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import {
-  LINKS, NONE, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, mortonCode, nodeStride, nodesOfRange, rowPlaced, sumTopNodes, treeBox,
+  LINKS, NONE, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, boxNodes, boxStride, boxTopNodes, mortonCode, nearestInTree, nodeStride, nodesOfRange, rowPlaced,
+  sumTopNodes, treeBox,
 } from '../assets/js/numerics/space-tree.js';
 import { arraysMade } from './helpers/arrays-made.mjs';
 
@@ -79,7 +90,11 @@ function treeOf(positions, masses, { dim, levels = TREE_LEVELS[dim], leafPoints,
   for (let u = 0; u < ranges; u++) nodesOfRange(codes, n, dim, levels, leafPoints, width, u, first, nodes, links, points, inOrder, facts, 0, box.length);
   sumTopNodes(nodes, links, ranges * levels, dim, box, 0);
   const root = first[0] < 0 ? -1 - first[0] : ranges * levels + first[0];
-  return { nodes, links, root, points, masses: inOrder, codes, box, n, used, front: ranges * levels };
+  // Each node's box, range by range from where its nodes begin, then the front.
+  const boxes = new Float64Array(used * boxStride(dim)).fill(NaN);
+  for (let u = 0; u < ranges; u++) boxNodes(links, points, dim, boxes, facts[box.length + u], facts[box.length + u + 1]);
+  boxTopNodes(links, boxes, ranges * levels, dim);
+  return { nodes, links, root, points, masses: inOrder, codes, box, n, used, front: ranges * levels, boxes, rows: Int32Array.from(order) };
 }
 
 /** The direct sums over the points in order. */
@@ -351,5 +366,125 @@ test('a range\'s nodes, the front\'s sums and the walk make no array', () => {
     nodesOfRange(tree.codes, tree.n, 2, 16, 8, 100, 3, first, null, null, null, null, null, 0, 0);
     sumTopNodes(tree.nodes, tree.links, tree.front, 2, tree.box, 0);
     barnesHutSums(tree.nodes, tree.links, tree.root, tree.points, tree.masses, 2, 1.2, 0, tree.n, sums);
+  }), {});
+});
+
+/** Planted positions a search of the nearest must not be misled by, by name: `dim` values a point. */
+const NEAREST_PLANTED = {
+  ...PLANTED,
+  // Values a quarter apart: many distances are equal, so the smaller row must win them.
+  'on a coarse grid': (rng, n, dim) => Float64Array.from({ length: n * dim }, () => rng.below(24) / 4),
+  // Values a few units in the last place apart, far from the origin: their cells' faces are where rounding put them.
+  'a few ulps apart, far from the origin': (rng, n, dim) => Float64Array.from({ length: n * dim }, () => 4096 + rng.below(9) * 2 ** -40),
+};
+
+/** Each point's `k` nearest other points by squared distance summed by axis, an equal distance to the smaller row: rows of `k`, −1 past the others. */
+function bruteNearest(positions, n, dim, k) {
+  const near = new Int32Array(n * k).fill(NONE);
+  for (let i = 0; i < n; i++) {
+    const others = [];
+    for (let j = 0; j < n; j++) {
+      if (j === i || !rowPlaced(positions, j, dim) || !rowPlaced(positions, i, dim)) continue;
+      let d = 0;
+      for (let axis = 0; axis < dim; axis++) d += (positions[j * dim + axis] - positions[i * dim + axis]) ** 2;
+      others.push([d, j]);
+    }
+    others.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    others.slice(0, k).forEach(([, j], s) => { near[i * k + s] = j; });
+  }
+  return near;
+}
+
+/** Every point's `k` nearest by `nearestInTree`, by row, and the walks' work. */
+function treeNearest(tree, dim, k) {
+  const near = new Int32Array(tree.n * k);
+  const distance = new Float64Array(k);
+  let work = 0;
+  for (let p = 0; p < tree.n; p++) work += nearestInTree(tree.links, tree.boxes, tree.root, tree.points, tree.rows, dim, k, p, tree.n, near, tree.rows[p] * k, distance);
+  return { near, work };
+}
+
+for (const dim of [2, 3]) {
+  test(`${dim}D: each node's box is its points' least and greatest value on each axis`, () => {
+    const rng = makeStream(60 + dim);
+    for (const [name, plant] of Object.entries(NEAREST_PLANTED)) {
+      for (const [leafPoints, width] of [[1, 9], [8, 64], [TREE_LEAF_POINTS, 400]]) {
+        const tree = treeOf(plant(rng, 400, dim), massesOf(rng, 400), { dim, leafPoints, width });
+        for (let id = 0; id < tree.used; id++) {
+          const [start, end] = [tree.links[id * LINKS + START], tree.links[id * LINKS + END]];
+          if (end === 0) continue;
+          for (let axis = 0; axis < dim; axis++) {
+            const values = Array.from({ length: end - start }, (_, t) => tree.points[(start + t) * dim + axis]);
+            assert.equal(tree.boxes[id * boxStride(dim) + axis], Math.min(...values), `${name}, node ${id}`);
+            assert.equal(tree.boxes[id * boxStride(dim) + dim + axis], Math.max(...values), `${name}, node ${id}`);
+          }
+        }
+      }
+    }
+  });
+
+  test(`${dim}D: every point's k nearest are a search of every pair's, an equal distance to the smaller row, whatever the tree's leaves, levels and cut`, () => {
+    const rng = makeStream(70 + dim);
+    const n = 260;
+    for (const [name, plant] of Object.entries(NEAREST_PLANTED)) {
+      const positions = plant(rng, n, dim);
+      const masses = massesOf(rng, n);
+      for (const k of [1, 6, 17, n - 1, n + 4]) {
+        const expected = bruteNearest(positions, n, dim, k);
+        for (const [leafPoints, levels, width] of [[TREE_LEAF_POINTS, TREE_LEVELS[dim], 64], [1, TREE_LEVELS[dim], 7], [2, 2, n], [8, 3, 13]]) {
+          const tree = treeOf(positions, masses, { dim, leafPoints, levels, width });
+          assert.deepEqual(treeNearest(tree, dim, k).near, expected, `${name}, k ${k}, leaves of ${leafPoints}, ${levels} levels, ranges of ${width}`);
+        }
+      }
+    }
+  });
+}
+
+test('points at one place are measured a few at a time, not a pair each', () => {
+  for (const dim of [2, 3]) {
+    const rng = makeStream(81);
+    const n = 6000;
+    // Every point but a few at one place: their nearest are each other, by row.
+    const positions = Float64Array.from({ length: n * dim }, (_, t) => (Math.floor(t / dim) < 40 ? rng.unit() * 10 : 3));
+    const tree = treeOf(positions, massesOf(rng, n), { dim, leafPoints: 8, width: 100 });
+    const k = 5;
+    const { near, work } = treeNearest(tree, dim, k);
+    assert.deepEqual(near.subarray(100 * k, 101 * k), Int32Array.of(40, 41, 42, 43, 44), `${dim}D: a point at the place`);
+    assert.deepEqual(near.subarray(40 * k, 41 * k), Int32Array.of(41, 42, 43, 44, 45), `${dim}D: the first point at the place`);
+    assert.ok(work < (n * n) / 50, `${dim}D: the walks measured ${work} points and nodes, against ${n * n} pairs`);
+  }
+});
+
+test('the program: each row\'s k nearest by row, −1 past the others there are; a row with no place has none and is in no list', () => {
+  const rng = makeStream(91);
+  for (const [dim, rows, k] of [[2, 700, 9], [3, 400, 4], [2, 3, 5], [3, 1, 2]]) {
+    const positions = examplePositions(rng, { rows, dim, unplaced: rows > 3 ? [0, 7, rows - 1] : [1], together: Math.min(rows, 30) });
+    const { outputs, summary } = runInline(LAYOUT_NEIGHBORS, { params: { k, dim }, inputs: { positions }, guard: true });
+    assert.deepEqual(outputs.near, bruteNearest(positions, rows, dim, k), `${dim}D, ${rows} rows, k ${k}`);
+    const unplaced = Array.from({ length: rows }, (_, i) => i).filter(i => !rowPlaced(positions, i, dim));
+    assert.equal(summary.placed, rows - unplaced.length);
+    for (const i of unplaced) {
+      assert.ok(outputs.near.subarray(i * k, (i + 1) * k).every(j => j === NONE), `row ${i} has no list`);
+      assert.ok(!outputs.near.includes(i), `row ${i} is in no list`);
+    }
+  }
+});
+
+test('the program refuses what is no layout, by name', () => {
+  const run = (params, length = 8) => () => runInline(LAYOUT_NEIGHBORS, { params, inputs: { positions: new Float32Array(length) } });
+  for (const [params, length] of [[{ k: 0, dim: 2 }], [{ k: 1.5, dim: 2 }], [{ k: 3, dim: 4 }], [{ k: 3, dim: 1 }], [{ k: 3, dim: 3 }, 8]]) {
+    assert.throws(run(params, length), /Program 'layout-neighbors'/, JSON.stringify(params));
+  }
+});
+
+test('the boxes and the search make no array', () => {
+  const rng = makeStream(95);
+  const tree = treeOf(PLANTED.uniform(rng, 900, 3), massesOf(rng, 900), { dim: 3, leafPoints: 8, width: 100 });
+  const near = new Int32Array(900 * 7);
+  const distance = new Float64Array(7);
+  assert.deepEqual(arraysMade(() => 'the boxes and the search', () => {
+    boxNodes(tree.links, tree.points, 3, tree.boxes, tree.front, tree.used);
+    boxTopNodes(tree.links, tree.boxes, tree.front, 3);
+    for (let p = 0; p < 900; p++) nearestInTree(tree.links, tree.boxes, tree.root, tree.points, tree.rows, 3, 7, p, 900, near, tree.rows[p] * 7, distance);
   }), {});
 });

@@ -22,8 +22,9 @@ import {
 import { createScriptedProvider } from '../assets/js/app/agent/providers/scripted.js';
 import { AGENT_SCRIPT_GLOBAL, providersForPage } from '../assets/js/app/agent/providers/index.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
-import { catalogDocument } from '../assets/js/app/actions/catalog.js';
+import { catalogDocument, toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { mcpToolsOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
+import { METHODS } from '../assets/js/app/compute/methods/index.js';
 
 const TOOLS = mcpToolsOf(catalogDocument(getActionCatalog()));
 
@@ -389,11 +390,18 @@ test('OpenAI: every tool of the catalogue is strict where its schema allows, and
     const schema = TOOLS.find(tool => tool.name === name).inputSchema;
     assert.equal(strictSchemaOf(schema), null);
   }
-  for (const { name, inputSchema } of TOOLS.filter(tool => tool.inputSchema.additionalProperties !== false)) {
+  const unlisted = TOOLS.filter(tool => tool.inputSchema.additionalProperties !== false);
+  const methodTools = new Set(METHODS.map(method => toolNameOf(method.action)));
+  for (const { name, inputSchema } of unlisted) {
+    assert.ok(methodTools.has(name), `${name} takes parameters it does not list, which only a Compute method's tool does`);
     assert.ok(loose.includes(name), `${name} takes parameters it does not list`);
     assert.deepEqual(argsFromStrict(inputSchema, { not_listed: 3 }), { not_listed: 3 }, `${name}: a parameter it does not list reaches the action`);
   }
-  assert.ok(loose.length < tools.length / 10, `most tools are strict (${loose.join(', ')})`);
+  // A Compute method's tool lists its main options and takes every other of the method by name (compute_options
+  // lists them), so it is loose by design, one a method; the share holds only the tools loose for the null rule,
+  // which a schema can avoid by giving the null one meaning.
+  const nullable = loose.filter(name => !unlisted.some(tool => tool.name === name));
+  assert.ok(nullable.length < tools.length / 10, `most tools are strict (${nullable.join(', ')})`);
 });
 
 test('OpenAI: a strict schema says in words what strict mode lacks, and a strict call\'s nulls are taken out again', () => {

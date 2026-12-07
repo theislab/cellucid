@@ -11,7 +11,9 @@
  * Entry:
  *   key       the record key
  *   kind      'select' | 'segmented' | 'number' | 'boolean' | 'text' |
- *             'flags' | 'groups' | 'gene-sets' | 'variable' (null or
+ *             'flags' | 'groups' | 'gene-sets' (a list of `{name, genes}`;
+ *             with `single: true`, one set `{name, genes}`, or null while
+ *             none is chosen) | 'variable' (null or
  *             `{type, key}` of one of `types`, checked by
  *             `context.variableExists(type, key)`) | 'cells' (the cells
  *             something is computed on: `"all"`, `"visible"`,
@@ -25,7 +27,10 @@
  *             categorical `obs` key as the page presents it, or null for
  *             what `automatic` says: `'none'`, no labeling, `'sample'`,
  *             the sample field by its name, or `'cluster'`, a clustering by
- *             its name, else the first categorical field) | 'genes' (a boolean column of
+ *             its name, else the first categorical field; on a `required`
+ *             labeling, which has no `automatic`, null is none chosen yet;
+ *             and `false` where it declares `explicitNone`, no labeling
+ *             chosen in so many words) | 'genes' (a boolean column of
  *             the genes the method reads, or null for the newest gene
  *             selection) | 'result' (a computed result by an element it
  *             wrote, `slot/key`, or null for the newest one) | 'cell' (one
@@ -37,10 +42,18 @@
  *             position is another cell, still has what to start from; null
  *             while none is chosen) | 'categories' (some categories of one
  *             categorical field, `{field, categories}`, or null for what the
- *             method finds by itself) | 'pseudotime' (a numeric `obs` key,
+ *             method finds by itself, or what the option's `defaultText`
+ *             says null is: Leiden refines none, every cell; on a `required`
+ *             one, none chosen yet) | 'pseudotime' (a numeric `obs` key,
  *             stored or computed, or null for the one the data offers) |
  *             'embedding' (an `obsm` key of 2 or 3 columns, stored or
- *             computed, or null for the one the view in focus shows). With a context,
+ *             computed, or null for what `automatic` says: the one the view
+ *             in focus shows, or the layout of the other dimension of the
+ *             one another option reads; and `false` where it declares
+ *             `explicitNone`, no embedding chosen in so many words) |
+ *             'numbers' (a list of distinct numbers, each within the
+ *             bounds a `number` takes, in the order given: several values
+ *             of one thing at once, Leiden's resolutions of a ladder). With a context,
  *             `context.cellsRefusal(value)`, `context.latentRefusal(key)`,
  *             `context.graphRefusal(key)`, `context.matrixRefusal(value)`,
  *             `context.labelingRefusal(key)`, `context.genesRefusal(key)`,
@@ -48,7 +61,9 @@
  *             record)`, `context.categoriesRefusal(value, record)`,
  *             `context.pseudotimeRefusal(key)` and
  *             `context.embeddingRefusal(key)` say why the open dataset has
- *             none such, or null
+ *             none such, or null. An `expression` option says what its
+ *             null reads (`automatic`: `'counts'`, the default, the counts
+ *             else the mapped matrix; `'mapped'`, the mapped matrix)
  *   label     sentence case, no colon
  *   tip       the (i) tip registry key (`ui/components/info-tips.js`)
  *   group     'essentials' (always shown) or the id of a declared group
@@ -57,22 +72,49 @@
  *             or `(context, record) => [{value, label, unusable?}]`. A
  *             choice the data rules out says why with `unusable(context,
  *             record) => string|null` (a clause: "needs counts"): it stays
- *             a choice, drawn disabled with its reason and refused with it
- *   automatic labeling: what null means, `'none'`, `'sample'` or `'cluster'`
+ *             a choice, drawn disabled with its reason and refused with it.
+ *             A choice whose meaning is what a domain of the state holds
+ *             now (values "as Expression values shows them") names it,
+ *             `reads: '<domain>'`: what is computed of it reads that domain
+ *             (`app/compute/resolve.js`)
+ *   automatic labeling: what null means, `'none'`, `'sample'` or `'cluster'`;
+ *             left out of a `required` labeling, whose field a person names.
+ *             embedding: left out, the one the view in focus shows;
+ *             `{otherDimensionOf: '<key>'}`, the layout of the same basis
+ *             in the other of 2 and 3 dimensions of the embedding the
+ *             option `<key>` reads (`X_umap_3d` of `X_umap`), so a second
+ *             layout compared with a first starts at its other dimension
+ *             expression: `'counts'` (the default) or `'mapped'`;
+ *             gene-sets of one set: the set null reads (`{name, genes}`,
+ *             one Cellucid ships: the cell cycle's lists)
+ *   single    gene-sets: `true` for one set rather than a list
+ *   explicitNone  labeling, embedding (`EXPLICIT_NONE_KINDS`): `{label,
+ *             means}`, the choice of nothing, whose value is `false` (`'One
+ *             sample'`, `'the cells are one sample'`; `'None'`, `'one
+ *             layout alone'`): nothing chosen in so many words, apart from
+ *             null, which is Automatic or none chosen yet; an input it names
+ *             then reads nothing. Not on a labeling whose null already reads
+ *             none (`automatic: 'none'`)
  *   min, max  number bounds (inclusive); `integer: true` for whole numbers;
  *             `above` a bound the value must be more than; `values` the
- *             only numbers allowed (2 or 3 dimensions)
- *   nullable  number, text: `true` when the value may be null (a blank
- *             field: "every column", "the usual name")
+ *             only numbers allowed (2 or 3 dimensions). On `numbers`, the
+ *             bounds of each number of the list
+ *   preset    numbers: `{label, value}`, a list the form fills in with one
+ *             button (Leiden's "Ladder"), within the bounds
+ *   nullable  number, numbers, text: `true` when the value may be null (a
+ *             blank field: "every column", "the usual name", "one
+ *             resolution")
  *   required  `true` on an option whose null means nothing is chosen yet
- *             (`REQUIRABLE_KINDS`; its default is null): a draft may hold
+ *             (`REQUIRABLE_KINDS`; its default is null; a labeling that is
+ *             required has no `automatic`): a draft may hold
  *             null (a form being filled, a session saving it), a record that
  *             runs may not, and is refused with "<label> is needed"
  *             (`validate`'s `draft`)
  *   when      `(record, context) => boolean`: shown and applied only then
  *   check     `(value, record, context) => string|null`: a further rule,
  *             returning the reason a value is refused
- *   defaultText  how the docs table states a default that depends on data
+ *   defaultText  how the docs table states a default that depends on data;
+ *             of a `categories` option, what null is wherever it is said
  *   pages     select: `true` when its choices are the highlight pages (a
  *             page's id in the record; the actions name it by its name)
  *   names     select: the slot of the stored array the option's value is
@@ -108,6 +150,8 @@
 import { RESULT_NAME_PATTERN } from '../../actions/schema.js';
 import { expressionMatrixName } from '../../../data/data-mapping.js';
 import { isObjectRecord } from '../../../utils/exact-record.js';
+import { formatCountOf } from '../../../utils/format-units.js';
+import { lowerFirst } from '../../../utils/text-case.js';
 
 
 /** A cell scope's values (Cells, Within) as an agent's action names them (`means`). */
@@ -123,7 +167,7 @@ const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
 
 export const OPTION_KINDS = Object.freeze([
   'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
-  'cells', 'latent', 'embedding', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime',
+  'cells', 'latent', 'embedding', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime', 'numbers',
 ]);
 
 /**
@@ -133,8 +177,47 @@ export const OPTION_KINDS = Object.freeze([
  */
 const REQUIRABLE_KINDS = Object.freeze({
   cell: () => 'a category (its earliest cell) or one cell of it',
+  categories: () => 'a categorical field and its categories',
+  'gene-sets': () => 'a gene set with a gene',
   variable: entry => `a variable of ${(entry.types ?? []).join(' or ')}`,
+  labeling: entry => (entry.explicitNone === undefined ? 'a categorical field' : `a categorical field, or ${explicitNoneWords(entry.explicitNone)}`),
 });
+
+/** The parts of an `explicitNone`: the words of its choice, and what it means. */
+const EXPLICIT_NONE_PARTS = Object.freeze(['label', 'means']);
+
+/**
+ * The kinds an option may declare an explicit none of (`explicitNone`,
+ * `false`): those whose input a plan can read nothing of
+ * (`app/compute/resolve.js`): a labeling (every cell together) and an
+ * embedding (no layout).
+ */
+const EXPLICIT_NONE_KINDS = Object.freeze(['labeling', 'embedding']);
+
+/** The part of an embedding's `automatic`: the option whose embedding's other dimension its null reads. */
+const EMBEDDING_AUTOMATIC_PARTS = Object.freeze(['otherDimensionOf']);
+
+/**
+ * An explicit none inside a sentence: its label as a word of the
+ * sentence and what it means ("one sample (the cells are one sample)").
+ *
+ * @param {{label: string, means: string}} explicitNone
+ * @returns {string}
+ */
+function explicitNoneWords({ label, means }) {
+  return `${lowerFirst(label)} (${means})`;
+}
+
+/**
+ * Values joined as the values an option takes are said: "a", "a, or b",
+ * "a, b, or c".
+ *
+ * @param {string[]} words
+ * @returns {string}
+ */
+function orList(words) {
+  return words.length === 1 ? words[0] : `${words.slice(0, -1).join(', ')}, or ${words.at(-1)}`;
+}
 
 /**
  * The kinds whose value is one column's key, or null for Automatic: what
@@ -168,6 +251,13 @@ const RESULT_NAME = new RegExp(RESULT_NAME_PATTERN, 'u');
  * `automaticLabelingKey`).
  */
 const LABELING_AUTOMATIC = Object.freeze(['none', 'sample', 'cluster']);
+
+/**
+ * What null means for an option of kind `expression` (its `automatic`):
+ * the counts, else the mapped matrix (`counts`, the default); the mapped
+ * matrix (`mapped`). `app/compute/candidates.js` `matrixRead` answers it.
+ */
+const MATRIX_AUTOMATIC = Object.freeze(['counts', 'mapped']);
 
 const ESSENTIALS = 'essentials';
 
@@ -232,6 +322,9 @@ function validateEntry(entry, groupIds, keys) {
         }
         requireText(choice.label, `Option "${key}" choice label`);
         requireAliases(choice, key);
+        if (choice.reads !== undefined && (typeof choice.reads !== 'string' || choice.reads.length === 0)) {
+          throw new TypeError(`Option "${key}" choice "${choice.value}" reads names the state domain its meaning follows, or is left out`);
+        }
         if (choice.unusable !== undefined && typeof choice.unusable !== 'function') {
           throw new TypeError(`Option "${key}" choice "${choice.value}" unusable is a function of the context, saying why the data rules it out`);
         }
@@ -252,25 +345,65 @@ function validateEntry(entry, groupIds, keys) {
       throw new TypeError(`Option "${key}" ${name} must be a function`);
     }
   }
-  if (entry.kind === 'number') {
+  if (entry.kind === 'number' || entry.kind === 'numbers') {
     for (const bound of ['min', 'max', 'above']) {
       if (entry[bound] !== undefined && !Number.isFinite(entry[bound])) {
         throw new TypeError(`Option "${key}" ${bound} must be finite`);
       }
     }
-    if (entry.values !== undefined && (!Array.isArray(entry.values) || entry.values.length === 0 ||
-      entry.values.some(value => !Number.isFinite(value)) || new Set(entry.values).size !== entry.values.length)) {
-      throw new TypeError(`Option "${key}" values are the distinct numbers it may be`);
-    }
   }
-  if (entry.nullable !== undefined && (entry.nullable !== true || !['number', 'text'].includes(entry.kind))) {
-    throw new TypeError(`Option "${key}" nullable is true on a number or a text, or left out`);
+  if (entry.kind === 'number' && entry.values !== undefined && (!Array.isArray(entry.values) || entry.values.length === 0 ||
+    entry.values.some(value => !Number.isFinite(value)) || new Set(entry.values).size !== entry.values.length)) {
+    throw new TypeError(`Option "${key}" values are the distinct numbers it may be`);
   }
-  if (entry.required !== undefined && (entry.required !== true || !Object.hasOwn(REQUIRABLE_KINDS, entry.kind) || entry.default !== null)) {
+  if (entry.preset !== undefined && (entry.kind !== 'numbers' || !isObjectRecord(entry.preset) || Object.keys(entry.preset).length !== 2
+    || !isSentenceCase(entry.preset.label) || refuseNumbers(entry, entry.preset.value) !== null)) {
+    throw new TypeError(`Option "${key}" preset is { label, value } on a numbers option: a sentence-case label and a list it takes, or left out`);
+  }
+  if (entry.nullable !== undefined && (entry.nullable !== true || !['number', 'numbers', 'text'].includes(entry.kind))) {
+    throw new TypeError(`Option "${key}" nullable is true on a number, a numbers or a text, or left out`);
+  }
+  if (entry.single !== undefined && (entry.single !== true || entry.kind !== 'gene-sets')) {
+    throw new TypeError(`Option "${key}" single is true on a gene-sets option of one set, or left out`);
+  }
+  if (entry.kind === 'gene-sets' && (entry.single === true ? entry.default !== null && refuseValue(entry, entry.default) !== null : !Array.isArray(entry.default))) {
+    throw new TypeError(`Option "${key}" has a default of its kind: ${entry.single === true ? 'one set { name, genes }, or null' : 'a list of sets'}`);
+  }
+  if (entry.required !== undefined && (entry.required !== true || !Object.hasOwn(REQUIRABLE_KINDS, entry.kind) || entry.default !== null || (entry.kind === 'gene-sets' && entry.single !== true))) {
     throw new TypeError(`Option "${key}" required is true on a ${Object.keys(REQUIRABLE_KINDS).join(' or ')} whose default is null (nothing chosen yet), or left out`);
   }
-  if ((entry.kind === 'labeling') !== LABELING_AUTOMATIC.includes(entry.automatic)) {
-    throw new TypeError(`Option "${key}" automatic says what a labeling left to Automatic is (${LABELING_AUTOMATIC.join(' or ')}), on a labeling only`);
+  if (entry.kind === 'labeling') {
+    // A labeling a person must name has no Automatic; every other says what its null reads.
+    if (entry.required === true ? entry.automatic !== undefined : !LABELING_AUTOMATIC.includes(entry.automatic)) {
+      throw new TypeError(`Option "${key}" automatic says what a labeling left to Automatic is (${LABELING_AUTOMATIC.join(' or ')}), on a labeling a person need not name: a required one has none`);
+    }
+  } else if (entry.kind === 'gene-sets') {
+    // What null reads: a set of genes, on an option of one set that holds it by default.
+    if (entry.automatic !== undefined && (entry.single !== true || entry.default !== null || !isGeneSet(entry.automatic) || entry.automatic.genes.length === 0)) {
+      throw new TypeError(`Option "${key}" automatic is the gene set { name, genes } its null reads, on an option of one set whose default is null`);
+    }
+  } else if (entry.kind === 'expression') {
+    if (entry.automatic !== undefined && !MATRIX_AUTOMATIC.includes(entry.automatic)) {
+      throw new TypeError(`Option "${key}" automatic says what a matrix left to Automatic is (${MATRIX_AUTOMATIC.join(' or ')}), or is left out for the counts`);
+    }
+  } else if (entry.kind === 'embedding') {
+    // The other option is checked once every option is known (`defineOptions`).
+    const automatic = entry.automatic;
+    if (automatic !== undefined && (!isObjectRecord(automatic) || Object.keys(automatic).some(part => !EMBEDDING_AUTOMATIC_PARTS.includes(part))
+      || typeof automatic.otherDimensionOf !== 'string' || automatic.otherDimensionOf === key)) {
+      throw new TypeError(`Option "${key}" automatic is { otherDimensionOf: '<another embedding option>' }, the layout of the other dimension of the embedding that option reads, or is left out for the one the view in focus shows`);
+    }
+  } else if (entry.automatic !== undefined) {
+    throw new TypeError(`Option "${key}" automatic says what a labeling, an embedding or a matrix left to Automatic is, on those only`);
+  }
+  if (entry.explicitNone !== undefined) {
+    const none = entry.explicitNone;
+    if (!EXPLICIT_NONE_KINDS.includes(entry.kind) || !isObjectRecord(none) || Object.keys(none).some(part => !EXPLICIT_NONE_PARTS.includes(part))
+      || !isSentenceCase(none.label) || typeof none.means !== 'string' || none.means === '' || none.means.trim() !== none.means) {
+      throw new TypeError(`Option "${key}" explicitNone is { label, means } on a ${EXPLICIT_NONE_KINDS.join(' or ')}: the sentence-case words of its choice of nothing, and what that means`);
+    }
+    // Two values for one meaning would be two recipes of one result.
+    if (entry.automatic === 'none') throw new TypeError(`Option "${key}" explicitNone says no field, which its null left to Automatic reads already`);
   }
 }
 
@@ -333,6 +466,12 @@ export function choicesOf(entry, context, record) {
 
 const isName = value => typeof value === 'string' && value.length > 0;
 
+/** Whether `value` is one gene set: `{name, genes}`, a name of some text and genes each named. */
+function isGeneSet(value) {
+  return isObjectRecord(value) && Object.keys(value).length === 2 && typeof value.name === 'string' && value.name.trim().length > 0 &&
+    Array.isArray(value.genes) && value.genes.every(gene => typeof gene === 'string' && gene.length > 0);
+}
+
 /** Whether `value` is some categories of one field by name, `{field, categories}`: each category once, at least one. */
 function isCategoriesOfField(value) {
   return isObjectRecord(value) && Object.keys(value).length === 2 && isName(value.field) &&
@@ -355,6 +494,53 @@ function isCellValue(value) {
 /** A `cell` value with its three keys in their order: one cell has one form, so two records that mean it compare equal. */
 function canonicalCell(value) {
   return { field: value.field, category: value.category, cell: value.cell ?? null };
+}
+
+/**
+ * The values an option of a keyed kind takes, in a sentence: the key, its
+ * explicit none, and Automatic where null is one.
+ *
+ * @param {object} entry
+ * @param {string} what - What the key names (`KEYED_KINDS`)
+ * @returns {string}
+ */
+function keyedValuesWords(entry, what) {
+  return orList([
+    what,
+    ...(entry.explicitNone === undefined ? [] : [`false for ${explicitNoneWords(entry.explicitNone)}`]),
+    ...(entry.required === true ? [] : ['left to Automatic']),
+  ]);
+}
+
+/**
+ * The reason `value` is not one number an option of kind `number` takes
+ * (its bounds, whole, its `values`), or null.
+ */
+function refuseNumber(entry, value, label) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return `${label} must be a number`;
+  if (entry.integer === true && !Number.isSafeInteger(value)) return `${label} must be a whole number`;
+  if (entry.values !== undefined && !entry.values.includes(value)) return `${label} must be ${entry.values.join(' or ')}`;
+  if (entry.min !== undefined && value < entry.min) return `${label} must be at least ${entry.min}`;
+  if (entry.above !== undefined && value <= entry.above) return `${label} must be more than ${entry.above}`;
+  if (entry.max !== undefined && value > entry.max) return `${label} must be at most ${entry.max}`;
+  return null;
+}
+
+/**
+ * The reason `value` is not a list an option of kind `numbers` takes, or
+ * null: one or more numbers, each as a `number` of its bounds is, none
+ * twice (each is one value of the same thing: a repeat would ask for it
+ * twice).
+ */
+function refuseNumbers(entry, value) {
+  const label = entry.label;
+  if (!Array.isArray(value) || value.length === 0) return `${label} must be a list of one or more numbers`;
+  for (const item of value) {
+    const reason = refuseNumber(entry, item, `Each of ${lowerFirst(label)}`);
+    if (reason !== null) return reason;
+  }
+  const repeated = value.find((item, at) => value.indexOf(item) !== at);
+  return repeated === undefined ? null : `${label} holds ${repeated} twice`;
 }
 
 /**
@@ -394,15 +580,18 @@ function refuseValue(entry, value, record, context, draft = false) {
       }
       break;
     }
-    case 'number':
+    case 'number': {
       if (value === null && entry.nullable === true) break;
-      if (typeof value !== 'number' || !Number.isFinite(value)) return `${label} must be a number`;
-      if (entry.integer === true && !Number.isSafeInteger(value)) return `${label} must be a whole number`;
-      if (entry.values !== undefined && !entry.values.includes(value)) return `${label} must be ${entry.values.join(' or ')}`;
-      if (entry.min !== undefined && value < entry.min) return `${label} must be at least ${entry.min}`;
-      if (entry.above !== undefined && value <= entry.above) return `${label} must be more than ${entry.above}`;
-      if (entry.max !== undefined && value > entry.max) return `${label} must be at most ${entry.max}`;
+      const reason = refuseNumber(entry, value, label);
+      if (reason !== null) return reason;
       break;
+    }
+    case 'numbers': {
+      if (value === null && entry.nullable === true) break;
+      const reason = refuseNumbers(entry, value);
+      if (reason !== null) return reason;
+      break;
+    }
     case 'boolean':
       if (typeof value !== 'boolean') return `${label} must be on or off`;
       break;
@@ -426,7 +615,7 @@ function refuseValue(entry, value, record, context, draft = false) {
     }
     case 'categories': {
       if (value === null) break;
-      if (!isCategoriesOfField(value)) return `${label} must be { field, categories }, some categories of a categorical field, or left to be found automatically`;
+      if (!isCategoriesOfField(value)) return `${label} must be { field, categories }, some categories of a categorical field, or null (${lowerFirst(describeValue(entry, null))})`;
       const reason = context?.categoriesRefusal?.(value, record) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
@@ -452,8 +641,10 @@ function refuseValue(entry, value, record, context, draft = false) {
     case 'embedding':
     case 'genes': {
       if (value === null) break;
+      // An explicit none: nothing, chosen.
+      if (value === false && entry.explicitNone !== undefined) break;
       const { what, refusal } = KEYED_KINDS[entry.kind];
-      if (typeof value !== 'string' || value.length === 0) return `${label} must be ${what}, or left to Automatic`;
+      if (typeof value !== 'string' || value.length === 0) return `${label} must be ${keyedValuesWords(entry, what)}`;
       const reason = context?.[refusal]?.(value) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
@@ -492,13 +683,16 @@ function refuseValue(entry, value, record, context, draft = false) {
       }
       break;
     case 'gene-sets':
+      if (entry.single === true) {
+        // One set, or nothing for the set it reads then (`automatic`); a set that runs names a gene (a draft may name none yet).
+        if (value === null && entry.automatic !== undefined) break;
+        if (!isGeneSet(value)) return `${label} must be one gene set { name, genes }`;
+        if (value.genes.length === 0 && !draft) return `${label} is needed: ${REQUIRABLE_KINDS['gene-sets']()}`;
+        break;
+      }
       if (!Array.isArray(value)) return `${label} must be a list of gene sets`;
       for (const set of value) {
-        if (!isObjectRecord(set) || Object.keys(set).length !== 2 ||
-          typeof set.name !== 'string' || set.name.trim().length === 0 ||
-          !Array.isArray(set.genes) || set.genes.some(gene => typeof gene !== 'string' || gene.length === 0)) {
-          return `${label} must be gene sets of { name, genes }`;
-        }
+        if (!isGeneSet(set)) return `${label} must be gene sets of { name, genes }`;
       }
       if (new Set(value.map(set => set.name)).size !== value.length) return `${label} set names must be distinct`;
       break;
@@ -545,6 +739,10 @@ export function defineOptions(spec) {
   for (const entry of spec.options) {
     if (entry.categoryOf !== undefined && !keys.has(entry.categoryOf)) {
       throw new RangeError(`Option "${entry.key}" is a category of "${entry.categoryOf}", which options "${id}" do not have`);
+    }
+    const of = entry.kind === 'embedding' ? entry.automatic?.otherDimensionOf : undefined;
+    if (of !== undefined && spec.options.find(other => other.key === of)?.kind !== 'embedding') {
+      throw new RangeError(`Option "${entry.key}" reads the other dimension of the embedding "${of}" reads, which is no embedding option of "${id}"`);
     }
   }
   const entries = spec.options.map(entry => Object.freeze({ ...entry }));
@@ -809,9 +1007,16 @@ export function describeValue(entry, value) {
     case 'groups':
       return value.mode === 'all' ? 'All' : `${value.ids.length} selected`;
     case 'gene-sets':
+      if (entry.single === true) {
+        const set = value ?? entry.automatic ?? null;
+        return set === null ? 'None' : `${set.name} (${formatCountOf(set.genes.length, 'gene')})`;
+      }
       return value.length === 0 ? 'None' : value.map(set => set.name).join(', ');
     case 'variable':
       return value === null ? 'None' : value.key;
+    case 'numbers':
+      // None given: what the option says that means (Leiden's one resolution).
+      return value === null ? entry.defaultText ?? 'None' : value.map(String).join(', ');
     case 'text':
       return value === null || value.length === 0 ? 'None' : value;
     case 'cells':
@@ -825,9 +1030,15 @@ export function describeValue(entry, value) {
         ? `${value.category} (${value.field}), its earliest cell`
         : `A cell of ${value.category} (${value.field})`;
     case 'categories':
-      return value === null ? 'Found automatically' : `${value.categories.join(', ')} (${value.field})`;
-    case 'latent':
+      // None named: none chosen yet where it must be, else what the option says that means (Leiden refines none: every
+      // cell), else the method finds them.
+      if (value === null && entry.required === true) return 'Not chosen';
+      if (value === null) return entry.defaultText ?? 'Found automatically';
+      return `${value.categories.join(', ')} (${value.field})`;
     case 'embedding':
+      if (value === false && entry.explicitNone !== undefined) return entry.explicitNone.label;
+      return value === null ? 'Automatic' : String(value);
+    case 'latent':
     case 'graph':
     case 'genes':
     case 'result':
@@ -836,11 +1047,18 @@ export function describeValue(entry, value) {
     case 'expression':
       return value === null ? 'Automatic' : expressionMatrixName(value);
     case 'labeling':
-      if (value !== null) return value;
+      if (value === false && entry.explicitNone !== undefined) return entry.explicitNone.label;
+      if (value !== null) return String(value);
+      if (entry.required === true) return 'Not chosen';
       return entry.automatic === 'none' ? 'None' : 'Automatic';
     default:
       return value === null ? 'None' : String(value);
   }
+}
+
+/** An explicit none as the values an option takes say it: its value, its label and what it means. */
+function explicitNoneValueWords({ label, means }, code) {
+  return `${code('false')} (${label}: ${means})`;
 }
 
 /**
@@ -856,16 +1074,18 @@ export function describeValue(entry, value) {
 export function optionValuesWords(entry, { code = text => text, none = 'nothing' } = {}) {
   const orNothing = entry.nullable === true ? `, or ${none}` : '';
   const choiceWords = choice => `${code(choice.value)} (${choice.label})${choice.unusable === undefined ? '' : ', when the data allows it'}`;
+  const bounds = [
+    entry.min === undefined ? null : `at least ${entry.min}`,
+    entry.above === undefined ? null : `more than ${entry.above}`,
+    entry.max === undefined ? null : `at most ${entry.max}`,
+  ].filter(bound => bound !== null);
   switch (entry.kind) {
     case 'number': {
       if (entry.values !== undefined) return `${entry.values.join(' or ')}${orNothing}`;
-      const bounds = [
-        entry.min === undefined ? null : `at least ${entry.min}`,
-        entry.above === undefined ? null : `more than ${entry.above}`,
-        entry.max === undefined ? null : `at most ${entry.max}`,
-      ].filter(bound => bound !== null);
       return `A ${entry.integer === true ? 'whole number' : 'number'}${bounds.length === 0 ? '' : `, ${bounds.join(', ')}`}${orNothing}`;
     }
+    case 'numbers':
+      return `A list of distinct ${entry.integer === true ? 'whole numbers' : 'numbers'}${bounds.length === 0 ? '' : `, each ${bounds.join(', ')}`}${orNothing}`;
     case 'boolean': return 'On or off';
     case 'text': return `Text${orNothing}`;
     case 'select':
@@ -873,15 +1093,26 @@ export function optionValuesWords(entry, { code = text => text, none = 'nothing'
     case 'flags': return `Any of ${entry.choices.map(choiceWords).join(', ')}`;
     case 'cells': return `${code('"all"')}, ${code('"visible"')}, ${code('"page:<page name>"')}, or ${code('{field, categories}')}`;
     case 'latent': return `An ${code('obsm')} key, or ${none}`;
-    case 'embedding': return `An ${code('obsm')} key of 2 or 3 columns, or ${none}`;
+    case 'embedding': return orList([
+      `An ${code('obsm')} key of 2 or 3 columns`,
+      ...(entry.explicitNone === undefined ? [] : [explicitNoneValueWords(entry.explicitNone, code)]),
+      none,
+    ]);
     case 'graph': return `An ${code('obsp')} key, or ${none}`;
     case 'expression': return `${code('"X"')}, ${code('"raw"')} or ${code('"layer:<name>"')}, or ${none}`;
-    case 'labeling': return `A categorical ${code('obs')} key, or ${none}`;
+    case 'labeling': return orList([
+      `A categorical ${code('obs')} key`,
+      ...(entry.explicitNone === undefined ? [] : [explicitNoneValueWords(entry.explicitNone, code)]),
+      ...(entry.required === true ? [] : [none]),
+    ]);
     case 'genes': return `A boolean ${code('var')} key of the genes read, or ${none}`;
     case 'result': return `A computed result as ${code('slot/key')}, or ${none}`;
     case 'cell': return `${code('{field, category}')} (the category's earliest cell), with ${code('cell')} (an original position) for one cell${entry.required === true ? '' : `, or ${none}`}`;
-    case 'categories': return `${code('{field, categories}')}, or ${none}`;
+    case 'categories': return `${code('{field, categories}')}${entry.required === true ? '' : `, or ${none}`}`;
     case 'pseudotime': return `A numeric ${code('obs')} key, or ${none}`;
+    case 'gene-sets': return entry.single === true
+      ? `One gene set as ${code('{name, genes}')}${entry.automatic === undefined ? '' : `, or ${none}`}`
+      : `A list of gene sets, each ${code('{name, genes}')}`;
     default: throw new Error(`The values of an option of kind ${entry.kind} have no words here (option-schema.js optionValuesWords).`);
   }
 }

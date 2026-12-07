@@ -336,22 +336,33 @@ export async function pagaRecord(value, { key }) {
  * column's, or only how many where their names are not read (a listing
  * judges by metadata: a computed one's names are then checked by its
  * count); null: the dataset holds no categorical column of that name.
+ * `again` is what a person does once a computed one no longer is: the
+ * overlay's PAGA by default; an apply or a copy holds every structure that
+ * follows its labeling to the same rule (a dendrogram as PAGA), and says it
+ * of whichever result the row is of (`COMPUTE_AGAIN`).
  *
- * @param {{key: string, groups: string, n: number, recorded?: ReadonlyArray<string>|null}} record
+ * @param {{key: string, groups: string, n: number, recorded?: ReadonlyArray<string>|null, again?: string}} record
  * @param {ReadonlyArray<string>|number|null} categories
  * @returns {string|null}
  */
-export function pagaAligned({ key, groups, n, recorded = null }, categories) {
+export function pagaAligned({ key, groups, n, recorded = null, again = 'Compute PAGA again on it.' }, categories) {
   const column = `obs['${groups}']`;
   if (categories === null) return `uns['${key}'] is by the groups of ${column}, which this dataset does not hold as categories.`;
   const count = typeof categories === 'number' ? categories : categories.length;
   if (recorded !== null) {
     if (recorded.length !== count) {
-      return `Computed by the ${formatCountOf(recorded.length, 'group')} ${column} had; it now has ${count}. Compute PAGA again on it.`;
+      return `Computed by the ${formatCountOf(recorded.length, 'group')} ${column} had; it now has ${count}. ${again}`;
     }
     if (typeof categories === 'number' || recorded.every((category, at) => category === categories[at])) return null;
-    return `Computed by the groups ${column} had; its categories changed since. Compute PAGA again on it.`;
+    return `Computed by the groups ${column} had; its categories changed since. ${again}`;
   }
   if (n === count) return null;
   return `uns['${key}'] has ${formatCountOf(n, 'group')}; ${column} has ${formatCountOf(count, 'category', 'categories')}.`;
 }
+
+/**
+ * What a person does once an element by a labeling's groups is no longer by
+ * its column's categories, said of any such element (the words of an apply
+ * and a copy, and of cellucid-python and cellucid-r).
+ */
+export const COMPUTE_AGAIN = 'Compute it again on the column as it is now.';

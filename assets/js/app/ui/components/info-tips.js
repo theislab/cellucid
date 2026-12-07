@@ -376,6 +376,17 @@ const TIPS = {
       doc('Privacy', 'o_accessibility_privacy_security/02_privacy_model', 'indexeddb-larger-local-cache-persists-until-cleared'),
     ],
   },
+  'history-anndata-save': {
+    title: 'Save AnnData with this state',
+    body: [
+      'Into the folder adds what this state made to the Zarr folder the dataset was opened from: computed results, fields, highlight groups and gene sets as new elements, with a record in uns[\'cellucid\']. Nothing the folder holds of its own is rewritten: renaming, relabeling or recoloring its own columns is left to a copy, and only what an earlier save into the folder wrote is replaced or removed. You see the list before anything is written.',
+      'Only Chrome and Edge can write into a folder on this computer; elsewhere, and for a file, a link or a folder not opened with Open…, save a copy.',
+      'As a new file writes a Cellucid-ready AnnData (.zarr.zip) of the whole dataset with this state applied, as Python and R apply a session.',
+    ],
+    links: [
+      doc('Save AnnData with this state', 'm_state_history/06_sharing_and_replay', 'save-anndata-with-this-state'),
+    ],
+  },
   'history-share': {
     title: 'Share this history',
     body: [
@@ -987,10 +998,12 @@ const TIPS = {
     title: 'Gene signature',
     body: [
       'Scores every cell by one or more gene sets, such as a pathway or a cell-type marker list, and compares the scores across the pages you choose. Press Run; editing the sets afterwards marks the result stale.',
+      `Each set’s score is a field named after the set, listed in ${PLACES.computed.name}, to color and filter by; scoring the set again with other options replaces it, and Undo brings it back.`,
       'Genes the dataset does not have are left out of the score and named in the result.',
     ],
     links: [
       doc('Gene signature', 'h_analysis/07_analysis_mode_gene_signature', 'what-a-gene-signature-is-user-facing'),
+      doc('Scores are fields', 'h_analysis/07_analysis_mode_gene_signature', 'scores-are-fields'),
     ],
   },
   'analysis-gene-sets': {
@@ -1638,7 +1651,7 @@ const TIPS = {
   },
   'dotplot-layout': {
     title: 'Layout',
-    body: ['Dot plot, matrix plot or stacked violin (each gene’s distribution per group), swapped axes, the group order (by size or a dendrogram), the color map and the largest dot. Changing these redraws without reading again.'],
+    body: ['Dot plot, matrix plot or stacked violin (each gene’s distribution per group), swapped axes, the group order (by size, or by the field’s dendrogram), the color map and the largest dot. Changing these redraws without reading genes again.'],
     links: [doc('Layout', 'h_analysis/13_analysis_mode_dot_plot', 'layout')],
   },
 

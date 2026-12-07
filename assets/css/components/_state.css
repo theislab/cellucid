@@ -1389,3 +1389,76 @@ body.history-touring #view-title-layer {
   flex: none;
   width: auto;
 }
+
+/* ------------------------------------------------------------------------
+   "Save AnnData with this state…" (state/save-anndata-dialog.js): where to
+   save, one short line a choice; then what a save into the folder does, one
+   line a group, its names behind a click. A confirm dialog's chrome.
+   --------------------------------------------------------------------- */
+
+/* As wide as its longest line (a folder's name, a group's names), within the viewport: nothing wraps. */
+.app-dialog.confirm-dialog.save-anndata-dialog {
+  width: max-content;
+  min-width: min(360px, calc(100vw - 2 * var(--space-4)));
+  max-width: calc(100vw - 2 * var(--space-4));
+}
+
+.save-anndata-dialog .confirm-dialog-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.save-anndata-choices,
+.save-anndata-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--control-row-gap);
+}
+
+.save-anndata-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  cursor: pointer;
+}
+
+.save-anndata-choice:has(input:disabled) {
+  cursor: default;
+}
+
+.save-anndata-choice-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.save-anndata-choice-title {
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.save-anndata-choice:has(input:disabled) .save-anndata-choice-title {
+  color: var(--color-text-tertiary);
+}
+
+.save-anndata-choice-line,
+.save-anndata-group > summary {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.save-anndata-group > summary {
+  cursor: pointer;
+  color: var(--color-text-primary);
+}
+
+/* The names: each on one line, the list scrolled rather than wrapped. */
+.save-anndata-names {
+  margin: var(--space-1) 0 0;
+  padding-left: var(--space-5);
+  max-height: 12em;
+  overflow: auto;
+  white-space: nowrap;
+  font-size: var(--type-hint);
+}

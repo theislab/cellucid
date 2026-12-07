@@ -102,3 +102,20 @@ export function isPageKey(event) {
   if (isValueEntry(target)) return false;
   return !isInKeyKeepingWidget(target);
 }
+
+/**
+ * Whether a key press is a plain Escape (no modifier held) that is the
+ * page's to answer (`isPageKey`): what cancels a selection, a pick or a
+ * stroke under way, or leaves the mode that armed it. A dialog or a popover
+ * answers its own Escape first (a capture-phase listener that stops it or
+ * marks it handled) and a field keeps its own, so one Escape never closes a
+ * dialog and throws away what lies behind it.
+ *
+ * @param {KeyboardEvent} event
+ * @returns {boolean}
+ */
+export function isPageEscape(event) {
+  return event.key === 'Escape'
+    && event.altKey !== true && event.ctrlKey !== true && event.metaKey !== true && event.shiftKey !== true
+    && isPageKey(event);
+}

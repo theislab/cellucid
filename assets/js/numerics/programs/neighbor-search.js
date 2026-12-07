@@ -359,7 +359,7 @@ export const NEIGHBOR_SEARCH = defineProgram({
         // The subtree's key, by its path from the root: a node's key does not depend on who splits it.
         let key = key3(seed, DRAWS.orderTree, 0);
         for (let level = TREE_TOP_LEVELS - 1; level >= 0; level--) key = c.x.tree_child_key(key, (u >> level) & 1);
-        c.x.tree_build(c.at.latent, d, c.at.pi, nonePointer(c.at), 0, n, cuts[u], cuts[u + 1], key, leafSize, c.at.vector, c.at.stack);
+        c.x.tree_build(c.at.latent, d, c.at.pi, nonePointer(c.at.latent), 0, n, cuts[u], cuts[u + 1], key, leafSize, c.at.vector, c.at.stack);
       },
     },
 
@@ -557,7 +557,7 @@ export const NEIGHBOR_SEARCH = defineProgram({
         const stretch = Math.max(EXACT_BLOCK, Math.ceil(EXACT_CALL_DISTANCES / queries / EXACT_BLOCK) * EXACT_BLOCK);
         const from = c.step * stretch;
         c.x.exact_rows(
-          c.at.latent, d, k, c.at.pi, nonePointer(c.at), c.at.sampleRows, 0, queries, from, Math.min(m, from + stretch),
+          c.at.latent, d, k, c.at.pi, nonePointer(c.at.latent), c.at.sampleRows, 0, queries, from, Math.min(m, from + stretch),
           c.at.sampleLimit, c.at.exactI, c.at.exactD, 0, c.at.exactCount, c.at.head
         );
         if (from + stretch < m) return AGAIN;

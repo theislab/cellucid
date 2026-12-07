@@ -114,7 +114,7 @@ export const NEIGHBORS = defineMethod({
     // NN-descent: the search of a scope too large for the exact one.
     { text: 'Dong, W., Charikar, M. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity measures. In Proc. 20th International Conference on World Wide Web 577-586 (2011).', doi: '10.1145/1963405.1963487', when: params => params.exact === false },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The neighbors are found by Cellucid\'s own search, not pynndescent: exact under 5,600 cells, approximate from there, searching wider lists than it returns. Every result reports the recall of its search against an exact sample of 2,000 cells.',
     'The result is the same in every browser and on any number of cores; scanpy\'s search depends on the threads it runs on.',
     'The connectivities are exactly symmetric, and a cell with fewer neighbors than asked for is weighed by the ones it has.',

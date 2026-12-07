@@ -5,7 +5,7 @@
  * their defaults, what it reads and what is computed first when that is
  * missing, the keys it writes and when, the numbers it answers, what it
  * stands for and the lines that ask for the same, its diagnostics, where its
- * results differ from scanpy's, and what to cite.
+ * results differ from what it stands for, and what to cite.
  *
  *   node scripts/generate-compute-reference.mjs           # write it
  *   node scripts/generate-compute-reference.mjs --check   # exit 1 when it is stale or missing
@@ -27,7 +27,7 @@ import { toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { optionValuesWords } from '../assets/js/app/analysis/options/option-schema.js';
 import { METHODS, METHOD_FAMILIES, methodOf, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import {
-  ADVANCED_GROUP, INPUT_KINDS, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceOf, supersetOf,
+  ADVANCED_GROUP, INPUT_KINDS, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import { LANDINGS, OUTSIDE_RULES, STRUCTURES, STRUCTURE_ENCODINGS } from '../assets/js/app/compute/structures.js';
 import { upperFirst } from '../assets/js/utils/text-case.js';
@@ -60,18 +60,41 @@ const STATED_CELLS = 10_000;
 const STATED_GENES = 20_000;
 const STATED_LATENT = 50;
 
+/** The layout of 2 dimensions a stated shape holds, and its other dimension. */
+const STATED_LAYOUT = Object.freeze({ key: 'X_umap', dims: 2 });
+const otherDimension = ({ dims }) => (dims === 2 ? { key: 'X_umap_3d', dims: 3 } : { key: 'X_umap', dims: 2 });
+
+/**
+ * The embeddings a plan of `method` reads at the options `asked`, by its
+ * inputs' roles (`shape.embeddings`): the first `layout`, a second its
+ * other dimension (`X_umap_3d` beside `X_umap`), none for one whose option
+ * says none (`false`). What the method contract and the data guard's
+ * checks hand a kernel too.
+ *
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>}} method
+ * @param {Object} asked
+ * @param {{key: string, dims: number}} [layout]
+ * @returns {Record<string, {key: string, dims: number}|null>}
+ */
+export function embeddingsRead(method, asked, layout = STATED_LAYOUT) {
+  return Object.fromEntries(method.inputs.filter(input => input.kind === 'embedding')
+    .map((input, at) => [input.role, asked[input.option] === false ? null : at === 0 ? layout : otherDimension(layout)]));
+}
+
 /**
  * What a plan hands a kernel of the data (`resolve.js`) at a stated shape:
  * a matrix by cells, every gene selected, normalised to 10,000 by totals
- * summed from it, a latent space, an embedding of 2 columns (its rows not
- * read: no sizes), a graph with its distances, and a batch field of two,
- * read as the groups too.
+ * summed from it, a latent space, each embedding `method` reads at `asked`
+ * (`embeddingsRead`; their rows not read: no sizes), a graph with its
+ * distances, and a batch field of two, read as the groups too.
  *
  * @param {{holdsCounts: boolean}} stated - Of `STATED_SHAPES`
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>}} method
+ * @param {Object} asked
  */
-export function statedShape({ holdsCounts }) {
+export function statedShape({ holdsCounts }, method, asked) {
   return {
-    cells: STATED_CELLS, width: STATED_LATENT, embedding: { key: 'X_umap', dims: 2 }, sized: null, entriesMost: STATED_CELLS * 15, distances: true,
+    cells: STATED_CELLS, width: STATED_LATENT, embeddings: embeddingsRead(method, asked), sized: null, entriesMost: STATED_CELLS * 15, distances: true,
     labeling: { key: 'clusters', categories: 2 }, log1p: null,
     target_sum: 10_000, totals: { source: 'summed' }, genesSelected: STATED_GENES,
     expression: { genes: STATED_GENES, selected: STATED_GENES, entries: STATED_CELLS * 2_000, orientation: 'cells', holdsCounts, varAxis: 'var' },
@@ -102,13 +125,22 @@ export function recipeAt(method, asked, shape) {
 }
 
 
-/** A method's recipe at its defaults on each stated shape where a run is not refused, with what it stands for there. */
+/**
+ * A method's recipe at its defaults on each stated shape where a run is not
+ * refused, with what it stands for there. A method whose defaults leave an
+ * option a person must name with nothing (a gene list to score) is written
+ * at the first point of its grid that names one (`parameterGrid`).
+ */
 function usualRecipes(method) {
-  const defaults = method.options.defaults();
-  return STATED_SHAPES.flatMap(stated => {
-    const params = recipeAt(method, defaults, statedShape(stated));
+  const recipesAt = asked => STATED_SHAPES.flatMap(stated => {
+    const params = recipeAt(method, asked, statedShape(stated, method, asked));
     return params === null ? [] : [{ stated, params, words: referenceWords(method, params) }];
   });
+  for (const asked of parameterGrid(method)) {
+    const usual = recipesAt(asked);
+    if (usual.length > 0) return usual;
+  }
+  throw new TypeError(`Method '${method.id}': no point of its grid resolves to a recipe on a stated shape.`);
 }
 
 /** What a method stands for at its defaults, in words: one name, or each stated shape's where they differ. */
@@ -136,6 +168,18 @@ function optionRows(method, entries) {
 
 const OPTION_HEAD = ['| Option | In the form | Default | Values | Where | What it does |', '|---|---|---|---|---|---|'];
 
+/** Every recipe of a method on the stated shapes where a run is not refused: its usual ones, then each of its options' grid. */
+function* recipesOf(method) {
+  const defaults = method.options.defaults();
+  for (const { params } of usualRecipes(method)) yield { asked: defaults, params };
+  for (const asked of parameterGrid(method)) {
+    for (const stated of STATED_SHAPES) {
+      const params = recipeAt(method, asked, statedShape(stated, method, asked));
+      if (params !== null) yield { asked, params };
+    }
+  }
+}
+
 /**
  * What a method stands for, in words: at its defaults on each stated
  * shape, then each other reference one of its options moves a recipe to
@@ -145,18 +189,20 @@ function standsFor(method) {
   const defaults = method.options.defaults();
   const seen = new Set(usualRecipes(method).map(each => each.words));
   const others = [];
-  for (const asked of parameterGrid(method)) {
-    for (const stated of STATED_SHAPES) {
-      const params = recipeAt(method, asked, statedShape(stated));
-      if (params === null) continue;
-      const words = referenceWords(method, params);
-      if (seen.has(words)) continue;
-      seen.add(words);
-      const moved = method.options.keys.find(key => JSON.stringify(asked[key]) !== JSON.stringify(defaults[key]));
-      others.push(`with ${code(moved)} ${code(JSON.stringify(asked[moved]))}, ${code(words)}`);
-    }
+  for (const { asked, params } of recipesOf(method)) {
+    const words = referenceWords(method, params);
+    if (seen.has(words)) continue;
+    seen.add(words);
+    const moved = method.options.keys.find(key => JSON.stringify(asked[key]) !== JSON.stringify(defaults[key]));
+    others.push(`with ${code(moved)} ${code(JSON.stringify(asked[moved]))}, ${code(words)}`);
   }
   return [usualWords(method), ...others].join('; ');
+}
+
+/** The names of what a method's recipes stand for, each once, the usual first: `scanpy`, `scry and scanpy`. */
+function referenceNames(method) {
+  const names = [...new Set(Array.from(recipesOf(method), ({ params }) => referenceName(referenceOf(method, params))))];
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
 /**
@@ -255,9 +301,9 @@ function methodSection(method) {
     '',
     ...usualLines(method),
     '',
-    '**Where it differs from scanpy**',
+    `**Where it differs from ${referenceNames(method)}**`,
     '',
-    ...method.differsFromScanpy.map(sentence => `- ${sentence}`),
+    ...method.differsFromReference.map(sentence => `- ${sentence}`),
     '',
     '**Cite**',
     '',
@@ -280,9 +326,10 @@ export function renderComputeReference(methods = METHODS) {
     '',
     'This page answers: **"What exactly does each Compute method take, read, write and answer?"** It',
     'lists every method with its options and their defaults, the arrays it reads and what is computed',
-    'first when one is missing, the keys it writes, the numbers its result answers, the scanpy line',
-    'that asks for the same, where its results differ from scanpy\'s, and what to cite. What each',
-    'method is for, and how to read its result, is {doc}`14_compute_methods`.',
+    'first when one is missing, the keys it writes, the numbers its result answers, what it stands for',
+    '(a function of scanpy or of another package, or a paper\'s rule) and the lines that ask it for the',
+    'same, where its results differ from what it stands for, and what to cite. What each method is for,',
+    'and how to read its result, is {doc}`14_compute_methods`.',
     '',
     `Compute offers ${methods.length} methods. Each is one action (\`compute.<method>\`): the same thing whether a`,
     'person runs it from the Analysis panel, an agent calls its tool, or a Python or R viewer calls its',

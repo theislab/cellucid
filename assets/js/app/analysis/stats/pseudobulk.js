@@ -12,7 +12,7 @@
  *
  * A matrix of counts (the Data-mapping `counts` flag): each unit's summed
  * counts, normalized as edgeR normalizes samples
- * (`stats/edger-normalization.js`): TMM factors over every gene of the
+ * (`numerics/linear-models/edger.js`): TMM factors over every gene of the
  * matrix, on each unit's library size — the sum of its cells' stored totals
  * (`total_counts`: `unitLibrarySizes`) when the file stores them, else the
  * unit's summed counts over every gene (edgeR's default `colSums`) — then
@@ -22,7 +22,9 @@
  * them would be wrong. Any other matrix: each unit's mean over its cells, as
  * stored.
  *
- * The values are then fit as limma fits them (`stats/limma.js`): a linear
+ * The values are then fit as limma fits them
+ * (`numerics/linear-models/limma-trend.js` `limmaTrend`, in the work the
+ * normalization took, allocated once for the run): a linear
  * model per gene, `~ group` unpaired, or `~ donor + group` paired (the same
  * donors in both groups: liver and bone marrow of one fetus — the donor a
  * blocking factor, so each donor's own level is taken out before the groups
@@ -59,10 +61,33 @@
  */
 
 import { medianInPlace } from '../../../numerics/order-stats.js';
-import { lmFit, eBayes } from './limma.js';
-import { tmmNormFactors, logCpm } from './edger-normalization.js';
+import { LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, limmaRowAt, limmaValueAt } from '../../../numerics/linear-models/limma.js';
+import { TMM_REFUSALS } from '../../../numerics/linear-models/edger.js';
+import { limmaTrend, limmaTrendWorkLength, tmmLogCpm } from '../../../numerics/linear-models/limma-trend.js';
+import { ascendingOrderScratch } from '../../../numerics/numeric-order.js';
+import { KernelRefusal } from '../../../numerics/refusal.js';
 import { foldChangeOfMeans } from '../operations/gene-statistics.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+
+/** What the linear models refuse (`numerics/linear-models`), said of a pseudobulk fit's genes and samples. */
+const FIT_REFUSALS = Object.freeze({
+  [LIMMA_REFUSALS.noResidualDf]: () => 'No residual degrees of freedom in the linear model fits',
+  [LIMMA_REFUSALS.noFiniteSigma]: () => 'No finite residual standard deviations',
+  [LIMMA_REFUSALS.noPriorVariance]: () => 'No gene has a residual variance to estimate the prior from',
+  [LIMMA_REFUSALS.priorDfUnknown]: () => 'Could not estimate the prior degrees of freedom',
+  [LIMMA_REFUSALS.trendKnotsAtBoundary]: ({ side }) => (side === 'left'
+    ? 'All interior knots of the trend match its left boundary (more than two thirds of the genes share the lowest mean)'
+    : 'All interior knots of the trend match its right boundary'),
+  [TMM_REFUSALS.notCounts]: () => 'TMM counts must be finite and not negative',
+  [TMM_REFUSALS.libraryNotPositive]: () => 'Every sample needs a library size above 0'
+});
+
+/** A linear model's refusal in the words of a pseudobulk fit; any other error as it is. */
+function fitError(error) {
+  return error instanceof KernelRefusal && Object.hasOwn(FIT_REFUSALS, error.code)
+    ? new RangeError(FIT_REFUSALS[error.code](error.facts))
+    : error;
+}
 
 /**
  * The units of a pseudobulk comparison.
@@ -101,7 +126,7 @@ export function pseudobulkUnits(cellsA, cellsB, codes, missingCode, pointCount, 
   const small = [0, 0, 0];
   let cellsLeftOut = 0;
   let cellsInSmallUnits = 0;
-  for (const [side, cells] of [[1, cellsA], [2, cellsB]]) {
+  for (const [side, cells] of /** @type {Array<[1 | 2, Uint32Array]>} */ ([[1, cellsA], [2, cellsB]])) {
     // The side's cells per sample, then its samples with enough of them in
     // code order, then each cell's unit.
     const cellsOfCode = new Uint32Array(maxCode + 1);
@@ -260,6 +285,8 @@ export function pseudobulkLimma({
     if (donor > 0) design[row * columnCount + donor] = 1;
     if (units.unitSide[unit] === 1) design[row * columnCount + columnCount - 1] = 1;
   });
+  // One work for TMM, log-CPM and then limma (limma's for every gene serves the genes fit).
+  const work = new Float64Array(limmaTrendWorkLength(geneCount, fitCount, columnCount));
   const fitSums = new Float64Array(geneCount * fitCount);
   for (let gene = 0; gene < geneCount; gene++) {
     for (let k = 0; k < fitCount; k++) fitSums[gene * fitCount + k] = sums[gene * unitCount + fitUnits[k]];
@@ -284,10 +311,16 @@ export function pseudobulkLimma({
           : 'A sample\'s cells have no stored total counts: it has no library size');
       }
     }
-    const tmm = tmmNormFactors(fitSums, geneCount, fitCount, libraries);
-    const effective = Float64Array.from(libraries, (library, k) => library * tmm.factors[k]);
-    values = logCpm(fitSums, geneCount, fitCount, effective);
-    normalization = { factors: tmm.factors, reference: tmm.reference, effective };
+    const factors = new Float64Array(fitCount);
+    const scratch = ascendingOrderScratch(geneCount);
+    values = new Float64Array(geneCount * fitCount);
+    let reference;
+    try {
+      reference = tmmLogCpm(fitSums, geneCount, fitCount, libraries, factors, values, work, new Uint32Array(scratch.order), new Uint32Array(scratch.keys));
+    } catch (error) {
+      throw fitError(error);
+    }
+    normalization = { factors, reference };
   } else {
     values = new Float64Array(geneCount * fitCount);
     for (let gene = 0; gene < geneCount; gene++) {
@@ -360,15 +393,23 @@ export function pseudobulkLimma({
   // limma, on the expressed genes.
   const fitValues = new Float64Array(fitGenes.length * fitCount);
   fitGenes.forEach((gene, row) => fitValues.set(values.subarray(gene * fitCount, (gene + 1) * fitCount), row * fitCount));
-  const fit = lmFit(fitValues, fitGenes.length, fitCount, design, columnCount, columnCount - 1);
-  const moderated = eBayes(fit, { trend: true });
+  const genesFit = fitGenes.length;
+  try {
+    limmaTrend(fitValues, genesFit, fitCount, design, columnCount, columnCount - 1, work);
+  } catch (error) {
+    throw fitError(error);
+  }
+  const tAt = limmaRowAt(LIMMA_ROW.t, genesFit);
+  const pAt = limmaRowAt(LIMMA_ROW.pValue, genesFit);
+  const coefficientAt = limmaRowAt(LIMMA_ROW.coefficient, genesFit);
+  const priorAt = limmaRowAt(LIMMA_ROW.s2Prior, genesFit);
   fitGenes.forEach((gene, row) => {
-    const p = moderated.pValue[row];
+    const p = work[pAt + row];
     if (!Number.isFinite(p)) return;
-    genes.statistic[gene] = moderated.t[row];
+    genes.statistic[gene] = work[tAt + row];
     genes.pValue[gene] = p;
     if (counts) {
-      genes.log2FoldChange[gene] = fit.coefficient[row];
+      genes.log2FoldChange[gene] = work[coefficientAt + row];
     } else {
       let minimum = Infinity;
       for (let k = 0; k < fitCount; k++) {
@@ -378,7 +419,8 @@ export function pseudobulkLimma({
       genes.log2FoldChange[gene] = foldChangeOfMeans(genes.meanA[gene], genes.meanB[gene], minimum, foldChange);
     }
   });
-  const s2Prior = Float64Array.from(moderated.s2Prior).sort();
+  const s2Prior = work.slice(priorAt, priorAt + genesFit).sort();
+  const splineDf = work[limmaValueAt(LIMMA_VALUE.splineDf, genesFit)];
   const model = {
     design: pairOf === null ? '~ group' : '~ donor + group',
     samples: fitCount,
@@ -390,11 +432,11 @@ export function pseudobulkLimma({
     referenceSample: normalization === null ? null : normalization.reference,
     genesFit: fitGenes.length,
     genesNotExpressed: geneCount - fitGenes.length,
-    priorDf: moderated.dfPrior,
+    priorDf: work[limmaValueAt(LIMMA_VALUE.dfPrior, genesFit)],
     priorVariance: { min: s2Prior[0], median: medianInPlace(Float64Array.from(s2Prior), s2Prior.length), max: s2Prior[s2Prior.length - 1] },
-    trend: moderated.splineDf >= 2,
-    splineDf: moderated.splineDf,
-    dfPooled: moderated.dfPooled
+    trend: splineDf >= 2,
+    splineDf,
+    dfPooled: work[limmaValueAt(LIMMA_VALUE.dfPooled, genesFit)]
   };
   return { genes, model };
 }

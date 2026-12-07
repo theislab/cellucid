@@ -13,8 +13,10 @@
  *   numbers, in its details).
  * - **A row opens its details**: what to know before relying on it, its
  *   diagnostics, the numbers its method answers (a list of numbers behind a
- *   click), every element it wrote, what it was computed from, the scanpy
- *   line that asks for the same and where it differs from scanpy.
+ *   click), every element it wrote, what it was computed from, the line
+ *   that asks for the same in the package or paper its recipe stands for,
+ *   titled by its name (`compute.result`'s `reference`), and where it
+ *   differs from it.
  * - **Its diagnostics** (`../diagnostics.js`, through `compute.diagnostic`)
  *   are plots drawn from the result alone, one preview at a time (a Plot
  *   select when it has several), what can be chosen above it (the metric,
@@ -22,7 +24,8 @@
  *   beside it, PNG, SVG and the numbers as CSV
  *   (`analysis/ui/components/plot-panel.js`, as the analyses draw). Plotly loads
  *   when the first diagnostic is drawn; a result whose values are not here
- *   says "Not made yet" with Make, and nothing is computed to draw it. What
+ *   says "Not made yet" where its plots would be (its buttons' Make makes
+ *   it: one control an action), and nothing is computed to draw it. What
  *   a diagnostic holds is page memory only while its details are open, and
  *   counted while it is.
  * - **Its buttons** stand on one line that never wraps (quiet buttons, as a
@@ -71,6 +74,7 @@ import { cancel, isCancellation } from '../../../utils/abort.js';
 import { countNoun, formatCount, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { upperFirst } from '../../../utils/text-case.js';
 import { markCell } from '../../ui/modules/cell-pick.js';
+import { resultsMadeBy } from '../computed-value.js';
 import { tableCsv } from '../diagnostics.js';
 import { STRUCTURES } from '../structures.js';
 import { dispatchShowAction } from '../landing.js';
@@ -352,7 +356,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       if (element.lands === 'embedding' && about.shape.length === 2) rows.push({ label: 'Dimensions', value: formatCount(about.shape[1]) });
       // The step that added it says who did: a notebook by its language, an agent by its name.
       const steps = getHistory()?.active?.steps;
-      const step = steps === undefined ? undefined : [...steps.values()].find(each => each.outcome?.result === row.id);
+      const step = steps === undefined ? undefined : [...steps.values()].find(each => resultsMadeBy(each.outcome).includes(row.id));
       if (step !== undefined) rows.push({ label: 'Pushed by', value: authorOf(step.by, step.type).name });
       rows.push({ label: 'Written as', value: `${element.slot}['${element.key}']` });
       return rows.map(entry => factRow(entry.label, entry.value));
@@ -389,12 +393,8 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         title.textContent = details.diagnostics.length === 1 ? details.diagnostics[0].title : 'Diagnostics';
         const line = document.createElement('div');
         line.className = 'compute-diagnostic-missing';
-        const words = document.createElement('span');
-        words.textContent = 'Not made yet';
-        line.append(words, createButton({
-          label: 'Make', variant: 'quiet', ariaLabel: `Make ${row.result}`,
-          onClick: () => compute.make(row.id).catch(error => reportActionFailure(error, { category: 'analysis' })),
-        }));
+        // The row's buttons hold Make, one control for the action: here only what stands where the plots would be.
+        line.textContent = 'Not made yet';
         body.append(line);
         return;
       }
@@ -621,17 +621,17 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
         // it, it would stand in a column a few letters wide in the narrowest sidebar.
         table('Computed from', details.recipe.map(entry => factRow(entry.name, entry.value)));
       }
-      // A pushed array stands for no scanpy call: it has no line.
-      if (details.scanpy !== '') {
+      // A pushed array stands for nothing: it has no line.
+      if (details.reference !== null) {
         const heading = document.createElement('p');
         heading.className = 'compute-detail-title';
-        heading.textContent = 'In scanpy';
+        heading.textContent = `In ${details.reference}`;
         const code = document.createElement('code');
-        code.className = 'compute-scanpy';
-        code.textContent = details.scanpy;
+        code.className = 'compute-reference-line';
+        code.textContent = details.referenceLine;
         body.append(heading, code);
+        sentences(`Where it differs from ${details.reference}`, details.differsFromReference);
       }
-      sentences('Where it differs from scanpy', details.differsFromScanpy);
       return body;
     }
 

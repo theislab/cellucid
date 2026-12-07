@@ -221,3 +221,36 @@ export function relativeErrorFrom(value, truth) {
   const difference = fixedOf(value) - truth;
   return Number((((difference < 0n ? -difference : difference) << 80n) / truth)) / 2 ** 80;
 }
+
+/** The double next to the finite `value` away from 0 (`outward`) or toward it, by its bits. */
+function neighbourOf(value, outward) {
+  WORD.setFloat64(0, Math.abs(value));
+  WORD.setBigUint64(0, WORD.getBigUint64(0) + (outward ? 1n : -1n));
+  return value < 0 ? -WORD.getFloat64(0) : WORD.getFloat64(0);
+}
+
+/**
+ * Whether the finite double `value` (not 0) is the double nearest the true fixed-point `truth`: nearer it than either
+ * neighbour, exactly (a value correctly rounded to nearest).
+ */
+export function isNearest(value, truth) {
+  const distance = v => {
+    const d = fixedOf(v) - truth;
+    return d < 0n ? -d : d;
+  };
+  const own = distance(value);
+  return own < distance(neighbourOf(value, true)) && own < distance(neighbourOf(value, false));
+}
+
+/**
+ * How far the true fixed-point `truth` is from the point halfway between the double `value` nearest it and the
+ * neighbour on its side, in units of their spacing: 0 at the halfway point, 1/2 at `value`.
+ */
+export function ulpsFromHalfway(value, truth) {
+  const d = fixedOf(value) - truth;
+  const outward = (d < 0n) === (value > 0);
+  const spacing = fixedOf(neighbourOf(value, outward)) - fixedOf(value);
+  const unit = spacing < 0n ? -spacing : spacing;
+  const gap = unit - 2n * (d < 0n ? -d : d);
+  return Number((gap << 100n) / (2n * unit)) / 2 ** 100;
+}

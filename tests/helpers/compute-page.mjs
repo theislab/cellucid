@@ -23,6 +23,7 @@ import { createComputedDomain } from '../../assets/js/app/state/domains/computed
 import { forgetGangWorkers } from '../../assets/js/app/worker-pool/frame-watch.js';
 import { forgetKernelRuns } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { getWorkerPool } from '../../assets/js/app/worker-pool/worker-pool.js';
+import { categoricalStorageForCount } from '../../assets/js/data/categorical-storage-contract.js';
 import { createCellIdentity } from '../../assets/js/data/cell-identity.js';
 import { keptCatalog } from '../../assets/js/data/kept/catalog.js';
 import { memoryReport, resetMemoryModel, setWorkingSet } from '../../assets/js/data/memory-budget.js';
@@ -288,8 +289,9 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
 }
 
 /**
- * Have `page` (`openComputePage`) load its numeric columns as the page's loader does (`data-loaders.js`
- * `loadObsFieldData`), the notices of a load kept in place of cards no page here draws.
+ * Have `page` (`openComputePage`) load its columns as the page's loader does (`data-loaders.js`
+ * `loadObsFieldData`): a numeric column's values, a categorical's codes and categories; the notices of a load kept in
+ * place of cards no page here draws.
  *
  * @param {import('node:test').TestContext} t
  * @param {Object} page
@@ -305,6 +307,7 @@ export function loadFieldsOf(t, page) {
   t.after(() => Object.assign(notifications, kept));
   page.state.setFieldLoader(async descriptor => {
     const read = await page.adapter.getObsFieldData(descriptor.key);
+    if (read.kind === 'category') return { codes: new (categoricalStorageForCount(read.categories.length, descriptor.key).TypedArrayClass)(read.data), categories: read.categories };
     return { values: new (read.dtype === 'float64' ? Float64Array : Float32Array)(read.data) };
   });
   return loaded;

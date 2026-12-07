@@ -111,6 +111,24 @@ export class DecodedChunks {
     return true;
   }
 
+  /**
+   * Let go of the kept chunks of the arrays at or below `paths` (absolute
+   * store paths): another array took their place in the store (a save into
+   * the folder replaced or removed an element, `AnnDataReader.adoptFolderChanges`),
+   * and a chunk is kept by the path of its array.
+   *
+   * @param {Iterable<string>} paths
+   */
+  forgetUnder(paths) {
+    const prefixes = [...paths].flatMap(path => [`${path}|`, `${path}/`]);
+    if (prefixes.length === 0) return;
+    for (const [key, entry] of [...this._kept]) {
+      if (!prefixes.some(prefix => key.startsWith(prefix))) continue;
+      this._kept.delete(key);
+      this.bytes -= entry.bytes;
+    }
+  }
+
   /** Let every kept chunk go (a cache cleared); later reads keep theirs again. */
   clear() {
     this._kept.clear();

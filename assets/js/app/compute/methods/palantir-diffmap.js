@@ -144,7 +144,7 @@ export const PALANTIR_DIFFMAP = defineMethod({
     // NN-descent: the search of a scope too large for the exact one.
     { text: 'Dong, W., Charikar, M. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity measures. In Proc. 20th International Conference on World Wide Web 577-586 (2011).', doi: '10.1145/1963405.1963487', when: params => params.exact === false },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'Palantir is not run: this is Cellucid\'s own implementation from the paper, with Palantir 1.4.6\'s kernel, normalisation and eigengap rule read as a reference.',
     'The neighbors are found by Cellucid\'s own search (exact under 5,600 cells, approximate from there), not scanpy\'s; the result reports the search\'s recall.',
     'The eigenvectors are computed by Cellucid\'s own block solver (Chebyshev-filtered subspace iteration, a fixed number of products), not by ARPACK: the largest eigenvalues, not the largest in magnitude, and each component\'s sign set by a rule rather than by the solver.',

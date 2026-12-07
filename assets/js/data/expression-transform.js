@@ -44,7 +44,7 @@
  *
  * Pseudobulk differential expression is the one exception: it sums each
  * sample's raw counts and normalizes the samples (TMM + log-CPM,
- * `app/analysis/stats/edger-normalization.js`), whatever this setting.
+ * `numerics/linear-models/edger.js`), whatever this setting.
  *
  * @module data/expression-transform
  */

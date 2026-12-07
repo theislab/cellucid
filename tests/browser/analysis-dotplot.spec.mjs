@@ -3,6 +3,11 @@
  * for a gene the dataset lacks, case-insensitive matching, scaling and
  * layout applied without reading again, a dendrogram group order, the long
  * CSV, and "Score as signature".
+ *
+ * Ordered by a dendrogram: a dendrogram computed of the field orders the dot
+ * plot's groups and the Marker genes heatmap's, each line saying so; once two
+ * of its categories are merged, the merged field is ordered as without one,
+ * and its line says why.
  */
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
@@ -17,6 +22,11 @@ const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-dotplot/');
 const CELLS = 300;
 const GENES = ['CD3E', 'CD8A', 'MS4A1', 'CD79A', 'LYZ', 'NKG7'];
 const GROUPS = ['T', 'B', 'Mono'];
+/**
+ * Each group's place in the latent space (`X_pca`): T and Mono alike, B their opposite, so a dendrogram joins T and
+ * Mono first and draws B, its node's smaller child, before them: not the field's order.
+ */
+const LATENT_CENTERS = [[1, 2, 3], [3, 2, 1], [1, 2, 4]];
 
 function fixture(groups = GROUPS) {
   const cells = Math.max(CELLS, groups.length * 10);
@@ -39,6 +49,10 @@ function fixture(groups = GROUPS) {
       X_umap: {
         data: Float32Array.from({ length: cells * 2 }, (_, index) => Math.cos(index * 0.41) * 3),
         columns: 2,
+      },
+      X_pca: {
+        data: Float32Array.from({ length: cells * 3 }, (_, index) => LATENT_CENTERS[group[Math.floor(index / 3)] % LATENT_CENTERS.length][index % 3] + Math.sin(index) / 10),
+        columns: 3,
       },
     },
     uns: { cellucid: { schema: 1, id: DATASET, name: 'Dot plot fixture' } },
@@ -98,6 +112,9 @@ function lastResult(page) {
       swap: result.data.swap,
       layout: result.data.layout,
       unmatched: result.summary.unmatched,
+      // The order the groups took from a dendrogram, and why not where it gave none (`dendrogram-order.js`).
+      dendrogram: result.dendrogram === null ? null
+        : { key: result.dendrogram.key, problem: result.dendrogram.problem, reason: result.dendrogram.reason ?? null, recorded: result.dendrogram.recorded ?? null, now: result.dendrogram.now ?? null },
     };
   });
 }
@@ -282,5 +299,86 @@ test('every gene and group is named without one name on another, in the panel an
   await options.locator('select[name="plot"]').selectOption('matrix');
   await expect.poll(async () => (await lastResult(page)).layout).toBe('matrix');
   await expect(modal.locator('.analysis-modal-options select[name="maxDotSize"]')).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+/** Dispatch an action in the page, as a control does: its outcome. */
+const act = (page, type, params) => page.evaluate(async ([actionType, actionParams]) => {
+  const { getActions } = await import('/assets/js/app/actions/index.js');
+  return (await getActions().dispatch(actionType, actionParams)).outcome ?? {};
+}, [type, params]);
+
+/**
+ * Open an analysis with its options and run it with its Run button; resolves once the run's result is shown: one of
+ * the field it was asked to group by, made after the click (opening with options may redraw the result shown first).
+ */
+async function runWith(page, panel, analysis, options, runName) {
+  await page.evaluate(({ id, chosen }) => window._comparisonModule.openAnalysis(id, { options: chosen }), { id: analysis, chosen: options });
+  await page.evaluate(id => { window.__shownBefore = window._comparisonModule.getUI(id)?._lastResult ?? null; }, analysis);
+  await panel.getByRole('button', { name: runName }).click();
+  await expect.poll(() => page.evaluate(({ id, groupBy }) => {
+    const ui = window._comparisonModule.getUI(id);
+    const result = ui._lastResult;
+    const by = result?.summary?.groupBy ?? result?.metadata?.groupBy ?? null;
+    return result !== null && result !== window.__shownBefore && by === groupBy && !ui._isLoading;
+  }, { id: analysis, groupBy: options.groupBy })).toBe(true);
+}
+
+test('ordered by a dendrogram computed of the field, the dot plot and the marker heatmap say so; merged categories are ordered as without one, and the line says why', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  const panel = await openDotplot(page);
+  const geneSets = [{ name: 'Markers', genes: ['CD3E', 'MS4A1', 'LYZ'] }];
+
+  await test.step('a dendrogram of the field orders the dot plot\'s groups', async () => {
+    const made = await act(page, 'compute.dendrogram', { groupby: 'cluster', use_rep: 'X_pca' });
+    expect(made.arrays.map(array => `${array.slot}/${array.key}`)).toContain('uns/dendrogram_cluster');
+    await page.evaluate(() => window._cellucidCompute.queue.whenIdle());
+    // The dendrogram's leaves, as the reader presents its `uns`: not the field's order.
+    const leaves = await page.evaluate(async () => (await window._comparisonModule.computedResults().readUns(['dendrogram_cluster'])).categories_ordered);
+    expect(leaves).toEqual(['B', 'T', 'Mono']);
+    await runWith(page, panel, 'dotplot', { groupBy: 'cluster', geneSets, groupOrder: 'dendrogram' }, 'Run dot plot');
+    const ordered = await lastResult(page);
+    expect(ordered.groups).toEqual(leaves);
+    expect(ordered.dendrogram).toMatchObject({ key: 'dendrogram_cluster', problem: null });
+    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'muted');
+    const said = await resultFacts(page, panel);
+    expect(said.facts['Group order']).toContain('dendrogram_cluster');
+    await said.close();
+    // As in the field again: the field's order, without running again.
+    await page.evaluate(() => {
+      const ui = window._comparisonModule.getUI('dotplot');
+      ui._setOptions({ ...ui._options, groupOrder: 'field' });
+    });
+    await expect.poll(async () => (await lastResult(page)).groups).toEqual(GROUPS);
+  });
+
+  await test.step('the marker heatmap\'s groups, clustered, take its order', async () => {
+    const markers = page.locator('#analysis-panel-genesPanel');
+    await page.evaluate(() => { document.getElementById('analysis-header-genesPanel').scrollIntoView(); });
+    await page.locator('#analysis-header-genesPanel').click();
+    await expect(markers).toBeVisible();
+    await runWith(page, markers, 'genesPanel', { groupBy: 'cluster' }, 'Run marker genes');
+    await markers.getByRole('button', { name: 'Clustered', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => {
+      const { matrix, clustering } = window._comparisonModule.getUI('genesPanel')._lastResult.data;
+      return clustering === null ? null : matrix.groupNames;
+    })).toEqual(['B', 'T', 'Mono']);
+    const said = await resultFacts(page, markers);
+    expect(said.facts['Group order']).toContain('dendrogram_cluster');
+    await said.close();
+  });
+
+  await test.step('two categories merged: the merged field is ordered as without a dendrogram, and the line says why', async () => {
+    const merged = await act(page, 'category.merge', { field: { source: 'obs', key: 'cluster' }, category: 'T', into: 'Mono' });
+    await runWith(page, panel, 'dotplot', { groupBy: merged.name, geneSets, groupOrder: 'dendrogram' }, 'Run dot plot');
+    const fallen = await lastResult(page);
+    expect(fallen.groups).toHaveLength(2);
+    // Computed by the column's 3 groups, which now has 2.
+    expect(fallen.dendrogram).toMatchObject({ key: 'dendrogram_cluster', reason: 'stale', recorded: 3, now: 2 });
+    await expect(resultLine(panel)).toHaveAttribute('data-tone', 'warning');
+    const said = await resultFacts(page, panel);
+    expect(said.facts['Group order']).toContain(fallen.dendrogram.problem);
+    await said.close();
+  });
   expect(errors).toEqual([]);
 });

@@ -130,6 +130,8 @@ function panelOf(rows) {
     closeOpenMode() { calls.push(['close', open]); open = null; },
     locateUI: () => null,
     setChangeRecorder(fn) { recorder = fn; },
+    setRunRequester() {},
+    setComputedResults() {},
     setOpenDatasetDescriber() {},
   };
   const actions = createActionDispatcher({ catalog: catalogNaming(rows) });
@@ -151,11 +153,11 @@ test('analysis.open names the accordion\'s rows: the analyses, then a row a meth
   // The one list the page draws from (`app/compute/rows.js`) is the one the action names.
   assert.deepEqual(open.params.properties.analysis.enum, rowsOf(ACCORDION_SECTIONS).map(row => row.name));
   assert.deepEqual(open.params.properties.analysis.enum, [...ANALYSIS_MODES.map(mode => mode.name), ...familiesWithMethods().map(family => family.id), 'computed']);
-  // Each row it gained is a version of its parameters (Compute's rows, then Prepare's, then Trajectory's); a step recorded
-  // with an earlier one names a row still.
-  assert.equal(open.version, 4);
-  assert.ok(open.params.properties.analysis.enum.includes('trajectory'));
-  for (const version of [1, 2, 3]) assert.deepEqual(upgradeParams(open, version, { analysis: 'markers', window: false }), { analysis: 'markers', window: false });
+  // Each row it gained is a version of its parameters (Compute's rows, then Prepare's, Trajectory's, Scores',
+  // Quality's, Conditions'); a step recorded with an earlier one names a row still.
+  assert.equal(open.version, 7);
+  assert.ok(['trajectory', 'scores', 'quality', 'conditions'].every(row => open.params.properties.analysis.enum.includes(row)));
+  for (const version of [1, 2, 3, 4, 5, 6]) assert.deepEqual(upgradeParams(open, version, { analysis: 'markers', window: false }), { analysis: 'markers', window: false });
 });
 
 test('a row that is not an analysis opens and closes through analysis.open and analysis.close, by an action and by a person', async () => {

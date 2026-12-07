@@ -59,7 +59,8 @@ import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { fillHandoff, fillStream, heldRows, readHandoff, rowsSource } from '../assets/js/numerics/engine/handoff.js';
 import { ARENA_PAGE_BYTES, ARENA_REFUSED } from '../assets/js/numerics/engine/layout.js';
 import { STREAM_SLOTS, runInline } from '../assets/js/numerics/engine/inline.js';
-import { defineProgram, shapeOf, workOf } from '../assets/js/numerics/program.js';
+import { defineProgram, rateOn, shapeOf, workAtMost, workOf } from '../assets/js/numerics/program.js';
+import { LABEL_SPREADING } from '../assets/js/numerics/programs/label-spreading.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
 import { SHORTEST_PATHS } from '../assets/js/numerics/programs/shortest-paths.js';
@@ -74,7 +75,7 @@ import { closesSettled, promiseJobsRun, stallingFill } from './helpers/engine-ev
 import { installToyPoolWorkers } from './helpers/node-gang.mjs';
 import { installPoolWorkers } from './helpers/node-pool-workers.mjs';
 import { standStillClock } from './helpers/page-clock.mjs';
-import { TOY_CALLS, TOY_CHUNKS, TOY_MADE, TOY_PASS, TOY_ROWS_IN, TOY_ROWS_OUT, toyRowsCut } from './helpers/toy-programs.mjs';
+import { TOY_CALLS, TOY_CHUNKS, TOY_MADE, TOY_PASS, TOY_ROWS_IN, TOY_ROWS_OUT, toyMatrix, toyRowsCut } from './helpers/toy-programs.mjs';
 import { until } from './helpers/until.mjs';
 
 /**
@@ -478,6 +479,33 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   near(priceWith([1, 2, 4], workers => ({ 1: 12, 2: 5, 4: 1 })[workers]), priceWith([1, 2, 3], workers => ({ 1: 12, 2: 5, 3: divided / 3 })[workers]), 'no fixed part');
 });
 
+test('a step whose work the data decide is priced at its most and said so, and a run of it is measured at the work it did', async t => {
+  page(t, true);
+  // Label spreading stops at the first step whose change is small: on this graph, before its most steps.
+  const example = LABEL_SPREADING.examples[0];
+  const inputs = example.inputs(makeStream(5));
+  const params = example.params;
+  const lengths = Object.fromEntries(Object.entries(inputs).map(([name, values]) => [name, values.length]));
+  const steps = [{ program: LABEL_SPREADING, params, inputLengths: lengths }];
+  const S = shapeOf(LABEL_SPREADING, params, lengths);
+  const stated = workOf(LABEL_SPREADING, S, params);
+  assert.equal(stated.find(({ phase }) => phase === 'step').calls, params.maxIter, 'priced at the most steps');
+  assert.equal(workAtMost(LABEL_SPREADING, S, params), true);
+  assert.equal(priceChain(steps).upTo, true, 'a price of a step whose work the data decide is of the most');
+  assert.equal(priceChain([{ program: NEIGHBOR_EXACT, params: { d: 4, k: 3 }, inputLengths: { latent: 400 } }]).upTo, false);
+  const { summary } = await runKernel(LABEL_SPREADING, { params, inputs });
+  await closesSettled();
+  assert.ok(summary.steps > 1 && summary.steps < params.maxIter, `stopped at ${summary.steps} of ${params.maxIter}`);
+  // Measured at the steps it took, not the most: the next price of the most is its time a step, as many times as the most.
+  const runs = measuredKernelRuns();
+  const [key] = Object.keys(runs).filter(each => each.startsWith('label-spreading.step@'));
+  const [[calls, count]] = runs[key];
+  const done = workOf(LABEL_SPREADING, S, params, summary).find(({ phase }) => phase === 'step');
+  assert.deepEqual([calls, count], [done.calls, done.count]);
+  assert.equal(done.calls, summary.steps);
+  assert.equal(done.count * params.maxIter, stated.find(({ phase }) => phase === 'step').count * summary.steps);
+});
+
 test('while a chain is open its memory is taken, and a price for once it is closed (what it makes, made again) counts that memory given back', async t => {
   page(t, true);
   const latent = exampleLatent(makeStream(5), 4000, 12);
@@ -542,6 +570,47 @@ test('a price before any run is made of the rates a program states for the page\
   assert.equal(alone.workers, 1);
   const { run, call, partial } = STATED_PHASE_NS.handed;
   assert.equal(alone.ms, alone.startMs + (run + 7_000_000 + 2 * (call + 4 * 5 * partial) + 8 * 12) / 1e6);
+});
+
+test('a phase whose workers slow each other is priced at its rate on the workers it runs on: a unit alone at its rate alone, a ladder of units at once each slowed by the others; measured on one number of workers, another is priced slowed as the rate says', t => {
+  page(t, true);
+  // One unit a resolution, a worker a unit, the pool's three at most; a hundred billion counts a unit, so the engine's
+  // parts a run and a call are a few parts in a hundred million of the price.
+  const gang = { alone: 100, perOther: 30 };
+  const probe = rate => defineProgram({
+    id: `gang-probe-${typeof rate}`,
+    wasm: false,
+    shape: params => ({ units: params.units }),
+    buffers: S => ({ out: { type: 'i32', length: S.units, role: 'output' } }),
+    phases: {
+      fill: {
+        units: S => S.units, scratch: [], writes: (S, a, u, P, into) => into.write('out', u, u + 1), sends: (S, b) => b.out,
+        run(c, u) { c.v.out[u] = u; },
+      },
+    },
+    *plan() {
+      yield ['fill'];
+      return { summary: {} };
+    },
+    workers: (transport, poolSize, S) => Math.min(poolSize, S.units),
+    work: S => [{ phase: 'fill', count: 1e11 * S.units, calls: 1 }],
+    rates: { shared: { fill: rate }, handed: { fill: rate } },
+  });
+  const slowed = probe(gang);
+  const even = probe(gang.alone);
+  const priced = (program, units) => priceChain([{ program, params: { units }, inputLengths: {} }]);
+  assert.equal(priced(slowed, 1).ms, priced(even, 1).ms, 'one unit alone: its rate alone');
+  const ladder = priced(slowed, 3);
+  assert.equal(ladder.workers, 3);
+  assert.ok(Math.abs(ladder.ms - priced(even, 3).ms - (1e11 * 2 * gang.perOther) / 1e6) < 1e-6, 'three at once: each slowed by the two beside it');
+  // Measured only as a ladder of three: one unit alone is priced from it at the pace alone, not the ladder's.
+  holdMachine({ cores: 5, gangWorkers: null, kernelRuns: { 'gang-probe-object.fill@3': [[1, 3e11, 4e5]], 'gang-probe-number.fill@3': [[1, 3e11, 4e5]] } });
+  const alone = priced(slowed, 1);
+  const evenAlone = priced(even, 1);
+  assert.equal(alone.estimated, true);
+  const pace = rateOn(gang, 1) / rateOn(gang, 3);
+  const ratio = (alone.ms - alone.startMs) / (evenAlone.ms - evenAlone.startMs);
+  assert.ok(Math.abs(ratio - pace) < 1e-6, `${alone.ms} against ${evenAlone.ms}: the ladder's time slowed back to one alone`);
 });
 
 /** This browser's storage, as a stand-in the test reads: what the page keeps across visits. */
@@ -1455,6 +1524,106 @@ for (const [transport, isolated] of TRANSPORTS) {
     await chain.close();
   });
 }
+
+/** `toy-pass` over a matrix of `rows` cells read by rows, its scope in order, as one step of a chain read at `readMs` a traversal. */
+function toyShare(rows, readMs) {
+  const X = toyMatrix(makeStream(1), { rows, genes: 37, density: 0.12 }).cut({ orientation: 0, slotEntries: 1 });
+  const inputs = { X, scopeRow: Uint32Array.from({ length: rows }, (_, i) => i) };
+  return { params: {}, inputs, steps: [{ program: TOY_PASS, params: {}, inputLengths: { scopeRow: rows }, streams: { X: { ...X, readMs } } }] };
+}
+
+test('a share is planned with the choices of the plan of every cell: no more workers and no stream held that it does not take, so a share never costs more than a larger one; and it runs as priced, with the bytes of one thread. Where every cell fits on no number of workers, a share is planned as it is alone', async t => {
+  const { ended } = page(t, false, {}, { toys: true });
+  t.after(() => setWorkingSet('elsewhere', 0));
+  /**
+   * In a room that holds `whole` on one worker and no more (`short` bytes less: on none), each of `shares` alone and
+   * planned with `whole`, and `whole`.
+   */
+  const planned = (transport, sharesSteps, whole, short = 0) => {
+    setWorkingSet('elsewhere', 0);
+    setWorkingSet('elsewhere', memoryAllowanceBytes() - planChain(whole, { transport, workers: 1 }).heldBytes + short);
+    return { alone: sharesSteps.map(steps => priceChain(steps)), bounded: [...sharesSteps.map(steps => priceChain(steps, { whole })), priceChain(whole)] };
+  };
+  /** What a plan chose: its workers, what it holds, the streams it holds and the traversals it reads. */
+  const chosen = price => ({ workers: price.workers, peakBytes: price.peakBytes, residentBytes: price.residentBytes, reads: price.steps.map(step => step.reads), limit: price.limit });
+  /** Where every cell fits on no worker, each share's plan is its own: the most workers and streams its memory allows. */
+  const unbound = (prices, what) => {
+    assert.equal(prices.bounded.at(-1).limit?.what, 'memory', `${what}: every cell fits on no number of workers`);
+    assert.deepEqual(prices.bounded.slice(0, -1).map(chosen), prices.alone.map(chosen), `${what}: each share planned as it is alone`);
+  };
+  const rising = (prices, what) => {
+    assert.ok(prices.every(price => price.ms > 0), `${what}: every share priced`);
+    // A price counts what is left of a start of the workers under way, less at each moment: shares compared are
+    // priced in one state of the pool, so each waits the same start.
+    assert.ok(prices.every(price => price.startMs === prices[0].startMs), `${what}: one state of the pool, the same start: ${prices.map(price => price.startMs).join(', ')}`);
+    for (let at = 1; at < prices.length; at++) {
+      for (const part of ['ms', 'peakBytes']) assert.ok(prices[at - 1][part] <= prices[at][part], `${what}: share ${at - 1} against ${at}, ${part}: ${prices[at - 1][part]} against ${prices[at][part]}`);
+      assert.ok(prices[at - 1].steps[0].reads <= prices[at].steps[0].reads, `${what}: share ${at - 1} against ${at}, the traversals read`);
+    }
+  };
+
+  // Handed over, every worker holds the arena: alone, a share planned on the most workers the room holds holds more than
+  // a larger one planned on fewer. Planned with its whole, it runs on the whole's workers, and costs no more.
+  const search = rows => [{ program: NEIGHBOR_SEARCH, params: { ...NEIGHBOR_SEARCH.examples[0].params, d: 12, k: 5 }, inputLengths: { latent: rows * 12 } }];
+  const searched = planned('handed', [search(4000), search(14_000), search(20_000)], search(40_000));
+  const whole = searched.bounded.at(-1);
+  assert.deepEqual([whole.workers, whole.limit], [1, null], 'the whole fits on one worker');
+  assert.ok(searched.alone[1].workers > searched.alone[2].workers && searched.alone[1].peakBytes > searched.alone[2].peakBytes,
+    `alone, a smaller share on ${searched.alone[1].workers} workers holds ${searched.alone[1].peakBytes} bytes, a larger on ${searched.alone[2].workers} ${searched.alone[2].peakBytes}`);
+  assert.ok(searched.bounded.every(price => price.workers === whole.workers && price.limit === null));
+  rising(searched.bounded, 'handed, the search');
+  // A byte less, and every cell fits on no worker: a share takes the most workers its own memory allows.
+  const beyond = planned('handed', [search(4000), search(14_000), search(20_000)], search(40_000), 1);
+  unbound(beyond, 'handed, the search');
+  assert.ok(beyond.alone[0].workers > 1 && beyond.alone[1].workers > 1, `alone, the smaller shares run on ${beyond.alone[0].workers} and ${beyond.alone[1].workers} workers`);
+
+  for (const [transport, isolated] of TRANSPORTS) {
+    // The chain the last transport ran ended its gang's workers at its close, and new ones start in their place.
+    await closesSettled();
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
+    // A stream read on two traversals: a share holds it where the room holds all of it, and the whole, a room this
+    // tight, reads it on every traversal. Planned with its whole, a share reads it as the whole does.
+    const sizes = [900, 1500, 1800];
+    const readMs = rows => () => rows / 100;
+    const shares = sizes.map(rows => toyShare(rows, readMs(rows)));
+    const { inputs: wholeInputs, steps: wholeSteps } = toyShare(3000, readMs(3000));
+    holdMachine({ cores: 5, gangWorkers: null, kernelRuns: ranAt('toy-pass.rows', 2 * wholeInputs.X.integers.blocks, 2 * 3000, 6) });
+    const read = planned(transport, shares.map(share => share.steps), wholeSteps);
+    assert.equal(read.bounded.at(-1).residentBytes, 0, `${transport}: the whole reads its stream on every traversal`);
+    assert.ok(read.alone.some((price, at) => at > 0 && read.alone[at - 1].peakBytes > price.peakBytes && read.alone[at - 1].residentBytes > 0),
+      `${transport}: alone, a smaller share holds its stream and more bytes than a larger one that does not`);
+    assert.ok(read.bounded.every(price => price.residentBytes === 0 && price.steps[0].reads === 2), `${transport}: planned with its whole, each share reads it on every traversal`);
+    rising(read.bounded, `${transport}, the stream`);
+
+    // The run plans as its price did, is counted as it said, and gives the bytes of one thread.
+    const { params, inputs, steps } = shares[1];
+    const chain = await openChain(steps, { whole: wholeSteps });
+    const priced = read.bounded[1];
+    assert.deepEqual([chain.price.workers, chain.price.peakBytes, chain.price.residentBytes], [priced.workers, priced.peakBytes, priced.residentBytes], `${transport}: the run's plan is its price's`);
+    assert.equal(memoryReport().workingSet[COMPUTE_PART], priced.peakBytes);
+    const wrote = [];
+    const ran = await chain.run(0, { inputs: toyFills(inputs, wrote) });
+    assert.deepEqual(wrote, [2 * inputs.X.integers.blocks], `${transport}: every traversal filled`);
+    assertSameRun(runInline(TOY_PASS, { params, inputs }), { summary: ran.summary, outputs: await readOutputs(ran.outputs) }, `${transport}, a share planned with its whole`);
+    const workers = getWorkerPool().workers.slice(0, chain.price.workers);
+    await chain.close();
+    assert.ok(workers.every(worker => ended.has(worker)));
+
+    // A byte less, and every cell fits on no worker: a share holds its stream where its own memory allows, and runs so.
+    const beyond = planned(transport, shares.map(share => share.steps), wholeSteps, 1);
+    unbound(beyond, `${transport}, the stream`);
+    const holds = beyond.alone.findIndex(price => price.residentBytes > 0);
+    assert.ok(holds >= 0, `${transport}: alone, a share holds its stream`);
+    const share = shares[holds];
+    const own = await openChain(share.steps, { whole: wholeSteps });
+    assert.deepEqual(chosen(own.price), chosen(beyond.alone[holds]), `${transport}: the run's plan is its price's`);
+    const filled = [];
+    const again = await own.run(0, { inputs: toyFills(share.inputs, filled) });
+    assert.deepEqual(filled, [share.inputs.X.integers.blocks], `${transport}: one traversal filled, the next read from the slots`);
+    assertSameRun(runInline(TOY_PASS, { params: share.params, inputs: share.inputs }), { summary: again.summary, outputs: await readOutputs(again.outputs) }, `${transport}, a share planned alone`);
+    await own.close();
+  }
+});
 
 test('a step that holds its stream is priced from the reader\'s first traversal alone', t => {
   page(t, true, {}, { toys: true });

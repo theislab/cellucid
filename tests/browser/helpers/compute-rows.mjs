@@ -45,11 +45,11 @@ export const NO_FIELDS_CELLS = 3000;
 const ONE_LINE = [
   '.compute-status', '.compute-queue-line', '.compute-result-about', '.compute-result-state', '.compute-computed > .empty-state',
   '.compute-family .field-label', '.compute-family .disclosure-title', '.compute-diagnostic-title > span', '.compute-diagnostic-missing',
-  '.compute-numbers-list .disclosure-title',
+  '.compute-numbers-list .disclosure-title', '.compute-draw-status', '.compute-draw-scrub .slider-value',
   '.analysis-run-reason', '.analysis-setting-gone', '.analysis-values-line', '.analysis-result-line',
 ].join(', ');
 /** The rows of controls that stand on one line: every control of one is at the same height. */
-const ONE_ROW = '.compute-status-row, .compute-actions, .compute-result-actions, .compute-queue-run, .compute-diagnostic-title';
+const ONE_ROW = '.compute-status-row, .compute-actions, .compute-result-actions, .compute-queue-run, .compute-diagnostic-title, .compute-draw-row, .compute-draw-tools';
 
 /**
  * Dispatch an action in the page: its outcome, or `{refused: code}`. Through the registry the app sets for dev

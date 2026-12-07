@@ -75,12 +75,13 @@ import {
   PassRates,
 } from './prefix-column-index.js';
 import { PRIORITY_ORIGINAL_COLUMN } from './reserved-names.js';
-import { modalityKey } from './element-slots.js';
+import { elementPath, modalityKey } from './element-slots.js';
 import { keptIndexGroup, keptIndexPrefix, orderKey } from './kept-column-index.js';
 import { plannedHostLink, pricingLink } from '../host-link-memory.js';
 import { plannedLink } from '../../formats/io/link.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { readUnsCellucid, launchExpressionOf, readUnsTitle } from './uns.js';
+import { WRITTEN_COLUMN_RECORD_KEYS, readUnsCellucid, readUnsCellucidRecords, launchExpressionOf, readUnsTitle } from './uns.js';
+import { writtenObsKeys } from '../anndata-cellucid-metadata.js';
 import { NO_PREFIX_READS, prefixEndRow, startPrefixReads } from './prefix-reads.js';
 import { applyMixin } from '../../utils/apply-mixin.js';
 import { AnnDataReaderStoredOutlierMethods } from './reader/stored-outliers.js';
@@ -994,17 +995,7 @@ export class AnnDataReader {
     // inverse), one set shared by the view and this reader, held while the
     // cells are open: counted in the working set (no cache gives them back).
     const rows = new CellRows(resolution.fileRows, resolution.nObs, { onHeld: (_bytes, made) => this._noteRowsHeld(made) });
-    this._root = await cellSubsetView(full, {
-      nObs: resolution.nObs,
-      kept: resolution.fileRows,
-      rows,
-      mergeGapBytes: () => this._mergeGapBytes(),
-      readOptions,
-      indptrs: this._indptrs,
-      knownRowPointers: this._knownRowPointers,
-      chunks: this._decodedChunks,
-      meter: this._passRates.view,
-    });
+    this._root = await this._openCellsView(full, { nObs: resolution.nObs, fileRows: resolution.fileRows, rows }, readOptions);
     this._prefixReads = startPrefixReads(full, resolution, { activity: readOptions.activity ?? null });
     this._cellSubset = {
       ...resolution,
@@ -1020,6 +1011,26 @@ export class AnnDataReader {
       growth,
     };
     this._noteRowsHeld();
+  }
+
+  /**
+   * The open cells of a subsample presented over the store root `full`
+   * (`cellSubsetView`), reading through what this reader holds of the store:
+   * its row pointers, the rows' pointers earlier views read, its decoded
+   * chunks. @private
+   */
+  _openCellsView(full, { nObs, fileRows, rows }, readOptions) {
+    return cellSubsetView(full, {
+      nObs,
+      kept: fileRows,
+      rows,
+      mergeGapBytes: () => this._mergeGapBytes(),
+      readOptions,
+      indptrs: this._indptrs,
+      knownRowPointers: this._knownRowPointers,
+      chunks: this._decodedChunks,
+      meter: this._passRates.view,
+    });
   }
 
   /**
@@ -1154,18 +1165,6 @@ export class AnnDataReader {
       nObs = obsIndex.length;
       nVars = varIndex.length;
     }
-    // Each column is checked on its own (no value is read): one this reader
-    // does not understand is left out with the reason (`notes`), never the
-    // dataset refused for it. The index, the shape and X are what the file
-    // needs.
-    const notes = [];
-    const readable = (frame, columnOrder, frameLabel, length) => columnOrder.filter(key => {
-      const defect = columnDefect(frame, key, format, frameLabel, length);
-      if (defect !== null) notes.push(defect);
-      return defect === null;
-    });
-    const obsColumns = readable(obs, obsSchema.columnOrder, 'obs', nObs);
-    readable(var_, varSchema.columnOrder, 'var', nVars);
     if (root.has('obsm')) requireMapping(root.get('obsm'), format, `${format.file} obsm mapping`);
     if (nObs === 0) console.warn('[AnnDataReader] AnnData has 0 cells');
     if (!hasX) console.warn('[AnnDataReader] No X matrix: gene expression is not available');
@@ -1183,6 +1182,30 @@ export class AnnDataReader {
         }
       }
     }
+    const { obsKeys, notes } = this._columnListing(root, { obsSchema, varSchema, otherVarFrames });
+    this._obsKeys = obsKeys;
+    this._notes = Object.freeze(notes);
+    if (notes.length > 0) console.warn(`[AnnDataReader] ${this._name}: ${notes.join(' ')}`);
+  }
+
+  /**
+   * The columns of the root's frames this reader reads, each checked on its
+   * own (no value is read): one it does not understand is left out with the
+   * reason (`notes`), never the dataset refused for it; the index, the
+   * shape and X are what the file needs. `obsKeys`: the obs columns listed
+   * as fields. Read from the frames' structure, loaded before
+   * (`loadFrameStructure`). @private
+   */
+  _columnListing(root, { obsSchema, varSchema, otherVarFrames }) {
+    const format = this._format;
+    const notes = [];
+    const readable = (frame, columnOrder, frameLabel, length) => columnOrder.filter(key => {
+      const defect = columnDefect(frame, key, format, frameLabel, length);
+      if (defect !== null) notes.push(defect);
+      return defect === null;
+    });
+    const obsColumns = readable(root.get('obs'), obsSchema.columnOrder, 'obs', this._nObs);
+    readable(root.get('var'), varSchema.columnOrder, 'var', this._nVars);
     // A priority-ordered file's original positions are how its cells are
     // named (`priority-layout.js`, the cell identity), not a field: listed,
     // they would be offered for coloring and filtering and written into
@@ -1193,12 +1216,11 @@ export class AnnDataReader {
     // describe the cells leaves the column an ordinary one.
     const priorityOrdered = this._cellSubset?.prioritySeed != null;
     const positions = new Set([PRIORITY_ORIGINAL_COLUMN, ...[...(this._modalities?.keys() ?? [])].map(name => modalityKey(name, PRIORITY_ORIGINAL_COLUMN))]);
-    this._obsKeys = obsColumns.filter(key => !(priorityOrdered && positions.has(key)));
+    const obsKeys = obsColumns.filter(key => !(priorityOrdered && positions.has(key)));
     for (const [frame, frameLabel, length] of otherVarFrames) {
       readable(frame, validateDataFrame(frame, format, frameLabel).columnOrder, frameLabel, length);
     }
-    this._notes = Object.freeze(notes);
-    if (notes.length > 0) console.warn(`[AnnDataReader] ${this._name}: ${notes.join(' ')}`);
+    return { obsKeys, notes };
   }
 
   /**
@@ -1243,6 +1265,113 @@ export class AnnDataReader {
   }
 
   /**
+   * The folder this reader reads changed in place: a save into it
+   * (`write/in-place.js`) wrote the elements `written` (each as the reader
+   * presented it: a mounted result's values, a column of the page's) and
+   * removed those `removed` names. `store` is its root presented again
+   * after the store read its metadata again (`data/anndata/open.js`
+   * `refreshFolderStore`): every array no file of which changed is the node
+   * it was, with what was read and cached of it.
+   *
+   * No cell, index or matrix changes: the open cells, their order and every
+   * gene index stay. What the store lists is read again (its frames'
+   * columns, `uns['cellucid']`); the elements written are the file's own
+   * from now on, so they leave the mount (a result none of whose elements
+   * is still mounted is let go, as a mount lets it go) and what was read of
+   * them stays (the same values); what was read of an element removed, or
+   * of one whose files another took the place of, goes. Applied in the turn
+   * mounts take (`mount`).
+   *
+   * @param {Object} store - The store root, presented again
+   * @param {{written?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>,
+   *   removed?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>,
+   *   replaced?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} saved -
+   *   `replaced`: of `written`, those written in the place of an element the folder held
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<Object>} A `MountSnapshot` (`mount`): `removed` the elements that left the dataset, each as
+   *   the root presents it; `results` the results still mounted
+   */
+  adoptFolderChanges(store, saved, { signal = null } = {}) {
+    const applied = this._mounting.then(() => this._adoptFolderChanges(store, saved, signal));
+    this._mounting = applied.then(() => {}, () => {});
+    return applied;
+  }
+
+  /** @private */
+  async _adoptFolderChanges(store, { written = [], removed = [], replaced = [] }, signal) {
+    this._ensureOpen();
+    if (!isGroup(store)) throw new TypeError('A folder changed in place is adopted from its store root group.');
+    const generation = this._generation;
+    const readOptions = { signal, activity: null };
+    const full = isOlderAnnDataLayout(store) ? await currentLayoutView(store, readOptions) : store;
+    await full.load(ANNDATA_OPENING_PATHS, readOptions);
+    // The open cells, presented over the new root as over the old: the same rows, and the pointers the views read.
+    const subset = this._cellSubset;
+    let root = full;
+    if (subset?.rows != null) {
+      this._knownRowPointers = this._baseRoot?.knownRowPointers?.() ?? this._knownRowPointers;
+      root = await this._openCellsView(full, { nObs: subset.nObs, fileRows: subset.fileRows, rows: subset.rows }, readOptions);
+    }
+    // What the store lists of its own, read again: its frames' columns and uns['cellucid'].
+    const obs = root.get('obs');
+    const var_ = root.get('var');
+    const otherVarFrames = this._otherVarFrames(root);
+    await Promise.all([obs, var_, ...otherVarFrames.map(([frame]) => frame)].map(frame => loadFrameStructure(frame, readOptions)));
+    const format = this._format;
+    const obsSchema = validateDataFrame(obs, format, `${format.file} obs`);
+    const varSchema = validateDataFrame(var_, format, `${format.file} var`);
+    const unsCellucid = child(child(root, 'uns'), 'cellucid');
+    const cellucid = unsCellucid === null ? null : await readUnsCellucid(unsCellucid, readOptions);
+    this._assertGeneration(generation, 'taking what a save into the folder wrote');
+    if (signal?.aborted) throw abortReason(signal);
+    const { obsKeys, notes } = this._columnListing(root, { obsSchema, varSchema, otherVarFrames });
+
+    // From here on, nothing waits: the reader takes the new root whole.
+    this._store = store;
+    this._fullRoot = full;
+    this._baseFullRoot = full;
+    this._baseRoot = root;
+    this._baseObsKeys = obsKeys;
+    this._notes = Object.freeze(notes);
+    this._cellucid = cellucid;
+    // What was decoded of an element whose files another took the place of is not this one's.
+    if (replaced.length > 0 || removed.length > 0) {
+      this._decodedChunks?.forgetUnder([...replaced, ...removed].map(element => `/${elementPath(element)}`));
+    }
+    return this._mountAfterSave({ written, removed });
+  }
+
+  /**
+   * The store's identity is `to` from now on (a save into its folder made
+   * another, `data/anndata/open.js` `refreshFolderStore`): the gene indexes
+   * kept from now on are filed under it. Resolves, once the runs being kept
+   * under the identity before are kept, to what a kept run of one of this
+   * store's matrices was filed under and is filed under now
+   * (`kept-column-index.js` `keptIndexGroup`: the identity, the matrix, its
+   * shape as stored, the cells' order its manifest names), for
+   * `transcode/space.js` `refileKept`; null for a run of no matrix it holds.
+   *
+   * @param {Object} to
+   * @returns {Promise<(manifest: Object) => ({was: Object, now: Object}|null)>}
+   */
+  async keptIdentityChanged(to) {
+    const kept = this._keptIndexes;
+    if (kept === null) return () => null;
+    const from = kept.identity;
+    this._keptIndexes = { ...kept, identity: to };
+    await Promise.all([...this._keeping]);
+    const root = this._baseFullRoot ?? this._fullRoot ?? this._root;
+    return manifest => {
+      const element = manifest?.kind === 'column-index' ? manifest.element : null;
+      const node = typeof element === 'string' ? child(root, element) : null;
+      const shape = node === null ? null : isGroup(node) ? attributeValue(node, 'shape') : node.shape;
+      if (!Array.isArray(shape) || shape.length !== 2) return null;
+      const group = file => keptIndexGroup({ file, element, shape: [...shape], order: manifest.about?.order ?? null });
+      return { was: group(from), now: group(to) };
+    };
+  }
+
+  /**
    * What opening left out of the dataset, and why: the columns of `obs`,
    * `var`, `raw.var` and each modality's `var` this reader cannot read
    * (`columnDefect`), one sentence each.
@@ -1250,6 +1379,33 @@ export class AnnDataReader {
    * @returns {readonly string[]}
    */
   get notes() { return this._notes; }
+
+  /** `uns['cellucid']` as the store holds it (`readUnsTree`, read at opening and after a save into the folder), or null. */
+  get storedCellucid() { return this._cellucid; }
+
+  /**
+   * The obs columns Cellucid wrote into the file, as the cells present them
+   * (`anndata-cellucid-metadata.js` `writtenObsKeys`): what its records say
+   * a copy, an apply, a pull or a save into the folder wrote. Of those
+   * records opening reads `computed` and `in_place`; `history_applied` (as
+   * large as the sessions an apply kept) and `pulled` are read here, only
+   * when a launch that names the file's columns asks.
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<string[]>}
+   */
+  writtenObsKeys({ signal = null } = {}) {
+    this._ensureOpen();
+    const generation = this._generation;
+    const label = "the obs columns uns['cellucid'] records Cellucid wrote";
+    return this._track('field', label, async readOptions => {
+      await this._ready(WRITTEN_COLUMN_RECORD_KEYS.map(key => `uns/cellucid/${key}`), readOptions);
+      const node = child(child(this._fullRoot, 'uns'), 'cellucid');
+      const records = node === null ? {} : await readUnsCellucidRecords(node, readOptions, WRITTEN_COLUMN_RECORD_KEYS);
+      this._assertGeneration(generation, `reading ${label}`);
+      return writtenObsKeys({ ...this._cellucid, ...records });
+    }, signal);
+  }
 
   get nObs() { return this._nObs; }
 

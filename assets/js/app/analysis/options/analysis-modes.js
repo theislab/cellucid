@@ -9,7 +9,11 @@
  * it computed (`computed`; null: every key). The other keys hold how the
  * result is drawn, which a display option changes with no run: a history
  * step that ran the analysis is compared by the computed keys alone
- * (`app/state/domains/analysis.js` `analysisPart`). The accordion's
+ * (`app/state/domains/analysis.js` `analysisPart`). An analysis whose
+ * numbers are Compute's says which steps a run takes first (`computes`:
+ * `(options, scored) => [{type, params}]`, Gene signature's scores):
+ * `analysis.run` requires them (`analysis/actions.js`), each a step of its
+ * own, and the analysis reads what they made. The accordion's
  * rows (`analysis-rows.js`), the analysis actions
  * (`app/actions/definitions/analysis.js`) and the panel's UIs
  * (`ui/analysis-types/factories.js` holds each one's factory) are derived
@@ -27,7 +31,7 @@ import { CORRELATION_OPTIONS } from './correlation-options.js';
 import { DE_OPTIONS } from './de-options.js';
 import { dotplotOptions } from './dotplot-options.js';
 import { MARKER_OPTIONS } from './marker-options.js';
-import { SIGNATURE_OPTIONS } from './signature-options.js';
+import { SIGNATURE_OPTIONS, signatureComputes } from './signature-options.js';
 
 /**
  * What the settings of an analysis without options name of the data, said
@@ -77,7 +81,7 @@ export const ANALYSIS_MODES = Object.freeze([
   { id: 'genesPanel', name: 'markers', title: 'Marker genes', section: 'genes', tip: 'analysis-marker-genes', options: MARKER_OPTIONS, computed: ['stats'] },
   { id: 'differential', name: 'differential', title: 'Differential expression', section: 'genes', tip: 'analysis-differential', options: DE_OPTIONS, computed: null },
   { id: 'dotplot', name: 'dotplot', title: 'Dot plot', section: 'genes', tip: 'analysis-dotplot', options: dotplotOptions, computed: ['summary'] },
-  { id: 'signature', name: 'signature', title: 'Gene signature', section: 'genes', tip: 'analysis-signature', options: SIGNATURE_OPTIONS, computed: null },
+  { id: 'signature', name: 'signature', title: 'Gene signature', section: 'genes', tip: 'analysis-signature', options: SIGNATURE_OPTIONS, computed: null, computes: signatureComputes },
   { id: 'composition', name: 'composition', title: 'Composition', section: 'cells', tip: 'analysis-composition', options: compositionOptions, computed: ['composition'] },
   { id: 'simple', name: 'quick', title: 'Quick', section: 'explore', tip: 'analysis-quick', options: null, follows: QUICK_FOLLOWS },
   { id: 'detailed', name: 'detailed', title: 'Detailed', section: 'explore', tip: 'analysis-detailed', options: null, follows: DETAILED_FOLLOWS },

@@ -374,7 +374,6 @@ function fakeRoute(workers = 2) {
     id: 'gene-route-test',
     workerCount: workers,
     outstanding,
-    generations: () => generations.slice(),
     generation: worker => generations[worker],
     bump(worker) { generations[worker]++; },
     nextDeliveryId: () => next++,
@@ -457,31 +456,6 @@ test('a task whose worker was replaced before its genes arrived has them deliver
   assert.ok([...answered.values()].every(count => count === 1), 'each once');
   assert.equal(dataLayer.deliveries.length, 2, 'the lost task\'s genes are delivered again');
   assert.deepEqual(dataLayer.deliveries[1].genes, dataLayer.deliveries[0].genes.slice(0, 2), 'only the lost task\'s');
-});
-
-test('a split stream delivers each task\'s genes to every worker, each its range of cells', async () => {
-  const genes = ['GENE0', 'GENE1', 'GENE2'];
-  const dataLayer = createDataLayer({ pointCount: 10, geneCount: 3, delivers: new Set(genes) });
-  const route = fakeRoute();
-  const split = Uint32Array.of(0, 5, 10);
-  const tasks = [];
-  await runGeneStream({
-    dataLayer,
-    genes,
-    tuner: fixedTuner(2, 3),
-    route,
-    split,
-    dispatch: async task => {
-      tasks.push(task);
-      return [];
-    },
-    onResult: () => {},
-  });
-  assert.equal(tasks.length, 1);
-  assert.equal(tasks[0].worker, null);
-  assert.deepEqual(tasks[0].delivery, { route: route.id, id: 0, generations: [0, 0] });
-  assert.equal(dataLayer.deliveries[0].delivery.split, split);
-  assert.deepEqual(dataLayer.deliveries[0].delivery.generations, [0, 0]);
 });
 
 test('two groups are read as their union in cell order, each position labelled with its group', () => {

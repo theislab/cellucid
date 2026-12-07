@@ -24,7 +24,10 @@
  * - **A price** (`priceChain`) is made of the same plan a run follows
  *   (`numerics/engine/chain.js`): the workers (every worker of the pool, as
  *   many as each program takes, as the page's frames taught and as the
- *   memory allowance holds), the bytes held at the peak, and the time of
+ *   memory allowance holds; for a share of the cells, no more than the plan
+ *   of every cell takes, so a share never holds more than a larger share,
+ *   unless every cell fits the room on no number of workers: `planFor`),
+ *   the bytes held at the peak, and the time of
  *   each program's phases on this machine on that many workers, by the
  *   calls and the count its work states (`kernelRuns`: priced from the
  *   runs this machine measured, a number of workers apart from another,
@@ -92,12 +95,13 @@ import {
   holdMeasuredSamples, memoryAllowanceBytes, recordAllocationFailure, setWorkingSet, workingSetBytes,
 } from '../../data/memory-budget.js';
 import { heldOutputsAt, planChain } from '../../numerics/engine/chain.js';
+import { SharesMade } from '../../numerics/engine/share.js';
 import { runGang } from '../../numerics/engine/gang.js';
 import { fillHandoff, fillStream, holdSender, readHandoff, streamWireOf } from '../../numerics/engine/handoff.js';
 import { inputLengthsOf, splitInputs } from '../../numerics/engine/inline.js';
 import { ARENA_REFUSED } from '../../numerics/engine/layout.js';
 import { BY_GENES } from '../../numerics/pass/cuts.js';
-import { exchangesOf, isOutputStream, isResident, outputPartOf, streamHeadOf, unitsOf, workOf, workWithinOf } from '../../numerics/program.js';
+import { exchangesOf, isOutputStream, isResident, outputPartOf, rateOn, streamHeadOf, unitsOf, workAtMost, workOf, workWithinOf } from '../../numerics/program.js';
 import { abortReason, cancelled, isCancellation, onAbort } from '../../utils/abort.js';
 import { InternalError } from '../../utils/errors.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
@@ -228,12 +232,12 @@ function noteRun(key, calls, count, ms) {
  * (where it calls it at all), and a call's for the step's gang and the
  * phase's partials (`STATED_PHASE_NS`: its units' partial values, every
  * call), the program's own part a run of the phase (`warmup`: its code
- * coming up to speed), and the program's rate of one worker a count,
- * divided among the workers. Work done inside another phase's calls is its
- * count alone (`calls` 0).
+ * coming up to speed), and the program's rate of one worker a count as
+ * one of the workers running it (`rateOn`), divided among the workers. Work
+ * done inside another phase's calls is its count alone (`calls` 0).
  *
  * @typedef {(calls: number, count: number, workers: number) => number} StatedNs
- * @param {number} rate - The program's own rate of the phase, of one worker
+ * @param {import('../../numerics/program.js').StatedRate} rate - The program's own rate of the phase, of one worker
  * @param {'shared'|'handed'} transport
  * @param {import('../../numerics/engine/chain.js').StepPlan} step
  * @param {string} phase
@@ -243,7 +247,7 @@ function statedPhase(rate, transport, step, phase) {
   const { partial } = STATED_PHASE_NS[transport];
   const run = STATED_PHASE_NS[transport].run + (step.program.warmup[phase] ?? 0);
   const callNs = statedCallNs(transport, step.members) + unitsOf(step.program, phase, step.S) * step.program.phases[phase].partial * partial;
-  return (calls, count, workers) => (calls > 0 ? run : 0) + calls * callNs + (count * rate) / workers;
+  return (calls, count, workers) => (calls > 0 ? run : 0) + calls * callNs + (count * rateOn(rate, workers)) / workers;
 }
 
 /**
@@ -269,7 +273,7 @@ const countAlone = (calls, count) => count;
  * buffers before this machine measured one, in nanoseconds, for a first
  * member that receives the whole buffer: every other member's parts come to
  * it through the page, and it writes them into its arena
- * (`engine/member.js` `Mesh`). Measured on this machine (developer doc 40).
+ * (`engine/member.js` `Mesh`). Developer doc 40 has the measurement.
  */
 const HANDED_EXCHANGE_NS = 0.16;
 
@@ -342,8 +346,10 @@ export function medianOf(values) {
 /**
  * A run measured its phases on its workers (`phaseMs`), and its exchanges
  * of owned state (`exchanges`), each kept by the workers it ran on with the
- * calls and the count the run's work states (an exchange: the times it was
- * made, and those times its buffer's bytes). A time under the clock's step
+ * calls and the count of the work it did (`summary`: of a program whose
+ * steps the data decide, the work it states of that run; of any other, the
+ * work it states) (an exchange: the times it was made, and those times its
+ * buffer's bytes). A time under the clock's step
  * reads 0 (a worker of a page that shares no memory ticks in tenths of a
  * millisecond), and is kept as measured: the phase took less than the clock
  * can tell. A phase that does the work of another inside its calls
@@ -353,14 +359,14 @@ export function medianOf(values) {
  * where that work took the whole time or more, its own is 0.
  *
  * @param {import('../../numerics/engine/chain.js').StepPlan} step
- * @param {{phaseMs: Record<string, number>, exchanges?: Record<string, {count: number, ms: number}>}} measured
+ * @param {{phaseMs: Record<string, number>, exchanges?: Record<string, {count: number, ms: number}>, summary?: Record<string, number>}} measured
  * @param {'shared'|'handed'} transport
  */
-function noteKernelRuns(step, { phaseMs, exchanges = {} }, transport) {
+function noteKernelRuns(step, { phaseMs, exchanges = {}, summary }, transport) {
   measuredKernelRuns();
-  const within = workWithinOf(step.program, step.S, step.params);
+  const within = workWithinOf(step.program, step.S, step.params, summary);
   const hosts = new Set(within.map(({ by }) => by));
-  const own = workOf(step.program, step.S, step.params);
+  const own = workOf(step.program, step.S, step.params, summary);
   const noteOwn = ({ phase, count, calls }, ms) => noteRun(`${step.program.id}.${phase}@${phaseWorkers(step, phase)}`, calls, count, ms);
   // The phases that host no other's work first: a phase done inside another's calls is then taken at what this run
   // measured of it, where it ran as a phase of its own.
@@ -373,7 +379,7 @@ function noteKernelRuns(step, { phaseMs, exchanges = {} }, transport) {
       if (by !== entry.phase || count === 0) continue;
       const rate = step.program.rates[transport][phase];
       // A phase with no rate at all leaves the time it is in unsplit: none is kept for that phase.
-      ms = rate === undefined ? NaN : ms - priceOfRuns(measured.get(`${step.program.id}.${phase}`), 0, count, phaseWorkers(step, by), statedPhase(rate, transport, step, phase)).ms;
+      ms = rate === undefined ? NaN : ms - priceOfRuns(measured.get(`${step.program.id}.${phase}`), 0, count, phaseWorkers(step, by), statedPhase(rate, transport, step, phase), paceOf(rate)).ms;
     }
     noteOwn(entry, Math.max(0, ms));
   }
@@ -491,18 +497,42 @@ function runsByPhase(runs) {
   return byPhase;
 }
 
+/** One worker's pace the same on any number of workers: a phase with no rate of its own, an exchange. */
+const evenPace = () => 1;
+
+/** One worker's pace on a number of workers as phase rate `rate` states it (`rateOn`); even where it states none. */
+const paceOf = rate => (rate === undefined ? evenPace : workers => rateOn(rate, workers));
+
 /**
  * A time on `workers` workers, a number never run, from the times of the
  * same run priced on the numbers that were (`measured`, each `[workers,
  * ms]`): from two or more, a part every run has and a part divided among
  * the workers, fitted to them (least squares, neither part below 0); from
- * one, that time divided among the workers.
+ * one, that time divided among the workers. Each worker's pace on a number
+ * of workers is the phase's stated rate there (`rateOn`): a phase whose
+ * workers slow each other is fitted at the pace of one alone, and its time
+ * on `workers` slowed as they slow it.
+ *
+ * @param {Array<[number, number]>} measured
+ * @param {number} workers
+ * @param {(workers: number) => number} paceOn - One worker's nanoseconds a count on that many (`rateOn`)
+ * @returns {number}
+ */
+function acrossWorkers(measured, workers, paceOn) {
+  const alone = paceOn(1);
+  return (paceOn(workers) / alone) * dividedAcross(measured.map(([ran, ms]) => [ran, (ms * alone) / paceOn(ran)]), workers);
+}
+
+/**
+ * `acrossWorkers` at one pace on any number of workers: from one time, it
+ * divided among the workers; from two or more, a fixed and a divided part
+ * fitted to them.
  *
  * @param {Array<[number, number]>} measured
  * @param {number} workers
  * @returns {number}
  */
-function acrossWorkers(measured, workers) {
+function dividedAcross(measured, workers) {
   if (measured.length === 1) return (measured[0][1] * measured[0][0]) / workers;
   // ms = fixed + divided / workers, fitted over x = 1 / workers.
   let sumX = 0;
@@ -550,13 +580,14 @@ function acrossWorkers(measured, workers) {
  * @param {number} count
  * @param {number} workers
  * @param {StatedNs} stated
+ * @param {(workers: number) => number} [paceOn] - One worker's pace on a number of workers (`acrossWorkers`)
  * @returns {{ms: number, estimated: boolean}}
  */
-function priceOfRuns(measured, calls, count, workers, stated) {
+function priceOfRuns(measured, calls, count, workers, stated, paceOn = evenPace) {
   if (measured === undefined) return { ms: stated(calls, count, workers) / 1e6, estimated: true };
   const own = measured.find(([ran]) => ran === workers);
   if (own !== undefined) return { ms: shapedMs(own[1], calls, count, workers, stated), estimated: false };
-  return { ms: acrossWorkers(measured.map(([ran, runs]) => [ran, shapedMs(runs, calls, count, ran, stated)]), workers), estimated: true };
+  return { ms: acrossWorkers(measured.map(([ran, runs]) => [ran, shapedMs(runs, calls, count, ran, stated)]), workers, paceOn), estimated: true };
 }
 
 /**
@@ -693,7 +724,7 @@ function stepTime(step, request, measured, transport) {
     const rate = step.program.rates[transport][phase];
     const runs = measured.get(`${step.program.id}.${phase}`);
     if (rate === undefined && runs === undefined) return { ms: null, estimated: true, traversals, reads, fewestReads };
-    const priced = priceOfRuns(runs, calls, count, phaseWorkers(step, by), rate === undefined ? countAlone : statedPhase(rate, transport, step, phase));
+    const priced = priceOfRuns(runs, calls, count, phaseWorkers(step, by), rate === undefined ? countAlone : statedPhase(rate, transport, step, phase), paceOf(rate));
     if (priced.estimated) estimated = true;
     if (step.program.phases[by].stream === null) otherMs += priced.ms;
     else streamMs += priced.ms;
@@ -743,8 +774,8 @@ function stepTime(step, request, measured, transport) {
 /**
  * What starting one worker of the pool takes before this page started
  * them, in milliseconds: a pool starts its workers together, one a task,
- * each loading its script (the bundle, one file) and answering. Measured on
- * this machine (developer doc 40).
+ * each loading its script (the bundle, one file) and answering. Developer
+ * doc 40 has the measurement.
  */
 export const STATED_WORKER_START_MS = 4.5;
 
@@ -775,21 +806,24 @@ function roomBytes(ownBytes) {
  * stream that saves more blocks read again first. The chain's held bytes
  * count all of it (once on shared memory; handed over, every member's
  * shares), the count the price and the memory model take too. A stream
- * whose slots the caller said is as said.
+ * whose slots the caller said is as said, and one `allowed` does not name
+ * (`streamKey`) is read on every traversal.
  *
  * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
  * @param {ReturnType<typeof planChain>} plan - `steps` planned
- * @param {{transport: 'shared'|'handed', workers: number}} how
+ * @param {{transport: 'shared'|'handed', workers: number, made: SharesMade}} how
  * @param {number} room - What the rest of the working set leaves of the allowance (`roomBytes`)
+ * @param {ReadonlySet<string>|null} allowed - The streams it may hold (null: any)
  * @returns {{plan: ReturnType<typeof planChain>, steps: ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>}}
  */
-function residentPlan(steps, plan, how, room) {
+function residentPlan(steps, plan, how, room, allowed) {
   const candidates = [];
   plan.steps.forEach((step, at) => {
     for (const [name, { traversals, reads }] of Object.entries(streamReadsOf(step))) {
       // Read on one traversal, held already (its slots hold a traversal), or held as the caller said: as it is.
       // A stream read of an output stream the chain spills is cut as that stream is, and may still be held here.
       if (traversals < 2 || reads < traversals || steps[at].streams?.[name]?.slots !== undefined) continue;
+      if (allowed !== null && !allowed.has(streamKey(at, step, name))) continue;
       candidates.push({ at, name, blocks: step.streams[name].integers.blocks, saved: (traversals - 1) * step.streams[name].integers.blocks });
     }
   });
@@ -808,22 +842,24 @@ function residentPlan(steps, plan, how, room) {
  * every block, read in place by every later step that reads it) where the
  * chain then still fits `room` on `workers` workers and in the same kind of
  * memory: the largest first. An output stream whose slots the caller said
- * is as said. Handed over, its slots are in every member's arena, which the
- * chain's held bytes count.
+ * is as said, and one `allowed` does not name (`streamKey`) is spilled.
+ * Handed over, its slots are in every member's arena, which the chain's
+ * held bytes count.
  *
  * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
  * @param {ReturnType<typeof planChain>} plan - `steps` planned
- * @param {{transport: 'shared'|'handed', workers: number}} how
+ * @param {{transport: 'shared'|'handed', workers: number, made: SharesMade}} how
  * @param {number} room
+ * @param {ReadonlySet<string>|null} allowed - The output streams it may hold (null: any)
  * @returns {{plan: ReturnType<typeof planChain>, steps: ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>}}
  */
-function outputsHeldPlan(steps, plan, how, room) {
+function outputsHeldPlan(steps, plan, how, room, allowed) {
   const candidates = [];
   plan.steps.forEach((step, at) => {
     for (const [name, held] of Object.entries(step.outputStreams)) {
       // A step that reads it with slots of its own as the caller said reads it filled, so it stays spilled.
       const readersSaySlots = steps.some(later => Object.values(later.streams ?? {}).some(cut => 'from' in cut && cut.from.step === at && cut.from.stream === name && cut.slots !== undefined));
-      if (!held && !readersSaySlots && steps[at].streams?.[name]?.slots === undefined) candidates.push({ at, name, blocks: step.streams[name].integers.blocks, bytes: rowsBytesOf(step, name) });
+      if (!held && !readersSaySlots && steps[at].streams?.[name]?.slots === undefined && (allowed === null || allowed.has(streamKey(at, step, name)))) candidates.push({ at, name, blocks: step.streams[name].integers.blocks, bytes: rowsBytesOf(step, name) });
     }
   });
   candidates.sort((left, right) => right.bytes - left.bytes || left.at - right.at);
@@ -837,24 +873,92 @@ function outputsHeldPlan(steps, plan, how, room) {
 }
 
 /**
- * The plan of `steps` on the most workers the pool, the frames and the room allow, each stream it reads more than
- * once held resident where the room holds all of it too (`residentPlan`); with why it may not fit. `bounded`: some of
- * its lengths are the most a step can make, not what it will (a second part's, planned once its first has run), so
- * the memory it says is what it may need at most.
+ * A stream of a planned step as the plan of a share and the plan of its
+ * dataset's every cell both name it: the step, its program and the stream.
+ * A share's chain has its whole's steps in the same order; a step whose
+ * program differs (the exact search where the whole searches by trees)
+ * reads and writes no stream of the other's.
+ *
+ * @param {number} at
+ * @param {{program: {id: string}}} step
+ * @param {string} name
  */
-function planFor(steps, ownBytes = 0, bounded = false) {
-  const transport = chainTransport();
-  const most = taughtGangWorkers(poolWorkerCount());
-  const room = roomBytes(ownBytes);
+const streamKey = (at, step, name) => `${at}:${step.program.id}:${name}`;
+
+/** The streams a plan holds: each output stream it holds, and each stream it reads once and names again (`heldStreams`). */
+function heldKeysOf(plan) {
+  const keys = new Set();
+  plan.steps.forEach((step, at) => {
+    for (const [name, held] of Object.entries(step.outputStreams)) if (held) keys.add(streamKey(at, step, name));
+    for (const name of heldStreams(step)) keys.add(streamKey(at, step, name));
+  });
+  return keys;
+}
+
+/**
+ * The plan of `steps` the room holds, on `most` workers at most: on the
+ * most workers whose plan fits `room`, then each output stream it would
+ * spill held (`outputsHeldPlan`) and each stream it reads more than once
+ * held resident (`residentPlan`) where the room holds all of it too and
+ * `allowed` names it (null: any).
+ *
+ * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
+ * @param {{transport: 'shared'|'handed', room: number, most: number, allowed: ReadonlySet<string>|null, made: SharesMade}} how -
+ *   `made`: the streams' shares made for the plans tried before (`planFor`'s)
+ * @returns {{plan: ReturnType<typeof planChain>, requests: ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>, workers: number}}
+ *   `workers`: the most any step may run on (a program may take fewer: `plan.members`)
+ */
+function roomPlan(steps, { transport, room, most, allowed, made }) {
   let plan = null;
   let workers = most + 1;
   while (workers > 1 && (plan === null || plan.heldBytes > room)) {
     workers--;
-    plan = planChain(steps, { transport, workers });
+    plan = planChain(steps, { transport, workers, made });
   }
   let requests = steps;
-  if (plan.heldBytes <= room) ({ plan, steps: requests } = outputsHeldPlan(steps, plan, { transport, workers }, room));
-  if (plan.heldBytes <= room) ({ plan, steps: requests } = residentPlan(requests, plan, { transport, workers }, room));
+  if (plan.heldBytes <= room) ({ plan, steps: requests } = outputsHeldPlan(steps, plan, { transport, workers, made }, room, allowed));
+  if (plan.heldBytes <= room) ({ plan, steps: requests } = residentPlan(requests, plan, { transport, workers, made }, room, allowed));
+  return { plan, requests, workers };
+}
+
+/**
+ * The plan of `steps`, with why it may not fit. `bounded`: some of its
+ * lengths are the most a step can make, not what it will (a second part's,
+ * planned once its first has run), so the memory it says is what it may
+ * need at most.
+ *
+ * **A share never holds more than a larger share.** On handed-over buffers
+ * every worker holds the whole arena, so a plan on more workers holds about
+ * as many times the bytes; and a stream held (resident, or an output stream
+ * not spilled) is bytes held for time saved. Each is taken where the room
+ * holds it, so planned share by share against the room, a larger share
+ * would take fewer of them and hold less than a smaller one. So the
+ * choices are the plan's of the largest share, `whole` (the same chain on
+ * every cell of the dataset): a share runs on the workers the whole's plan
+ * runs on, at most, and holds only the streams it holds (`heldKeysOf`).
+ * Under one set of choices every count grows with the cells, so a smaller
+ * share's time, bytes and reads are never more than a larger one's; the
+ * whole runs as it would alone. Without `whole` (the chain is of every
+ * cell), the plan is the room's alone (`roomPlan`), and so it is where the
+ * whole fits the room on no number of workers: a dataset too large to run
+ * whole here has no plan to bound its shares by, and each share takes the
+ * most workers and streams its own memory allows, so a smaller share may
+ * hold more than a larger one there and nowhere else.
+ *
+ * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
+ * @param {number} [ownBytes]
+ * @param {boolean} [bounded]
+ * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>|null} [whole]
+ */
+function planFor(steps, ownBytes = 0, bounded = false, whole = null) {
+  const transport = chainTransport();
+  const most = taughtGangWorkers(poolWorkerCount());
+  const room = roomBytes(ownBytes);
+  // Every plan tried shares the streams' shares it makes: the same steps are planned on each gang and with each stream held.
+  const made = new SharesMade();
+  const wholePlan = whole === null ? null : roomPlan(whole, { transport, room, most, allowed: null, made });
+  const largest = wholePlan !== null && wholePlan.plan.heldBytes <= room ? wholePlan : null;
+  const { plan, requests } = roomPlan(steps, { transport, room, most: largest?.workers ?? most, allowed: largest === null ? null : heldKeysOf(largest.plan), made });
   let limit = null;
   const needs = bounded ? 'may need up to' : 'needs';
   if (plan.wide && !wideMemoryAvailable()) {
@@ -882,6 +986,8 @@ function planFor(steps, ownBytes = 0, bounded = false) {
  * @property {32|64} memoryBits - The WebAssembly memory its kernels run in
  * @property {number} roomBytes - What this page may still use
  * @property {boolean} estimated - Whether a time rests on a rate not measured on this machine on the workers it would run on
+ * @property {boolean} upTo - Whether its time is of the most a run does: a step's work the data decide
+ *   (`numerics/program.js` `workAtMost`), such as steps until a change falls under a tolerance
  * @property {{what: 'memory64'|'memory', words: string}|null} limit - Why the run may not finish here
  * @property {number} residentBytes - The most a step holds of a stream it reads once and names again in every later
  *   traversal (its slots, every worker's copy counted; in `peakBytes`), 0 when every stream is read on each traversal
@@ -904,15 +1010,17 @@ function planFor(steps, ownBytes = 0, bounded = false) {
  * What a chain of steps costs here, before it starts.
  *
  * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps
- * @param {{ownBytes?: number, opensAfterMs?: number, bounded?: boolean}} [options] - `ownBytes`: what of the working
+ * @param {{ownBytes?: number, opensAfterMs?: number, bounded?: boolean, whole?: ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>|null}} [options] - `ownBytes`: what of the working
  *   set the run will have given back by then (a chain open now, priced for when it is closed: the remake of what it
  *   makes); `opensAfterMs`: what the run takes before it opens the chain (a start of the pool's workers under way goes
  *   on meanwhile, and the run waits for what is left of it then); `bounded`: some lengths are the most a step can
- *   make (a method's second part, planned by the run at what its first made), so a limit says what it may need at most
+ *   make (a method's second part, planned by the run at what its first made), so a limit says what it may need at most;
+ *   `whole`: the same chain on every cell of the dataset, where the chain is of a share of them, whose plan's choices
+ *   bound the share's (`planFor`)
  * @returns {ChainPrice}
  */
-export function priceChain(steps, { ownBytes = 0, opensAfterMs = 0, bounded = false } = {}) {
-  return priceOf(planFor(steps, ownBytes, bounded), opensAfterMs);
+export function priceChain(steps, { ownBytes = 0, opensAfterMs = 0, bounded = false, whole = null } = {}) {
+  return priceOf(planFor(steps, ownBytes, bounded, whole), opensAfterMs);
 }
 
 /**
@@ -947,6 +1055,7 @@ function priceOf({ plan, requests, transport, room, limit }, opensAfterMs = 0) {
     memoryBits: /** @type {32|64} */ (plan.wide ? 64 : 32),
     roomBytes: room,
     estimated: times.some(({ estimated }) => estimated),
+    upTo: plan.steps.some(step => workAtMost(step.program, step.S, step.params)),
     limit,
     residentBytes: residentBytesOf(plan),
     outputStreams: plan.steps.flatMap((step, at) => Object.entries(step.outputStreams).map(([stream, held]) => ({ step: at, stream, bytes: rowsBytesOf(step, stream), held }))),
@@ -1363,10 +1472,13 @@ class Chain {
  * @param {ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>} steps - Each `{ program, params,
  *   inputLengths, links }`: `inputLengths` the elements of each input the caller will hand over (an upper bound
  *   where the true count is not known yet), `links` the inputs an earlier step's output is read for in place
+ * @param {{whole?: ReadonlyArray<import('../../numerics/engine/chain.js').StepRequest>|null}} [options] - `whole`: the
+ *   same chain on every cell of the dataset, where the chain is of a share of them: the plan's choices are bounded by
+ *   its plan's, as its price's were (`priceChain`)
  * @returns {Promise<Chain>}
  */
-export async function openChain(steps) {
-  const planned = planFor(steps);
+export async function openChain(steps, { whole = null } = {}) {
+  const planned = planFor(steps, 0, false, whole);
   const { plan, transport } = planned;
   if (planned.limit?.what === 'memory64') throw new RangeError(planned.limit.words);
   await lastClose;

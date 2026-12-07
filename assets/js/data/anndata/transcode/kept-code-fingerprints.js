@@ -11,45 +11,65 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: '0112a4f25e665769',
+  store: 'fe2e07c7166ebe1a',
   /** Gene indexes. */
-  index: '416b1f8cd085a698',
+  index: '813dfe8940c6fb13',
   /** Files downloaded whole. */
   download: '9d2d71d628635067',
   /** The downloaded parts of files. */
   parts: '11520c53b4e28609',
   /** Computed results, as they are laid out. */
   computed: '33a003fc74dee24d',
+  /** What the method batch-mixing computes. */
+  'compute:batch-mixing': '63aa15f1abeef657',
+  /** What the method condition-enrichment computes. */
+  'compute:condition-enrichment': 'e3139f057488da67',
+  /** What the method dendrogram computes. */
+  'compute:dendrogram': '354b9ebe5d133c95',
   /** What the method diffmap computes. */
-  'compute:diffmap': 'f54dc3d9e04d502a',
+  'compute:diffmap': '30a0d061c8078984',
   /** What the method dpt computes. */
-  'compute:dpt': 'ef7ccebb504ba7b5',
+  'compute:dpt': 'bd8db6e94747d49a',
   /** What the method draw-graph computes. */
-  'compute:draw-graph': '52b6f3e0f228d3d6',
+  'compute:draw-graph': 'bdba20cfd61759ce',
   /** What the method embedding-density computes. */
-  'compute:embedding-density': '7209eadb319edfb4',
+  'compute:embedding-density': '36f4cffc57ec86e3',
   /** What the method gene-trends computes. */
-  'compute:gene-trends': '924fb3cb086113a6',
+  'compute:gene-trends': 'ad1314b6e9455393',
   /** What the method highly-variable-genes computes. */
-  'compute:highly-variable-genes': '7765ac394da26cd2',
+  'compute:highly-variable-genes': '8802cb2568cd5961',
+  /** What the method label-agreement computes. */
+  'compute:label-agreement': 'e2534ca768485e44',
+  /** What the method label-propagation computes. */
+  'compute:label-propagation': '7aa1ce63240e5d3e',
+  /** What the method label-purity computes. */
+  'compute:label-purity': '3561137b18fee8b6',
+  /** What the method layout-quality computes. */
+  'compute:layout-quality': 'cd82210ed1e7f26e',
   /** What the method leiden computes. */
-  'compute:leiden': 'cd84a279a727b35a',
+  'compute:leiden': '0ea3a20b8a0957c5',
   /** What the method neighbors computes. */
-  'compute:neighbors': '2112e11819036176',
+  'compute:neighbors': '59fc6716118cc204',
   /** What the method paga computes. */
   'compute:paga': '5d1e2f16b859d76e',
   /** What the method palantir computes. */
-  'compute:palantir': '1d8499e0b596c23b',
+  'compute:palantir': 'cf47da939db6e84e',
   /** What the method palantir-diffmap computes. */
-  'compute:palantir-diffmap': 'c41b2b68833f7ba4',
+  'compute:palantir-diffmap': 'f6265d28cea39d7a',
   /** What the method pca computes. */
-  'compute:pca': 'f98ac3fa746f76e7',
+  'compute:pca': '9aeb618aa1efe16d',
   /** What the method qc-flags computes. */
-  'compute:qc-flags': '1a36c6e7e4e307b2',
+  'compute:qc-flags': '4efca67d55a8bcdf',
   /** What the method qc-metrics computes. */
-  'compute:qc-metrics': '15b0971d0e89ab18',
+  'compute:qc-metrics': '72ae91220c310449',
+  /** What the method score-genes computes. */
+  'compute:score-genes': 'e1509d2bfac8620b',
+  /** What the method score-genes-cell-cycle computes. */
+  'compute:score-genes-cell-cycle': 'cfa43614330cc8ac',
+  /** What the method scrublet computes. */
+  'compute:scrublet': '7464033a46d6b9aa',
   /** What the method tsne computes. */
-  'compute:tsne': '32b04d04be51ea02',
+  'compute:tsne': '854f7f21d56015a6',
   /** What the method umap computes. */
-  'compute:umap': '6a325276a6027a5c',
+  'compute:umap': '1348471857639c50',
 });

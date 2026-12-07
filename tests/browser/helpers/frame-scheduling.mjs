@@ -88,6 +88,51 @@ export async function sceneQuietness(page) {
   return draws === 0 ? 'quiet' : `drew ${draws} times after settling`;
 }
 
+/**
+ * Hold the page's animation frames, as a busy page's long frame does: from
+ * the return on, no animation-frame callback runs (the viewer's draw and the
+ * work queued for its frames, `rendering/frame-phases.js`, ask for theirs by
+ * `requestAnimationFrame` like any other) until `release()`, which runs every
+ * one held in the next frame. Input still arrives meanwhile, so a gesture made
+ * while frames are held reaches the page before any frame runs its moves. The
+ * frame asked before the hold runs first; the hold starts after it.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @returns {Promise<{release: () => Promise<void>}>}
+ */
+export async function holdFrames(page) {
+  await page.evaluate(async () => {
+    if (window.__framesHeld !== undefined) throw new Error('Frames are already held.');
+    const request = window.requestAnimationFrame;
+    const cancel = window.cancelAnimationFrame;
+    // Negative ids: never one the browser gives.
+    let nextId = -1;
+    const held = new Map();
+    window.requestAnimationFrame = callback => {
+      const id = nextId--;
+      held.set(id, callback);
+      return id;
+    };
+    window.cancelAnimationFrame = id => {
+      if (!held.delete(id)) cancel.call(window, id);
+    };
+    window.__framesHeld = () => {
+      window.requestAnimationFrame = request;
+      window.cancelAnimationFrame = cancel;
+      delete window.__framesHeld;
+      const callbacks = [...held.values()];
+      held.clear();
+      return new Promise(resolve => request.call(window, time => {
+        for (const callback of callbacks) callback(time);
+        resolve();
+      }));
+    };
+    // Two frames of the browser's own: every callback asked before the hold has run.
+    await new Promise(resolve => request.call(window, () => request.call(window, resolve)));
+  });
+  return Object.freeze({ release: () => page.evaluate(() => window.__framesHeld()) });
+}
+
 async function countDraws(page, { duration, mutate }) {
   return page.evaluate(async ({ duration, mutate: applyMutation }) => {
     const viewer = window._cellucidViewer;

@@ -63,33 +63,20 @@
  *   (`joint_probabilities_nn` and its Gaussian perplexity search;
  *   BSD-3-Clause; no code of it is used): a cell's conditional
  *   `p_j|i = exp(−β d²) / Σ exp(−β d²)` over its neighbours, its precision
- *   `β` found so that the entropy of `p_·|i` (natural log) is
- *   `log(perplexity)`, within `PERPLEXITY_BISECTION.tolerance` of it, in at
- *   most `PERPLEXITY_BISECTION.steps` evaluations (openTSNE's
- *   `perplexity_tol` and `max_iter`); `p` is that of the last `β` tried.
- *   From `β = 1` each step takes Newton's step on the entropy, whose slope
- *   in `β` is `−Var(x)/β` (`x = β d²` under `p`), where it lands inside
- *   the bracket the steps so far have made, and else openTSNE's bisection
- *   step (`β` doubled or halved until the target is bracketed, then the
- *   bracket halved). The entropy falls with `β`, so the bracket always
- *   holds the answer, and Newton's steps reach it in a quarter of the
- *   bisection's (developer doc 40). The pair is
+ *   `β` found so that the entropy of `p_·|i` is `log(perplexity)` by
+ *   openTSNE's search (`../perplexity.js`, `PERPLEXITY_SEARCHES.openTSNE`:
+ *   its tolerance, its steps, Newton's step inside the bisection's
+ *   bracket), the cost of a neighbour its squared distance. The pair is
  *   `(p_j|i + p_i|j) / 2m`, `m` the cells that have a neighbour, each of
  *   whose conditionals sums to 1, so P sums to 1 (openTSNE divides by P's
- *   sum, the same number up to rounding). The exponent is taken past the
- *   nearest neighbour's squared distance, `exp(−β (d² − d₀²))`, which
- *   divides out of every `p` and keeps the nearest at 1 where `exp(−β d²)`
- *   would underflow to a sum of 0; a cell whose neighbours are all at one
- *   distance has `p = 1 / count` at any `β` and takes no step. A cell
- *   whose entropy cannot reach the target runs its steps out, and the
- *   summary counts it by the side it ended on: below the target at every `β`
- *   (`cellsFewNeighbors`: a perplexity at or above the neighbours its row
- *   holds, `β` going to 0, `p` as near uniform as it makes it), or above it
- *   at every `β` (`cellsTiedNearest`: more neighbours tied at the nearest
- *   distance than the perplexity, or a perplexity under 1, `β` going to ∞,
- *   `p` as concentrated on the nearest as it makes it). The kernel takes the
- *   perplexity it is given: the rule that lowers it, and the neighbours it is
- *   read from, are t-SNE's method's.
+ *   sum, the same number up to rounding). A cell whose entropy cannot reach
+ *   the target runs its steps out, and the summary counts it by the side it
+ *   ended on: below the target at every `β` (`cellsFewNeighbors`: a
+ *   perplexity at or above the neighbours its row holds), or above it at
+ *   every `β` (`cellsTiedNearest`: more neighbours tied at the nearest
+ *   distance than the perplexity, or a perplexity under 1). The kernel takes
+ *   the perplexity it is given: the rule that lowers it, and the neighbours
+ *   it is read from, are t-SNE's method's.
  *
  * The kernels read a cell's neighbours in one of two forms, a column of the
  * table (`reads`), each read by a program of its own (the engine hands a
@@ -135,7 +122,8 @@
  */
 
 import { formatCountOf } from '../../utils/format-units.js';
-import { exp, log } from '../det-math.js';
+import { exp, expOfNonPositive, log } from '../det-math.js';
+import { PERPLEXITY_FOUND, PERPLEXITY_FOUND_LENGTH, PERPLEXITY_SEARCHES, PERPLEXITY_SIDE, perplexityPrecision, sortByColumn } from '../perplexity.js';
 import { AGAIN, defineProgram } from '../program.js';
 import { exampleLatent } from './neighbor-exact.js';
 
@@ -158,14 +146,6 @@ const SIGMA_MEAN_SHARE = 1e-3;
 /** The largest float32: the bisection's upper end until one is found. */
 const LARGEST_FLOAT32 = 3.4028234663852886e38;
 const LN2 = log(2);
-
-/**
- * The perplexity kernel's search for `β`: at most `steps` evaluations of a
- * cell's entropy, ending at the first within `tolerance` of
- * `log(perplexity)` (openTSNE's `max_iter` and `perplexity_tol`). The
- * method that computes t-SNE's affinities records them in its recipe.
- */
-export const PERPLEXITY_BISECTION = Object.freeze({ steps: 200, tolerance: 1e-8 });
 
 /**
  * The kernels, a row each: its code (what a unit is told, `S.kernel`), the
@@ -402,22 +382,27 @@ function exampleLists(rng, { n, d, k, duplicates = 0, fewer = 0, empty = 0 }) {
   for (let copy = 1; copy <= duplicates && copy < n; copy++) latent.copyWithin(copy * d, 0, d);
   const knnIndices = new Int32Array(n * k).fill(-1);
   const knnDistances = new Float32Array(n * k).fill(Infinity);
-  const distance = new Float32Array(n);
-  const order = new Int32Array(n);
   for (let i = 0; i < n; i++) {
+    // The row's nearest so far, by distance and then cell: each other cell, read in ascending order, goes in after
+    // those no farther, so a row is the first k of every other cell sorted so, at k places a cell rather than a sort
+    // of all n.
+    const row = i * k;
+    let held = 0;
     for (let j = 0; j < n; j++) {
+      if (j === i) continue;
       let sum = 0;
       for (let t = 0; t < d; t++) {
         const difference = Math.fround(latent[i * d + t] - latent[j * d + t]);
         sum = Math.fround(sum + Math.fround(difference * difference));
       }
-      distance[j] = sum;
-      order[j] = j;
-    }
-    const nearest = Array.from(order).filter(j => j !== i).sort((left, right) => distance[left] - distance[right] || left - right);
-    for (let column = 0; column < k && column < nearest.length; column++) {
-      knnIndices[i * k + column] = nearest[column];
-      knnDistances[i * k + column] = distance[nearest[column]];
+      if (held === k && !(sum < knnDistances[row + k - 1])) continue;
+      let at = held < k ? held++ : k - 1;
+      for (; at > 0 && sum < knnDistances[row + at - 1]; at--) {
+        knnIndices[row + at] = knnIndices[row + at - 1];
+        knnDistances[row + at] = knnDistances[row + at - 1];
+      }
+      knnIndices[row + at] = j;
+      knnDistances[row + at] = sum;
     }
   }
   // Rows cut short, and rows with no neighbour that no row lists (what a row that is not finite is to the search).
@@ -907,7 +892,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
  * @param {{n: number, d: number, k: number, duplicates?: number, fewer?: number, empty?: number, spare?: number}} of
  * @returns {{neighborsIndptr: Int32Array, neighborsIndices: Int32Array, neighborsDistances: Float32Array}}
  */
-function exampleGraph(rng, of) {
+export function exampleGraph(rng, of) {
   const { n, k, spare = 0 } = of;
   const { knnIndices, knnDistances } = exampleLists(rng, of);
   const neighborsIndptr = new Int32Array(n + 1);
@@ -931,43 +916,6 @@ function exampleGraph(rng, of) {
     distances.push(NaN);
   }
   return { neighborsIndptr, neighborsIndices: Int32Array.from(indices), neighborsDistances: Float32Array.from(distances) };
-}
-
-/** Swap entries `left` and `right` of a row's columns and strengths. */
-function swapEntries(column, strength, left, right) {
-  const j = column[left];
-  column[left] = column[right];
-  column[right] = j;
-  const value = strength[left];
-  strength[left] = strength[right];
-  strength[right] = value;
-}
-
-/**
- * The entries `[first, first + count)` of `column`, with their strengths,
- * put in ascending column order: a heap sort, in place, so a row of any
- * length needs nothing beside it. A row that ascends already is left as
- * it is. The columns of a row are distinct.
- */
-function sortByColumn(column, strength, first, count) {
-  let ascends = true;
-  for (let at = first + 1; ascends && at < first + count; at++) ascends = column[at - 1] < column[at];
-  if (ascends) return;
-  const siftDown = (root, size) => {
-    for (;;) {
-      let child = 2 * root + 1;
-      if (child >= size) return;
-      if (child + 1 < size && column[first + child + 1] > column[first + child]) child++;
-      if (column[first + root] > column[first + child]) return;
-      swapEntries(column, strength, first + root, first + child);
-      root = child;
-    }
-  };
-  for (let root = (count >> 1) - 1; root >= 0; root--) siftDown(root, count);
-  for (let last = count - 1; last > 0; last--) {
-    swapEntries(column, strength, first, first + last);
-    siftDown(0, last);
-  }
 }
 
 /**
@@ -1015,6 +963,8 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
     indices: { type: 'i32', length: 2 * S.entries, role: 'output' },
     data: { type: 'f32', length: 2 * S.entries, role: 'output' },
     cursor: { type: 'i32', length: S.targets, role: 'scratch' },
+    // What the perplexity's search of a row found beside its precision (`../perplexity.js`).
+    found: { type: 'f64', length: PERPLEXITY_FOUND_LENGTH, role: 'scratch' },
   }),
 
   phases: {
@@ -1038,7 +988,7 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
     // it each entry's conditional; a range's entries begin at the call's argument of its unit.
     perplexity: {
       units: () => ROW_RANGES,
-      scratch: [],
+      scratch: ['found'],
       sends: (S, b) => b.strength + b.column,
       writes: (S, a, u, P, into) => {
         into.write('strength', a[u], a[u + 1]);
@@ -1050,8 +1000,7 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
       run(c, u) {
         const { n } = c.S;
         const { perplexity } = c.params;
-        const { neighborsIndptr, neighborsIndices, neighborsDistances, strength, column } = c.v;
-        const { steps: most, tolerance } = PERPLEXITY_BISECTION;
+        const { neighborsIndptr, neighborsIndices, neighborsDistances, strength, column, found } = c.v;
         const target = log(perplexity);
         let entries = 0;
         let steps = 0;
@@ -1072,55 +1021,14 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
             strength[e] = neighborsDistances[e];
           }
           sortByColumn(column, strength, first, end - first);
-          // The exponent is taken past the nearest's squared distance (the module overview).
-          let nearest = Infinity;
-          let farthest = 0;
-          for (let e = first; e < end; e++) {
-            const squared = strength[e] * strength[e];
-            if (squared < nearest) nearest = squared;
-            if (squared > farthest) farthest = squared;
-          }
-          let beta = 1;
-          // Neighbours all at one distance are weighed alike at any precision.
-          if (farthest > nearest) {
-            let low = 0;
-            let high = Infinity;
-            for (let step = 1; ; step++) {
-              let sum = 0;
-              let spread = 0;
-              let square = 0;
-              for (let e = first; e < end; e++) {
-                const x = beta * (strength[e] * strength[e] - nearest);
-                const w = exp(-x);
-                sum += w;
-                spread += x * w;
-                square += x * x * w;
-              }
-              const mean = spread / sum;
-              const gap = log(sum) + mean - target;
-              if (Math.abs(gap) <= tolerance) {
-                steps += step;
-                break;
-              }
-              if (step === most) {
-                steps += step;
-                if (gap < 0) fewNeighbors++;
-                else tiedNearest++;
-                break;
-              }
-              if (gap > 0) low = beta;
-              else high = beta;
-              // Newton's step on the entropy, whose slope in β is −Var(x)/β (x = β(d² − d₀²) under p), where it lands
-              // inside the bracket; else the bracket's own step.
-              const newton = beta + (gap * beta) / (square / sum - mean * mean);
-              if (newton > low && newton < high) beta = newton;
-              else if (gap > 0) beta = high === Infinity ? 2 * beta : (beta + high) / 2;
-              else beta = (beta + low) / 2;
-            }
-          }
-          let sum = 0;
-          for (let e = first; e < end; e++) sum += exp(-(beta * (strength[e] * strength[e] - nearest)));
-          for (let e = first; e < end; e++) strength[e] = Math.fround(exp(-(beta * (strength[e] * strength[e] - nearest))) / sum);
+          const beta = perplexityPrecision(strength, first, end, true, target, PERPLEXITY_SEARCHES.openTSNE, found);
+          steps += found[PERPLEXITY_FOUND.steps];
+          const side = found[PERPLEXITY_FOUND.side];
+          if (side === PERPLEXITY_SIDE.below) fewNeighbors++;
+          else if (side === PERPLEXITY_SIDE.above) tiedNearest++;
+          const nearest = found[PERPLEXITY_FOUND.nearest];
+          const sum = found[PERPLEXITY_FOUND.sum];
+          for (let e = first; e < end; e++) strength[e] = Math.fround(expOfNonPositive(-(beta * (strength[e] * strength[e] - nearest))) / sum);
         }
         c.part[0] = entries;
         c.part[1] = steps;

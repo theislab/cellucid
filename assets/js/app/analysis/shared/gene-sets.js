@@ -2,14 +2,22 @@
  * @fileoverview Gene lists as people paste and import them, and their names
  * matched to a dataset's genes.
  *
- * Shared by Gene signature and Dot plot. Nothing here throws on what a user
- * typed or imported: a name the dataset does not have is reported, never an
+ * Shared by Gene signature, Dot plot and the score methods of Compute (the
+ * one name rule, `resolveGenes`). Nothing here throws on what a user typed
+ * or imported: a name the dataset does not have is reported, never an
  * error, and the analysis leaves it out and says so.
  *
  * @module analysis/shared/gene-sets
  */
 
+import { G2M_PHASE_SET, RENAMED_SYMBOLS, S_PHASE_SET } from '../../../data/gene-sets/cell-cycle.js';
 import { ensemblStableId } from '../../utils/gene-lookup.js';
+
+/**
+ * The gene sets Cellucid ships (`data/gene-sets/`), offered beside a
+ * person's own: Tirosh et al. 2016's cell-cycle lists.
+ */
+export const BUILT_IN_GENE_SETS = Object.freeze([S_PHASE_SET, G2M_PHASE_SET]);
 
 /** Separators between gene names in typed or pasted text. */
 const GENE_SEPARATOR = /[\s,;]+/;
@@ -264,12 +272,36 @@ export function createGeneIndex(available, identities = null) {
 }
 
 /**
+ * The one gene of `index` a name finds, by the gene's identifier or its
+ * name (ids first): the exact identifier, else the exact name, else the
+ * one gene whose identifier or name matches ignoring case, else, for an
+ * Ensembl accession, the one gene with the same stable id under another
+ * version or none. `{gene, byCase}`; `{candidates}` where several match;
+ * null where none does.
+ */
+function matchName(name, index) {
+  const ids = index.ids ?? new Map();
+  if (ids.has(name)) return { gene: ids.get(name), byCase: false };
+  if (index.exact.has(name)) return { gene: name, byCase: false };
+  const lower = name.toLowerCase();
+  let candidates = [...new Set([...(index.idsByLower?.get(lower) ?? []), ...(index.byLower.get(lower) ?? [])])];
+  // An Ensembl accession of another version names the same gene.
+  const stable = candidates.length === 0 ? ensemblStableId(name) : null;
+  if (stable !== null) candidates = index.byStableId?.get(stable) ?? [];
+  if (candidates.length === 1) return { gene: candidates[0], byCase: true };
+  return candidates.length > 1 ? { candidates } : null;
+}
+
+/** The symbol a renamed one is now (`RENAMED_SYMBOLS`, matched by case: a mouse list's `Mlf1ip`), or null. */
+const currentSymbol = name => RENAMED_SYMBOLS[/** @type {keyof typeof RENAMED_SYMBOLS} */ (name.toUpperCase())] ?? null;
+
+/**
  * Match requested genes to a dataset's genes, each request by the gene's
- * identifier or its name (ids first): the exact identifier, else the exact
- * name, else the one gene whose identifier or name matches ignoring case,
- * else, for an Ensembl accession, the one gene with the same stable id under
- * another version or none (`ENSG00000141510.17` finds `ENSG00000141510`). A
- * request two genes answer is reported, never guessed. Never throws.
+ * identifier or its name (`matchName`); a request no gene answers that is
+ * a symbol HGNC renamed since a list Cellucid ships was written
+ * (`data/gene-sets/cell-cycle.js` `RENAMED_SYMBOLS`: `MLF1IP`) is matched
+ * again under its current symbol (`CENPU`). A request two genes answer is
+ * reported, never guessed. Never throws.
  *
  * @param {string[]} requested
  * @param {string[]|ReturnType<typeof createGeneIndex>} available
@@ -279,12 +311,11 @@ export function createGeneIndex(available, identities = null) {
  *   ambiguous: Array<{requested: string, candidates: string[]}>,
  *   renamed: Array<{requested: string, gene: string}>
  * }} `resolved`: the dataset's names, in request order, each once;
- *   `renamed`: requests matched by case (`Cd3e` → `CD3E`)
+ *   `renamed`: requests matched by case (`Cd3e` → `CD3E`) or under the
+ *   current symbol (`MLF1IP` → `CENPU`)
  */
 export function resolveGenes(requested, available) {
   const index = Array.isArray(available) ? createGeneIndex(available) : available;
-  const ids = index.ids ?? new Map();
-  const idsByLower = index.idsByLower ?? new Map();
   const resolved = [];
   const seen = new Set();
   const unmatched = [];
@@ -292,29 +323,19 @@ export function resolveGenes(requested, available) {
   const renamed = [];
   for (const name of Array.isArray(requested) ? requested : []) {
     if (typeof name !== 'string' || name.length === 0) continue;
-    let gene = null;
-    if (ids.has(name)) {
-      gene = ids.get(name);
-    } else if (index.exact.has(name)) {
-      gene = name;
-    } else {
-      const lower = name.toLowerCase();
-      let candidates = [...new Set([...(idsByLower.get(lower) ?? []), ...(index.byLower.get(lower) ?? [])])];
-      // An Ensembl accession of another version names the same gene.
-      const stable = candidates.length === 0 ? ensemblStableId(name) : null;
-      if (stable !== null) candidates = index.byStableId?.get(stable) ?? [];
-      if (candidates.length === 1) {
-        gene = candidates[0];
-        renamed.push({ requested: name, gene });
-      } else if (candidates.length > 1) {
-        ambiguous.push({ requested: name, candidates });
-        continue;
-      }
-    }
-    if (gene === null) {
+    let match = matchName(name, index);
+    const current = match === null ? currentSymbol(name) : null;
+    if (current !== null) match = matchName(current, index);
+    if (match === null) {
       unmatched.push(name);
       continue;
     }
+    if (!('gene' in match)) {
+      ambiguous.push({ requested: name, candidates: match.candidates });
+      continue;
+    }
+    const { gene } = match;
+    if (match.byCase || current !== null) renamed.push({ requested: name, gene });
     if (seen.has(gene)) continue;
     seen.add(gene);
     resolved.push(gene);

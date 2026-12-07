@@ -295,6 +295,17 @@
       "lands": null,
       "with": null,
       "follows": "labeling"
+    },
+    "uns.hierarchy": {
+      "slot": "uns",
+      "form": "value",
+      "axis": null,
+      "encoding": "dict",
+      "outside": null,
+      "unused": null,
+      "lands": null,
+      "with": null,
+      "follows": "labeling"
     }
   }
 }

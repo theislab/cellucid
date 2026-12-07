@@ -47,7 +47,7 @@ import { parseJson } from '../assets/js/formats/zarr/json.js';
 import { memoryStore, openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { frameRows } from '../assets/js/data/anndata/elements.js';
-import { ZarrV2StoreWriter, byteShuffle, v2Codecs, zarrZipSink } from '../assets/js/formats/zarr/writer.js';
+import { ZarrStoreWriter, byteShuffle, v2Codecs, zarrZipSink } from '../assets/js/formats/zarr/writer.js';
 import { jsonBytes, recordDtype } from '../assets/js/formats/zarr/format-v2.js';
 import { CELL_CHUNK, GENE_ENTRY_CHUNK, WHOLE_CHUNK, chunkShapeOf, codecsOf, roleOf } from '../assets/js/data/anndata/write/layout.js';
 import { writeAnnDataCopy } from '../assets/js/data/anndata/write/copy.js';
@@ -58,6 +58,8 @@ import { PRIORITY_ORIGINAL_COLUMN } from '../assets/js/data/anndata/reserved-nam
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { compareCopy, copyToMemory, memorySink, openCopy, openSource } from './helpers/anndata-copy.mjs';
 import { annData, array, categorical, countingStore, dense, group, mapping, minimalAnnData, openStore, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
+import { describeTwins } from './helpers/mounted-twins.mjs';
+import { muDataView } from '../assets/js/data/anndata/views/mudata.js';
 import { viewGroup } from '../assets/js/data/anndata/views/view-nodes.js';
 import { SKIP as NO_PYTHON, python } from './helpers/anndata-copy-python.mjs';
 import { settle } from './helpers/virtual-time.mjs';
@@ -269,7 +271,7 @@ test('metadata JSON is what the Zarr reader parses: NaN, infinities and 64-bit i
 test('Zarr arrays of every kind read back value for value, chunks first in grid order and the metadata last', async () => {
   const sink = memorySink();
   const zip = createZipWriter(sink);
-  const store = new ZarrV2StoreWriter(zarrZipSink(zip));
+  const store = new ZarrStoreWriter(zarrZipSink(zip), { format: 2 });
   store.group('', { title: 'arrays' });
   const write = async (path, values, shape, chunks, dtype, options = {}) => {
     const array = store.array(path, { shape, chunks, dtype, ...v2Codecs(dtype, options) });
@@ -315,7 +317,7 @@ test('Zarr arrays of every kind read back value for value, chunks first in grid 
     view.setInt16(row * 28 + 26, row * 100, true);
   });
   await write('records', record, [3], [2], recordType);
-  const consolidated = await store.finish();
+  const { consolidated } = await store.finish();
   await zip.finish();
 
   const bytes = sink.bytes();
@@ -1021,6 +1023,27 @@ test('a MuData copy writes obs changes on the cells, var changes on the modality
   await refused({ var: [{ name: 'x', column: { kind: 'booleans', values: new Uint8Array(proteins) } }], varAxis: 'raw', varModality: 'prot' }, /^TypeError: The dataset has no raw\.var frame to add columns to\.$/);
   const byDefault = await copyToMemory(root, { changes: { var: [{ name: 'hv', column: { kind: 'booleans', values: new Uint8Array(genes) } }] } });
   assert.ok((await openCopy(byDefault.bytes)).root.get('mod/rna/var/hv') !== null, 'the default modality (rna)');
+});
+
+test('a MuData copy removes a modality\'s uns key the changes name, from that modality alone, and refuses any other change of it', async () => {
+  // A modality's own records (an element the apply plan takes off the object is one of them).
+  const name = 'twins.zarr';
+  const { root: store } = await openStore(describeTwins({ n: 24, modalities: true, own: 'rna' }).stored, { name });
+  const root = await muDataView(store, { name });
+  await root.load();
+  const held = (modality, at = root) => (at.get(`mod/${modality}/uns`)?.keys() ?? []).filter(key => key !== 'cellucid').sort();
+  const [gone, ...rest] = held('rna');
+  assert.ok(gone !== undefined, 'the modality holds records of its own');
+  const copy = await openCopy((await copyToMemory(root, { changes: { modalityUns: { rna: { [gone]: null } } } })).bytes);
+  assert.deepEqual(held('rna', copy.root), rest);
+  assert.deepEqual(held('prot', copy.root), held('prot'));
+  const refused = async (changes, pattern) => {
+    const sink = memorySink();
+    await assert.rejects(writeAnnDataCopy(root, sink, { changes }), pattern);
+    assert.equal(sink.size, 0);
+  };
+  await refused({ modalityUns: { rna: { [gone]: 'a value' } } }, /a copy only removes a modality's uns keys \(null\)/);
+  await refused({ modalityUns: { atac: { [gone]: null } } }, /'atac' is not a modality of the dataset, so no uns key of it is removed/);
 });
 
 test('ZIP fields at exactly 0xFFFFFFFF take their ZIP64 fields, and read back', async () => {

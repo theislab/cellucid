@@ -62,6 +62,7 @@ import { isTextEntry } from '../../../utils/key-ownership.js';
 /** Why the person is asked, by the definition's `confirm`: what the history cannot do about it. */
 export const CONFIRM_REASONS = Object.freeze({
   'writes-file': 'It writes a file to this computer, which the history cannot take back.',
+  'writes-dataset': 'It writes into the folder the dataset was opened from, which the history cannot take back.',
   // Steps, branches, trackers and squashes go to Recently deleted (restorable); a saved state,
   // a kept copy and Recently deleted's own entries, emptied, are gone for good.
   'deletes-saved': 'It deletes something this browser keeps; only what goes to Recently deleted can be brought back.',

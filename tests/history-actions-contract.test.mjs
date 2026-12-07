@@ -96,9 +96,10 @@ const PANEL = Object.freeze(['history.report', 'history.tour.start', 'history.to
 const DATASET_OPENING = Object.freeze(['history.saved.open']);
 /**
  * The actions asked about by their implementation once it knows what it does
- * (a report as text writes no file; a saved state's dataset downloaded whole only when its host serves no parts).
+ * (a report as text writes no file; a saved state's dataset downloaded whole only when its host serves no parts;
+ * an AnnData saved as a new file or into the dataset's own folder, `writes-dataset`).
  */
-const ASKED_BY_HANDLER = Object.freeze(['history.report', 'history.saved.open']);
+const ASKED_BY_HANDLER = Object.freeze(['history.anndata.save', 'history.report', 'history.saved.open']);
 
 test('every operation on the history is one action, with the effect and the confirmation the history model fixes', () => {
   const catalog = createActionCatalog(ACTION_DEFINITIONS);

@@ -60,6 +60,7 @@ import { senderOf } from '../numerics/engine/handoff.js';
 import { isHandoff } from './kept/computed-format.js';
 import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
 import { notMadeOf } from './kept/not-made.js';
+import { folderFilesAfter } from '../formats/zarr/stores/directory.js';
 
 /**
  * What is transferred with an element spec posted to the reader: the port
@@ -835,11 +836,13 @@ export class AnnDataReaderClient {
    *   `choose`: asks the person which object of a file holding several to
    *   open (an `.rda` of several Seurat objects); resolves to its index
    * @returns {Promise<{name: string, format: string, layout: string, zarrVersion: 2|3|null,
-   *   conversion: import('./anndata/transcode/session.js').Conversion|null, notes: string[]}>}
+   *   conversion: import('./anndata/transcode/session.js').Conversion|null, notes: string[], interruptedSave: boolean}>}
    *   `conversion`: for a format read once into this browser (`.rds`, a
    *   MatrixMarket folder), where it is kept and what was not read;
    *   `notes`: what the reader left out of the dataset, and why (a column
-   *   it cannot read, `AnnDataReader.notes`)
+   *   it cannot read, `AnnDataReader.notes`); `interruptedSave`: a Zarr
+   *   folder holds the journal of a save into it that did not finish
+   *   (`anndata/write/in-place.js`), which the next save finishes
    */
   async open(source, { expect = null, fromLink = false, choose = null } = {}) {
     this._choose = choose;
@@ -868,6 +871,7 @@ export class AnnDataReaderClient {
       conversion: snapshot.conversion ?? null,
       notes: snapshot.notes ?? [],
       cellSubset: snapshot.cellSubset ?? null,
+      interruptedSave: snapshot.interruptedSave === true,
     };
   }
 
@@ -1009,6 +1013,11 @@ export class AnnDataReaderClient {
   /** The Zarr format version (2 or 3) of an open Zarr store; null for any other container. */
   get zarrVersion() {
     return this._snapshot?.zarrVersion ?? null;
+  }
+
+  /** Whether the open Zarr folder holds the journal of a save into it that did not finish (the next save finishes it). */
+  get interruptedSave() {
+    return this._snapshot?.interruptedSave === true;
   }
 
   /**
@@ -1659,6 +1668,58 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * Write a save into the Zarr folder this reader opened, in place
+   * (`anndata/write/in-place.js`): each element of `save.write` added (a
+   * mounted computed element, or a column or `uns` value of `save.changes`),
+   * marked by its id; each of `save.replace` and `save.remove` replaced or
+   * removed only where an earlier save into the folder wrote it, as both its
+   * marks name it; the folder's lists of what it holds and Cellucid's records
+   * rewritten. `folder` is the folder's `FileSystemDirectoryHandle`, granted
+   * read and write by the page (a person's gesture asks it). Refused, before a
+   * byte is written, for anything but an AnnData or MuData Zarr folder opened
+   * from this computer, a folder changed since it was read, one another tab
+   * is saving into, and an element the folder owns. A save that fails or is
+   * cancelled is undone where it can be; one cut short (the page gone) is
+   * finished by the next save into the folder. How far it is shows as its read
+   * activity (kind `cells`, of the job `owner`). `without`: the mounted
+   * elements the save does not write, as a copy's.
+   *
+   * Once it resolves, the reader reads the folder as the save left it (the
+   * worker's `adoptSaved`: no reopen): the elements written are the file's
+   * own and left the mount (`mount`, the `MountSnapshot` taken here as a
+   * mount's is), what the folder holds is read again, and the source a new
+   * worker would open is the folder as it is now (`files`, `gone`).
+   *
+   * @param {FileSystemDirectoryHandle} folder
+   * @param {{write: Array<Object>, replace?: Array<Object>, remove?: Array<Object>, changes?: Object}} save
+   *   `InPlaceSave`: each element `{slot, key, modality, id}`
+   * @param {{signal?: AbortSignal|null, owner?: string|null,
+   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
+   * @returns {Promise<{written: Array<Object>, replaced: Array<Object>, removed: Array<Object>,
+   *   inPlace: Array<{key: string, id: string}>, changed: string[], gone: string[], files: Map<string, File>,
+   *   finishedEarlier: boolean, notes: string[], mount: Object}>}
+   */
+  async writeInPlace(folder, save, { signal = null, owner = null, without = null } = {}) {
+    this._requireOpen();
+    if (folder === null || typeof folder !== 'object' || folder.kind !== 'directory') {
+      throw new TypeError('A save into a folder is written through the folder\'s directory handle.');
+    }
+    const result = await this._callWith({ signal }, 'writeInPlace', folder, save, owner, without);
+    const source = this._source?.source ?? null;
+    if (source?.files instanceof Map) {
+      this._source = { ...this._source, source: { ...source, files: folderFilesAfter(source.files, { files: result.files, removed: result.gone }) } };
+    }
+    if (this._snapshot !== null) this._snapshot = Object.freeze({ ...this._snapshot, interruptedSave: false });
+    // What was written is the file's own: it is no longer asked of the mount.
+    const written = new Set(result.written.map(element => `${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`));
+    this._mountRequests = this._mountRequests
+      .map(request => ({ ...request, elements: request.elements.filter(element => !written.has(`${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`)) }))
+      .filter(request => request.elements.length > 0);
+    this._adoptMount(result.mount);
+    return result;
+  }
+
+  /**
    * The non-zero genes of many cells of one matrix, handed to `onPart` part
    * by part as each arrives (`AnnDataReader.readMatrixRows`): one read for
    * every cell, the next part read while this one is handed out.
@@ -1763,7 +1824,7 @@ export class AnnDataReaderClient {
    *
    * @param {string} element
    * @param {ReadonlyArray<number>} genes
-   * @param {Object} delivery - `requireColumnDelivery`
+   * @param {Object} delivery - `requireRunDelivery`
    * @param {{signal?: AbortSignal|null, owner?: string|null}} [options]
    * @returns {Promise<{bytes: number[]}>} The bytes each gene's entries hold
    */
@@ -1966,6 +2027,19 @@ export class AnnDataReaderClient {
   getDatasetMetadata() {
     this._requireOpen();
     return this._call('getDatasetMetadata');
+  }
+
+  /**
+   * The obs columns Cellucid wrote into the open file, as the cells present
+   * them (`AnnDataReader.writtenObsKeys`): read in the worker, so a record
+   * as large as the sessions an apply kept never crosses to the page.
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<string[]>}
+   */
+  writtenObsKeys({ signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'writtenObsKeys');
   }
 
   /**
@@ -2270,6 +2344,19 @@ export class AnnDataReaderClient {
   storedKeys(slot, { signal = null, ...options } = {}) {
     this._requireOpen();
     return this._callWith({ signal }, 'storedKeys', slot, options);
+  }
+
+  /**
+   * What a computation's reads of the file's elements fetch from its store,
+   * in bytes (`compute-reads.js` `storedReadBytes`).
+   *
+   * @param {ReadonlyArray<{slot: string, key: string}>} refs
+   * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{bytes: number, cells: number}>}
+   */
+  storedReadBytes(refs, { signal = null, ...options } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'storedReadBytes', refs.map(({ slot, key }) => ({ slot, key })), options);
   }
 
   /**

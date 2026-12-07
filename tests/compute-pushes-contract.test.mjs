@@ -231,7 +231,7 @@ test('with Compute installed: a pushed array lands as a computed one, its row of
   assert.deepEqual(compute.showActions(rows[0]).map(action => [action.label, action.type]), [['Show', 'view.embedding.set']]);
   assert.deepEqual(compute.showActions(rows[1]).map(action => [action.type, action.params]), [['mapping.set', { knn: rows[1].elements[0].key }]]);
   const details = compute.result('obsp/pushed_graph');
-  assert.deepEqual([details.scanpy, details.differsFromScanpy, details.cite, details.notes], ['', [], [], []]);
+  assert.deepEqual([details.reference, details.referenceLine, details.differsFromReference, details.cite, details.notes], [null, '', [], [], []]);
   assert.deepEqual(details.summaryRows.map(row => [row.key, row.value]), [['cells', n], ['edges', n * 2]]);
   assert.deepEqual(details.recipe[0], { name: 'Method', value: 'Pushed array' });
   const listed = await act('compute.list', {});

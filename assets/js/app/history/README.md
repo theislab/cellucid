@@ -10,7 +10,7 @@ generated from), and the history's core:
   recursion. `valuesAt` is the plain reading (from the root) every other is checked against;
   `valuesFrom` moves values from one step to another through their common ancestor.
 - `history.js`: the controller. The dispatcher's recorder (one step per action that changed
-  something, on the branch the head is on, as the `Step` record of `model.js` says; coalescing only into the step just recorded;
+  something, its outcome kept summarized, a ladder's `rungs` each as an outcome is (`summarizeOutcome`), on the branch the head is on, as the `Step` record of `model.js` says; coalescing only into the step just recorded;
   a domain that follows another, `DERIVED_DOMAINS`, captured with it; an observed change read as
   its effects settle when another change of its domains followed it, else at its turn; an action
   is recorded after every change observed before it on what its step takes from the state, a
@@ -108,7 +108,7 @@ generated from), and the history's core:
 - `replay.js`: a saved history's plan (a branch, main by default), the name mapping
   (`mapParams`, by the parameter schema: fields, genes, categories; `mappingWith`, the names a
   report's "Use instead" chose added from the recorded ones), the report in words. A step that
-  makes stored arrays names them in its outcome (`arraysOfOutcome`); where a replay makes them
+  makes stored arrays names them in its outcome (`arraysOfOutcome`, a ladder's arrays rung after rung, `compute/computed-value.js` `arraysMadeBy`); where a replay makes them
   under other keys, its later steps name those (`mappingWithArrays`: pairs `{slot, from, to}` in
   the mapping the replay applies, worked out again by every replay and kept by none; a
   modality's arrays are paired by slot and modality, as a later step names them:
@@ -148,7 +148,11 @@ words (`exports/`: pseudocode, methods paragraph, printable report), and "Save A
 state…" (`anndata-copy-save.js`, the action `history.anndata.save`: the state shown applied to a
 new `.zarr.zip` of the dataset by the apply plan Python and R follow, `exports/anndata-copy.js`;
 a new file from the save dialog, or a spool downloaded whole; aborted, never closed, and the
-spool removed on a failure or a cancel).
+spool removed on a failure or a cancel; or, with `in_place`, the state added to the Zarr folder
+the dataset was opened from: it asks where (a person), plans the copy or the save into the
+folder, asks what a save into the folder does (`writes-dataset` for an agent) and the browser's
+leave to write; the plan's in-place mode replaces or removes only what an earlier save into the
+folder wrote, both marks naming it, and leaves to a copy what only a copy does).
 
 **The model** (`model.js`), what the core, the persistence and the panel build on, each record
 checked whole by its validator:

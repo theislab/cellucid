@@ -7,7 +7,7 @@
  * @module app/compute/methods/palantir
  */
 
-import { PLAIN_QUOTE } from '../../actions/targets/names.js';
+import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { categoriesWords } from '../../actions/definitions/params.js';
 import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
 import { countNoun, formatCount, formatCountOf, formatPercent } from '../../../utils/format-units.js';
@@ -103,7 +103,7 @@ export const PALANTIR = defineMethod({
   name: { form: 'set', keys: { ...PALANTIR_KEYS } },
   kernel: PALANTIR_KERNEL,
   refusals: {
-    'terminal-is-root': ({ category, field }) => `${category} (${field}) is the root's category, where the process starts: it is no terminal state of it.`,
+    'terminal-is-root': ({ category, field }) => `${quoteName(category)} (${quoteName(field)}) is the root's category, where the process starts: it is no terminal state of it.`,
     'root-unplaced': () => 'The root has no coordinates in Palantir\'s diffusion maps: it has no edge in their graph (its row of them is not a number), or the maps hold no component of its connected part. Choose another root; for the second, make the maps with more components (Components).',
     'root-part-at-one-point': ({ cells }) => `The root's connected part of the diffusion maps (${formatCountOf(cells, 'cell')}) lies at one point of the multiscale space: the maps hold none of its diffusion components. Make Palantir's diffusion maps with more components (Components).`,
     'no-space': ({ components }) => `Palantir's diffusion maps here (${formatCountOf(components, 'component')}) hold no diffusion component: their multiscale space has no column to order the cells in. Either their graph has no edge (a scope of one cell, or of copies of one cell), or it holds only the stationary component of each of its connected parts; for the second, make them with more components (Components) than the graph has connected parts.`,
@@ -208,7 +208,7 @@ export const PALANTIR = defineMethod({
     // NN-descent: the search of a scope too large for the exact one.
     { text: 'Dong, W., Charikar, M. & Li, K. Efficient k-nearest neighbor graph construction for generic similarity measures. In Proc. 20th International Conference on World Wide Web 577-586 (2011).', doi: '10.1145/1963405.1963487', when: params => params.exact === false },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'Palantir is not run: this is Cellucid\'s own implementation from the paper, with Palantir 1.4.6\'s weights, refinement, chain and terminal-state rule read as a reference.',
     'The neighbor graph is never joined: a cell in another connected part of the graph than the start, or of the diffusion map than the root, has no pseudotime, fate or entropy, where Palantir joins the parts.',
     'The stationary distribution of the waypoints\' chain is a fixed number of steps of the lazy chain, not an iterative eigensolver\'s vector; no terminal state is chosen when none stands out.',

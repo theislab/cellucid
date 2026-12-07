@@ -24,7 +24,8 @@ import {
   highlightRingColorFor,
   highlightRingRadii,
 } from '../assets/js/rendering/shaders/high-perf-shaders.js';
-import { colorDistance, MIN_DISTINCT_COLOR_DISTANCE } from '../assets/js/data/distinct-colors.js';
+import { MIN_DISTINCT_COLOR_DISTANCE } from '../assets/js/data/distinct-colors.js';
+import { colorDistance } from './helpers/color-distance.mjs';
 import { getCategoryColor, getCategoryColorSeedCount } from '../assets/js/data/palettes.js';
 import { HIGHLIGHT_RGB } from '../assets/js/app/ui/modules/figure-export/utils/highlight-legend.js';
 import { writeSvgPointMarkup } from '../assets/js/app/ui/modules/figure-export/renderers/svg-point-markup.js';

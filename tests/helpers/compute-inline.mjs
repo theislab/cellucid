@@ -15,14 +15,16 @@
  * given them as blocks cut as the writer's (`rowsSource`). A method in two
  * parts (`chain.js` `partSteps`) runs here as one: each step is handed the
  * arrays an earlier one made at the length it made them, as the page hands
- * its second part over.
+ * its second part over. A ladder (an entry with `sweep`, the values its
+ * chain computes, and `rungs`, each rung's recipe and keys) answers each
+ * rung's elements and summary, made from its share of what the chain made
+ * (`kernel.sweepSplit`) as the page's run makes them.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { arraysOf, runChain } from '../../assets/js/app/compute/chain.js';
-import { elementsOf, outputsOf as recipeOutputs, summaryOf } from '../../assets/js/app/compute/methods/define-method.js';
+import { arraysOf, runChain, secondPartMade } from '../../assets/js/app/compute/chain.js';
 import { passGenesOf } from '../../assets/js/app/compute/price.js';
 import { STREAM_SLOTS, runInline } from '../../assets/js/numerics/engine/inline.js';
 import { blocksOf } from '../../assets/js/numerics/pass/blocks.js';
@@ -31,6 +33,7 @@ import { grainsOf } from '../../assets/js/numerics/pass/grain.js';
 import { heldRows, rowsSource } from '../../assets/js/numerics/engine/handoff.js';
 import { ELEMENTS, buffersOf, checkedStreams, outputCutOf, shapeOf, streamHeadOf } from '../../assets/js/numerics/program.js';
 import { MODULES } from '../../scripts/build-wasm-numerics.mjs';
+import { madeOf } from './kernel-examples.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 let binary = null;
@@ -39,18 +42,6 @@ let binary = null;
 export function kernels() {
   binary ??= new WebAssembly.Module(readFileSync(path.join(ROOT, MODULES[0].path)));
   return binary;
-}
-
-/** What the store says of a categorical it took: the cells of each category, and those of none. */
-function aboutOf(element) {
-  if (element.column?.kind !== 'categorical') return {};
-  const sizes = new Array(element.column.categories.length).fill(0);
-  let missing = 0;
-  for (const code of element.column.codes) {
-    if (code >= 0) sizes[code]++;
-    else missing++;
-  }
-  return { sizes, missing };
 }
 
 /** Entries of a block of an in-memory stream: small, so a stream here has several. */
@@ -80,14 +71,15 @@ function inlinePasses(entry) {
  * @param {Array<{method: Object, resolved: Object, shape: Object, feeds?: Object, keys: Record<string, string>, reuse?: boolean,
  *   inputs: Record<string, {key: string|null, columns: [number, number]|null}>, arrays?: Record<string, Record<string, any>>,
  *   answers?: Record<string, Record<string, any>>, modality?: string|null}>} run - `answers`: by input role and part, what
- *   the page's fill of it answers beside the array (a labeling's `{categories}`); `modality`: the modality the run is of,
+ *   the page's fill of it answers beside the array (a labeling's `{categories}`); `sweep` and `rungs`: of a ladder, the
+ *   values its chain computes and each rung's `{resolved, keys}`; `modality`: the modality the run is of,
  *   as a page's plan says it (`resolve.js` `planModality`; none unless said); `arrays`: by input role, the parts handed over (`values`; `indptr`, `indices`, `data`, `diagonal`; a gene
  *   selection's `positions`; the matrix's `matrix`, its `orientation` (`BY_CELLS` when not given) and the cells'
  *   stored `totals`)
  * @param {{order?: 'forward'|'reverse', slotEntries?: number}} [how] - Each engine step's units in this order, and the
  *   entries a block of a stream holds (`SLOT_ENTRIES` unless said): neither may change a byte
- * @returns {Array<{elements?: Object[], summary?: Object, summaries: Object[], chain: Object, read: Object, ended: Object|null}>}
- *   One a method of the run
+ * @returns {Array<{elements?: Object[], summary?: Object, rungs?: Array<{elements?: Object[], summary?: Object, ended: Object|null}>,
+ *   summaries: Object[], chain: Object, read: Object, ended: Object|null}>} One a method of the run
  */
 export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRIES } = {}) {
   const plan = runChain(run.map(entry => ({ ...entry, passes: entry.passes ?? inlinePasses(entry) })));
@@ -97,9 +89,15 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
     const steps = plan.methods[index];
     /** What each fill answered, as the page's run keeps it (`filled`). */
     const filled = {};
+    /** A second part made from the first (`chain.js` `secondPartMade`): its steps' params and what it is handed from the page. */
+    let second = null;
     for (const at of steps.steps) {
-      const step = plan.steps[at];
+      if (at === steps.part) second = secondPartMade(steps, outputsOf);
+      const step = { ...plan.steps[at], params: second?.params.get(at) ?? plan.steps[at].params };
       const inputs = {};
+      for (const each of [...steps.given, ...(second?.given ?? [])].filter(one => one.step === at)) inputs[each.input] = each.values;
+      /** The step's inputs of an input the run read nothing of: handed over with no element. */
+      const unread = [];
       for (const [input, link] of Object.entries(step.links)) inputs[input] = outputsOf(link.step)[link.output];
       for (const fill of steps.fills.filter(candidate => candidate.step === at)) {
         if (fill.pass !== undefined && fill.part !== 'order') {
@@ -114,6 +112,12 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
         const given = entry.arrays?.[fill.role]?.[fill.part];
         // A selection's positions where none is given: every gene of the matrix's axis.
         const array = given ?? (fill.part === 'positions' ? Int32Array.from({ length: entry.shape.expression.genes }, (_, gene) => gene) : undefined);
+        // An input the run read nothing of (no categories named) is handed over empty, as the page's run hands it
+        // (`run.js`, `emptyFill`).
+        if (array === undefined && entry.inputs?.[fill.role]?.key === null) {
+          unread.push({ input: fill.input });
+          continue;
+        }
         if (array === undefined) throw new Error(`${entry.method.id}: no array was given for the part '${fill.part}' of its input '${fill.role}'.`);
         // The page's engine takes no array longer than the run planned (`handoff.js` `fillHandoff`): nor does this.
         const most = step.inputLengths[fill.input];
@@ -125,7 +129,7 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
         if (answer !== undefined) filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
       }
       for (const read of steps.streamReads.filter(candidate => candidate.step === at)) inputs[read.input] = streamOfRows(plan.steps, made, step, read, inputs);
-      const empties = steps.empties.filter(candidate => candidate.step === at);
+      const empties = [...steps.empties.filter(candidate => candidate.step === at), ...unread];
       if (empties.length > 0) {
         const streams = Object.keys(step.streams ?? {}).filter(name => inputs[name] !== undefined);
         const lengths = Object.fromEntries(Object.entries(inputs).filter(([name]) => !streams.includes(name)).map(([name, array]) => [name, array.length]));
@@ -141,12 +145,11 @@ export function computeInline(run, { order = 'forward', slotEntries = SLOT_ENTRI
     const summaries = steps.steps.map(at => made[at].summary);
     const read = Object.fromEntries(Object.entries(steps.reads).map(([name, { step, output }]) => [name, outputsOf(step)[output]]));
     const context = { resolved: entry.resolved, shape: entry.shape, keys: entry.keys, inputs: entry.inputs, arrays: arraysOf(steps, outputsOf), summaries, read, filled, modality: entry.modality ?? null };
-    const ended = entry.method.kernel.ended?.(context) ?? null;
-    if (ended !== null) return { summaries, chain: steps, read, ended };
-    const elements = elementsOf(entry.method, context);
-    // The elements are in the order of the outputs the recipe writes.
-    const about = Object.fromEntries(recipeOutputs(entry.method, entry.resolved.params).map((output, at) => [output.role, aboutOf(elements[at])]));
-    return { elements, summary: summaryOf(entry.method, { ...context, about }), summaries, chain: steps, read, ended };
+    if (entry.rungs !== undefined) {
+      const rungs = entry.rungs.map((rung, at) => madeOf(entry.method, { ...context, resolved: rung.resolved, keys: rung.keys, ...entry.method.kernel.sweepSplit(context, at, entry.rungs.length) }));
+      return { rungs, summaries, chain: steps, read, ended: null };
+    }
+    return { ...madeOf(entry.method, context), summaries, chain: steps, read };
   });
 }
 

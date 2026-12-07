@@ -563,6 +563,11 @@ export class BaseAnnDataAdapter {
     this._mountedProbes = null;
     /** The obs keys of mounted computed fields, shown beside the file's (`applyMount`). @type {string[]} */
     this._mountedObsKeys = [];
+    /**
+     * The obs columns Cellucid wrote into the file, read when a launch names
+     * the file's columns (`_readWrittenObsKeys`), shown beside them. @type {string[]}
+     */
+    this._writtenObsKeys = [];
 
     /**
      * The described `obsm` entries, set before the catalog is assembled so the
@@ -1212,6 +1217,8 @@ export class BaseAnnDataAdapter {
         : Promise.resolve(null);
       firstView.catch(() => {});
 
+      this._writtenObsKeys = await this._readWrittenObsKeys(signal);
+      this._assertLifecycleGeneration(generation);
       await this._computeObsFieldsMetadata(generation);
       this._assertLifecycleGeneration(generation);
       throwIfAborted(signal);
@@ -1238,6 +1245,7 @@ export class BaseAnnDataAdapter {
         this._mappingResolution = null;
         this._candidatesCompleted = null;
         this._mountedProbes = null;
+        this._writtenObsKeys = [];
         this._describedObsm = null;
         this._ruleGraph = null;
         this._vectorBindings.clear();
@@ -1613,6 +1621,7 @@ export class BaseAnnDataAdapter {
     // boolean column is categorical too; its categories are its distinct
     // values, found when it is first loaded, so one that cannot be a
     // categorical is refused then, never at open.
+    this._requireNamedObsKeys();
     const obsFieldsMetadata = await Promise.all(this._shownObsKeys().map(key => this._describeObsField(key, generation)));
     const obsmColumnFields = await this._describeObsmColumnFields(this._loader.obsmFields, new Map(), generation);
 
@@ -1729,8 +1738,13 @@ export class BaseAnnDataAdapter {
   }
 
   /**
-   * The obs columns shown, in order: the ones a launch named
-   * (`defaults.obsKeys`), else every column.
+   * The obs columns shown, in order: every column; or, where a launch names
+   * the file's columns (`defaults.obsKeys`), those, then in the file's order
+   * each column Cellucid wrote into it (`_writtenObsKeys`) and each computed
+   * column mounted since (`_mountedObsKeys`): a launch chooses among the
+   * file's columns, never hides the person's work. A named column the file
+   * lacks refuses the opening (`_requireNamedObsKeys`); one an in-place save
+   * removed since is no longer shown.
    *
    * @returns {string[]}
    * @private
@@ -1738,17 +1752,41 @@ export class BaseAnnDataAdapter {
   _shownObsKeys() {
     const available = this._loader.obsKeys;
     if (!Object.hasOwn(this._defaults, 'obsKeys')) return available;
-    // A launch names columns of the file; what was computed since is shown beside them.
-    const mounted = this._mountedObsKeys.filter(key => available.includes(key) && !this._defaults.obsKeys.includes(key));
-    if (mounted.length > 0) return [...this._defaults.obsKeys, ...mounted];
-    const missing = this._defaults.obsKeys.filter(key => !available.includes(key));
+    const held = new Set(available);
+    const named = this._defaults.obsKeys.filter(key => held.has(key));
+    const shown = new Set(named);
+    const beside = new Set([...this._writtenObsKeys, ...this._mountedObsKeys]);
+    return [...named, ...available.filter(key => beside.has(key) && !shown.has(key))];
+  }
+
+  /**
+   * Refuse an opening whose launch names an obs column the file does not
+   * have (`defaults.obsKeys`), naming the columns it has. @private
+   */
+  _requireNamedObsKeys() {
+    if (!Object.hasOwn(this._defaults, 'obsKeys')) return;
+    const available = this._loader.obsKeys;
+    const held = new Set(available);
+    const missing = this._defaults.obsKeys.filter(key => !held.has(key));
     if (missing.length > 0) {
       throw new RangeError(
         `defaults.obsKeys contain columns not in obs: ${formatKeyList(missing)}. ` +
         `Available columns: ${formatKeyList(available)}.`
       );
     }
-    return [...this._defaults.obsKeys];
+  }
+
+  /**
+   * The obs columns Cellucid wrote into the file (`writtenObsKeys`, the
+   * reader's), read only where a launch names the file's columns: every
+   * column is shown otherwise, and nothing need be read. @private
+   *
+   * @param {AbortSignal|null} signal
+   * @returns {Promise<string[]>}
+   */
+  async _readWrittenObsKeys(signal) {
+    if (!Object.hasOwn(this._defaults, 'obsKeys')) return [];
+    return this._loader.writtenObsKeys({ signal });
   }
 
   /**
@@ -2714,6 +2752,53 @@ export class BaseAnnDataAdapter {
     const dataset = { id: this._metadata?.id ?? null, name: this._metadata?.name ?? null };
     const result = await this._loader.writeAnnDataCopy(changes, { sink, signal, owner, dataset, without });
     this._assertLifecycleGeneration(generation);
+    return result;
+  }
+
+  /**
+   * The store the dataset was opened from, as the reader opened it: its
+   * input format and layout (`data/input-formats.js`), its Zarr version (2
+   * or 3; null for another container), and whether it holds the journal of
+   * a save into it that did not finish (`AnnDataReaderClient.interruptedSave`):
+   * what tells whether a save into the folder is offered.
+   *
+   * @returns {{format: string|null, layout: string|null, zarrVersion: 2|3|null, interruptedSave: boolean}}
+   */
+  openedStore() {
+    const loader = this._loader;
+    return {
+      format: loader?.format ?? null,
+      layout: loader?.layout ?? null,
+      zarrVersion: loader?.zarrVersion ?? null,
+      interruptedSave: loader?.interruptedSave === true,
+    };
+  }
+
+  /**
+   * A save into the Zarr folder the dataset was opened from, in place
+   * (`AnnDataReaderClient.writeInPlace`, `anndata/write/in-place.js`): what
+   * it writes, replaces and removes, and what it answers. A dataset replaced
+   * meanwhile fails it. Once written, what the file says about itself
+   * (`uns['cellucid']`: the results it holds, what saves into it wrote) is
+   * read again, as the reader holds it after the save: the page then follows
+   * the file (`computed-data.js` `fileChanged`).
+   *
+   * @param {FileSystemDirectoryHandle} folder - The folder, granted read and write
+   * @param {Object} save - `InPlaceSave`
+   * @param {{signal?: AbortSignal|null, owner?: string|null,
+   *   without?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>|null}} [options]
+   */
+  async writeInPlace(folder, save, { signal = null, owner = null, without = null } = {}) {
+    const generation = this._captureLifecycleGeneration();
+    const result = await this._loader.writeInPlace(folder, save, { signal, owner, without });
+    this._assertLifecycleGeneration(generation);
+    const metadata = await this._loader.getDatasetMetadata();
+    this._assertLifecycleGeneration(generation);
+    this._fileMetadata = requireCellucidFileMetadata(metadata?.cellucid ?? null, this.constructor.sourceType ?? 'anndata');
+    // The columns this save wrote are the person's: a launch that names the file's columns shows them beside.
+    const written = await this._readWrittenObsKeys(signal);
+    this._assertLifecycleGeneration(generation);
+    this._writtenObsKeys = written;
     return result;
   }
 
@@ -3714,6 +3799,11 @@ export class BaseAnnDataAdapter {
    */
   async geneNamesOf(axis, { modality = null, column = null } = {}) {
     return (await this._geneNames({ varAxis: varAxisRoute(modality, axis), column })).names;
+  }
+
+  /** What a computation's reads of the file's elements fetch from its store, in bytes. */
+  storedReadBytes(refs, options) {
+    return this._loader.storedReadBytes(refs, options);
   }
 
   /** What a neighbor graph among a scope's cells takes to hold. */

@@ -41,10 +41,10 @@ import { createViewCarry } from './session/view-carry.js';
 import { providePersistenceActions } from './history/persistence-actions.js';
 import { provideAnnDataCopyAction } from './history/anndata-copy-save.js';
 import { createSpool } from './exports/cell-exports.js';
-import { keptLocalFile } from './library/local-file-handles.js';
 import { capturePageChrome, planPageChrome } from './state-serializer/ui-controls.js';
 import { downloadBlob } from './utils/download.js';
 import { datasetFactsOf } from './ui/modules/state/dataset-facts.js';
+import { saveAnnDataQuestions } from './ui/modules/state/save-anndata-dialog.js';
 import { cellucidCitationReader } from './citation.js';
 import { getActions, getStateDomains } from './actions/index.js';
 import { memoryReport, onMemoryChange } from '../data/memory-budget.js';
@@ -1291,7 +1291,8 @@ void analytics.load();
       citation: cellucidCitationReader(),
       download: (blob, filename) => downloadBlob(blob, filename),
     }));
-    // "Save AnnData with this state…": a new .zarr.zip of the dataset with the state shown applied.
+    // "Save AnnData with this state…": a new .zarr.zip of the dataset with the state shown applied, or the same
+    // added to the Zarr folder it was opened from.
     actionOwners.push(provideAnnDataCopyAction({
       dispatcher: getActions(),
       histories: datasetHistories,
@@ -1299,12 +1300,16 @@ void analytics.load();
       state,
       adapter: () => shownAnnDataSource()?.getAdapter?.() ?? null,
       datasetFacts: datasetFactsOf({ state, dataSourceManager }),
-      // The dataset's own file, when it was opened from this computer: a copy never goes over it.
-      sourceHandle: async () => {
-        const datasetId = dataSourceManager.getCurrentDatasetId?.() ?? null;
-        const kept = datasetId === null ? null : await keptLocalFile(datasetId);
-        return kept?.kind === 'file' ? kept.handle : null;
-      },
+      // The handle of the file or folder this opening read, when it was opened from this computer: a copy never
+      // goes over the file; a save into the folder writes through it. Never the handle kept for the dataset's id,
+      // which another tab's opening of a copy of the dataset (sharing its id) replaces.
+      sourceHandle: async () => (dataSourceManager.getCurrentSourceType?.() === 'local-user'
+        ? dataSourceManager.getSource('local-user')?.getOpenedHandle?.() ?? null
+        : null),
+      // Whether the open dataset was opened from this computer (a file or folder of the person's), not by a link.
+      openedHere: () => dataSourceManager.getCurrentSourceType?.() === 'local-user',
+      // Where a person saves, and what a save into the folder does, asked in the State panel's dialog.
+      ask: saveAnnDataQuestions,
       createSpool,
       download: (blob, filename) => downloadBlob(blob, filename),
       notifications,
@@ -1465,6 +1470,7 @@ void analytics.load();
         dataSourceManager,
         sessionSerializer,
         datasetHistories,
+        computed: computedData,
         agentPresence: ui.agents?.presence ?? null
       });
       viewerHostResults = viewerHostChannel.results;
@@ -1495,7 +1501,7 @@ void analytics.load();
       });
       // What draws Compute's rows (the families' forms, the list of what was computed).
       if (compute !== null) {
-        actionOwners.push(installComputeRows({ comparisonModule, compute, computed: computedData, state, actions: getActions(), getHistory: () => datasetHistories?.current() ?? null, viewer, getAdapter: shownAdapter }));
+        actionOwners.push(installComputeRows({ comparisonModule, compute, computed: computedData, state, actions: getActions(), getHistory: () => datasetHistories?.current() ?? null, viewer, getAdapter: shownAdapter, refreshView: () => ui.refreshActiveView() }));
       }
       // Store reference for potential external access
       window._comparisonModule = comparisonModule;
@@ -1505,7 +1511,9 @@ void analytics.load();
         comparisonModule,
         dockable: getDockableAccordions(),
         section: pageAnalysisSection,
-        describeOpenDataset: () => describeOpenDataset(dataSourceManager)
+        describeOpenDataset: () => describeOpenDataset(dataSourceManager),
+        computed: computedData,
+        getAdapter: shownAdapter,
       }));
       const analysisWindowManager = comparisonModule.getAnalysisWindowManager();
       analysisStatus.root.remove();

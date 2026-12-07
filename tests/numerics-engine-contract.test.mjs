@@ -46,9 +46,10 @@ import { assignedRuns, chainLayout, layoutOf, makeArena } from '../assets/js/num
 import { scratchHeldBytes, scratchSlotsOf } from '../assets/js/numerics/engine/scratch.js';
 import {
   AGAIN, ELEMENTS, FoldTile, UnitRead, buffersOf, checkedStreams, defineProgram, exchangesOf, filledBlocksOf, foldTileOf, heldBlockOf, isResident, outputRows, shapeOf, startPlan,
-  unitReadOf, workOf,
+  rateOn, unitReadOf, workOf,
 } from '../assets/js/numerics/program.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
+import { SharesMade } from '../assets/js/numerics/engine/share.js';
 import { below, draw, fmix32, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
 import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
@@ -128,6 +129,15 @@ test('a malformed program is refused, naming the program and the part', () => {
   refusedNaming(() => program({ rates: { shared: { fill: 1 }, handed: {} } }), "'fill'");
   assert.deepEqual(program({ rates: { shared: { fill: 1 }, handed: { fill: 2 } } }).rates, { shared: { fill: 1 }, handed: { fill: 2 } });
   assert.deepEqual(program({}).rates, { shared: {}, handed: {} });
+  // A rate slowed by the workers beside each other: alone above 0, what each other adds 0 or more, nothing else.
+  const byGang = { alone: 200, perOther: 20 };
+  assert.deepEqual(program({ rates: { shared: { fill: byGang }, handed: { fill: 3 } } }).rates, { shared: { fill: byGang }, handed: { fill: 3 } });
+  refusedNaming(() => program({ rates: { shared: { fill: { alone: 0, perOther: 1 } }, handed: { fill: 1 } } }), "'fill'");
+  refusedNaming(() => program({ rates: { shared: { fill: { alone: 1, perOther: -1 } }, handed: { fill: 1 } } }), "'fill'");
+  refusedNaming(() => program({ rates: { shared: { fill: { alone: 1 } }, handed: { fill: 1 } } }), "'fill'");
+  refusedNaming(() => program({ rates: { shared: { fill: { alone: 1, perOther: 0, at: 8 } }, handed: { fill: 1 } } }), "'fill'");
+  assert.deepEqual([1, 2, 8].map(workers => rateOn(byGang, workers)), [200, 220, 340], 'one worker alone, and each other beside it adding its part');
+  assert.deepEqual([1, 8].map(workers => rateOn(7, workers)), [7, 7], 'a number: the same on any gang');
   // A part a run a phase's code takes to come up to speed is stated of a phase the program has, in nanoseconds above 0.
   refusedNaming(() => program({ warmup: [5] }), 'warmup');
   refusedNaming(() => program({ warmup: { mill: 5 } }), "'mill'");
@@ -1277,6 +1287,25 @@ test('on handed-over buffers each member is delivered and holds only its share o
       assert.equal(sharedPlan.steps[0].streamBytes.X, sharedPlan.steps[0].layout.streams.X.bytes, 'on shared memory the one copy in the arena');
     }
   }
+});
+
+test('a planner that tries a chain again on handed-over buffers makes each stream\'s shares once for a shape, a cut and a gang, and plans it the same', () => {
+  const example = TOY_PASS.examples[0];
+  const given = example.inputs(makeStream(1));
+  const X = given.X.cut({ orientation: 0, slotEntries: 60 });
+  const request = slots => [{ program: TOY_PASS, params: example.params, inputLengths: { scopeRow: given.scopeRow.length }, streams: { X: { ...X, slots } } }];
+  const made = new SharesMade();
+  const first = planChain(request(2), { transport: 'handed', workers: 3, made });
+  const kept = made.made.size;
+  assert.equal(kept, 1, 'one stream filled by share');
+  const again = planChain(request(2), { transport: 'handed', workers: 3, made });
+  assert.equal(made.made.size, kept, 'the same shape, cut and gang: made once');
+  assert.deepEqual([again.heldBytes, again.steps[0].streamBytes, again.steps[0].callBytes], [first.heldBytes, first.steps[0].streamBytes, first.steps[0].callBytes]);
+  const alone = planChain(request(2), { transport: 'handed', workers: 3 });
+  assert.deepEqual([alone.heldBytes, alone.steps[0].streamBytes], [first.heldBytes, first.steps[0].streamBytes], 'planned alone, the same plan');
+  planChain(request(2), { transport: 'handed', workers: 2, made });
+  planChain(request(X.integers.blocks), { transport: 'handed', workers: 3, made });
+  assert.equal(made.made.size, kept + 2, 'another gang, another shape: made for each');
 });
 
 test('a stream whose phases say nothing of what their units read reaches every member whole on handed-over buffers, and the first member alone on shared memory', async () => {

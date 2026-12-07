@@ -58,8 +58,7 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
   {
     layer: 'numerics',
     files: [
-      'numerics-programs', 'numerics-engine-contract', 'numerics-det-math', 'numerics-pass', 'numerics-prepare',
-      'numerics-graph', 'numerics-special',
+      'numerics-programs', 'numerics-det-math', 'numerics-pass', 'numerics-prepare', 'numerics-special',
     ],
   },
   {
@@ -74,9 +73,8 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
   {
     layer: 'reader and share planner',
     files: [
-      'gene-sample-contract', 'compute-reads-contract', 'share-open-every-chunk-contract', 'anndata-reader-contract',
-      'every-cell-opening-parity-contract', 'sparse-column-index-contract', 'lod-priority-order',
-      'gene-reads-fetch-once', 'cell-rows-lookups-contract', 'zarr-reader-contract',
+      'gene-sample-contract', 'compute-reads-contract', 'share-open-every-chunk-contract',
+      'sparse-column-index-contract', 'cell-rows-lookups-contract', 'zarr-reader-contract',
       'anndata-launch-defaults-contract', 'outlier-quantile-exact-contract', 'anndata-reader-worker-contract',
       'graph-csr-contract', 'anndata-sparse-columns-contract', 'legacy-anndata-contract',
       'anndata-cellucid-metadata-contract', 'categorical-integration-contract', 'subsample-auto-fit',
@@ -87,7 +85,7 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
   {
     layer: 'session files',
     files: [
-      'computed-travel-contract', 'session-serializer-contract', 'library-file',
+      'session-serializer-contract', 'library-file',
       'session-cell-order-identity-contract', 'session-adjacent-exact-contract', 'session-ui-controls-exact-contract',
       'session-bundle-not-a-session-contract',
     ],
@@ -104,8 +102,8 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
   {
     layer: 'compute methods',
     files: [
-      'compute-run-contract', 'compute-pushes-contract', 'compute-validation-qc-metrics', 'compute-validation-leiden',
-      'compute-registry-contract', 'compute-diagnostics-contract', 'compute-tools-budget',
+      'compute-run-contract', 'compute-pushes-contract', 'compute-validation-qc-metrics', 'compute-registry-contract',
+      'compute-diagnostics-contract', 'compute-tools-budget',
     ],
   },
   {

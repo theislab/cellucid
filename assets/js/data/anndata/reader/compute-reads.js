@@ -39,6 +39,8 @@
  * - `modalityCells(reader, name)`: the cells a modality measured;
  *   `storedKeys(reader, slot, options)`: the keys a group of the file
  *   holds;
+ * - `storedReadBytes(reader, refs, options)`: what reads of the file's
+ *   elements fetch from its store;
  * - `graphShape(reader, key, options)`, `fillGraph(reader, key, options)`:
  *   an `obsp` graph among the scope's cells, in rows (`indptr`, `indices`,
  *   `data`), through the one check of a graph (`connectivity-edges.js`),
@@ -85,6 +87,7 @@ import { categoryCount, nullableContract, readBooleanColumn, readCategories, rea
 import { elementGroupPath, elementPath, slotOf } from '../element-slots.js';
 import { ABSTRACTION_MEMBERS, abstractionProblem, isAbstraction, pagaAligned, pagaRecord } from '../paga-record.js';
 import { varAxisRoute } from '../var-axes.js';
+import { IN_PLACE_RECORD, writtenInPlace } from '../write/in-place.js';
 import { AnnDataFormatError, attributeValue, child, elementBytes, encodingType, textArrayOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
 import { decodedValueBytes, fillHeldBytes } from './fill-held.js';
 import { graphLinesOn, storedGraph } from '../graph-lines.js';
@@ -904,7 +907,10 @@ export function modalityCells(reader, name, { signal = null } = {}) {
  * `var`, `raw.var`, `obsm`, `varm`, `raw.varm`, `obsp`, `uns`), of
  * `modality`'s own in a dataset of several: what a computed key may never
  * take. A frame's columns, a mapping's members; none for a group the file
- * lacks. No computed element is among them.
+ * lacks. No computed element is among them, nor an element an earlier save
+ * into the folder wrote (both of its marks name it, `write/in-place.js`
+ * `writtenInPlace`): that one is Cellucid's, so a run may take its key, and
+ * the next save into the folder replaces it.
  *
  * @param {AnnDataReader} reader
  * @param {string} slot
@@ -921,9 +927,15 @@ export function storedKeys(reader, slot, { modality = null, signal = null } = {}
     let group = reader._baseFullRoot ?? reader._fullRoot;
     for (const name of where.split('/')) group = isGroup(group) ? child(group, name) : null;
     if (!isGroup(group)) return [];
-    if (form === 'column') return [...validateDataFrame(group, reader._format, where).columnOrder];
-    if (typeof group.load === 'function') await group.load([''], readOptions);
-    return [...group.keys()];
+    let keys;
+    if (form === 'column') keys = [...validateDataFrame(group, reader._format, where).columnOrder];
+    else {
+      if (typeof group.load === 'function') await group.load([''], readOptions);
+      keys = [...group.keys()];
+    }
+    const record = reader.storedCellucid?.[IN_PLACE_RECORD] ?? null;
+    if (record === null) return keys;
+    return keys.filter(key => !writtenInPlace(record, { slot, key, modality }, child(group, key)?.attrs ?? null));
   }, signal);
 }
 
@@ -966,6 +978,57 @@ async function scopedGraph(reader, key, scope, readOptions) {
     release();
     throw error;
   }
+}
+
+/**
+ * What a computation's reads of the file's elements `refs` (each an `obs`
+ * column, an `obsm` array or an `obsp` graph, as the dataset presents it)
+ * fetch from its store, in bytes: each array an element holds (a
+ * categorical's codes and categories, a nullable column's values and mask,
+ * a graph's parts) at the bytes its store keeps of it (`storedBytes`:
+ * compressed, as fetched), or where the store cannot say without reading,
+ * its values at the width it stores them (`elementBytes`). For a scope of
+ * fewer cells than the file holds, that scope's share of them, as the
+ * matrix's facts and a graph's size are priced (`resolve.js`); with the
+ * cells it counts them for, so a caller prices another share alike.
+ *
+ * @param {AnnDataReader} reader
+ * @param {ReadonlyArray<{slot: string, key: string}>} refs
+ * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
+ * @returns {Promise<{bytes: number, cells: number}>}
+ */
+export function storedReadBytes(reader, refs, { scope = null, signal = null } = {}) {
+  reader._ensureOpen();
+  return reader._track('field', 'what a computation reads of the file', async readOptions => {
+    let bytes = 0;
+    for (const { slot, key } of refs) {
+      throwIfAborted(signal);
+      const group = child(reader._fullRoot, slot);
+      await group.load([key], readOptions);
+      if (!group.has(key)) throw new Error(`${slot}['${key}'] not found`);
+      for (const array of arraysUnder(group.get(key))) bytes += await arrayStoredBytes(array, readOptions);
+    }
+    const every = datasetCells(reader);
+    const cells = scope === null ? null : await reader._scopeCells({ digest: scope });
+    return cells === null ? { bytes, cells: every } : { bytes: Math.ceil((bytes * cells.length) / every), cells: cells.length };
+  });
+}
+
+/** Every array of a node: itself, or each of a group's, depth first. */
+function* arraysUnder(node) {
+  if (isArrayNode(node)) {
+    yield node;
+    return;
+  }
+  if (!isGroup(node)) return;
+  for (const name of node.keys()) yield* arraysUnder(node.get(name));
+}
+
+/** The bytes the store keeps of an array, or where it cannot say, its values at the width it stores them. */
+async function arrayStoredBytes(array, readOptions) {
+  const stored = typeof array.storedBytes === 'function' ? await array.storedBytes(undefined, readOptions) : null;
+  if (stored !== null && Number.isFinite(stored)) return stored;
+  return array.shape.reduce((product, extent) => product * extent, 1) * elementBytes(array);
 }
 
 /** Elements of one piece of a graph's rows as they are written (`numerics/engine/handoff.js` `pieceLength`). */

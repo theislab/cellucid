@@ -36,7 +36,10 @@
  *   state only, or the steps only (`content`), with analysis results kept or
  *   left to compute again (`results`); a new AnnData file of the dataset
  *   with the state shown applied (`history.anndata.save`, asked as
- *   `writes-file`; the apply plan Python and R follow); and the printable
+ *   `writes-file` once its implementation knows what it writes; the apply
+ *   plan Python and R follow), or the same added to the Zarr folder the
+ *   dataset was opened from (`in_place`, asked as `writes-dataset` with
+ *   what it adds, replaces and removes); and the printable
  *   report of the branch shown (`history.report`: as a file, asked as
  *   `writes-file` by its implementation once it writes one, or as its
  *   text). The State panel opens the report in a window of its own, which a
@@ -1278,22 +1281,28 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.anndata.save',
     title: 'Save AnnData with this state',
-    summary: 'Write a new Cellucid-ready AnnData file (.zarr.zip) of the whole open dataset with the state shown applied, as Python and R apply a session: renamed labels, user-defined fields and highlight groups as obs columns, gene sets in uns and var, and a record of what was applied; never over the dataset\'s own file.',
+    summary: 'Write a new Cellucid-ready AnnData file (.zarr.zip) of the whole open dataset with the state shown applied, as Python and R apply a session: renamed labels, user-defined fields and highlight groups as obs columns, gene sets in uns and var, computed results, and a record of what was applied; never over the dataset\'s own file. With in_place, add the same to the Zarr folder the dataset was opened from instead (Chrome or Edge).',
     group: GROUP,
     params: object([], {
       file: {
         type: 'string', minLength: 1, examples: ['PBMC annotated.zarr.zip'],
-        description: 'The new file\'s name (.zarr.zip is added when it does not end so); "<dataset> with this state.zarr.zip" when left out.',
+        description: 'The new file\'s name (.zarr.zip is added when it does not end so); "<dataset> with this state.zarr.zip" when left out. Not with in_place.',
+      },
+      in_place: {
+        type: 'boolean',
+        description: 'Add to the Zarr folder the dataset was opened from on this computer instead of writing a new file: the folder\'s own elements are never touched (a rename, relabel or recolor of them is left to a copy); only what earlier saves into it wrote is replaced or removed. Refused, saying why, where that is not possible (another browser than Chrome or Edge, a file or a link, a folder not opened with Open…). False when left out.',
       },
     }),
     reads: [],
     effect: 'outside',
     confirm: 'writes-file',
-    acts: { one: 'AnnData copy written', other: 'AnnData copies written' },
+    // Asked once it knows where it writes: a new file (`writes-file`), or the dataset's folder (`writes-dataset`).
+    confirmAt: 'handler',
+    acts: { one: 'AnnData saved', other: 'AnnData saves' },
     result: object(['file', 'to', 'bytes', 'layout', 'cells', 'tracker', 'branch', 'step', 'applied', 'rows', 'left_out'], {
-      file: { type: 'string', description: 'The file\'s name.' },
-      to: { enum: ['file', 'download'], description: 'file: a file the person chose in the save dialog; download: the browser\'s downloads.' },
-      bytes: { type: 'integer' },
+      file: { type: 'string', description: 'The file\'s name, or the folder\'s.' },
+      to: { enum: ['file', 'download', 'folder'], description: 'file: a file the person chose in the save dialog; download: the browser\'s downloads; folder: the dataset\'s own Zarr folder (in_place).' },
+      bytes: { type: ['integer', 'null'], description: 'The new file\'s size; null for a save into the folder.' },
       layout: { enum: ['anndata', 'mudata'], description: 'A Cellucid-ready AnnData, or a MuData for a dataset of several modalities.' },
       cells: { type: 'integer', description: 'Cells written: every cell of the dataset, whichever were open.' },
       tracker: ID_NAME,
@@ -1310,10 +1319,10 @@ export const historyActions = Object.freeze([
           note: { type: ['string', 'null'], description: 'Why, when not applied or replaced.' },
         }),
       },
-      left_out: { type: 'array', items: { type: 'string' }, description: 'What the copy does not hold of the state, or of the dataset, one sentence each.' },
+      left_out: { type: 'array', items: { type: 'string' }, description: 'What the copy (or the folder) does not hold of the state, or of the dataset, one sentence each.' },
     }),
-    describe: () => 'Saved an AnnData copy with this state',
-    code: params => `save_anndata(${args(params, ['file'])})`,
+    describe: params => (params.in_place === true ? 'Saved this state into the dataset\'s folder' : 'Saved an AnnData copy with this state'),
+    code: params => `save_anndata(${args(params, ['file', 'in_place'])})`,
   }),
   defineAction({
     type: 'history.report',

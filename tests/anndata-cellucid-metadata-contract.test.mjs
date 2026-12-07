@@ -13,7 +13,10 @@ import {
   CELLUCID_UNS_SCHEMA,
   isPortableDatasetId,
   requireCellucidFileMetadata,
+  elementOfKey,
+  writtenObsKeys,
 } from '../assets/js/data/anndata-cellucid-metadata.js';
+import { inPlaceKey } from '../assets/js/data/anndata/write/in-place.js';
 import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 
 const FIXTURES = new URL('./fixtures/cellucid-ready/', import.meta.url);
@@ -52,6 +55,35 @@ test('computed says which results the file holds and under which keys; a record 
   for (const unread of ['not json', JSON.stringify({ id: 'a' }), 7, ['a', 'b']]) {
     assert.deepEqual(requireCellucidFileMetadata({ computed: unread }, 'h5ad').computed, []);
   }
+});
+
+test('the obs columns Cellucid wrote are what its records name: an apply\'s columns, a result\'s and a save\'s obs keys as the cells present them, a pull\'s columns', () => {
+  const record = {
+    history_applied: JSON.stringify([
+      { columns: ['score', 'cellucid_highlight__QC__Doublets'] },
+      { columns: ['cell_type (merged)', 'score'] },
+    ]),
+    computed: JSON.stringify([
+      { id: 'a', keys: ['obs/leiden', 'uns/leiden', 'obsp/connectivities'] },
+      { id: 'b', keys: ['rna:obs/total_counts', 'rna:obsm/X_pca', 'rna:var/highly_variable'] },
+      // A `:` after the slot is the key's own: a column of the global obs.
+      { id: 'c', keys: ['obs/rna:depth'] },
+    ]),
+    in_place: [JSON.stringify([{ key: 'obs/mine', id: 'x' }, { key: 'obsm/X_new', id: 'x' }, { key: 'prot:obs/isotype', id: 'y' }])],
+    pulled: { cellucid_visible: { pulled_from: 'viewer', kind: 'visibility', id: 'v' } },
+  };
+  assert.deepEqual(writtenObsKeys(record), [
+    'score', 'cellucid_highlight__QC__Doublets', 'cell_type (merged)', 'leiden', 'rna:total_counts', 'rna:depth', 'mine', 'prot:isotype', 'cellucid_visible',
+  ]);
+  // A record this viewer cannot read names nothing; the others still name theirs.
+  for (const unread of ['not json', JSON.stringify({ columns: ['a'] }), 7, ['a', 'b']]) {
+    assert.deepEqual(writtenObsKeys({ history_applied: unread, computed: unread, in_place: unread, pulled: unread }), []);
+  }
+  assert.deepEqual(writtenObsKeys({ computed: JSON.stringify([{ keys: ['obs', 'nowhere/x', 'obs/', 7] }, null]), in_place: record.in_place }), ['mine', 'prot:isotype']);
+  assert.deepEqual(writtenObsKeys(null), []);
+  // The parser is the writers' key form the other way.
+  assert.deepEqual(elementOfKey(inPlaceKey({ slot: 'raw.var', key: 'a/b', modality: 'rna' })), { slot: 'raw.var', key: 'a/b', modality: 'rna' });
+  assert.equal(elementOfKey('X/data'), null);
 });
 
 test('totalCounts names the field of each matrix\'s cell totals and what they cover', () => {

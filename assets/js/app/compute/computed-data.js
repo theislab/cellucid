@@ -67,6 +67,7 @@ import { createMappingLayoutProvider } from '../state/managers/mapping-manager.j
 import { isGeneColumnSlot, matrixValue, presentedRef } from '../../data/anndata/element-slots.js';
 import { mappedGeneSlot } from '../actions/param-names.js';
 import { readHandoff } from '../../numerics/engine/handoff.js';
+import { shownCategoryColors } from './carried-colors.js';
 import { EMPTY_COMPUTED, elementKey, indexOf, mountRequestsOf, pageKey, unionOf, withResult, withoutResults } from './computed-value.js';
 import { RESULT_METHODS } from './methods/index.js';
 import { STRUCTURES } from './structures.js';
@@ -613,10 +614,11 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      * (`{id, method, recipe, asked, recipeOf}`; its inputs that are not
      * made first) and resolves when its record is kept; it dispatches no
      * action and records no step, and what stops it is its own (the
-     * queue's). `lands(result, {show, signal, heavy, replaced})` shows a
-     * landed result as its structures say, and answers `{notes, shown}`:
-     * why an element asked to be shown is not, and whether it was shown as
-     * asked.
+     * queue's). `lands(result, {show, signal, heavy, replaced, shownBefore})`
+     * shows a landed result as its structures say (`shownBefore`: by the
+     * key of each obs column it replaced, the colors each view showed its
+     * categories in), and answers `{notes, shown}`: why an element asked to
+     * be shown is not, and whether it was shown as asked.
      *
      * @param {{make?: Function|null, lands?: Function|null}} run
      */
@@ -663,31 +665,45 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       await follow(await mountTo(value, { signal }), { signal });
     },
     /**
-     * A finished result joins the state's set and is mounted; a result
-     * under one of its keys gives the key up. Callable from the handler of
-     * any action that touches `computed`. Never computes: the result is
-     * mounted as the reader finds it (made, or not made yet).
+     * Finished results join the state's set and are mounted, once; a result
+     * under one of their keys gives the key up. Callable from the handler of
+     * any action that touches `computed`. Never computes: a result is
+     * mounted as the reader finds it (made, or not made yet). Several land
+     * together where one step made them (a ladder's rungs), in order, each
+     * under its own keys (they were decided apart); one of them is shown
+     * when asked (`showResult`, the first by default), the others land as
+     * results not asked to be shown.
      *
      * `shown` is whether it was shown as asked (`landing.js` `lands`), and
-     * true unasked when the view in focus shows an embedding it wrote (a
-     * view that showed none shows the first embedding landed): what every
-     * action that lands a result, a computation or a push, answers.
+     * true unasked when the view in focus shows an embedding one of them
+     * wrote (a view that showed none shows the first embedding landed): what
+     * every action that lands a result, a computation or a push, answers.
      *
-     * @param {{result: MountedResult}} prepared
-     * @param {{show?: boolean, signal?: AbortSignal|null, heavy?: Function|null}} [options]
-     * @returns {Promise<{result: string, replaced: string[], notes: string[], shown: boolean}>} The result, the keys it
-     *   took from another, why an element asked to be shown is not, and whether it is shown
+     * @param {{results: ReadonlyArray<MountedResult>}} prepared
+     * @param {{show?: boolean, showResult?: string|null, signal?: AbortSignal|null, heavy?: Function|null}} [options]
+     * @returns {Promise<{results: Array<{result: string, replaced: string[]}>, notes: string[], shown: boolean}>} Each
+     *   result with the keys it took from another, why an element asked to be shown is not, and whether it is shown
      */
-    async land(prepared, { show = false, signal = null, heavy = null } = {}) {
+    async land(prepared, { show = false, showResult = null, signal = null, heavy = null } = {}) {
       requireAdapter();
-      const result = prepared?.result;
-      if (typeof result?.id !== 'string' || !Array.isArray(result.elements) || result.elements.length === 0) {
-        throw new TypeError('A result lands with its id and the elements it presents.');
+      const results = prepared?.results;
+      if (!Array.isArray(results) || results.length === 0
+        || results.some(result => typeof result?.id !== 'string' || !Array.isArray(result.elements) || result.elements.length === 0)) {
+        throw new TypeError('Results land each with its id and the elements it presents.');
       }
+      const shows = showResult ?? results[0].id;
+      if (!results.some(result => result.id === shows)) throw new TypeError(`The result shown, ${shows}, is none of those that land.`);
       const before = value;
       const held = indexOf(before).byKey;
-      const replaced = result.elements.map(pageKey).filter(at => held.has(at) && held.get(at).result.id !== result.id);
-      value = withResult(before, result);
+      const landing = new Set(results.map(result => result.id));
+      // A key another result holds (not one of these) is taken; a result landing again where it is takes none.
+      const replacedBy = results.map(result => result.elements.map(pageKey).filter(at => held.has(at) && !landing.has(held.get(at).result.id)));
+      const replaced = new Set(replacedBy.flat());
+      // The colors each view shows the categories of an obs column it replaces in, read while that column is listed: a
+      // labeling that carries them may be refining the very column it replaces (`carried-colors.js`).
+      const shownBefore = new Map(results.flatMap(result => result.elements).filter(element => element.slot === 'obs' && replaced.has(pageKey(element)))
+        .map(element => presentedRef(element).key).map(key => [key, shownCategoryColors(state, key)]));
+      value = results.reduce((into, result) => withResult(into, result), before);
       let applied;
       try {
         applied = await mountTo(value, { signal });
@@ -696,17 +712,26 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
         throw error;
       }
       await follow(applied, { signal });
-      let notes = [];
+      const notes = [];
       let shown = false;
       if (provided.lands !== null) {
         const colored = state.getActiveField();
         try {
-          ({ notes, shown } = await provided.lands(indexOf(value).byId.get(result.id), { show, signal, heavy, replaced }));
+          for (const [at, result] of results.entries()) {
+            const asked = show && result.id === shows;
+            const said = await provided.lands(indexOf(value).byId.get(result.id), { show: asked, signal, heavy, replaced: replacedBy[at], shownBefore });
+            notes.push(...said.notes);
+            if (asked) ({ shown } = said);
+          }
         } finally {
           if (state.getActiveField() !== colored) refreshView();
         }
       }
-      return { result: result.id, replaced, notes, shown: shown || showsEmbeddingOf(result) };
+      return {
+        results: results.map((result, at) => ({ result: result.id, replaced: replacedBy[at] })),
+        notes,
+        shown: shown || results.some(showsEmbeddingOf),
+      };
     },
     /**
      * The results `ids` name leave the state's set: the data mapping and
@@ -733,5 +758,40 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
       return { removed: before.results.map(result => result.id).filter(id => !stays.has(id)) };
     },
     make,
+    /**
+     * The open file changed in place: a save into its folder
+     * (`AnnDataReaderClient.writeInPlace`) wrote the elements of results,
+     * which are the file's own from now on, and may have removed elements an
+     * earlier save wrote. `snapshot` is the reader's mount as the save left
+     * it (`writeInPlace`'s `mount`). What the file holds is read again (its
+     * record of results, `storedIn`, which the adapter read again with the
+     * save), so a result it holds is found in it and no longer mounted; the
+     * data mapping and the views move off an element that left the dataset;
+     * and the page follows the reader, as after a mount (taken in the turn
+     * mounts take; what reads follows it). Reads nothing of what was
+     * written: its values are those shown.
+     *
+     * @param {Object} snapshot - A `MountSnapshot`
+     * @param {{signal?: AbortSignal|null}} [options]
+     */
+    async fileChanged(snapshot, { signal = null } = {}) {
+      requireAdapter();
+      const leaving = { obs: [], obsm: [], obsp: [], var: [] };
+      for (const ref of snapshot.removed) {
+        if (isGeneColumnSlot(ref.slot)) leaving.var.push({ slot: ref.slot, key: ref.key, modality: ref.modality ?? null });
+        else if (Object.hasOwn(leaving, ref.slot)) leaving[ref.slot].push(ref.key);
+      }
+      await withdraw(leaving, { signal, origin: 'user' });
+      const run = turn.then(async () => {
+        const at = requireAdapter();
+        // What the file holds is read again (the adapter read its record again with the save).
+        storedBy.delete(at);
+        const applied = applyMounted(at, { snapshot, changed: await at.applyMount(snapshot) });
+        listeners.notify();
+        return applied;
+      });
+      turn = run.then(() => {}, () => {});
+      await follow(await run, { signal });
+    },
   });
 }

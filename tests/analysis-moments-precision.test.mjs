@@ -16,9 +16,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { centredMoments, mean } from '../assets/js/app/analysis/operations/math-utils.js';
-import { columnMoments, geneSampleOf, twoSampleDifferential } from '../assets/js/app/analysis/operations/gene-statistics.js';
+import { geneSampleOf, twoSampleDifferential } from '../assets/js/app/analysis/operations/gene-statistics.js';
+import { columnStd, describeSample, sampleSumOfSquares } from '../assets/js/numerics/scores/column-moments.js';
 import { oneWayANOVA, tTest } from '../assets/js/app/analysis/stats/statistical-tests.js';
-import { momentsMean, momentsStd } from '../assets/js/app/analysis/shared/gene-moments-cache.js';
+
+/** A column's moments as the analyses take them: `describeSample`'s mean and counts, `sampleSumOfSquares` about it. */
+function momentsOf(sample) {
+  const described = describeSample(sample, 'Gene column');
+  return { mean: described.mean, m2: sampleSumOfSquares(sample, described), nonZero: described.nonZero, n: described.n };
+}
 
 const close = (actual, expected, tolerance, label) => {
   const relative = Math.abs(actual - expected) / Math.abs(expected);
@@ -55,10 +61,10 @@ test('differential expression Welch t over non-zero entries equals the exact t',
 test('a constant gene has no spread, exactly, and a constant group its value as mean', () => {
   for (const value of [0.1, 23.4, 1 / 3, 1e8 + 0.1]) {
     const dense = new Float64Array(10_000).fill(value);
-    const moments = columnMoments(geneSampleOf(dense, 0));
+    const moments = momentsOf(geneSampleOf(dense, 0));
     assert.equal(moments.m2, 0, `${value}: m2`);
-    assert.equal(momentsStd(moments), 0, `${value}: SD`);
-    assert.equal(momentsMean(moments), value, `${value}: mean`);
+    assert.equal(columnStd(moments.m2, moments.n), 0, `${value}: SD`);
+    assert.equal(moments.mean, value, `${value}: mean`);
     assert.equal(centredMoments(dense).m2, 0, `${value}: dense m2`);
     assert.equal(mean(dense), value, `${value}: dense mean`);
   }
@@ -68,7 +74,7 @@ test('a constant gene has no spread, exactly, and a constant group its value as 
   assert.equal(one.statistic, 0);
   assert.equal(one.pValue, 1);
   // All zeros: mean 0 (never -0), no spread.
-  const zeros = columnMoments({ length: 5, indices: Uint32Array.of(1), values: Float32Array.of(-0) });
+  const zeros = momentsOf({ length: 5, indices: Uint32Array.of(1), values: Float32Array.of(-0) });
   assert.ok(Object.is(zeros.mean, 0));
   assert.equal(zeros.m2, 0);
 });

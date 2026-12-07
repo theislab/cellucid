@@ -39,7 +39,7 @@
 
 import { firstAtOrAfter } from '../pass/blocks.js';
 import { SCATTERED, UnitRead, streamFormOf, unitReadOf, unitsOf } from '../program.js';
-import { assignedRuns, joinedRanges, releasePiece } from './layout.js';
+import { assignedRuns, releasePiece } from './layout.js';
 
 /**
  * A unit's weight, checked.
@@ -170,6 +170,8 @@ export class UnitRuns {
 /** The axis of a read as a number (its index in `READ_AXES`): how a share's ranges are stored. */
 const MAJORS = 0;
 const MINORS = 1;
+/** A unit that reads nothing of a block, among the axes of `streamSharesOf`'s reads. */
+const READS_NOTHING = -1;
 
 /**
  * How stream `stream` of a run reaches the members of a gang on handed-over
@@ -189,20 +191,73 @@ const MINORS = 1;
  * @property {Int32Array} rects
  */
 
-/** The most of `ranges` (by member) that cover one point: a sweep over their ends, an end before a start at one point. */
-function coverOf(ranges) {
-  const ends = [];
-  for (const [from, to] of ranges) {
-    if (to > from) ends.push([from, 1], [to, -1]);
+/**
+ * The most of the ranges `ranges[0 .. length)` (flat `from, to` pairs, of
+ * every member) that cover one point: a sweep over their ends, an end
+ * before a start at one point.
+ *
+ * @param {number[]} ranges
+ * @param {number} length
+ * @param {number[]} ends - Reused: each end as `2 · place + (0 for an end, 1 for a start)`
+ * @returns {number}
+ */
+function coverOf(ranges, length, ends) {
+  ends.length = 0;
+  for (let r = 0; r < length; r += 2) {
+    if (ranges[r + 1] > ranges[r]) ends.push(2 * ranges[r] + 1, 2 * ranges[r + 1]);
   }
-  ends.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  ends.sort((left, right) => left - right);
   let most = 0;
   let now = 0;
-  for (const [, step] of ends) {
-    now += step;
+  for (const end of ends) {
+    now += end % 2 === 1 ? 1 : -1;
     if (now > most) most = now;
   }
   return most;
+}
+
+/** Whether two lists of numbers hold the same values in the same order. */
+function sameValues(left, right) {
+  if (left.length !== right.length) return false;
+  for (let k = 0; k < left.length; k++) if (left[k] !== right[k]) return false;
+  return true;
+}
+
+/**
+ * The ranges `pairs[from .. to)` (flat `from, to` pairs) joined
+ * (`layout.js` `joinedRanges`: sorted, overlapping and touching ones one,
+ * empty ones left out), written over themselves from `from`.
+ *
+ * @param {number[]} pairs
+ * @param {number} from
+ * @param {number} to
+ * @returns {number} The end of the joined ranges
+ */
+function joinInPlace(pairs, from, to) {
+  let ascending = true;
+  for (let r = from + 2; r < to && ascending; r += 2) ascending = pairs[r] >= pairs[r - 2];
+  if (!ascending) {
+    const sorted = [];
+    for (let r = from; r < to; r += 2) sorted.push([pairs[r], pairs[r + 1]]);
+    sorted.sort((left, right) => left[0] - right[0]);
+    sorted.forEach(([low, high], k) => {
+      pairs[from + 2 * k] = low;
+      pairs[from + 2 * k + 1] = high;
+    });
+  }
+  let end = from;
+  for (let r = from; r < to; r += 2) {
+    const low = pairs[r];
+    const high = pairs[r + 1];
+    if (high <= low) continue;
+    if (end > from && low <= pairs[end - 1]) {
+      if (high > pairs[end - 1]) pairs[end - 1] = high;
+    } else {
+      pairs[end++] = low;
+      pairs[end++] = high;
+    }
+  }
+  return end;
 }
 
 /**
@@ -211,7 +266,9 @@ function coverOf(ranges) {
  * what the units it runs of every phase that reads the stream read of it.
  * A read is asked of the block alone (the call's arguments `[j]`): a member
  * checks each unit it runs against its share (`holdsRead`), so a read or a
- * weight that follows anything else of a call fails there.
+ * weight that follows anything else of a call fails there. A planner asks
+ * for the shares of every step it tries, so they are made in arrays kept
+ * through the blocks, none for a unit.
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, number>>} S
@@ -225,50 +282,146 @@ export function streamSharesOf(program, S, streams, stream, members) {
   if (!program.streams[stream].byShare) return { byShare: false, members, blocks, copies: members, at: new Int32Array(0), rects: new Int32Array(0) };
   const P = Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, run]) => [name, run.plan])));
   const readers = Object.keys(program.phases).filter(name => program.phases[name].stream === stream && unitsOf(program, name, S) > 0);
+  const unitsBy = readers.map(name => unitsOf(program, name, S));
+  const most = Math.max(0, ...unitsBy);
+  // Each unit's read of the block: its axis (`READS_NOTHING` where it reads nothing) and range. Plain lists: a member
+  // works its shares out as it starts, and makes no buffer that outlives what it holds for its run.
+  const axes = new Array(most).fill(READS_NOTHING);
+  const froms = new Array(most).fill(0);
+  const tos = new Array(most).fill(0);
   const at = new Int32Array(blocks * members + 1);
   /** @type {number[]} */
   const rects = [];
   let copies = 0;
   const runs = new UnitRuns(program, S, P, members);
   const read = new UnitRead();
+  /**
+   * A phase's split of the block: by member and axis, its joined ranges, each list after its length (`split[at]`
+   * the length, then the pairs); the splits of the block's earlier phases, so a split alike is held once.
+   */
+  const split = [];
+  /** @type {number[][]} */
+  const splits = [];
+  /** By member and axis (`2 · m + axis`), the ranges its units read of the block, of every phase. @type {number[][]} */
+  const held = Array.from({ length: 2 * members }, () => []);
+  /** The ranges of one axis of every member, swept for their cover. */
+  const across = [];
+  const ends = [];
   for (let j = 0; j < blocks; j++) {
     const a = Object.freeze([j]);
-    /** By member, by axis: the ranges its units read of block j, of every phase. */
-    const held = Array.from({ length: members }, () => [[], []]);
-    const splits = new Set();
+    for (const list of held) list.length = 0;
+    splits.length = 0;
     let cover = 0;
-    for (const name of readers) {
-      const units = unitsOf(program, name, S);
-      // Each unit's read as [axis, from, to], or null where it reads nothing.
-      const reads = Array.from({ length: units }, (_, u) => (unitReadOf(program, name, S, a, u, P, read) ? [read.axis, read.from, read.to] : null));
-      if (reads.every(unit => unit === null)) continue;
-      const bounds = runs.of(name, a);
-      const split = Array.from({ length: members }, (_, m) => {
-        const mine = [[], []];
-        for (let u = bounds[m]; u < bounds[m + 1]; u++) {
-          const unit = reads[u];
-          if (unit !== null && unit[2] > unit[1]) mine[unit[0]].push([unit[1], unit[2]]);
+    for (let phase = 0; phase < readers.length; phase++) {
+      const name = readers[phase];
+      const units = unitsBy[phase];
+      let reads = false;
+      for (let u = 0; u < units; u++) {
+        if (unitReadOf(program, name, S, a, u, P, read)) {
+          axes[u] = read.axis;
+          froms[u] = read.from;
+          tos[u] = read.to;
+          reads = true;
+        } else {
+          axes[u] = READS_NOTHING;
         }
-        return mine.map(ranges => joinedRanges(ranges));
-      });
+      }
+      if (!reads) continue;
+      const bounds = runs.of(name, a);
+      split.length = 0;
+      for (let m = 0; m < members; m++) {
+        for (let axis = MAJORS; axis <= MINORS; axis++) {
+          const length = split.length;
+          split.push(0);
+          for (let u = bounds[m]; u < bounds[m + 1]; u++) {
+            if (axes[u] === axis && tos[u] > froms[u]) split.push(froms[u], tos[u]);
+          }
+          split.length = joinInPlace(split, length + 1, split.length);
+          split[length] = split.length - length - 1;
+        }
+      }
       // Two phases that split a block alike among the members (a pass's moments and its products) are held once.
-      const key = JSON.stringify(split);
-      if (splits.has(key)) continue;
-      splits.add(key);
-      cover += coverOf(split.flatMap(mine => mine[MAJORS])) + coverOf(split.flatMap(mine => mine[MINORS]));
-      split.forEach((mine, m) => {
-        held[m][MAJORS].push(...mine[MAJORS]);
-        held[m][MINORS].push(...mine[MINORS]);
-      });
+      if (splits.some(earlier => sameValues(earlier, split))) continue;
+      splits.push(split.slice());
+      for (let axis = MAJORS; axis <= MINORS; axis++) {
+        across.length = 0;
+        let k = 0;
+        for (let m = 0; m < members; m++) {
+          for (let side = MAJORS; side <= MINORS; side++) {
+            const length = split[k];
+            if (side === axis) for (let r = k + 1; r <= k + length; r++) across.push(split[r]);
+            k += length + 1;
+          }
+        }
+        cover += coverOf(across, across.length, ends);
+      }
+      let k = 0;
+      for (let m = 0; m < members; m++) {
+        for (let axis = MAJORS; axis <= MINORS; axis++) {
+          const length = split[k];
+          for (let r = k + 1; r <= k + length; r++) held[2 * m + axis].push(split[r]);
+          k += length + 1;
+        }
+      }
     }
     copies = Math.max(copies, Math.min(members, cover));
     for (let m = 0; m < members; m++) {
-      for (const axis of [MAJORS, MINORS]) for (const [from, to] of joinedRanges(held[m][axis])) rects.push(axis, from, to);
+      for (let axis = MAJORS; axis <= MINORS; axis++) {
+        const list = held[2 * m + axis];
+        const end = joinInPlace(list, 0, list.length);
+        for (let r = 0; r < end; r += 2) rects.push(axis, list[r], list[r + 1]);
+      }
       at[j * members + m + 1] = rects.length / 3;
     }
   }
   runs.release();
   return { byShare: true, members, blocks, copies, at, rects: Int32Array.from(rects) };
+}
+
+/** Each plan array a step's streams name, numbered once by identity: part of what keys the shares made of them. */
+const arrayIds = new WeakMap();
+let arraysNumbered = 0;
+
+/** The number of `array` (`arrayIds`). */
+function arrayIdOf(array) {
+  let id = arrayIds.get(array);
+  if (id === undefined) arrayIds.set(array, id = ++arraysNumbered);
+  return id;
+}
+
+/**
+ * The shares of streams as `streamSharesOf` makes them, each made once. A
+ * stream's shares follow from its program, the step's shape, the cut and
+ * plan arrays of the step's streams, and the members alone; a planner
+ * that tries a chain on several gangs and with several streams held plans
+ * each step again and again from the same of those, so it asks one of
+ * these for every plan it tries (`chain.js` `planChain`'s `made`) and drops
+ * it with the planning. The plan arrays are taken by identity: a cut made
+ * again is planned again.
+ */
+export class SharesMade {
+  constructor() {
+    /** By key (`keyOf`), the shares made. @type {Map<string, StreamShares>} */
+    this.made = new Map();
+  }
+
+  /**
+   * `streamSharesOf(program, S, streams, stream, members)`, made once.
+   *
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {Readonly<Record<string, number>>} S
+   * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} streams - `checkedStreams`
+   * @param {string} stream
+   * @param {number} members
+   * @returns {StreamShares}
+   */
+  of(program, S, streams, stream, members) {
+    const cuts = Object.entries(streams).map(([name, run]) => `${name}${JSON.stringify(run.integers)}${Object.entries(run.plan).map(([part, array]) => `${part}#${arrayIdOf(array)}`).join(',')}`);
+    const key = `${program.id}\u0000${stream}\u0000${members}\u0000${JSON.stringify(S)}\u0000${cuts.join('|')}`;
+    let shares = this.made.get(key);
+    if (shares === undefined) this.made.set(key, shares = streamSharesOf(program, S, streams, stream, members));
+    return shares;
+  }
 }
 
 /**

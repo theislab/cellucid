@@ -56,16 +56,6 @@ for (const ownershipCase of [
       });
     },
   },
-  {
-    label: 'signature scoring',
-    invoke(analysis) {
-      return analysis.computeSignatureScore({
-        geneSets: [{ name: 'S', genes: ['Gene A'] }],
-        pageIds: ['page-A'],
-        isCurrent: () => true,
-      });
-    },
-  },
 ]) {
   test(`${ownershipCase.label} requires invalidation registration with isCurrent`, async () => {
     let dataAccesses = 0;
@@ -442,65 +432,4 @@ test('DE invalidation aborts streaming, dispatches no later gene, drains compute
   assert.equal(executeCalls, 1);
   assert.equal(progress.length, progressCountAtInvalidation);
   assert.equal(sourceClearCalls, 0);
-});
-
-test('current and stale signature completion clear no cache of the data source', async t => {
-  const manager = getDataSourceManager();
-  const previousSource = manager.activeSource;
-  let sourceClears = 0;
-  manager.activeSource = {
-    clearCaches() {
-      sourceClears += 1;
-    },
-  };
-  t.after(() => {
-    manager.activeSource = previousSource;
-  });
-
-  const gates = [];
-  const dataLayer = {
-    state: { pointCount: 3 },
-    readGeneColumns(_genes) {
-      if (gates.length === 0) {
-        return Promise.resolve([Float32Array.of(1, 2, 3)]);
-      }
-      return gates.shift().promise;
-    },
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells(pageIds) {
-      return pageIds.map(pageId => ({ pageId, pageName: pageId, cellIndices: Uint32Array.of(0, 1, 2) }));
-    },
-  };
-  const analysis = Object.create(MultiVariableAnalysis.prototype);
-  analysis.dataLayer = dataLayer;
-
-  const currentResult = await analysis.computeSignatureScore({
-    geneSets: [{ name: 'S', genes: ['Gene A'] }],
-    pageIds: ['page-A'],
-  });
-  assert.equal(currentResult.sets[0].pages.length, 1);
-
-  const staleGate = deferred();
-  gates.push(staleGate);
-  let current = true;
-  let invalidate = null;
-  const staleRun = analysis.computeSignatureScore({
-    geneSets: [{ name: 'S', genes: ['Gene A'] }],
-    pageIds: ['page-A'],
-    isCurrent: () => current,
-    registerInvalidationCleanup(cleanup) {
-      invalidate = cleanup;
-    },
-  });
-  await waitFor(() => gates.length === 0, 'the stale run to read its genes');
-  current = false;
-  staleGate.resolve([Float32Array.of(1, 2, 3)]);
-  assert.equal(await staleRun, null);
-
-  assert.equal(sourceClears, 0);
-  assert.equal(invalidate, null, 'the run keeps no notification of its own to clean up');
 });

@@ -143,7 +143,7 @@ export const EMBEDDING_DENSITY_METHOD = defineMethod({
     { text: 'Scott, D. W. Multivariate Density Estimation: Theory, Practice, and Visualization (Wiley, 1992).', doi: '10.1002/9780470316849' },
     { text: 'Wand, M. P. Fast computation of multivariate kernel estimators. J. Comput. Graph. Stat. 3, 433-445 (1994).', doi: '10.1080/10618600.1994.10474656' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The density is a binned kernel estimate: the cells are spread linearly onto a grid of 5 points to a kernel width, the grid is convolved with the Gaussian out to 4 widths, and each cell reads its density back by interpolation. On the [0, 1] scale it is within 0.01 of scipy\'s exact gaussian_kde over every cell and within 0.015 within a group, in a time that grows with the cells, where the exact sum grows with their square.',
     'It takes an embedding of 3 dimensions as well as of 2; scanpy takes exactly 2 components.',
     'It reads any obsm array of 2 or 3 columns, computed or stored, and its name leaves off the X_ prefix as scanpy\'s does; scanpy reads obsm["X_<basis>"] only.',

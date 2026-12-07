@@ -51,12 +51,14 @@ import { createViewCarry } from '../assets/js/app/session/view-carry.js';
 import { leavingOf, mappingWithout } from '../assets/js/app/compute/computed-data.js';
 import { canonicalEmbeddingId } from '../assets/js/data/data-mapping.js';
 import {
-  EMPTY_COMPUTED, computedHolds, computedPart, computedPartMade, computedPartRead, dependantsOf, describeComputed, elementKey, mountRequestsOf, unionOf,
+  EMPTY_COMPUTED, arraysMadeBy, computedHolds, computedPart, computedPartMade, computedPartRead, dependantsOf, describeComputed, elementKey, mountRequestsOf, resultsMadeBy, unionOf,
   withResult, withoutResults,
 } from '../assets/js/app/compute/computed-value.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { analysisPart, analysisPartMade } from '../assets/js/app/state/domains/analysis.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
+import { rowsOf } from '../assets/js/app/analysis/options/analysis-rows.js';
+import { ACCORDION_SECTIONS } from '../assets/js/app/compute/rows.js';
 import { decodeAnalysisResult } from '../assets/js/app/analysis/shared/analysis-result-codec.js';
 import { createResultEnvelope } from '../assets/js/app/analysis/shared/analysis-result-session.js';
 import { createComputedDomain } from '../assets/js/app/state/domains/computed.js';
@@ -171,10 +173,10 @@ test('capture and restore are inverse: a move adds what the state it goes to nam
 
   const umap = await page.result(page.recipe('umap'), [embedding(n, 'X_new')]);
   const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
-  await computed.land({ result: umap });
+  await computed.land({ results: [umap] });
   const first = owner.capture();
   assert.equal(owner.capture(), first, 'the same object while nothing changed');
-  await computed.land({ result: leiden });
+  await computed.land({ results: [leiden] });
   const second = owner.capture();
   assert.deepEqual(second.results.map(result => result.id), [umap.id, leiden.id]);
   // The columns of the embedding are fields too, in the order the results were mounted.
@@ -227,8 +229,8 @@ test('the cells read again: the reader has another adapter and the same results,
   const owner = ownerOf(page);
   const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
   const umap = await page.result(page.recipe('umap'), [embedding(n, 'X_new')]);
-  await computed.land({ result: leiden });
-  await computed.land({ result: umap });
+  await computed.land({ results: [leiden] });
+  await computed.land({ results: [umap] });
   const named = owner.capture();
   const before = computed.statusOf(leiden.id);
 
@@ -284,10 +286,10 @@ test('a view carried over a reading of other cells settles what it put back: the
   const of = page.recipe('leiden');
   const leiden = await page.result(of, [clustering(n)]);
   const umap = await page.result(page.recipe('umap'), [embedding(n, 'X_new')]);
-  await computed.land({ result: leiden });
+  await computed.land({ results: [leiden] });
   // What the carry holds of the computed data: the state's set as it is now (the other domains are their owners').
   const carried = { computed: owner.capture() };
-  await computed.land({ result: umap });
+  await computed.land({ results: [umap] });
   assert.deepEqual(await presented(page), ['obs/leiden', 'obsm/X_new']);
 
   // The carry names the clusters alone: put back, the reader presents them alone, as after a move of the history.
@@ -324,7 +326,7 @@ test('a landing says its result is shown, unasked, when the view in focus shows 
   const leiden = await page.result(page.recipe('leiden'), [clustering(n)]);
   let shows = () => null;
   state.getViewLayoutKey = () => shows();
-  const shown = async result => (await computed.land({ result })).shown;
+  const shown = async result => (await computed.land({ results: [result] })).shown;
   assert.equal(await shown(umap), false, 'the view shows no embedding');
   shows = () => canonicalEmbeddingId('X_new', [0, 1], { width: 2 });
   assert.equal(await shown(umap), true);
@@ -332,7 +334,7 @@ test('a landing says its result is shown, unasked, when the view in focus shows 
   shows = () => { throw new RangeError('Layout state is not published for view "live".'); };
   assert.equal(await shown(umap), false, 'a view with no layout published shows nothing');
   shows = () => { throw new Error('Published layout state is invalid.'); };
-  await assert.rejects(computed.land({ result: umap }), /invalid/);
+  await assert.rejects(computed.land({ results: [umap] }), /invalid/);
 });
 
 test('a key another result is under: the move to each state shows that state\'s column, and the column is another field', async t => {
@@ -341,12 +343,12 @@ test('a key another result is under: the move to each state shows that state\'s 
   const owner = ownerOf(page);
   const coarse = await page.result(page.recipe('leiden', { params: { resolution: 1 } }), [clustering(n, 'leiden', { categories: ['a', 'b'] })]);
   const fine = await page.result(page.recipe('leiden', { params: { resolution: 2 } }), [clustering(n, 'leiden', { categories: ['p', 'q', 'r', 's', 't'] })]);
-  await computed.land({ result: coarse });
+  await computed.land({ results: [coarse] });
   const before = owner.capture();
   const coarseField = state.obsData.fields.find(field => field.key === 'leiden');
   assert.deepEqual((await page.client.getObsFieldInfo('leiden')).categories, ['a', 'b']);
 
-  assert.deepEqual(await computed.land({ result: fine }), { result: fine.id, replaced: ['obs/leiden'], notes: [], shown: false });
+  assert.deepEqual(await computed.land({ results: [fine] }), { results: [{ result: fine.id, replaced: ['obs/leiden'] }], notes: [], shown: false });
   const after = owner.capture();
   assert.deepEqual(after.results.map(result => result.id), [fine.id]);
   const fineField = state.obsData.fields.find(field => field.key === 'leiden');
@@ -365,13 +367,58 @@ test('a key another result is under: the move to each state shows that state\'s 
   assert.equal(state.obsData.fields.filter(field => field.key === 'leiden').length, 1);
 });
 
+test('a step that lands several results (a ladder\'s rungs): one mount, each under its own keys, one shown, and the part it made is every one', async t => {
+  const page = await openComputedPage(t);
+  const { computed, adapter, n } = page;
+  const usual = await page.result(page.recipe('leiden', { params: { resolution: 1 } }), [clustering(n, 'leiden', { categories: ['a', 'b'] })]);
+  const coarse = await page.result(page.recipe('leiden', { params: { resolution: 0.5 } }), [clustering(n, 'leiden_r0.5', { categories: ['p', 'q'] })]);
+  const fine = await page.result(page.recipe('leiden', { params: { resolution: 2 } }), [clustering(n, 'leiden_r2', { categories: ['x', 'y', 'z'] })]);
+  const other = await page.result(page.recipe('leiden', { params: { resolution: 2, n_iterations: 4 } }), [clustering(n, 'leiden_r2', { categories: ['old'] })]);
+  await computed.land({ results: [other] });
+  let mounts = 0;
+  const mount = adapter.mount.bind(adapter);
+  adapter.mount = (...args) => { mounts++; return mount(...args); };
+  // What each landing is asked: only the result shown is asked to show; each says the keys it took.
+  const asked = [];
+  computed.provide({ lands: async (result, { show, replaced }) => {
+    asked.push([result.id, show, replaced]);
+    return { notes: show ? ['shown'] : [], shown: show };
+  } });
+  await assert.rejects(computed.land({ results: [coarse, fine] }, { showResult: usual.id }), /none of those that land/);
+  assert.deepEqual(await computed.land({ results: [coarse, usual, fine] }, { show: true, showResult: usual.id }), {
+    results: [{ result: coarse.id, replaced: [] }, { result: usual.id, replaced: [] }, { result: fine.id, replaced: ['obs/leiden_r2'] }],
+    notes: ['shown'], shown: true,
+  });
+  assert.equal(mounts, 1, 'the results land in one mount');
+  assert.deepEqual(asked, [[coarse.id, false, []], [usual.id, true, []], [fine.id, false, ['obs/leiden_r2']]]);
+  assert.deepEqual(computed.value().results.map(result => result.id), [coarse.id, usual.id, fine.id], 'in order, the one under a key of theirs gone');
+  assert.deepEqual((await adapter.getObsFieldData('leiden_r2')).categories, ['x', 'y', 'z']);
+  await assert.rejects(computed.land({ results: [] }), /Results land each with its id/);
+
+  // What a ladder's step made: every rung, in order, read through one pair of functions; one run's alike.
+  const rungOf = (result, resolution) => ({ resolution, result: result.id, name: result.elements[0].key, arrays: [{ slot: 'obs', key: result.elements[0].key }], clusters: 2 });
+  const ladder = { rungs: [rungOf(coarse, 0.5), rungOf(usual, 1), rungOf(fine, 2)], notes: [], resolved: {}, cite: '' };
+  assert.deepEqual(resultsMadeBy(ladder), [coarse.id, usual.id, fine.id]);
+  assert.deepEqual(arraysMadeBy(ladder), [{ slot: 'obs', key: 'leiden_r0.5' }, { slot: 'obs', key: 'leiden' }, { slot: 'obs', key: 'leiden_r2' }]);
+  assert.deepEqual(resultsMadeBy(ladder.rungs[1]), [usual.id]);
+  assert.deepEqual(arraysMadeBy(ladder.rungs[1]), [{ slot: 'obs', key: 'leiden' }]);
+  for (const none of [null, undefined, { removed: 1 }, { rungs: [] }]) assert.deepEqual(resultsMadeBy(none), [], 'no result made');
+  assert.equal(arraysMadeBy({ removed: 1 }), undefined);
+  const value = computed.value();
+  const step = { type: 'compute.leiden', params: {}, outcome: ladder, before: EMPTY_COMPUTED, after: value };
+  assert.deepEqual(computedPartMade(step), { made: [coarse.id, usual.id, fine.id] });
+  assert.deepEqual(computedPartRead(step), { results: [], keys: ['obs/leiden_r0.5', 'obs/leiden', 'obs/leiden_r2'] });
+  assert.equal(computedPartRead({ ...step, after: withoutResults(value, [usual.id]) }), undefined, 'a rung its value does not hold: the whole value');
+  assert.deepEqual(computedPart(withoutResults(value, [usual.id]), computedPartMade(step)).map(part => part?.id ?? null), [coarse.id, null, fine.id]);
+});
+
 test('a result this browser does not hold is presented all the same; a move never computes, and a read of its values is answered by the one maker', async t => {
   const page = await openComputedPage(t);
   const { computed, state, adapter, n } = page;
   const owner = ownerOf(page);
   const of = page.recipe('leiden');
   const leiden = await page.result(of, [clustering(n)]);
-  await computed.land({ result: leiden });
+  await computed.land({ results: [leiden] });
   const named = owner.capture();
   const values = await adapter.getObsFieldData('leiden');
   await owner.restore(EMPTY_COMPUTED);
@@ -427,8 +474,8 @@ test('a result made from another names it in its recipe: the maker is given the 
   const pca = await page.result(pcaOf, [latent(n, 'X_pca_new')]);
   const leidenOf = page.recipe('leiden', { inputs: [pca.id] });
   const leiden = await page.result(leidenOf, [clustering(n)]);
-  await computed.land({ result: pca });
-  await computed.land({ result: leiden });
+  await computed.land({ results: [pca] });
+  await computed.land({ results: [leiden] });
   await computed.remove([pca.id]);
   const named = owner.capture();
   assert.deepEqual(named.inputs, { [pca.id]: { method: 'pca', recipe: pcaOf } });
@@ -471,8 +518,8 @@ test('a column that joins is in every view\'s lists after the file\'s and before
   const time = await page.result(page.recipe('dpt'), [score(n)]);
   const events = [];
   state.on('field:changed', event => events.push([event.source, event.detail]));
-  await computed.land({ result: leiden });
-  await computed.land({ result: time });
+  await computed.land({ results: [leiden] });
+  await computed.land({ results: [time] });
   for (const fields of listsOf()) assert.deepEqual(fields.map(field => field.key), ['score', 'cell_type', ...columns, 'leiden', 'pseudotime', 'mine']);
   assert.deepEqual(state.obsData.fields.slice(0, 2 + c), fileFields, 'a field of the file is the record it was, where it was');
   assert.notEqual(listsOf()[0][2 + c], listsOf()[1][2 + c], 'each view holds its own copy of a field');
@@ -559,7 +606,7 @@ test('the columns of an obsm element are fields of every view: they join, leave 
   // Fifteen components land: fifteen fields in every view, after the file's, each the column it names.
   const events = [];
   state.on('field:changed', event => events.push(event.detail));
-  await computed.land({ result: fifteen });
+  await computed.land({ results: [fifteen] });
   for (const fields of listsOf()) assert.deepEqual(keysOf(fields), [...opening, ...columns(15)]);
   assert.deepEqual(events.at(-1), { operation: 'dataset-fields', added: columns(15), removed: [], replaced: [] });
   const twelve = state.obsData.fields.find(field => field.key === 'X_diffmap[12]');
@@ -582,7 +629,7 @@ test('the columns of an obsm element are fields of every view: they join, leave 
   });
   const reading = underWay.map(key => state.ensureFieldLoaded(state.obsData.fields.findIndex(field => field.key === key), { silent: true }));
   const clusters = await page.result(page.recipe('leiden'), [clustering(n)]);
-  await computed.land({ result: clusters });
+  await computed.land({ results: [clusters] });
   for (const read of held) read.resolve();
   assert.deepEqual((await Promise.all(reading)).map(field => [field.key, field.loaded]), underWay.map(key => [key, true]));
   assert.ok(placesOf().every((descriptor, at) => descriptor === places[at]), 'every field listed keeps its descriptor');
@@ -606,7 +653,7 @@ test('the columns of an obsm element are fields of every view: they join, leave 
 
   // Ten components under the key: the ten are another array's, the last five leave, and the view colored by one
   // of them is colored by nothing; the focused one keeps its coloring by the column of the same name.
-  await computed.land({ result: ten });
+  await computed.land({ results: [ten] });
   for (const fields of listsOf()) assert.deepEqual(keysOf(fields), [...opening, ...columns(10)]);
   assert.deepEqual(events.at(-1), { operation: 'dataset-fields', added: [], removed: columns(15).slice(10), replaced: columns(10) });
   assert.deepEqual([other.activeFieldIndex, other.activeFieldSource], [-1, null]);
@@ -658,7 +705,7 @@ test('the part of the value a step made and the part it read, against an indepen
 
   // Which part: said from the step's own facts.
   const step = (result, before, after) => ({ type: `compute.${result.method}`, params: {}, outcome: { result: result.id, cells: n }, views: undefined, before, after });
-  assert.deepEqual(computedPartMade(step(leiden, withNeighbors, withLeiden)), { result: leiden.id });
+  assert.deepEqual(computedPartMade(step(leiden, withNeighbors, withLeiden)), { made: [leiden.id] });
   assert.deepEqual(computedPartRead(step(leiden, withNeighbors, withLeiden)), { results: [neighbors.id, pca.id], keys: ['obs/leiden', 'obs/leiden_modularity'] });
   assert.deepEqual(computedPartRead(step(umap, withLeiden, withUmap)), { results: [], keys: ['obsm/X_new'] });
   for (const other of [{ ...step(leiden, withNeighbors, withLeiden), outcome: { removed: 1 } }, { ...step(leiden, withNeighbors, withLeiden), outcome: null }]) {
@@ -685,18 +732,18 @@ test('the part of the value a step made and the part it read, against an indepen
   const read = computedPartRead(step(leiden, withNeighbors, withLeiden));
   for (const value of states) {
     for (const result of [pca, neighbors, leiden, umap, leidenAgain, pcaAgain]) {
-      assert.deepEqual(computedPart(value, { result: result.id }), scanned(value, result.id));
+      assert.deepEqual(computedPart(value, { made: [result.id] }), [scanned(value, result.id) ?? null]);
     }
     assert.deepEqual(computedPart(value, read), {
       results: read.results.map(id => scanned(value, id) ?? null),
       under: read.keys.map(key => under(value, key)),
     });
   }
-  assert.equal(computedPart(undefined, { result: leiden.id }), undefined);
+  assert.equal(computedPart(undefined, { made: [leiden.id] }), undefined);
   assert.equal(computedPart(null, read), undefined);
 
   // What follows for a step that made the clustering from the graph and the latent space.
-  const made = { result: leiden.id };
+  const made = { made: [leiden.id] };
   const same = (a, b, which) => JSON.stringify(computedPart(a, which)) === JSON.stringify(computedPart(b, which));
   assert.ok(same(withLeiden, withUmap, made) && same(withLeiden, withUmap, read), 'an unrelated result landing changes neither part');
   assert.ok(!same(withLeiden, withLeidenAgain, made), 'another result under one of its keys: it presents less');
@@ -881,7 +928,7 @@ test('under a history: each move presents its state\'s results, staleness follow
     owners: () => ({ computed: ownerOf(page) }),
     extra: TOYS,
     provide: dispatcher => {
-      dispatcher.provide('toy.compute', async ({ which }) => ({ result: (await computed.land({ result: results[which] })).result }));
+      dispatcher.provide('toy.compute', async ({ which }) => ({ result: (await computed.land({ results: [results[which]] })).results[0].result }));
       dispatcher.provide('toy.remove', async ({ which }) => ({ removed: (await computed.remove([results[which].id])).removed.length }));
     },
   });
@@ -1512,6 +1559,8 @@ async function openMarkersOnCounts(t, { fields = false } = {}) {
           getPanelUI: () => panel,
           getOpenMode: () => 'genesPanel',
           setChangeRecorder() {},
+          setRunRequester() {},
+          setComputedResults() {},
           setOpenDatasetDescriber() {},
         },
         dockable: { place() {} },
@@ -1876,6 +1925,29 @@ test('an analysis records what the view in focus shows only when its settings ta
   assert.deepEqual(shownReads(visible), ['filters', 'visibility', 'views']);
   const hid = await hide();
   assert.deepEqual(staleOf(visible), [[hid.id, ['filters']]]);
+});
+
+test('opening a row of Compute takes no input, so nothing changed later puts it out of date; opening an analysis takes its opening settings', async t => {
+  const page = await openMarkersOnCounts(t);
+  const { history } = page;
+  const staleOf = step => history.stale().filter(entry => entry.step.id === step.id).map(entry => [entry.cause?.id ?? null, entry.inputs]);
+  // Every row of Compute the panel draws (a family's form, the list of what was computed), whatever families there are.
+  const computeRows = rowsOf(ACCORDION_SECTIONS).filter(row => row.kind !== 'analysis');
+  assert.ok(computeRows.some(row => row.kind === 'family') && computeRows.some(row => row.kind === 'computed'));
+  const declared = ACTION_DEFINITIONS.find(definition => definition.type === 'analysis.open').reads;
+  const opened = [];
+  for (const row of computeRows) {
+    const step = await page.step('analysis.open', { analysis: row.name });
+    assert.deepEqual(declared.filter(input => Object.hasOwn(step.reads, input)), [], `opening ${row.name} records no input`);
+    opened.push(step);
+  }
+  const analysis = await page.step('analysis.open', { analysis: 'markers' });
+  // The data mapping and the expression values change, then the pages: the analysis opened follows each.
+  const mapped = await page.step(TOY_MAPPED_LATENT.type, { key: 'X_umap_2d' });
+  await page.step(TOY_EXPRESSION.type, { log1p: true });
+  await page.step('highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] });
+  for (const step of opened) assert.deepEqual(staleOf(step), [], `${step.label} stays up to date`);
+  assert.deepEqual(staleOf(analysis), [[mapped.id, ['mapping', 'expression', 'highlights']]]);
 });
 
 test('a filter is compared by the categories it hides, not their labels: one that hides another category under the label it hid is out of date', async t => {

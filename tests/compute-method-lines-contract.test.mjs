@@ -3,9 +3,11 @@
  * `assets/js/app/compute/methods/`) are lines that were run.
  *
  * `scripts/generate-method-lines.py` runs the chains of
- * `scripts/lib/method-line-cases.mjs` in scanpy, Palantir and igraph and
+ * `scripts/lib/method-line-cases.mjs` where the packages their references
+ * load are installed (scanpy, Palantir, scib in Python; miloR in R) and
  * keeps the lines of the ones that ran; here, with none of them, every
- * chain's lines are the ones kept, and the chains cover every method.
+ * chain's lines are the ones kept, each ran with its references, and the
+ * chains cover every method.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -23,8 +25,10 @@ test('every method\'s lines are the lines that ran, in every chain', () => {
     RAN.map(({ id, dataset, steps }) => ({ id, dataset, steps })),
     'run scripts/generate-method-lines.py: it runs the lines as they are now',
   );
-  for (const { id, ran } of RAN) {
-    assert.equal(typeof ran.scanpy, 'string', `${id}: the chain ran in no scanpy; run python3 scripts/generate-method-lines.py --only ${id} --check, which says why`);
+  for (const [at, { id, ran }] of RAN.entries()) {
+    for (const name of Object.keys(CHAINS[at].packages)) {
+      assert.equal(typeof ran[name], 'string', `${id}: the chain ran with no ${name}; run python3 scripts/generate-method-lines.py --only ${id} --check, which says why`);
+    }
   }
 });
 

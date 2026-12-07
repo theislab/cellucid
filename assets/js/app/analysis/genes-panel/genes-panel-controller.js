@@ -6,7 +6,10 @@
  * (the small-group policy decides, never an error), the genes tested, the
  * fold-change mode; then runs marker discovery, or answers from the cache.
  * Filters, ranking and the number shown are the UI's, applied to the full
- * statistics a run returns (`marker-selection.js`).
+ * statistics a run returns (`marker-selection.js`). The heatmap's groups,
+ * clustered, take the order and tree of their field's dendrogram when it
+ * has one whose leaves are its categories (`shared/dendrogram-order.js`),
+ * and are clustered by the genes shown otherwise.
  *
  * @module genes-panel/genes-panel-controller
  */
@@ -24,11 +27,11 @@ import { getDataSourceManager } from '../../../data/data-source-manager.js';
 import { residencyBudgetBytes } from '../../../data/memory-budget.js';
 import { createGeneIndex, filterGenes, geneIdentities, parseGeneText, resolveGenes } from '../shared/gene-sets.js';
 import { ONLY_HIGHLY_VARIABLE } from '../options/marker-options.js';
-import { geneMomentsFor, momentsMatrixOf } from '../shared/gene-moments-cache.js';
 import { RAW_VALUES } from '../../../data/expression-transform.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { cellsReadFor, geneSampleUse, maskReadFor } from '../shared/gene-sample-cells.js';
 import { throwIfAborted } from '../../../utils/abort.js';
+import { dendrogramOrderOf, groupingOfField } from '../shared/dendrogram-order.js';
 
 /** Id of the pooled small groups. */
 export const POOLED_GROUP_ID = 'pooled:small';
@@ -96,10 +99,14 @@ export class GenesPanelController {
   /**
    * @param {Object} options
    * @param {Object} options.dataLayer - DataLayer instance
+   * @param {() => ({readUns: Function, value: () => Object}|null)} [options.records] - The reader of the dataset
+   *   shown's `uns` and the computed value it presents (`ComparisonModule.computedResults`), which a dendrogram of
+   *   the groups is read through; null while there is none
    */
-  constructor({ dataLayer }) {
+  constructor({ dataLayer, records = () => null }) {
     if (!dataLayer) throw new Error('[GenesPanelController] dataLayer is required');
     this.dataLayer = dataLayer;
+    this._records = records;
     this._engine = new MarkerDiscoveryEngine({ dataLayer });
     this._clusteringEngine = new ClusteringEngine();
     this._cache = new MarkerCache({ identity: this._getCacheIdentity() });
@@ -147,7 +154,8 @@ export class GenesPanelController {
    *
    * @param {string} field
    * @param {Uint8Array|null} scope
-   * @returns {Promise<{codes: Uint8Array|Uint16Array|Uint32Array, categories: Array, groups: Array<{groupId: string, optionId: string, groupName: unknown, code: number, count: number, color: string}>}>}
+   * @returns {Promise<{fieldIndex: number, codes: Uint8Array|Uint16Array|Uint32Array, categories: Array,
+   *   groups: Array<{groupId: string, optionId: string, groupName: unknown, code: number, count: number, color: string}>}>}
    */
   async describeGroups(field, scope = null) {
     this._assertOpen();
@@ -187,7 +195,7 @@ export class GenesPanelController {
       });
     }
     groups.sort((a, b) => b.count - a.count || a.code - b.code);
-    return { codes, categories, groups };
+    return { fieldIndex: fieldData.fieldIndex, codes, categories, groups };
   }
 
   /**
@@ -414,12 +422,6 @@ export class GenesPanelController {
     let stats = this._cache.get(cacheParams);
     const cached = stats !== null;
     if (!cached) {
-      // Gene moments of the mapped matrix serve the module score later
-      // (over every cell: not while genes are read for a sample of them,
-      // whose moments the module score reads over the sample's cells).
-      const moments = matrix.read === null && (this.dataLayer.state?.getGeneSample?.() ?? null) === null
-        ? geneMomentsFor(this.dataLayer.getDatasetGeneration(), momentsMatrixOf(values.record))
-        : null;
       stats = await this._engine.discoverMarkers({
         grouping: {
           codes: described.codes,
@@ -440,7 +442,6 @@ export class GenesPanelController {
         readOwner: job?.id ?? null,
         matrix: options.matrix,
         values,
-        onGeneMoments: moments === null ? null : (gene, value) => moments.set(gene, value)
       });
       stats.groups = columns.map(group => ({
         groupId: group.groupId,
@@ -475,6 +476,10 @@ export class GenesPanelController {
         minCellsPerSide: plan.minCellsPerSide,
         geneCount: genes.length,
         groupCount: columns.length,
+        // What a dendrogram of the field is matched to (`shared/dendrogram-order.js`): the field's columns and
+        // categories, and each group's category (-1 for the small groups pooled).
+        grouping: groupingOfField(this.dataLayer.state, described.fieldIndex),
+        groupCategories: columns.map(group => (group.members.length === 1 ? group.members[0] : -1)),
         testedCount: plan.testedCount,
         skippedGroups: plan.skipped.map(group => ({ name: String(group.groupName), cells: group.count })),
         pooledGroups: plan.pooled.map(group => ({ name: String(group.groupName), cells: group.count })),
@@ -487,22 +492,37 @@ export class GenesPanelController {
   }
 
   /**
-   * Cluster a heatmap matrix.
+   * Cluster a heatmap matrix: its groups, when clustered, by their field's
+   * dendrogram when it orders them (`shared/dendrogram-order.js`), else by
+   * the genes shown. The answer says which (`groupOrder`: the order the
+   * dendrogram gave, or why it gave none; null when the field has none or
+   * the groups are not clustered).
    * @param {Object} matrix
-   * @param {{distance: string, linkage: string, clusterRows: boolean, clusterCols: boolean, signal?: AbortSignal|null}} options
-   *   `signal` stops the clustering's worker tasks (a superseded run or redraw).
+   * @param {{distance: string, linkage: string, clusterRows: boolean, clusterCols: boolean, signal?: AbortSignal|null,
+   *   groups?: {grouping: import('../shared/dendrogram-order.js').Grouping, categories: ArrayLike<number>}|null}} options
+   *   `signal` stops the clustering's worker tasks and the dendrogram's read (a superseded run or redraw); `groups`:
+   *   the field of the matrix's columns and each column's category (-1 for several together), from the run's metadata
+   * @returns {Promise<import('./constants.js').ClusteringResult & {groupOrder: import('../shared/dendrogram-order.js').DendrogramOrder|null}>}
    */
-  cluster(matrix, { distance, linkage, clusterRows, clusterCols, signal = null }) {
+  async cluster(matrix, { distance, linkage, clusterRows, clusterCols, signal = null, groups = null }) {
     this._assertOpen();
-    return this._clusteringEngine.clusterMatrix({
+    const records = clusterCols && groups !== null ? this._records() : null;
+    const groupOrder = records === null
+      ? null
+      : await dendrogramOrderOf(groups.grouping, groups.categories, { readUns: records.readUns, computed: records.value(), signal });
+    throwIfAborted(signal);
+    this._assertOpen();
+    const clustering = await this._clusteringEngine.clusterMatrix({
       matrix,
       distance,
       linkage,
       clusterRows,
       clusterCols,
+      colTree: groupOrder?.problem === null ? groupOrder : null,
       signal,
       memoryBudgetBytes: Math.max(1, Math.floor(residencyBudgetBytes('analysis')))
     });
+    return { ...clustering, groupOrder };
   }
 
   /** Apply a clustering's order to its matrix. */

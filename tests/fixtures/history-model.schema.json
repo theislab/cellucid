@@ -271,11 +271,12 @@
           ]
         },
         "status": {
-          "description": "write, replace (an earlier apply's column, with overwrite), unchanged (already applied) or not-applied.",
+          "description": "write, replace (an earlier apply's column, with overwrite; in a save into a Zarr folder, an element an earlier save into it wrote), unchanged (already applied), remove (a computed element the object holds that no longer follows the categories of the labeling it was computed by, which the apply changed; in a save into a Zarr folder also an element an earlier save into it wrote, which the state no longer holds) or not-applied.",
           "enum": [
             "write",
             "replace",
             "unchanged",
+            "remove",
             "not-applied"
           ]
         }

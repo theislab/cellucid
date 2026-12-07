@@ -559,16 +559,15 @@ test('a share chosen after every cell was open is held to the sample every cell\
 
 // ---------------------------------------------------------------- the page
 
-import { cellsReadFor, fillUnread, geneSampleUse, maskReadFor } from '../assets/js/app/analysis/shared/gene-sample-cells.js';
+import { cellsReadFor, geneSampleUse, maskReadFor } from '../assets/js/app/analysis/shared/gene-sample-cells.js';
 import { describeOpenCellChoice } from '../assets/js/app/analysis/shared/open-cell-choice.js';
-import { geneMomentsOf } from '../assets/js/app/analysis/operations/operation-handlers.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { collectViewFilters } from '../assets/js/app/state/managers/filter-manager.js';
 import { decodeGeneSampleRecord, geneSampleDigest } from '../assets/js/app/session/cell-subset-record.js';
 import { geneSampleCostText, geneSampleFacts, geneSampleText } from '../assets/js/data/gene-read-plan.js';
 
-test('an analysis takes its cells below the gene sample, and a per-cell result is NaN past it', () => {
+test('an analysis takes its cells below the gene sample', () => {
   const sample = { cells: 5, of: 10 };
   assert.deepEqual(Array.from(cellsReadFor(Uint32Array.of(1, 4, 5, 9), sample)), [1, 4]);
   const all = Uint32Array.of(0, 2);
@@ -577,23 +576,8 @@ test('an analysis takes its cells below the gene sample, and a per-cell result i
   const mask = Uint8Array.of(1, 0, 1, 1, 0, 1, 1, 0, 0, 1);
   assert.deepEqual(Array.from(maskReadFor(mask, sample)), [1, 0, 1, 1, 0, 0, 0, 0, 0, 0]);
   assert.deepEqual(Array.from(mask).slice(5), [1, 1, 0, 0, 1], 'the mask itself is not written');
-  const scores = fillUnread(new Float32Array(10).fill(1), sample);
-  assert.ok(scores.slice(0, 5).every(value => value === 1) && scores.slice(5).every(Number.isNaN));
   assert.deepEqual(geneSampleUse(sample, [{ name: 'A', used: 2, of: 4 }]), { cells: 5, of: 10, groups: [{ name: 'A', used: 2, of: 4 }] });
   assert.equal(geneSampleUse(null), null);
-});
-
-test('a gene\'s moments are over the cells it is read for: no entry past them is a zero', () => {
-  // Cells 0-3 read: values 2, 0, 4, 0; cells 4-9 not read (no entry).
-  const sparse = { length: 10, indices: Uint32Array.of(0, 2), values: Float32Array.of(2, 4) };
-  const over = geneMomentsOf(sparse, 4);
-  assert.equal(over.n, 4);
-  assert.equal(over.mean, 1.5);
-  assert.equal(geneMomentsOf(sparse).mean, 0.6, 'over every cell, the absent entries would be zeros');
-  // A dense column NaN past the sample gives the same.
-  const dense = Float32Array.of(2, 0, 4, 0, NaN, NaN, NaN, NaN, NaN, NaN);
-  assert.deepEqual(geneMomentsOf(dense, 4), over);
-  assert.deepEqual(geneMomentsOf(dense), over);
 });
 
 test('differential expression tests each group\'s cells among the gene sample, and says so', async () => {

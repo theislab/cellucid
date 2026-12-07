@@ -24,6 +24,9 @@
  * - A grouping no longer in the dataset draws every cell together, said in
  *   a note. A metric whose deviation is 0 in the group drawn has no bounds
  *   there: it draws no reference line, and a note says it flags no cell.
+ * - Leiden's ladder draws the rungs mounted of the ladder its result
+ *   stands in (another resolution of the same graph, cells and seed), its
+ *   own marked.
  * - The CSV of a table is the app's one CSV rule.
  */
 import assert from 'node:assert/strict';
@@ -131,13 +134,8 @@ function madeUpElement(method, role, params, random) {
       return { column: { kind: 'nullable-integer', values: Int32Array.from({ length }, () => Math.floor(random() * 50)), mask: Uint8Array.from({ length }, (_, at) => (at % 9 === 4 ? 1 : 0)) } };
     case 'obs.flags': case 'var.selection': case 'var.flags':
       return { column: { kind: 'booleans', values: Uint8Array.from({ length }, (_, at) => (at % 3 === 0 ? 1 : 0)) } };
-    case 'uns.record': {
-      // QC flags' thresholds: for each metric it flags, its parts in each group and the last one.
-      const metrics = QC_FLAG_METRICS.slice(0, params.mt_nmads === null ? 3 : 4);
-      const groups = ['s0', 's1'];
-      const part = () => Float64Array.from({ length: groups.length + 1 }, () => 1 + random() * 5);
-      return { value: { params: {}, groups, thresholds: Object.fromEntries(metrics.map(metric => [metric, Object.fromEntries(QC_THRESHOLD_PARTS.map(name => [name, part()]))])) } };
-    }
+    case 'uns.record':
+      return { value: MADE_UP_RECORDS[method.id](params, random) };
     case 'uns.decomposition':
       return { value: { params: {}, variance: { $array: Float32Array.of(4, 2, 1), shape: [3] }, variance_ratio: { $array: Float32Array.of(0.5, 0.25, 0.125), shape: [3] } } };
     case 'varm.table':
@@ -153,10 +151,53 @@ function madeUpElement(method, role, params, random) {
       return { value: abstraction(['s0', 's1', 's2'], [[0, 1, 0.5], [1, 2, 0.25]], [[0, 1, 0.5], [1, 2, 0.25]]), labeling: { key: 'sample', categories: ['s0', 's1', 's2'] } };
     case 'uns.sizes':
       return { value: { $array: Int32Array.of(10, 20, 10), shape: [3] }, labeling: { key: 'sample', categories: ['s0', 's1', 's2'] } };
+    case 'uns.hierarchy':
+      // A dendrogram of three groups: (s0, s1) at 0.25, then s2 at 0.75; their leaves s0, s1, s2.
+      return {
+        value: {
+          linkage: { $array: Float64Array.of(0, 1, 0.25, 2, 2, 3, 0.75, 3), shape: [2, 4] },
+          categories_idx_ordered: { $array: Int32Array.of(0, 1, 2), shape: [3] },
+          correlation_matrix: { $array: Float64Array.of(1, 0.75, 0.25, 0.75, 1, 0.25, 0.25, 0.25, 1), shape: [3, 3] },
+        },
+        labeling: { key: 'sample', categories: ['s0', 's1', 's2'] },
+      };
     default:
       throw new TypeError(`A diagnostic reads an element of structure ${output.structure}, which this test makes nothing of: add it here.`);
   }
 }
+
+/**
+ * A record (`uns.record`) as each method whose diagnostic reads one writes
+ * it, made up, by the method's id: a record's keys are its method's own.
+ */
+const MADE_UP_RECORDS = Object.freeze({
+  // QC flags' thresholds: for each metric it flags, its parts in each group and the last one.
+  'qc-flags': (params, random) => {
+    const metrics = QC_FLAG_METRICS.slice(0, params.mt_nmads === null ? 3 : 4);
+    const groups = ['s0', 's1'];
+    const part = () => Float64Array.from({ length: groups.length + 1 }, () => 1 + random() * 5);
+    return { params: {}, groups, thresholds: Object.fromEntries(metrics.map(metric => [metric, Object.fromEntries(QC_THRESHOLD_PARTS.map(name => [name, part()]))])) };
+  },
+  // Doublets: each sample's simulated scores, its neighbors and its threshold (s1 none), by sample (s2 left out), or one sample's.
+  scrublet: (params, random) => {
+    const sample = threshold => ({
+      doublet_scores_sim: { $array: Float64Array.from({ length: 40 }, () => random()), shape: [40] },
+      parameters: { expected_doublet_rate: 0.05, sim_doublet_ratio: 2, n_neighbors: 4, random_state: 0 },
+      ...(threshold === null ? {} : { threshold }),
+    });
+    return params.batch_key === false ? sample(0.4) : { batches: { s0: sample(0.4), s1: sample(null) }, batched_by: 'sample' };
+  },
+  // Condition enrichment's neighbourhoods: each one's change, p and spatial FDR, two untested (NaN), some significant.
+  'condition-enrichment': (params, random) => {
+    const nhoods = 30;
+    const numbers = of => ({ $array: Float64Array.from({ length: nhoods }, (_, h) => (h % 13 === 12 ? NaN : of(h))), shape: [nhoods] });
+    return {
+      params: { alpha: params.alpha ?? 0.1 },
+      size: numbers(() => 5 + Math.floor(random() * 20)), kth_distance: numbers(() => 1 + random()),
+      logFC: numbers(() => random() * 4 - 2), PValue: numbers(() => random()), SpatialFDR: numbers(h => (h % 4 === 0 ? 0.01 : 0.5)),
+    };
+  },
+});
 
 /**
  * A graph of groups as PAGA writes it (`uns['paga']`): its connectivities a
@@ -668,6 +709,67 @@ test('PAGA: the connectivities of its record by the groups it ran on, the tree d
   assert.ok(drawn.plot.options.marks.every(mark => joined(order[mark.row], order[mark.column])));
 });
 
+test('the dendrogram: its groups\' correlations in the tree\'s leaf order with the tree along both axes; the table each leaf in order, its cells now and the height it joins at', async () => {
+  const DENDROGRAM = methodOf('dendrogram');
+  const rng = makeStream(7);
+  const n = 240;
+  const width = 6;
+  const categories = ['a', 'b', 'c', 'd', 'e'];
+  const codes = Int32Array.from({ length: n }, (_, cell) => cell % categories.length);
+  const values = Float32Array.from({ length: n * width }, (_, at) => codes[Math.floor(at / width)] * ((at % width) - 2) + rng.unit());
+  const params = { ...DENDROGRAM.options.defaults(), groupby: 'clusters' };
+  const shape = { cells: n, width, labeling: { key: 'clusters', categories: categories.length } };
+  const resolved = DENDROGRAM.kernel.resolve(params, shape);
+  const keys = keysAt(DENDROGRAM, { params: { ...params, ...resolved.params } }).written;
+  const [made] = computeInline([{
+    method: DENDROGRAM, params, resolved, shape, keys,
+    inputs: { groups: { key: 'clusters', columns: null }, rep: { key: 'X_pca', columns: null } },
+    arrays: { groups: { codes }, rep: { values } },
+    answers: { groups: { codes: { categories } } },
+  }]);
+  const [element] = made.elements;
+  const record = element.value;
+  const result = resultOf('dendrogram', resolved.params, { summary: made.summary, keys, inputs: [{ role: 'groups', key: 'clusters' }] });
+  const [diagnostic] = diagnosticsOf(DENDROGRAM, result.recipe.params);
+  // The field as it holds now: one category renamed since the run counts no cell.
+  const now = { codes, categories: ['a', 'b', 'C', 'd', 'e'] };
+  const drawn = await diagnosticOf(result, diagnostic, readsOf('dendrogram', diagnostic, { dendrogram: element }, { inputs: { groups: now } }).reads);
+
+  const leaves = Array.from(record.categories_idx_ordered.$array);
+  const Z = record.linkage.$array;
+  assert.deepEqual(drawn.table.columns, ['rank', 'group', 'cells', 'joined_at']);
+  assert.deepEqual(drawn.table.rows.map(row => row.slice(0, 2)), leaves.map((leaf, at) => [at + 1, categories[leaf]]));
+  assert.deepEqual(drawn.table.rows.map(row => row[2]), leaves.map(leaf => (leaf === 2 ? 0 : n / categories.length)));
+  // A leaf joins at the height of the one merge that holds it.
+  for (const [, name, , height] of drawn.table.rows) {
+    const leaf = categories.indexOf(name);
+    const merge = [...Array(categories.length - 1).keys()].find(s => Z[4 * s] === leaf || Z[4 * s + 1] === leaf);
+    assert.equal(height, Z[4 * merge + 2], `${name} joins at its merge's height`);
+  }
+  // The heatmap: the record's correlations in leaf order, both axes; the tree on both, its leaves in that order.
+  const { matrix, clustering } = drawn.plot.pageData;
+  assert.deepEqual(matrix.genes, leaves.map(leaf => categories[leaf]));
+  assert.deepEqual(matrix.groupNames, matrix.genes);
+  const k = categories.length;
+  for (let x = 0; x < k; x++) for (let y = 0; y < k; y++) assert.equal(matrix.values[x * k + y], Math.fround(record.correlation_matrix.$array[leaves[x] * k + leaves[y]]));
+  const leafOrder = [];
+  const stack = [clustering.rowDendrogram];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node.isLeaf) leafOrder.push(node.id);
+    else stack.push(node.right, node.left);
+  }
+  assert.deepEqual(leafOrder, [...Array(k).keys()], 'the tree drawn over the matrix\'s order');
+  assert.equal(clustering.rowDendrogram.height, Z[4 * (k - 2) + 2]);
+  assert.equal(clustering.colDendrogram, clustering.rowDendrogram);
+  assert.deepEqual(drawn.plot.options, { colorscale: 'RdBu', reverseColorscale: true, rangeMode: 'fixed', zmin: -1, zmax: 1, showRowDendrogram: true, showColDendrogram: true });
+
+  // The field gone: the tree is drawn, its cells not counted, and the note says which field.
+  const gone = await diagnosticOf(result, diagnostic, readsOf('dendrogram', diagnostic, { dendrogram: element }, { inputs: { groups: { gone: true } } }).reads);
+  assert.ok(gone.table.rows.every(row => row[2] === null));
+  assert.match(gone.notes.join(' '), /field clusters is no longer in the dataset: their cells are not counted/);
+});
+
 /**
  * The declarations of a method with fates (Palantir's) and of gene trends,
  * as their methods declare them: the builders are
@@ -773,6 +875,40 @@ test('gene trends: every gene of the chosen lineage, the strongest first or by i
   assert.equal(beta.plot.pageData.matrix.values, lineages[1].trends.frame.values);
   // A family it does not declare is not read.
   await assert.rejects(diagnosticOf(result, declaredAs('trends', { elements: ['trends', 'strength'] }), reads({})), /reads two families of structure 'var.numbers'/);
+});
+
+test('Leiden\'s ladder: one bar a rung of the ladder it stands in, by resolution, its own marked, the number drawn chosen above the plot; the table each rung', async () => {
+  const LEIDEN = methodOf('leiden');
+  const [ladder] = diagnosticsOf(LEIDEN, resultOf('leiden', {}).recipe.params);
+  const rung = (resolution, clusters, modularity, params = {}) => ({
+    ...resultOf('leiden', { resolution, ...params }, { id: `leiden-${resolution}-${JSON.stringify(params)}`, summary: { cells: 100, clusters, modularity, largest: 40, smallest: 2, edgeless: 0 } }),
+  });
+  const fine = rung(2, 9, 0.61);
+  const usual = rung(1, 5, 0.72);
+  const coarse = rung(0.5, 3, 0.75);
+  // Not of its ladder: another seed, a refinement, another method.
+  const others = [rung(0.8, 4, 0.7, { random_state: 3 }), rung(0.6, 6, 0.4, { restrict_to: { field: 'f', categories: ['a'] } }), resultOf('umap', {}, { id: 'umap-1' })];
+  const results = [fine, ...others, coarse, usual];
+  const { reads, asked } = readsOf('leiden', ladder, {}, { results, params: usual.recipe.params });
+  const drawn = await diagnosticOf(usual, ladder, reads);
+  assert.deepEqual(asked, [], 'it reads no element: the rungs\' own numbers');
+  const [page] = drawn.plot.pageData;
+  assert.deepEqual([drawn.plot.plotType, page.categories, page.heights, page.heightsLabel], ['barplot', ['0.5', '1', '2'], [3, 5, 9], 'Clusters']);
+  assert.deepEqual(drawn.plot.options.markers, [{ category: '1', label: 'this one' }]);
+  assert.deepEqual(drawn.table, {
+    columns: ['resolution', 'key', 'clusters', 'modularity', 'largest', 'smallest'],
+    rows: [[0.5, 'leiden_r0.5', 3, 0.75, 40, 2], [1, 'leiden', 5, 0.72, 40, 2], [2, 'leiden_r2', 9, 0.61, 40, 2]],
+  });
+  assert.deepEqual(drawn.picks.map(pick => [pick.key, pick.value, pick.options.map(option => option.value)]), [['number', 'clusters', ['clusters', 'modularity', 'largest', 'smallest']]]);
+  assert.deepEqual(drawn.notes, []);
+  const modularity = await diagnosticOf(usual, ladder, { ...reads, choice: { number: 'modularity' } });
+  assert.deepEqual([modularity.plot.pageData[0].heights, modularity.plot.pageData[0].heightsLabel], [[0.75, 0.72, 0.61], 'Modularity']);
+  // Alone (its rungs not mounted, or drawn from its record): its own bar, and a note.
+  const alone = await diagnosticOf(usual, ladder, readsOf('leiden', ladder, {}, { results: [] }).reads);
+  assert.deepEqual([alone.plot.pageData[0].categories, alone.notes.length], [['1'], 1]);
+  // A diagnostic that does not declare the rungs reads none.
+  const undeclared = { ...ladder, reads: { ...ladder.reads, siblings: null } };
+  await assert.rejects(diagnosticOf(usual, undeclared, reads), /reads the rungs of its ladder, which it does not declare/);
 });
 
 test('a table\'s CSV is the app\'s one CSV rule: a header, a line a row, each cell as every CSV the app writes says it', () => {

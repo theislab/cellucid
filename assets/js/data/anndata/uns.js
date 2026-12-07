@@ -21,7 +21,9 @@ import { readText } from './dataframe.js';
  * `gene_sets` and `pulled` are records the Python and R packages and a copy
  * keep on the data (each saved history applied, with the whole file when
  * asked; the gene sets and the columns a pull wrote), which can be large and
- * which opening does not use. (`computed`, the results written into the
+ * which opening does not use (the columns the applies and pulls wrote are
+ * read from them when a launch names the file's columns,
+ * `AnnDataReader.writtenObsKeys`). (`computed`, the results written into the
  * file, each with its recipe, is read: a state that names one of them finds
  * it in the file, `anndata-cellucid-metadata.js`.) `outlierQuantiles` holds one array per categorical field
  * (several MB each), so opening describes it (`describeStoredOutlierQuantiles`)
@@ -76,19 +78,31 @@ export async function readUnsCellucid(node, readOptions) {
   return cellucid;
 }
 
-/** The records the Python and R packages keep in `uns['cellucid']`, which opening leaves unread. */
+/** The records the Python and R packages keep in `uns['cellucid']`. */
 const PACKAGE_RECORD_KEYS = Object.freeze(['history_applied', 'gene_sets', 'pulled', 'computed']);
 
 /**
- * The packages' records of `uns['cellucid']` as plain JSON values (those it
- * holds of `history_applied`, `gene_sets`, `pulled`, `computed`): what an
- * apply plan reads of a dataset (`write/copy-target.js`: the applies before
- * it, the gene sets kept, the computed results written), never opening.
+ * The records of `uns['cellucid']` that name the obs columns Cellucid wrote
+ * and opening leaves unread (`anndata-cellucid-metadata.js` `writtenObsKeys`
+ * reads them with `computed` and `in_place`, which opening reads).
  */
-export async function readUnsCellucidRecords(node, readOptions) {
+export const WRITTEN_COLUMN_RECORD_KEYS = Object.freeze(['history_applied', 'pulled']);
+
+/**
+ * The packages' records of `uns['cellucid']` as plain JSON values (those it
+ * holds of `keys`: by default `history_applied`, `gene_sets`, `pulled`,
+ * `computed`): what an apply plan reads of a dataset (`write/copy-target.js`:
+ * the applies before it, the gene sets kept, the computed results written),
+ * and what names the columns Cellucid wrote (`WRITTEN_COLUMN_RECORD_KEYS`).
+ *
+ * @param {unknown} node - `uns['cellucid']`
+ * @param {Object} readOptions
+ * @param {ReadonlyArray<string>} [keys]
+ */
+export async function readUnsCellucidRecords(node, readOptions, keys = PACKAGE_RECORD_KEYS) {
   const records = {};
   if (!isGroup(node)) return records;
-  for (const key of PACKAGE_RECORD_KEYS) {
+  for (const key of keys) {
     if (node.has(key)) records[key] = await readUnsTree(node.get(key), `uns['cellucid']['${key}']`, readOptions);
   }
   return records;

@@ -55,6 +55,7 @@ import { openingSteps, partSteps, runChain } from '../assets/js/app/compute/chai
 import { searchRecipe } from '../assets/js/app/compute/kernels/neighbors.js';
 import { PALANTIR_KERNEL, fateNames } from '../assets/js/app/compute/kernels/palantir.js';
 import { refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
+import { plainSentence } from '../assets/js/app/actions/targets/names.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
@@ -136,7 +137,7 @@ test('palantir: its recipe records the root and the named categories as the file
   }), error => {
     assert.ok(error instanceof KernelRefusal);
     assert.deepEqual([error.code, error.facts.category, error.facts.field], ['terminal-is-root', 'Ductal', 'clusters']);
-    assert.ok(refusalSentence(METHOD, error).startsWith('Ductal (clusters) '), 'the refusal names the category and its field');
+    assert.ok(plainSentence(refusalSentence(METHOD, error)).startsWith('"Ductal" ("clusters") '), 'the refusal names the category and its field');
     return true;
   });
   // The root is required: the defaults are a draft, and a dispatch without one is refused with the option's words.

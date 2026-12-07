@@ -13,7 +13,7 @@
  *   stays armed and the live region says why;
  * - **Escape** cancels it. It is claimed only when nothing else has (a
  *   dialog, a menu, a text field keep theirs: `utils/key-ownership.js`
- *   `isPageKey`), and then does nothing else: select mode stays on;
+ *   `isPageEscape`), and then does nothing else: select mode stays on;
  * - it **ends by itself** when another pick is asked for, the dataset
  *   changes, or the person switches select mode or a selection tool (they
  *   chose another use of the plot); a change of a view's embedding is not a
@@ -32,7 +32,7 @@
  * @module ui/modules/cell-pick
  */
 
-import { isPageKey } from '../../../utils/key-ownership.js';
+import { isPageEscape } from '../../../utils/key-ownership.js';
 
 /**
  * @typedef {object} CellPickViewer
@@ -46,18 +46,6 @@ import { isPageKey } from '../../../utils/key-ownership.js';
 
 /** The ends after which the live region says the value is as it was: the person ended it. */
 const UNCHANGED_ENDS = new Set(['escape', 'tool']);
-
-/**
- * Escape, with no modifier, that nothing on the page has claimed: the
- * page's to answer (`isPageKey`).
- *
- * @param {KeyboardEvent} event
- */
-function isUnclaimedEscape(event) {
-  return event.key === 'Escape'
-    && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-    && isPageKey(event);
-}
 
 /**
  * Ask for a pick of one cell.
@@ -98,7 +86,7 @@ export function requestCellPick({ viewer, state, label, accept, onPicked, onEnde
   // (select mode's, on the document), and stopping it there keeps that one
   // from also leaving select mode.
   function onKeyDown(event) {
-    if (!isUnclaimedEscape(event)) return;
+    if (!isPageEscape(event)) return;
     event.preventDefault();
     event.stopPropagation();
     handle.disarm();

@@ -1,7 +1,8 @@
 /**
  * Orders of numbers in linear time: a sorted copy (`sortedAscending`), the
  * permutation that sorts (`ascendingOrder`), and the radix sort of 64-bit
- * keys beneath them (`radixSort64`).
+ * keys beneath them (`radixSort64`); and the average ranks of values from
+ * their order (`ranksWithTies`).
  *
  * A comparison sort (the engine's native numeric sort for a sorted copy, an
  * index sort driven by a JavaScript comparator for ranks) is O(n log n), and
@@ -25,7 +26,7 @@
  * @module numerics/numeric-order
  */
 
-import { orderByKeyCarried, sortUint32 } from '../utils/radix-order.js';
+import { orderByKeyCarried, sortRangeCarried, sortUint32 } from '../utils/radix-order.js';
 
 /**
  * Below this many values an index permutation is ordered through a comparator
@@ -48,6 +49,12 @@ const RADIX_SORT_MIN_LENGTH_64 = 12288;
 const SIGN_BIT = 0x80000000;
 
 const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+/** One double and its two words, where a value's key is read (`ascendingOrderInto`): made once, at load. */
+const DOUBLE = new Float64Array(1);
+const DOUBLE_WORDS = new Uint32Array(DOUBLE.buffer);
+const LOW_WORD = LITTLE_ENDIAN ? 0 : 1;
+const HIGH_WORD = 1 - LOW_WORD;
 
 /**
  * Whether every value is exactly a float32 number (or NaN), so 32-bit keys
@@ -267,4 +274,125 @@ export function ascendingOrder(values) {
   }
   const { lo, hi } = float64Keys(values);
   return radixSort64(lo, hi, indices).payload;
+}
+
+/**
+ * The lengths of the two arrays `ascendingOrderInto` takes for `count`
+ * values: `order` twice `count`, `keys` three times.
+ *
+ * @param {number} count
+ * @returns {{order: number, keys: number}}
+ */
+export const ascendingOrderScratch = count => ({ order: 2 * count, keys: 3 * count });
+
+/**
+ * The permutation that orders `values[valuesAt … valuesAt + count)`
+ * ascending, as `ascendingOrder` orders them (-0 before +0, NaN last, equal
+ * values by position), left in `order[0 … count)`: the same linear-time
+ * radix order, in arrays the caller hands, so a kernel's unit orders as
+ * often as it runs and makes nothing. Each value's 64-bit key is sorted a
+ * word at a time by the app's one radix sort of 32-bit keys
+ * (`utils/radix-order.js` `sortRangeCarried`), stable: the low words, then
+ * the high words carried in the low words' order. `order[count … 2·count)`
+ * and `keys[0 … 3·count)` are its scratch (`ascendingOrderScratch`).
+ *
+ * @param {ArrayLike<number>} values
+ * @param {number} valuesAt
+ * @param {number} count
+ * @param {Uint32Array} order
+ * @param {Uint32Array} keys
+ */
+export function ascendingOrderInto(values, valuesAt, count, order, keys) {
+  const high = 2 * count;
+  for (let i = 0; i < count; i++) {
+    order[i] = i;
+    DOUBLE[0] = values[valuesAt + i];
+    let low = DOUBLE_WORDS[LOW_WORD];
+    let word = DOUBLE_WORDS[HIGH_WORD];
+    const magnitude = word & 0x7fffffff;
+    if (magnitude > 0x7ff00000 || (magnitude === 0x7ff00000 && low !== 0)) {
+      word = 0x7ff80000;
+      low = 0;
+    }
+    if (word & SIGN_BIT) {
+      keys[i] = ~low;
+      keys[high + i] = ~word;
+    } else {
+      keys[i] = low;
+      keys[high + i] = word | SIGN_BIT;
+    }
+  }
+  sortRangeCarried(keys, order, 0, count, keys, count, order, count);
+  // The high words in the low words' order, then sorted carrying it.
+  for (let i = 0; i < count; i++) keys[i] = keys[high + order[i]];
+  sortRangeCarried(keys, order, 0, count, keys, count, order, count);
+}
+
+/**
+ * The average ranks of `count` values from their ascending order, and the
+ * tie term `Σ (t³ − t)` over the blocks of equal values.
+ *
+ * `order[from … from + count)` holds the positions `0 … count − 1` ordered
+ * by `values[position]`, equal values in any order among themselves
+ * (`ascendingOrder`, or `order-stats.js` `orderByKey` in a kernel's own
+ * buffers). A block of equal values (-0 with +0) at places `a + 1 … a + t`
+ * has the average rank `(2a + t + 1) / 2`, written to
+ * `ranks[ranksAt + position]`: integers or exact halves far below 2^53, so
+ * no average of the ranks is approximated.
+ *
+ * The tie term is summed over the blocks in the order their first value
+ * occurs in `values` (the order a `Map` keyed by value enumerates them, as
+ * the analyses' tabulated ranks sum it: `math-utils.js`
+ * `computeRanksWithTies`). While every partial sum is an exact integer
+ * (at most 2^53) the order of the additions cannot change it; past that, a
+ * block of more than about 208,000 equal values, it is summed again in
+ * that order, each block's first position marked in `ranks` meanwhile, so
+ * nothing is made.
+ *
+ * Values must be finite.
+ *
+ * @param {ArrayLike<number>} values - Indexed by position
+ * @param {ArrayLike<number>} order
+ * @param {number} from
+ * @param {number} count
+ * @param {Float64Array} ranks
+ * @param {number} ranksAt
+ * @returns {number} The tie term
+ */
+export function ranksWithTies(values, order, from, count, ranks, ranksAt) {
+  let tieTerm = 0;
+  for (let i = 0; i < count;) {
+    const value = values[order[from + i]];
+    let j = i + 1;
+    while (j < count && values[order[from + j]] === value) j++;
+    const average = (i + j + 1) / 2;
+    for (let k = i; k < j; k++) ranks[ranksAt + order[from + k]] = average;
+    const size = j - i;
+    if (size > 1) tieTerm += size * size * size - size;
+    i = j;
+  }
+  if (tieTerm <= Number.MAX_SAFE_INTEGER) return tieTerm;
+  // Each block of two or more values marks its first position with its first place, negated past 0.
+  for (let i = 0; i < count;) {
+    const value = values[order[from + i]];
+    let first = order[from + i];
+    let j = i + 1;
+    for (; j < count && values[order[from + j]] === value; j++) if (order[from + j] < first) first = order[from + j];
+    if (j - i > 1) ranks[ranksAt + first] = -(i + 1);
+    i = j;
+  }
+  // The blocks in the order of their first positions: each block's size read off the order from its first place.
+  tieTerm = 0;
+  for (let position = 0; position < count; position++) {
+    const mark = ranks[ranksAt + position];
+    if (mark > 0) continue;
+    const i = -mark - 1;
+    const value = values[order[from + i]];
+    let j = i + 1;
+    while (j < count && values[order[from + j]] === value) j++;
+    const size = j - i;
+    tieTerm += size * size * size - size;
+    ranks[ranksAt + position] = (i + j + 1) / 2;
+  }
+  return tieTerm;
 }

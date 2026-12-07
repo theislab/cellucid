@@ -41,6 +41,8 @@ function page({ shown, result }) {
     closeOpenMode() {},
     locateUI: () => null,
     setChangeRecorder() {},
+    setRunRequester() {},
+    setComputedResults() {},
     setOpenDatasetDescriber() {},
   };
   const actions = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });
@@ -125,6 +127,8 @@ function panelOfTwo({ drawable }) {
     closeOpenMode() { open = null; },
     locateUI: () => null,
     setChangeRecorder() {},
+    setRunRequester() {},
+    setComputedResults() {},
     setOpenDatasetDescriber() {},
   };
   const actions = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });

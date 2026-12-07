@@ -90,7 +90,7 @@ async function takeTheSteps(page, facts) {
   return { score, picked };
 }
 
-/** Open the History ⋯ menu and choose the item with the keyboard. */
+/** Open the History ⋯ menu, choose the item and Save in its dialog, with the keyboard. */
 async function chooseSave(page) {
   const button = page.locator('#history-menu-btn');
   await expect(button).toBeEnabled();
@@ -99,6 +99,11 @@ async function chooseSave(page) {
   const item = page.getByRole('menuitem', { name: 'Save AnnData with this state…' });
   await expect(item).toBeVisible();
   await item.focus();
+  await page.keyboard.press('Enter');
+  // Where: a dataset that is no folder of this computer is saved as a new file, chosen already; Save has focus.
+  const where = page.locator('dialog.save-anndata-dialog[open]');
+  await expect(where.getByRole('radio', { name: 'As a new file (.zarr.zip)' })).toBeChecked();
+  await expect(where.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
 }
 

@@ -5,8 +5,8 @@
  *
  * - The reader takes a route's ports (one per analysis worker), reads the
  *   genes a delivery names and posts them, transferred, to the workers it
- *   names: one worker, each worker its range of cells, or each run of a cell
- *   subset its worker. The page hears only their bytes.
+ *   names: each run of whole genes, or of a cell subset, its worker. The page
+ *   hears only their bytes.
  * - A delivery made for an older generation of a worker's port (the pool
  *   replaced the worker) is dropped.
  * - The analysis worker keeps what arrives in its inbox until the task naming
@@ -19,14 +19,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
-import {
-  lowerBoundOf,
-  requireColumnDelivery,
-  requireRunDelivery,
-  sparseEntriesOf,
-  splitColumnsByCellRanges,
-  subsetRun,
-} from '../assets/js/data/gene-delivery.js';
+import { requireRunDelivery, subsetRun } from '../assets/js/data/gene-delivery.js';
 
 const FIXTURE = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
 const bytes = new Uint8Array(readFileSync(FIXTURE));
@@ -97,28 +90,10 @@ test('the reader delivers a task\'s genes to its worker and answers only their b
   for (const channel of [...channels, replacement]) channel.port2.close();
 });
 
-test('a split delivery gives each worker its range of cells; a cell subset each run its worker', async () => {
-  const { call, nObs } = await openReader();
+test('a cell subset delivery gives each run its worker', async () => {
+  const { call } = await openReader();
   const channels = [new MessageChannel(), new MessageChannel(), new MessageChannel()];
   await call('openRoute', 'route-2', channels.map(channel => channel.port1));
-  const split = Uint32Array.of(0, 40, 80, nObs);
-  const columns = (await call('getMatrixColumnsSparse', 'X', [0, 3])).reply.result;
-  const arriving = channels.map(channel => nextMessage(channel.port2));
-  await call('deliverColumns', 'X', [0, 3], null, { route: 'route-2', id: 1, split, generations: [0, 0, 0] });
-  const parts = await Promise.all(arriving);
-  parts.forEach((part, worker) => {
-    const from = split[worker];
-    const to = split[worker + 1];
-    assert.equal(part.id, 1);
-    columns.forEach((column, gene) => {
-      const first = lowerBoundOf(column.indices, from);
-      const last = lowerBoundOf(column.indices, to);
-      const { pointers, cells, values } = part.ranges;
-      assert.deepEqual([...cells.subarray(pointers[gene], pointers[gene + 1])], [...column.indices.subarray(first, last)].map(cell => cell - from));
-      assert.deepEqual([...values.subarray(pointers[gene], pointers[gene + 1])], [...column.values.subarray(first, last)]);
-    });
-  });
-
   const cells = Uint32Array.of(3, 9, 30, 64, 101);
   const block = (await call('getMatrixCellSubset', 'X', cells, Uint32Array.of(0, 1, 2, 3))).reply.result;
   const runs = [nextMessage(channels[2].port2), nextMessage(channels[0].port2)];
@@ -138,28 +113,12 @@ test('a split delivery gives each worker its range of cells; a cell subset each 
 });
 
 test('a delivery names where it goes, and its runs cover its genes in order', () => {
-  assert.throws(() => requireColumnDelivery({ route: 'r', id: 1 }, 1), /runs/);
-  assert.throws(() => requireColumnDelivery({ route: '', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 1 }] }, 1), /route/);
-  assert.throws(() => requireColumnDelivery({ route: 'r', id: 1, split: Uint32Array.of(0, 5), generations: [] }, 1), /one range/);
-  assert.throws(() => requireColumnDelivery({ route: 'r', id: 1, split: Uint32Array.of(5, 0), generations: [0] }, 1), /ascend/);
-  assert.ok(requireColumnDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 2, first: 0, last: 1 }] }, 1));
+  assert.throws(() => requireRunDelivery({ route: 'r', id: 1 }, 1), /runs/);
+  assert.throws(() => requireRunDelivery({ route: '', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 1 }] }, 1), /route/);
+  assert.ok(requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 2, first: 0, last: 1 }] }, 1));
   assert.throws(() => requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 2 }] }, 3), /cover/);
   assert.throws(() => requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 1, last: 3 }] }, 3), /cover/);
   assert.ok(requireRunDelivery({ route: 'r', runs: [{ id: 1, worker: 0, generation: 0, first: 0, last: 3 }] }, 3));
-});
-
-test('a dense column becomes its non-zero entries, NaN kept; ranges split every gene', () => {
-  const sparse = sparseEntriesOf(Float32Array.of(0, 2, NaN, 0, 5));
-  assert.deepEqual([...sparse.indices], [1, 2, 4]);
-  assert.deepEqual([...sparse.values], [2, NaN, 5]);
-  const same = { length: 3, indices: Uint32Array.of(1), values: Float32Array.of(4) };
-  assert.equal(sparseEntriesOf(same), same);
-  const [low, high] = splitColumnsByCellRanges([sparse, same], [0, 2, 5]);
-  assert.deepEqual([...low.pointers], [0, 1, 2]);
-  assert.deepEqual([...low.cells], [1, 1]);
-  assert.deepEqual([...high.pointers], [0, 2, 2]);
-  assert.deepEqual([...high.cells], [0, 2], 'cells counted from the range\'s start');
-  assert.deepEqual([...high.values], [NaN, 5]);
 });
 
 /**
@@ -236,30 +195,4 @@ test('the analysis worker runs a task on its delivery, whichever arrives first',
   assert.match(unknown.error.message, /No gene route 'r'/);
   channel.port1.close();
   replacement.port1.close();
-});
-
-test('UCell takes its set genes and every gene as its range\'s entries', async () => {
-  const worker = await analysisWorker('gene-delivery-ucell');
-  const channel = new MessageChannel();
-  await worker.send('GENE_ROUTE_OPEN', { route: 'u', generation: 0, port: channel.port2 }, [channel.port2]);
-  // Three cells, two set genes: one delivered (slot 1), one only the page held (slot 0).
-  channel.port1.postMessage({ id: 0, generation: 0, ranges: { pointers: Uint32Array.of(0, 2), cells: Uint32Array.of(0, 2), values: Float32Array.of(5, 1) } });
-  const context = await worker.send('UCELL_SET_CONTEXT', {
-    cellCount: 3,
-    setGeneCount: 2,
-    geneCount: 3,
-    sets: [[0, 1]],
-    maxRank: 3,
-    slots: Uint32Array.of(1),
-    delivery: { route: 'u', id: 0, generation: 0 },
-    inline: { slots: Uint32Array.of(0), ranges: { pointers: Uint32Array.of(0, 1), cells: Uint32Array.of(1), values: Float32Array.of(2) } },
-  });
-  assert.deepEqual(context.result, { cells: 3 });
-  channel.port1.postMessage({ id: 1, generation: 0, ranges: { pointers: Uint32Array.of(0, 1, 2, 3), cells: Uint32Array.of(0, 1, 2), values: Float32Array.of(9, 9, 9) } });
-  const added = await worker.send('UCELL_ADD_GENES', { delivery: { route: 'u', id: 1, generation: 0 } });
-  assert.deepEqual(added.result, { added: 3 });
-  const finished = await worker.send('UCELL_FINISH', {});
-  assert.equal(finished.result.scores.length, 3);
-  await worker.send('GENE_ROUTE_CLOSE', { route: 'u' });
-  channel.port1.close();
 });

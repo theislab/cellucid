@@ -52,8 +52,10 @@ export function installViewerHostSessionBundles({ viewerHostSource, sessionSeria
  *   dataSourceManager: Object,
  *   sessionSerializer: Object,
  *   datasetHistories: Object,
+ *   computed: Parameters<typeof createViewerHostResults>[0]['computed'],
  *   agentPresence: Object|null,
- * }} options - `agentPresence`: the interface's agents (`ui.agents.presence`), or null.
+ * }} options - `computed`: the page's computed data (`app/compute/computed-data.js`), whose obs columns are
+ *   published; `agentPresence`: the interface's agents (`ui.agents.presence`), or null.
  * @returns {Readonly<{results: ReturnType<typeof createViewerHostResults>, stop: () => void}>}
  *   `results`: what the person makes, published to the host; `stop`: ends the history events.
  */
@@ -63,6 +65,7 @@ export function installViewerHostChannel({
   dataSourceManager,
   sessionSerializer,
   datasetHistories,
+  computed,
   agentPresence
 }) {
 
@@ -78,7 +81,8 @@ export function installViewerHostChannel({
   const viewerHostResults = createViewerHostResults({
     state,
     viewerHostSource,
-    getCellIdentity
+    getCellIdentity,
+    computed
   });
   // The host's actions, dispatched as the host's, and the session files
   // it pushes, loaded as the person's Load loads one (`command-handler.js`).

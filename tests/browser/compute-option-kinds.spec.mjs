@@ -7,7 +7,10 @@
  *
  * - Each such option is one native select: Automatic first, in the words
  *   the context gives of what it reads now, then what the data offers; a
- *   select's `auto` choice says what it resolves to.
+ *   select's `auto` choice says what it resolves to. A labeling's explicit
+ *   none is a choice of its own after Automatic, held as `false`; a
+ *   labeling a person must name asks for one first, and Run is refused
+ *   until one is chosen.
  * - A choice the data rules out stays in its control, disabled, its reason
  *   in its label; when the data changes so that it is ruled out, the
  *   control follows (`setContext`), and a value held stays held and is
@@ -23,8 +26,16 @@
  *   back to the earliest cell. Some categories of a field (terminal states):
  *   found automatically, or categories named one by one. A pseudotime: the
  *   numeric fields, Automatic first.
+ * - A gene list (one gene set): left to Automatic, the set it reads drawn;
+ *   genes typed or pasted, matched to the genes the context names by case,
+ *   those it does not hold marked; a built-in set takes its place; a set of
+ *   no gene is refused.
  * - Every kind `option-schema.js` knows is drawn as a control: a kind added
  *   there with no control fails here, whichever method first uses it.
+ * - A list of numbers (Leiden's resolutions) is typed in one box, apart by
+ *   commas or spaces, or filled by its preset (Ladder); one the option
+ *   refuses is marked with why and kept out of the record; the one value it
+ *   stands for (Resolution) is hidden while a list is given.
  *
  * The context stands in for the row's (`app/compute/ui/family-row.js`): its
  * lists are fixed here, since what is shown is the form's rule, not the
@@ -48,6 +59,7 @@ const drawForm = page => page.evaluate(async () => {
   const { EXAMPLE_SPEC } = await import('/tests/helpers/compute-example-method.mjs');
   const { optionParamSchema } = await import('/assets/js/app/actions/definitions/analysis.js');
   const { schemaProblem } = await import('/assets/js/app/actions/schema.js');
+  const { BUILT_IN_GENE_SETS } = await import('/assets/js/app/analysis/shared/gene-sets.js');
 
   const families = record => (record.matrix === 'raw' ? { mt: 15, ribo: 1234 } : { mt: 13, ribo: 0 });
   // The example's own options with tips the app has, a segmented choice and a family the data can rule out.
@@ -107,6 +119,9 @@ const drawForm = page => page.evaluate(async () => {
     },
     pickCellUnavailable: () => null,
     pseudotimeChoices: () => ({ automatic: 'Automatic: dpt_pseudotime', choices: [{ value: 'dpt_pseudotime', label: 'dpt_pseudotime', group: 'Computed' }, { value: 'latent_time', label: 'latent_time' }] }),
+    // A gene list's editor: the matrix's genes, and the sets Cellucid ships.
+    getGenes: () => ['CD3E', 'CD8A', 'MS4A1', 'MKI67'],
+    getBuiltInSets: () => BUILT_IN_GENE_SETS,
     familyCounts: (entry, record) => (entry.key === 'qc_vars' ? families(record) : null),
     matrixRefusal: value => (['X', 'raw', 'layer:counts'].includes(value) ? null : 'no such matrix'),
     labelingRefusal: key => (['sample', 'cell_type'].includes(key) ? null : 'no such field'),
@@ -150,6 +165,8 @@ const drawForm = page => page.evaluate(async () => {
 });
 
 const record = page => page.evaluate(() => window.__optionKinds.form.getValue());
+/** The value of the `<option>` a labeling's explicit none is drawn as (`render-options-form.js`): no field's key. */
+const EXPLICIT_NONE = '\u0000none';
 const dispatchProblems = (page, value) => page.evaluate(given => window.__optionKinds.dispatchProblems(given), value);
 const optionTexts = select => select.locator('option').evaluateAll(options => options.map(option => [option.value, option.textContent, option.disabled]));
 
@@ -166,7 +183,7 @@ test('the controls of a matrix, a labeling, a gene column and a result offer wha
   const genes = form.getByRole('combobox', { name: 'Genes', exact: true });
   const clusters = form.getByRole('combobox', { name: 'Clusters', exact: true });
   const flavor = form.getByRole('combobox', { name: 'Flavor', exact: true });
-  expect(await optionTexts(groups)).toEqual([['', 'Automatic: sample', false], ['sample', 'sample', false], ['cell_type', 'cell_type', false]]);
+  expect(await optionTexts(groups)).toEqual([['', 'Automatic: sample', false], [EXPLICIT_NONE, 'One group', false], ['sample', 'sample', false], ['cell_type', 'cell_type', false]]);
   expect(await optionTexts(genes)).toEqual([['', 'Automatic: highly_variable', false], ['highly_variable', 'highly_variable', false], ['hv_mine', 'hv_mine', false]]);
   expect(await optionTexts(clusters)).toEqual([['', 'Automatic: computes one', false], ['obs/leiden', 'obs/leiden', false], ['obs/leiden_3', 'obs/leiden_3 · not made yet', true]]);
   await expect(flavor.locator('option').first()).toHaveText('Automatic: Plain');
@@ -187,6 +204,15 @@ test('the controls of a matrix, a labeling, a gene column and a result offer wha
   expect(await record(page)).toMatchObject({ groupby: 'cell_type', mask: 'hv_mine', metrics: 'obs/leiden' });
   await groups.selectOption('');
   expect((await record(page)).groupby).toBeNull();
+  // One group, said so: the explicit none is false, a value the action takes, and shown as its own choice when set.
+  await groups.selectOption({ label: 'One group' });
+  expect((await record(page)).groupby).toBe(false);
+  await expect(groups).not.toHaveAttribute('aria-invalid', 'true');
+  await page.evaluate(() => window.__optionKinds.form.setValue({ ...window.__optionKinds.form.getValue(), groupby: 'cell_type' }));
+  await expect(groups).toHaveValue('cell_type');
+  await page.evaluate(() => window.__optionKinds.form.setValue({ ...window.__optionKinds.form.getValue(), groupby: false }));
+  await expect(groups).toHaveValue(EXPLICIT_NONE);
+  await groups.selectOption('');
 
   // The matrix, under More options: the gene columns and the families follow it, and a column it lacks is held, marked missing.
   await form.getByRole('button', { name: /^More options/ }).click();
@@ -231,6 +257,69 @@ test('the controls of a matrix, a labeling, a gene column and a result offer wha
   expect(await dispatchProblems(page, await record(page))).toEqual([]);
 });
 
+test('a labeling a person must name asks for one, its explicit none a choice beside the fields; Run is refused until one is chosen', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  const { header } = await openRows(page, 'compute-option-kinds-samples');
+  await header('clustering').click();
+  await page.evaluate(async () => {
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
+    const { sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { optionParamSchema } = await import('/assets/js/app/actions/definitions/analysis.js');
+    const { schemaProblem } = await import('/assets/js/app/actions/schema.js');
+    const schema = defineOptions({
+      id: 'samples', groups: [],
+      options: [{
+        key: 'batch_key', kind: 'labeling', required: true, label: 'Sample field', tip: sharedTipKey('cells'), group: 'essentials', default: null,
+        explicitNone: { label: 'One sample', means: 'the cells are one sample' },
+      }],
+    });
+    // The context stands in for the row's: what Automatic would read is no choice of an option a person must name.
+    const context = {
+      labelingChoices: () => ({ automatic: 'Automatic: sample', choices: [{ value: 'sample', label: 'sample' }, { value: 'cell_type', label: 'cell_type' }] }),
+      labelingRefusal: key => (['sample', 'cell_type'].includes(key) ? null : 'no such field'),
+    };
+    const host = document.createElement('div');
+    host.className = 'compute-family';
+    host.dataset.family = 'samples';
+    document.querySelector('#analysis-panel-clustering').append(host);
+    const form = renderOptionsForm({ schema, value: schema.defaults(), context });
+    host.append(form.root);
+    window.__samples = {
+      form,
+      problems: record => [schemaProblem(optionParamSchema(schema.entry('batch_key'), { labelled: false }), record.batch_key, 'batch_key'), ...schema.validate(record, context).errors].filter(problem => problem !== null),
+    };
+  });
+  const form = page.locator('.compute-family[data-family="samples"]');
+  const at = { at: '.compute-family[data-family="samples"]' };
+  const samples = form.getByRole('combobox', { name: 'Sample field', exact: true });
+  const value = () => page.evaluate(() => window.__samples.form.getValue().batch_key);
+  const problems = () => page.evaluate(() => window.__samples.problems(window.__samples.form.getValue()));
+
+  // Nothing chosen: the select asks for a field, offers one sample and the fields, and Run would be refused.
+  expect(await optionTexts(samples)).toEqual([['', 'Choose…', true], [EXPLICIT_NONE, 'One sample', false], ['sample', 'sample', false], ['cell_type', 'cell_type', false]]);
+  await expect(samples).toHaveValue('');
+  expect(await value()).toBeNull();
+  const needed = await problems();
+  expect(needed).toHaveLength(1);
+  expect(needed[0]).toContain('one sample');
+  await look(page, testInfo, 'option-kinds-samples-unchosen', 'clustering', at);
+
+  // One sample: false, which the action and the options take.
+  await samples.selectOption({ label: 'One sample' });
+  expect(await value()).toBe(false);
+  expect(await problems()).toEqual([]);
+  await look(page, testInfo, 'option-kinds-samples-one', 'clustering', at);
+  // A field; and a value set from outside (a session) is drawn as its choice.
+  await samples.selectOption('sample');
+  expect(await value()).toBe('sample');
+  expect(await problems()).toEqual([]);
+  await page.evaluate(() => window.__samples.form.setValue({ batch_key: false }));
+  await expect(samples).toHaveValue(EXPLICIT_NONE);
+  await page.evaluate(() => window.__samples.form.setValue({ batch_key: null }));
+  await expect(samples).toHaveValue('');
+});
+
 test('every option kind the schema knows is drawn as a control a person can reach', async ({ page }) => {
   await openPlotHarness(page);
   const drawn = await page.evaluate(async () => {
@@ -242,7 +331,7 @@ test('every option kind the schema knows is drawn as a control a person can reac
       select: { choices: two, default: 'a' }, segmented: { choices: two, default: 'a' }, flags: { choices: two, default: [] },
       number: { default: 1 }, boolean: { default: false }, text: { default: '' }, groups: { default: { mode: 'all' } },
       'gene-sets': { default: [] }, variable: { types: ['continuous_obs'], default: null }, cells: { default: 'all' },
-      labeling: { automatic: 'sample', default: null },
+      labeling: { automatic: 'sample', default: null }, numbers: { nullable: true, default: null },
     };
     const schema = defineOptions({
       id: 'every-kind', groups: [],
@@ -266,6 +355,102 @@ test('every option kind the schema knows is drawn as a control a person can reac
     }));
   });
   expect(Object.entries(drawn).filter(([, how]) => how !== 'drawn')).toEqual([]);
+});
+
+test('a gene list is one set: left to Automatic it is drawn as the set it reads; genes typed are matched by case and those not found marked; a built-in set takes its place; a set of no gene is refused', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  const { header } = await openRows(page, 'compute-option-kinds-gene-list');
+  await header('clustering').click();
+  await drawForm(page);
+  const form = page.locator('.compute-family[data-family="option-kinds"]');
+  const list = form.locator('[data-option="signature"]');
+  const at = { at: '.compute-family[data-family="option-kinds"] [data-option="signature"]' };
+  const value = async () => (await record(page)).signature;
+  const problems = async () => (await dispatchProblems(page, await record(page))).filter(problem => /Signature/.test(problem));
+
+  // Left to Automatic: the set it reads is drawn, the value stays null, and nothing is needed; one set, none to add or remove.
+  await expect(list.getByRole('button', { name: 'Add set' })).toHaveCount(0);
+  await expect(list.getByRole('button', { name: 'Remove Example signature' })).toHaveCount(0);
+  await expect(list.locator('.gene-chip')).toHaveText(['GENE-A×', 'GENE-B×']);
+  expect(await value()).toBeNull();
+  expect(await problems()).toEqual([]);
+  await look(page, testInfo, 'option-kinds-gene-list-automatic', 'clustering', at);
+
+  // Cleared, then genes pasted: kept as typed, matched by case; one the matrix does not hold is marked and stays in the set.
+  await list.getByRole('button', { name: 'Clear' }).click();
+  expect(await problems()).toEqual(['Signature is needed: a gene set with a gene']);
+  const input = list.getByRole('combobox', { name: 'Add genes to Example signature' });
+  await input.fill('cd3e, CD8A, NOPE');
+  await input.press('Enter');
+  expect(await value()).toEqual({ name: 'Example signature', genes: ['cd3e', 'CD8A', 'NOPE'] });
+  await expect(list.locator('.gene-chip-missing')).toHaveText(['NOPE×']);
+  await expect(list.locator('.disclosure-desc')).toContainText('1 not found');
+  expect(await problems()).toEqual([]);
+  await look(page, testInfo, 'option-kinds-gene-list-typed', 'clustering', at);
+
+  // A built-in set takes the place of the one set.
+  const offered = list.getByRole('combobox', { name: 'Use a gene set' });
+  await offered.selectOption({ label: 'S phase (Tirosh 2016) (43 genes)' });
+  const tirosh = await value();
+  expect(tirosh.name).toBe('S phase (Tirosh 2016)');
+  expect(tirosh.genes).toHaveLength(43);
+  await expect(offered).toHaveValue('');
+  await look(page, testInfo, 'option-kinds-gene-list-built-in', 'clustering', at);
+
+  // A value set from outside (a session) is drawn as its set; null again draws the set Automatic reads.
+  await page.evaluate(() => window.__optionKinds.form.setValue({ ...window.__optionKinds.form.getValue(), signature: { name: 'T cells', genes: ['CD3E'] } }));
+  await expect(list.locator('.gene-chip')).toHaveText(['CD3E×']);
+  await page.evaluate(() => window.__optionKinds.form.setValue({ ...window.__optionKinds.form.getValue(), signature: null }));
+  await expect(list.locator('.gene-chip')).toHaveText(['GENE-A×', 'GENE-B×']);
+});
+
+test('a list of numbers is typed apart by commas or filled by its preset, refused with why where the option refuses it, and hides the one value it stands for', async ({ page }) => {
+  await openPlotHarness(page);
+  await page.evaluate(async () => {
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { methodOf } = await import('/assets/js/app/compute/methods/index.js');
+    const { options } = methodOf('leiden');
+    const records = [];
+    // The context of a row with no field or graph to offer: the list's own control is what is walked.
+    const context = {
+      cellsChoices: () => ({ pages: [], fields: [] }), categoriesOf: () => [], labelingChoices: () => ({ automatic: 'Automatic', choices: [] }),
+      labelingCategories: () => [], defaultCategoricalField: () => null, arrayChoices: () => ({ automatic: 'Automatic', choices: [] }),
+    };
+    const form = renderOptionsForm({ schema: options, value: options.defaults(), context, onChange: record => records.push(record) });
+    document.querySelector('#plot-host').append(form.root);
+    window.__numbers = { form, records };
+  });
+  const list = page.locator('[data-option="resolutions"]');
+  const box = list.getByRole('textbox', { name: 'Resolutions' });
+  const one = page.locator('[data-option="resolution"]');
+  const held = () => page.evaluate(() => window.__numbers.form.getValue().resolutions);
+  await expect(box).toHaveAttribute('placeholder', 'One resolution');
+  await expect(one).toBeVisible();
+
+  await box.fill('2, 0.5 1');
+  await box.press('Tab');
+  expect(await held()).toEqual([2, 0.5, 1]);
+  await expect(one).toBeHidden();
+  await expect(box).not.toHaveAttribute('aria-invalid', 'true');
+
+  // A value the option refuses is marked with why, and the record keeps the list it had.
+  for (const typed of ['1, 0', '1, 1', '1, x']) {
+    await box.fill(typed);
+    await box.press('Tab');
+    await expect(box).toHaveAttribute('aria-invalid', 'true');
+    expect(await box.getAttribute('title')).toMatch(/^(Each of resolutions|Resolutions) /);
+    expect(await held()).toEqual([2, 0.5, 1]);
+  }
+
+  // The preset fills the ladder in one press; emptied, the one resolution is back.
+  await list.getByRole('button', { name: /^Resolutions: Ladder/ }).click();
+  expect(await held()).toEqual([0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5, 2]);
+  await expect(box).toHaveValue('0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5, 2');
+  await expect(box).not.toHaveAttribute('aria-invalid', 'true');
+  await box.fill('');
+  await box.press('Tab');
+  expect(await held()).toBeNull();
+  await expect(one).toBeVisible();
 });
 
 test('a root is a category\'s earliest cell, a cell picked on the plot or one found by its name; terminal states are found or named; a pseudotime is a numeric field', async ({ page }, testInfo) => {

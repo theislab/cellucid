@@ -37,7 +37,10 @@ export function markersEnvelope(genes, { metadata = {}, cells = { digest: 'open-
   };
   const meta = {
     groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'X', counts: false, values: null, geneSample: null,
-    method: 'wilcox', pConvention: 'exact', correction: 'bh', ...metadata,
+    method: 'wilcox', pConvention: 'exact', correction: 'bh',
+    grouping: { field: 'cell_type', columns: [{ key: 'cell_type', modality: null }], categories: [...groups] },
+    groupCategories: groups.map((_, index) => index),
+    ...metadata,
   };
   const envelope = createResultEnvelope('markers', { stats, metadata: meta });
   const provenance = { dataset: 'history-golden', cells: { ...cells, method: null, seed: null }, genesReadFor: null, mapping: null, values: null, pages: [], visible: null, options: {} };

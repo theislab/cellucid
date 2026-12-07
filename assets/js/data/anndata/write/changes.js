@@ -27,7 +27,8 @@
  *   or numbers) or a data frame of numbers (`{$frame: {index, columns}}`:
  *   an index of distinct text, each column a portable name of its own and
  *   one number a row), or a mapping of those; `null` removes a top-level
- *   key and is refused anywhere else.
+ *   key and is refused anywhere else. A modality's `uns` keys are only
+ *   removed (`modalityUns`: each `null`, of a modality the dataset has).
  * - **`uns['cellucid']`**: only the keys the record holds, never `priority`
  *   (the source's rows keep the source's), and the record as it will be
  *   written (the source's, these keys changed, `schema`, `id` and `name`
@@ -51,7 +52,7 @@ import { elementGroupPath, slotOnGeneAxis } from '../element-slots.js';
 const PRIORITY_COLUMN_REFUSAL = `obs['${PRIORITY_ORIGINAL_COLUMN}'] holds each row's original position in a file stored in priority order, so a copy keeps it as its source holds it and never writes, renames or replaces it.`;
 
 /** The changes a copy makes. */
-const CHANGE_KEYS = Object.freeze(['obs', 'var', 'varAxis', 'varModality', 'uns', 'cellucid']);
+const CHANGE_KEYS = Object.freeze(['obs', 'var', 'varAxis', 'varModality', 'uns', 'modalityUns', 'cellucid']);
 
 const INTEGER_ARRAYS = [Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, BigUint64Array];
 const NUMBER_ARRAYS = [...INTEGER_ARRAYS, Float32Array, Float64Array];
@@ -312,8 +313,8 @@ function requireColumns(columns, frame, rows, side, { renames = false } = {}) {
  *   sourceCellucid: Object|null, dataset?: {id?: string|null, name?: string|null}|null}} context
  *   `sourceCellucid`: the source's `uns['cellucid']` as plain values (null
  *   without one); `dataset`: the open dataset's id and name.
- * @returns {{obs: Array, var: Array, varAxis: 'var'|'raw', varModality: string|null, uns: Object, cellucid: Object|null,
- *   notes: string[]}}
+ * @returns {{obs: Array, var: Array, varAxis: 'var'|'raw', varModality: string|null, uns: Object,
+ *   modalityUns: Record<string, Record<string, null>>, cellucid: Object|null, notes: string[]}}
  */
 export function requireCopyChanges(changes, { root, nObs, modalities, sourceCellucid, dataset = null }) {
   if (!isPlainRecord(changes)) throw new TypeError('The changes of a copy are a record.');
@@ -361,6 +362,19 @@ export function requireCopyChanges(changes, { root, nObs, modalities, sourceCell
   }
   requireDistinctElementKeys(Object.keys(uns), 'The uns key');
 
+  // A modality's uns: keys removed, of a modality the dataset has.
+  const modalityUns = changes.modalityUns ?? {};
+  if (!isPlainRecord(modalityUns)) throw new TypeError("The modalities' uns changes are a record by modality.");
+  for (const [name, keys] of Object.entries(modalityUns)) {
+    if (modalities === null || !modalities.some(modality => modality.name === name)) {
+      throw new TypeError(`'${name}' is not a modality of the dataset, so no uns key of it is removed.`);
+    }
+    if (!isPlainRecord(keys)) throw new TypeError(`The uns changes of the modality '${name}' are a record of keys.`);
+    for (const [key, value] of Object.entries(keys)) {
+      if (value !== null) throw new TypeError(`uns['${key}'] of the modality '${name}' is changed: a copy only removes a modality's uns keys (null).`);
+    }
+  }
+
   // uns['cellucid']: its keys, and the record as written.
   const given = changes.cellucid ?? null;
   if (given !== null && !isPlainRecord(given)) throw new TypeError("The uns['cellucid'] changes are a record of keys.");
@@ -394,6 +408,7 @@ export function requireCopyChanges(changes, { root, nObs, modalities, sourceCell
     varAxis,
     varModality,
     uns: Object.fromEntries(Object.entries(uns).map(([key, value]) => [key, packedUnsValue(value, `uns['${key}']`)])),
+    modalityUns,
     cellucid: Object.keys(cellucid).length === 0 ? null : cellucid,
     notes,
   };

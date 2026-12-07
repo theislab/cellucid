@@ -21,6 +21,9 @@ import { QC_FLAGS, QC_THRESHOLD_PARTS, exampleMetrics } from '../assets/js/numer
 import { QC_PASS, pushLargest, sumsOfLargest } from '../assets/js/numerics/programs/qc-pass.js';
 import { HVG_PASS, totalsOf } from '../assets/js/numerics/programs/hvg-pass.js';
 import { HVG_SELECT } from '../assets/js/numerics/programs/hvg-select.js';
+import { GROUP_MEDIANS } from '../assets/js/numerics/programs/group-medians.js';
+import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
+import { MOMENT_WIDTH } from '../assets/js/numerics/pass/moments.js';
 import { loessFit, loessWindowOf, loessWorkLengthOf } from '../assets/js/numerics/loess.js';
 import { pearsonResidual } from '../assets/js/numerics/pass/pearson.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
@@ -440,4 +443,149 @@ test('hvg: every flavour by cells and by genes, cut anywhere, over a shuffled sc
       }
     }
   }
+});
+
+test('hvg: each batch scaled to its own target is that batch alone at that target, bit for bit; a cell of no batch has no value', () => {
+  const rng = makeStream(17);
+  const rows = Array.from({ length: 70 }, (_, cell) => Array.from({ length: 9 }, () => (cell === 5 ? 0 : rng.unit() < 0.5 ? 1 + rng.below(20) : 0)));
+  const codes = Array.from({ length: 70 }, (_, cell) => (cell % 11 === 3 ? -1 : cell % 3));
+  const targets = Float64Array.of(1234.5, 70, 1e6);
+  const matrix = matrixOf(rows);
+  const params = { flavor: 'seurat', values: 'norm', targetSum: null, logBase: null, batches: 3 };
+  for (const orientation of [BY_CELLS, BY_GENES]) {
+    const { outputs } = runInline(HVG_PASS, {
+      params,
+      inputs: { X: blocksOf(matrix, { orientation, slotEntries: 40, unitEntries: 9 }), scopeRow: new Uint32Array(0), totals: totalsOf(matrix), batchOf: Int32Array.from(codes), batchTarget: targets },
+      guard: true,
+    });
+    for (let b = 0; b < 3; b++) {
+      const own = matrixOf(rows.filter((_, cell) => codes[cell] === b));
+      const alone = runInline(HVG_PASS, {
+        params: { ...params, targetSum: targets[b], batches: 1 },
+        inputs: { X: blocksOf(own, { orientation }), scopeRow: new Uint32Array(0), totals: totalsOf(own), batchOf: new Int32Array(0) },
+      }).outputs;
+      for (let gene = 0; gene < 9; gene++) {
+        const at = (gene * 4 + b) * MOMENT_WIDTH;
+        assert.equal(bitsOf(outputs.moments.subarray(at, at + MOMENT_WIDTH)), bitsOf(alone.global.subarray(gene * MOMENT_WIDTH, (gene + 1) * MOMENT_WIDTH)), `batch ${b}, gene ${gene}`);
+      }
+    }
+    // The cells of no batch are counted in their slot, and none of them has a value: each entry is missing.
+    assert.equal(outputs.cells[3], codes.filter(code => code < 0).length);
+    for (let gene = 0; gene < 9; gene++) {
+      const entries = rows.filter((row, cell) => codes[cell] < 0 && row[gene] > 0).length;
+      assert.equal(outputs.moments[(gene * 4 + 3) * MOMENT_WIDTH + 2], 0, `gene ${gene}: no value of a cell of no batch`);
+      assert.equal(outputs.moments[(gene * 4 + 3) * MOMENT_WIDTH + 3], outputs.cells[3] - entries, `gene ${gene}: its cells' entries missing`);
+    }
+  }
+  // A target a batch is of normalised values, and takes the place of one target sum.
+  const refused = (changed, words) => assert.throws(() => runInline(HVG_PASS, {
+    params: { ...params, ...changed },
+    inputs: { X: blocksOf(matrix), scopeRow: new Uint32Array(0), totals: totalsOf(matrix), batchOf: Int32Array.from(codes), batchTarget: targets },
+  }), error => error.message.includes(words), words);
+  refused({ targetSum: 1e4 }, 'targetSum is null');
+  refused({ batches: 2 }, 'one a batch');
+});
+
+test('hvg: each batch its own selection: one batch with no floor selects as the run of no batch; with a floor, each batch selects as its genes in enough cells alone; the union and each gene\'s place', () => {
+  const rng = makeStream(23);
+  const rows = Array.from({ length: 120 }, (_, cell) => Array.from({ length: 40 }, (_, gene) => {
+    const rate = gene % 7 === 2 ? 0.03 : 0.25 + 0.5 * ((gene * 7 + (cell % 3) * 11) % 13) / 13;
+    return rng.unit() < rate ? 1 + rng.below(gene % 5 === 0 ? 30 : 6) : 0;
+  }));
+  const cutoffs = { flavor: 'seurat', values: 'norm', targetSum: 10, nTop: 0, nBins: 8 };
+  // One batch, no floor: the run of no batch, by cut-offs.
+  const plain = selectionOf(rows, { ...cutoffs, minCells: 0 }).select.outputs;
+  const one = selectionOf(rows, { ...cutoffs, minCells: 0, codes: rows.map(() => 0), combine: 'each' }).select;
+  assert.deepEqual([...one.outputs.positions.subarray(0, one.summary.selected)], chosen(plain.highlyVariable));
+  assert.ok(one.summary.selected > 2, 'the planted genes vary');
+  // Three batches with a floor of 3 cells: each batch's genes are those it selects alone over its genes in enough cells.
+  const codes = rows.map((_, cell) => (cell % 17 === 0 ? -1 : cell % 3));
+  const { select } = selectionOf(rows, { ...cutoffs, minCells: 3, codes, combine: 'each' });
+  const union = [...select.outputs.positions.subarray(0, select.summary.selected)];
+  const own = [];
+  for (let b = 0; b < 3; b++) {
+    const cells = rows.filter((_, cell) => codes[cell] === b);
+    const kept = Array.from({ length: 40 }, (_, gene) => gene).filter(gene => cells.filter(row => row[gene] > 0).length >= 3);
+    // The batch alone on its genes in enough cells, each cell scaled by its total over every gene as the batched pass does.
+    const filtered = matrixOf(cells.map(row => kept.map(gene => row[gene])));
+    const pass = runInline(HVG_PASS, {
+      params: { flavor: 'seurat', values: 'norm', targetSum: 10, logBase: null, batches: 1 },
+      inputs: { X: blocksOf(filtered), scopeRow: new Uint32Array(0), totals: totalsOf(matrixOf(cells)), batchOf: new Int32Array(0) },
+    }).outputs;
+    const alone = runInline(HVG_SELECT, {
+      params: { flavor: 'seurat', batches: 1, batched: false, nTop: 0, minCells: 0, nBins: 8, minMean: 0.0125, maxMean: 3, minDisp: 0.5, maxDisp: null },
+      inputs: { moments: pass.moments, global: pass.global, batchStat: pass.batchStat, cells: pass.cells },
+    }).outputs;
+    own.push(chosen(alone.highlyVariable).map(at => kept[at]));
+    assert.equal(select.outputs.selectedOf[b], own[b].length, `batch ${b}'s count`);
+    // Its place among its genes, in the union's order.
+    const places = union.map((gene, at) => select.outputs.member[at * 3 + b]);
+    assert.deepEqual(union.filter((gene, at) => places[at] >= 0), own[b], `batch ${b}'s genes`);
+    assert.deepEqual(places.filter(place => place >= 0), own[b].map((_, place) => place), `batch ${b}'s places`);
+  }
+  assert.deepEqual(union, [...new Set(own.flat())].sort((a, b) => a - b), 'the union, ascending');
+  assert.ok(own.every(genes => genes.length > 0) && own.some(genes => genes.length !== own[0].length), 'the batches select genes of their own');
+  // By a number asked: each batch takes exactly that many of its own genes, and the union may hold more.
+  const top = selectionOf(rows, { ...cutoffs, nTop: 4, minCells: 3, codes, combine: 'each' }).select;
+  assert.deepEqual([...top.outputs.selectedOf], [4, 4, 4]);
+  assert.ok(top.summary.selected >= 4 && top.summary.selected <= 12);
+  // Each batch's own selection is of the flavours that select by dispersion.
+  assert.throws(() => selectionOf(rows, { flavor: 'deviance', nTop: 3, codes, combine: 'each' }), /dispersions/);
+});
+
+test('matrix-totals in groups: each cell\'s total and genes over its own group\'s genes, none for a cell of no group; by cells and by genes, cut anywhere, the same bytes', () => {
+  const rng = makeStream(29);
+  const rows = Array.from({ length: 50 }, (_, cell) => Array.from({ length: 10 }, () => (cell === 7 ? 0 : rng.unit() < 0.5 ? 1 + rng.below(9) : 0)));
+  const matrix = matrixOf(rows);
+  const genes = [0, 2, 3, 5, 6, 8, 9];
+  // Group 0 reads the stream's genes at even places, group 1 those at places under 4.
+  const member = new Int32Array(genes.length * 2).fill(-1);
+  const counts = [0, 0];
+  genes.forEach((_, at) => {
+    if (at % 2 === 0) member[at * 2] = counts[0]++;
+    if (at < 4) member[at * 2 + 1] = counts[1]++;
+  });
+  const scope = Int32Array.from({ length: 50 }, (_, row) => 49 - row).filter(row => row % 6 !== 4);
+  const groupOf = Int32Array.from(scope, row => (row % 5 === 0 ? -1 : row % 2));
+  const runs = [];
+  for (const orientation of [BY_CELLS, BY_GENES]) {
+    for (const slotEntries of [7, 400]) {
+      runs.push(runInline(MATRIX_TOTALS, {
+        params: { groups: 2 },
+        inputs: { X: blocksOf(matrix, { orientation, scope, genes, slotEntries, unitEntries: 5 }), scopeRow: passOrderOf(scope).scopeRow, genes: new Int32Array(0), groupOf, member },
+        guard: true,
+      }).outputs);
+    }
+  }
+  const { total, nonzero } = runs[0];
+  scope.forEach((row, at) => {
+    const group = groupOf[at];
+    const read = group < 0 ? [] : genes.filter((_, place) => member[place * 2 + group] >= 0);
+    const expected = read.reduce((sum, gene) => sum + rows[row][gene], 0);
+    if (group < 0) assert.ok(Number.isNaN(total[at]) && nonzero[at] === 0, `row ${row}, of no group`);
+    else assert.equal(total[at], expected, `row ${row}'s total`);
+    if (group >= 0) assert.equal(nonzero[at], read.filter(gene => rows[row][gene] > 0).length, `row ${row}'s genes`);
+  });
+  for (const run of runs.slice(1)) for (const name of ['total', 'nonzero']) assert.equal(bitsOf(run[name]), bitsOf(runs[0][name]), name);
+});
+
+test('group-medians: each group\'s median of its kept cells\' values above 0 as numpy takes it (the middle, or the mean of the two middle), the cells kept, a group of none', () => {
+  const values = Float64Array.of(5, 3, 0, 8, 2, 9, 4, 7, 1, 6, 3, 11, 0, 4.5, NaN, 2);
+  const count = Uint32Array.of(3, 4, 5, 2, 3, 3, 9, 3, 3, 1, 3, 3, 3, 3, 3, 3);
+  const groupOf = Int32Array.of(0, 0, 0, 0, 1, 1, 1, 1, 0, 1, -1, 1, 1, 1, 1, 7);
+  const { outputs, summary } = runInline(GROUP_MEDIANS, { params: { groups: 3, least: 3 }, inputs: { values, count, groupOf }, guard: true });
+  const kept = Array.from(groupOf, (code, cell) => (code >= 0 && code < 3 && count[cell] >= 3 ? code : -1));
+  assert.deepEqual([...outputs.kept], kept);
+  const numpyMedian = group => {
+    const above = [...values].filter((value, cell) => kept[cell] === group && value > 0 && Number.isFinite(value)).sort((a, b) => a - b);
+    if (above.length === 0) return NaN;
+    const middle = above.length >> 1;
+    return above.length % 2 === 1 ? above[middle] : (above[middle - 1] + above[middle]) / 2;
+  };
+  assert.deepEqual([...outputs.median], [0, 1, 2].map(numpyMedian));
+  assert.deepEqual([...outputs.cells], [0, 1, 2].map(group => kept.filter(code => code === group).length));
+  assert.deepEqual(summary, { cells: 16, kept: kept.filter(code => code >= 0).length, groupsEmpty: 1 });
+  // An even count: group 0 keeps 5, 3, 1 and a 0 that is no value above 0; group 1 keeps an even six.
+  assert.equal(outputs.median[0], 3);
+  assert.equal(outputs.median[1], (4.5 + 7) / 2);
 });

@@ -13,12 +13,12 @@ import test from 'node:test';
 
 import {
   MIN_DISTINCT_COLOR_DISTANCE,
-  colorDistance,
   distinctColor,
-  isDistinctColor,
+  fillDistinctColors,
   settleDistinctCategoryColors
 } from '../assets/js/data/distinct-colors.js';
-import { getCategoryColor } from '../assets/js/data/palettes.js';
+import { colorDistance } from './helpers/color-distance.mjs';
+import { getCategoryColor, getCategoryColorSeedCount } from '../assets/js/data/palettes.js';
 import {
   buildDeleteToUnassignedTransform,
   buildGroupCategoriesTransform,
@@ -26,14 +26,16 @@ import {
   carryCategoryStateThroughDelete,
   carryCategoryStateThroughGroup
 } from '../assets/js/app/utils/categorical-ops.js';
-import { pageFieldColor, pageFieldPalette } from '../assets/js/app/registries/user-defined-fields.js';
+import { pageFieldPalette } from '../assets/js/app/registries/user-defined-fields.js';
 import { PAGE_COLORS, nextPageColor } from '../assets/js/app/utils/page-colors.js';
-import { rgb01OfHex } from '../assets/js/utils/hex-color.js';
+import { hexOfRgb01, rgb01OfHex } from '../assets/js/utils/hex-color.js';
 import { sourceFiles } from './helpers/source-files.mjs';
 
 const hex = text => rgb01OfHex(text);
 const bytesOf = colors => Uint8Array.from(colors.flatMap(text => [...hex(text)].map(channel => Math.round(channel * 255))));
 const rgbAt = (bytes, index) => [bytes[index * 3] / 255, bytes[index * 3 + 1] / 255, bytes[index * 3 + 2] / 255];
+/** Whether `color` can be told apart from every color of `taken`. */
+const isDistinctColor = (color, taken) => taken.every(other => colorDistance(color, other) >= MIN_DISTINCT_COLOR_DISTANCE);
 const allApart = colors => colors.every((color, index) => isDistinctColor(color, colors.filter((_, other) => other !== index)));
 
 test('the threshold sits between the pairs that read as one and the palettes that read as many', () => {
@@ -117,7 +119,7 @@ test('settling leaves unmarked colors alone and settles the marked in order', ()
   assert.ok(allApart([0, 1, 2, 3].map(index => rgbAt(colors, index))));
 });
 
-test('a field made from highlight pages: the categories beyond its pages are told apart from the pages and each other, the preview\'s colors its', () => {
+test('a field made from highlight pages: the categories beyond its pages are told apart from the pages and each other', () => {
   // Two pages in the palette's first two colors: the third category's place (2) is free, the
   // fourth's (3) too, but a page colored like the palette's third takes that place's color.
   const pages = ['#ff9900', '#ad50e0'];
@@ -125,8 +127,70 @@ test('a field made from highlight pages: the categories beyond its pages are tol
   assert.deepEqual(palette.slice(0, 2), pages.map(hex));
   assert.ok(allApart(palette));
   assert.notDeepEqual(palette[2], [...getCategoryColor(2)], 'the palette\'s third is the second page\'s');
-  for (let index = 0; index < 4; index++) assert.deepEqual(pageFieldColor(pages, index), palette[index], `the preview's color ${index}`);
+  // A longer palette starts with the shorter one: a category's color depends only on those before it.
+  assert.deepEqual(pageFieldPalette(pages, 6).slice(0, 4), palette);
   assert.throws(() => pageFieldPalette(['red'], 2), /#rrggbb/);
+});
+
+// The rule as its definition says it, pair by pair: each new category, in order, its preferred
+// color (its place's, unless said) when told apart from every color given and taken, else the first of the sequence's
+// designed colors and as many after them as there are taken ones and two more, else the
+// farthest. Every comparison converts both colors.
+function givenByDefinition(given, preferredOf = place => getCategoryColor(place)) {
+  const taken = given.filter(color => color !== null);
+  const nearest = color => Math.min(...taken.map(other => colorDistance(color, other)));
+  const choose = place => {
+    if (nearest(preferredOf(place)) >= MIN_DISTINCT_COLOR_DISTANCE) return [...preferredOf(place)];
+    let farthest = null;
+    let farthestDistance = -1;
+    for (let index = 0; index < getCategoryColorSeedCount() + 2 * taken.length + 2; index++) {
+      const distance = nearest(getCategoryColor(index));
+      if (distance >= MIN_DISTINCT_COLOR_DISTANCE) return [...getCategoryColor(index)];
+      if (distance > farthestDistance) [farthest, farthestDistance] = [[...getCategoryColor(index)], distance];
+    }
+    return farthest;
+  };
+  return given.map((color, place) => {
+    if (color !== null) return color;
+    const out = choose(place);
+    taken.push(out);
+    return out;
+  });
+}
+
+/** The median of `runs` timings of `act`, in milliseconds. */
+function medianMs(act, runs = 5) {
+  const times = [];
+  for (let run = 0; run < runs; run++) {
+    const start = performance.now();
+    act();
+    times.push(performance.now() - start);
+  }
+  return times.sort((a, b) => a - b)[Math.floor(runs / 2)];
+}
+
+test('a labeling of 100 categories carried from 70 is colored as the rule says, well under a frame', () => {
+  // A refinement of a 70-type field (a cut of its last type into 31 parts) keeps 69 types'
+  // colors and gives 31: each new one is compared with up to (designed + 2 · taken + 2)
+  // candidates against every taken color.
+  const pages = Array.from({ length: 70 }, (_, index) => hexOfRgb01(getCategoryColor(index)));
+  const given = [...pages.map(hex), ...Array(30).fill(null)];
+  const expected = givenByDefinition(given);
+  // The labeling's (a refinement's, `carried-colors.js`) and a page field's (`pageFieldPalette`).
+  assert.deepEqual(fillDistinctColors(given), expected);
+  assert.deepEqual(pageFieldPalette(pages, 100), expected);
+  // A frame is 16.7 ms at 60 Hz; the page lands a result inside one.
+  for (const act of [() => fillDistinctColors(given), () => pageFieldPalette(pages, 100)]) {
+    const ms = medianMs(act);
+    assert.ok(ms < 8, `${ms.toFixed(1)} ms`);
+  }
+  // Settling 30 marked categories beside 70 kept ones, each marked one preferring a kept color.
+  const bytes = Uint8Array.from([...pages, ...pages.slice(0, 30)].flatMap(text => [...hex(text)].map(channel => Math.round(channel * 255))));
+  const settled = settleDistinctCategoryColors(bytes.slice(), index => index >= 70);
+  const marked = [...Array(100).keys()].map(index => (index < 70 ? rgbAt(bytes, index) : null));
+  const settledByDefinition = givenByDefinition(marked, place => rgbAt(bytes, place));
+  assert.deepEqual([...settled], settledByDefinition.flatMap(color => color.map(channel => Math.round(channel * 255))));
+  assert.ok(medianMs(() => settleDistinctCategoryColors(bytes.slice(), index => index >= 70)) < 8);
 });
 
 test('a new highlight page takes a color told apart from every page there is', () => {

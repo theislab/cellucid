@@ -11,8 +11,7 @@ import { getFieldRegistry } from '../../../utils/field-registry.js';
 import { requireObjectRecord } from '../../../../utils/exact-record.js';
 import { formatBound } from '../../../../utils/format-units.js';
 import { hiddenCategoryCount } from '../../../utils/category-state.js';
-import { getCategoryColor } from '../../../../data/palettes.js';
-import { distinctColor } from '../../../../data/distinct-colors.js';
+import { fillDistinctColors } from '../../../../data/distinct-colors.js';
 
 /**
  * A user field's own palette (`field.palette`: the colors its categories open
@@ -31,17 +30,10 @@ import { distinctColor } from '../../../../data/distinct-colors.js';
 function carriedPalette(palette, before, after) {
   if (!Array.isArray(palette) || palette.length !== before.length) return null;
   const byLabel = new Map(before.map((label, index) => [label, palette[index]]));
-  const carried = after.map(label => {
+  return fillDistinctColors(after.map(label => {
     const kept = byLabel.get(label);
     return kept === undefined ? null : [kept[0], kept[1], kept[2]];
-  });
-  const taken = carried.filter(color => color !== null);
-  return carried.map((color, index) => {
-    if (color !== null) return color;
-    const given = distinctColor(taken, getCategoryColor(index));
-    taken.push(given);
-    return given;
-  });
+  }));
 }
 
 function requireSource(source) {

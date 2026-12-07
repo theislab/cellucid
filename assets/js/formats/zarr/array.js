@@ -60,8 +60,13 @@ function fillIsZero(fill, form) {
  *   known to serve this array's files, or rejects when it hides them (see
  *   `open.js`); null when there is nothing to check. A read waits for it
  *   alongside its own fetches, never before them.
+ * @param {string} [init.cacheId] - What the store's caches (decoded chunks,
+ *   shard indexes, reads in flight) name this node's pieces by: its path by
+ *   default. A node made again for files that changed in place
+ *   (`open.js` `refresh`) has one of its own, so nothing cached of the files
+ *   it replaced is ever read for it.
  */
-export function createArrayNode({ path, name, attrs, meta, store, context, served = null }) {
+export function createArrayNode({ path, name, attrs, meta, store, context, served = null, cacheId = `${path}#` }) {
   const what = `The Zarr array '${path}'`;
   const { shape, chunkShape, type, fill, pipeline, sharding } = meta;
   const rank = shape.length;
@@ -70,7 +75,8 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
   const form = type.form;
   const raw = form === 'bytes-string' || form === 'utf32' || form === 'opaque' || form === 'compound';
   const fillZero = fill.value === null ? true : fillIsZero(fill, form);
-  const cacheId = `${path}#`;
+  /** What the store's cache of shard indexes names the index of the shard file `shardKey` of this node by. */
+  const indexKeyOf = shardKey => `${cacheId}${shardKey}#index`;
   // A chunk stored as its values' bytes (no compressor, no filter, no
   // shard, fixed-size values) is read in part: only the bytes of the
   // elements a read needs, so a read of a few rows of a large chunk -- a
@@ -134,7 +140,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
 
   /** The shard index of `shardKey`: offsets and sizes, -1 for empty inner chunks; null when the shard is absent. */
   function shardIndex(shardKey, options) {
-    const cacheKey = `${shardKey}#index`;
+    const cacheKey = indexKeyOf(shardKey);
     const cached = context.indexes.get(cacheKey);
     if (cached !== undefined) return Promise.resolve(cached);
     const range = sharding.location === 'end' ? { suffix: sharding.indexBytes } : { offset: 0, length: sharding.indexBytes };
@@ -548,7 +554,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     // chunks' mean stored size): what a whole array of hundreds of shards
     // stores costs at most one request, not one per shard.
     const shards = [...byShard];
-    const held = shard => context.indexes.get(`${shard[0]}#index`) !== undefined || store.storedSize(shard[0]) !== null;
+    const held = shard => context.indexes.get(indexKeyOf(shard[0])) !== undefined || store.storedSize(shard[0]) !== null;
     const missing = shards.filter(shard => !held(shard));
     const exact = missing.length <= 1 ? shards : [...shards.filter(held), missing[0]];
     let total = 0;
@@ -625,7 +631,7 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
               rest = Math.floor(rest / shardGrid[axis]);
             }
             const key = sharding.shardKey(coords);
-            if (context.indexes.get(`${key}#index`) === undefined) seen.add(key);
+            if (context.indexes.get(indexKeyOf(key)) === undefined) seen.add(key);
           }
         }
       }

@@ -59,7 +59,7 @@ import { HANDOFF_WINDOW, pieceLength } from './handoff.js';
 import { STREAM_SLOTS } from './inline.js';
 import { ARENA_PAGE_BYTES, FoldTiles, MEMORY32_BYTES, RangeList, chainLayout } from './layout.js';
 import { scratchHeldBytes, scratchSlotsOf } from './scratch.js';
-import { UnitRuns, shareHeldBytes, streamSharesOf } from './share.js';
+import { SharesMade, UnitRuns, shareHeldBytes } from './share.js';
 
 /**
  * @typedef {Object} StepRequest
@@ -275,24 +275,16 @@ function streamsOfStep(program, params, lengths, cuts, at, before, members) {
 }
 
 /**
- * The plan of a chain on `workers` workers at most.
+ * Each step of a chain on `workers` workers at most as `planChain` plans
+ * it, before its layout and its memory: its shape, buffers, members and
+ * streams. What reads a step's declared buffers alone (a price sizing what
+ * a later step is handed) asks this, not the whole plan.
  *
  * @param {ReadonlyArray<StepRequest>} steps
  * @param {{transport: 'shared'|'handed', workers: number}} how
- * @returns {{steps: StepPlan[], members: number, arenaBytes: number, heldBytes: number, meshBytes: number, memory: boolean, wide: boolean}}
- *   `members`: the most workers a step runs on; `arenaBytes`: one arena;
- *   `heldBytes`: what the run holds at its peak, every worker's part counted:
- *   one arena on shared memory, one a worker otherwise (in whole pages where
- *   it is a WebAssembly memory), and the largest of
- *   what a step holds beside them (handed over its members' shares of its
- *   streams' blocks, the scratch its members make, the pieces its calls
- *   send, which come and go as the calls are made, the arrays its
- *   members hold for its calls, and the pieces of its inputs as they are
- *   fed); `meshBytes`: the
- *   most a step's pieces take (`meshBytesOf`); `memory`: the arena is a
- *   WebAssembly memory; `wide`: a 64-bit one
+ * @returns {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'|'spillBytes'>>}
  */
-export function planChain(steps, { transport, workers }) {
+export function stepsPlanned(steps, { transport, workers }) {
   if (transport !== 'shared' && transport !== 'handed') throw new TypeError(`A chain runs 'shared' or 'handed', not '${String(transport)}'.`);
   if (!Number.isSafeInteger(workers) || workers < 1) throw new RangeError('A chain runs on one worker or more.');
   if (!Array.isArray(steps) || steps.length === 0) throw new TypeError('A chain has at least one step.');
@@ -325,12 +317,37 @@ export function planChain(steps, { transport, workers }) {
       streamsInArena: shared, outputStreams, streamLinks, streamsFrom,
     });
   });
+  return plans;
+}
+
+/**
+ * The plan of a chain on `workers` workers at most.
+ *
+ * @param {ReadonlyArray<StepRequest>} steps
+ * @param {{transport: 'shared'|'handed', workers: number, made?: SharesMade}} how - `made`: the streams' shares made
+ *   for the plans tried before, where a planner tries this chain more than once (a new one: none)
+ * @returns {{steps: StepPlan[], members: number, arenaBytes: number, heldBytes: number, meshBytes: number, memory: boolean, wide: boolean}}
+ *   `members`: the most workers a step runs on; `arenaBytes`: one arena;
+ *   `heldBytes`: what the run holds at its peak, every worker's part counted:
+ *   one arena on shared memory, one a worker otherwise (in whole pages where
+ *   it is a WebAssembly memory), and the largest of
+ *   what a step holds beside them (handed over its members' shares of its
+ *   streams' blocks, the scratch its members make, the pieces its calls
+ *   send, which come and go as the calls are made, the arrays its
+ *   members hold for its calls, and the pieces of its inputs as they are
+ *   fed); `meshBytes`: the
+ *   most a step's pieces take (`meshBytesOf`); `memory`: the arena is a
+ *   WebAssembly memory; `wide`: a 64-bit one
+ */
+export function planChain(steps, { transport, workers, made = new SharesMade() }) {
+  const shared = transport === 'shared';
+  const plans = stepsPlanned(steps, { transport, workers });
   const layout = chainLayout(plans);
   /** Handed over, each step's streams' shares, by stream. */
   // Handed over, each member holds its share of a stream it is filled; an output stream, and one read in place, lie in
   // every member's arena (counted with the arenas).
   const filledOf = (plan, at) => Object.keys(plan.streams).filter(name => layout.steps[at].streams[name].source === 'filled');
-  const shares = plans.map((plan, at) => (shared ? {} : Object.fromEntries(filledOf(plan, at).map(name => [name, streamSharesOf(plan.program, plan.S, plan.streams, name, plan.members)]))));
+  const shares = plans.map((plan, at) => (shared ? {} : Object.fromEntries(filledOf(plan, at).map(name => [name, made.of(plan.program, plan.S, plan.streams, name, plan.members)]))));
   const streamBytes = plans.map((plan, at) => Object.freeze(Object.fromEntries(Object.keys(plan.streams).map(name => [name, shared || layout.steps[at].streams[name].source !== 'filled'
     ? layout.steps[at].streams[name].bytes * (shared ? 1 : plan.members)
     : shareHeldBytes(

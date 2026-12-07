@@ -11,10 +11,10 @@
  *
  * A non-finite value (NaN, an infinity) is a missing measurement — a MuData
  * modality's cell the assay did not measure, a layer holding NaN — and is
- * left out of every number as differential expression, markers, signatures
- * and UCell leave it out (`gene-statistics.js`): it adds nothing to a sum, a
- * count or a bin, and the group's measured cells, which every share and mean
- * divides by, do not count it.
+ * left out of every number as differential expression and markers
+ * (`gene-statistics.js`) and the scores (`numerics/scores/`) leave it out: it
+ * adds nothing to a sum, a count or a bin, and the group's measured cells,
+ * which every share and mean divides by, do not count it.
  *
  * @module analysis/operations/group-expression-summary
  */

@@ -1,7 +1,6 @@
 /**
  * @fileoverview Stream a run's genes to worker tasks: the one loop marker
- * discovery, differential expression, the gene-moments pass, the dot plot
- * and UCell share.
+ * discovery, differential expression and the dot plot share.
  *
  * Genes go to the workers in tasks of `tuner.genesPerTask()` genes
  * (`run-tuner.js`), read:
@@ -109,10 +108,9 @@ export function taskGenes(task, transform = null) {
  * @property {number[]} indices - The genes' positions in the run's list
  * @property {string[]} genes - The genes
  * @property {number|null} worker - The worker the genes were delivered to,
- *   null for genes read here (any worker) or delivered to every worker
+ *   null for genes read here (any worker)
  * @property {Object|null} delivery - What the task names its genes by
- *   (`{route, id, generation}`, or `{route, id, generations}` for a split
- *   delivery), null for genes read here
+ *   (`{route, id, generation}`), null for genes read here
  * @property {Array|null} columns - The genes read here whole, each its own
  *   to transfer (a shared column is copied), null otherwise
  * @property {Object|null} block - The genes read here in the run's cells
@@ -162,10 +160,6 @@ function requireGeneList(genes) {
  * @param {ReturnType<typeof createRunTuner>} options.tuner
  * @param {import('../data/gene-route.js').GeneRoute|null} options.route -
  *   The run's gene route, or null to read the genes here
- * @param {Uint32Array|null} [options.split] - Deliver each task's genes to
- *   every worker of the route, each the range of cells `split[w]` to
- *   `split[w + 1]` (`data/gene-delivery.js` `ranges`); null: each task's
- *   genes go to one worker
  * @param {Uint32Array|null} [options.cells] - Read each task's genes in
  *   these cells only (distinct cell positions; the block's positions index
  *   them), each read as many tasks as the memory gate has room for; null:
@@ -196,7 +190,6 @@ export async function runGeneStream({
   genes,
   tuner,
   route,
-  split = null,
   cells = null,
   matrix = 'mapped',
   values: runValues = undefined,
@@ -210,9 +203,8 @@ export async function runGeneStream({
 }) {
   requireGeneList(genes);
   if (route === undefined) throw new TypeError('A gene stream names its route, or null to read its genes here');
-  if (split !== null && route === null) throw new TypeError('A split gene stream delivers over a route');
-  if (cells !== null && (!(cells instanceof Uint32Array) || split !== null)) {
-    throw new TypeError('A gene stream over some cells names them as a Uint32Array, and is not split');
+  if (cells !== null && !(cells instanceof Uint32Array)) {
+    throw new TypeError('A gene stream over some cells names them as a Uint32Array');
   }
   const pointCount = dataLayer.state.pointCount;
   // Genes per task as the tuner sizes them now: from each gene's densest
@@ -244,12 +236,11 @@ export async function runGeneStream({
   // memory gate holds (a read by cell decodes its rows whatever its genes).
   const readAhead = () => (cells === null ? tuner.prefetchDepth() : tuner.bufferedTasks());
   // One read of delivered genes serves a task on each worker (each task's
-  // genes go to its own worker); a split read, every worker's part of one; a
-  // read here, one task. A read over some cells takes every task the gate
+  // genes go to its own worker); a read here, one task. A read over some cells takes every task the gate
   // has room for (`roomToRead`: half the gate at least).
   const tasksPerRead = here => {
     if (cells !== null) return Math.max(1, readAhead() - tasksBeingRead - ready.length);
-    return here || route === null || split !== null ? 1 : route.workerCount;
+    return here || route === null ? 1 : route.workerCount;
   };
   const nextReadGenes = () => {
     if (readAgain.length > 0) return { indices: readAgain.splice(0, perTask() * tasksPerRead(false)), local: false };
@@ -366,17 +357,6 @@ export async function runGeneStream({
 
   const deliver = async (indices, perTask) => {
     const keys = indices.map(index => genes[index]);
-    if (split !== null) {
-      const id = route.nextDeliveryId();
-      const generations = route.generations();
-      const { bytes } = await dataLayer.deliverGeneColumns(keys, {
-        route: route.id, id, split, generations,
-      }, { priority, signal: reads.signal, owner, matrix });
-      return {
-        tasks: [{ indices, genes: keys, worker: null, delivery: { route: route.id, id, generations }, columns: null, block: null }],
-        bytes: bytes.reduce((sum, value) => sum + value, 0),
-      };
-    }
     // Each task's genes, a run of the read, to the worker with the fewest
     // genes outstanding.
     const runs = [];
@@ -499,74 +479,4 @@ export async function runGeneStream({
   throwIfAborted(signal);
   if (failure !== null) throw failure;
   return !stopped && !stop?.aborted && isCurrent();
-}
-
-/**
- * Visit `genes` here, whole columns (`DataLayer.readGeneColumns`), in the
- * run's order: the pass of an analysis that computes on this thread over
- * many genes (signature scores). The genes are read a batch at a time, each
- * as many as the run's buffered genes may hold (the tuner's memory gate,
- * `bufferedTasks`, at the bytes a gene measured; until one is measured, its
- * densest form over every open cell), and the batch is counted in the
- * `analysis` share while it is held (`GENES_IN_FLIGHT_LABEL`). A gene's
- * column is let go once visited.
- *
- * @param {object} options
- * @param {Object} options.dataLayer
- * @param {string[]} options.genes - Distinct gene keys (of `matrix`)
- * @param {(gene: string, column: Float32Array|{length: number, indices: Uint32Array, values: Float32Array}, index: number) => (boolean|void|Promise<boolean|void>)} options.visit -
- *   Takes each gene in turn (read only: a dense column may be a view's);
- *   false stops the pass
- * @param {string} [options.matrix='mapped']
- * @param {import('../operations/task-values.js').RunValues|null} [options.values] - The
- *   values the genes are given in (`DataLayer.runValues`); the matrix's now when omitted
- * @param {string|null} [options.owner] - The job the reads are for
- * @param {AbortSignal|null} [options.signal]
- * @param {() => boolean} [options.isCurrent]
- * @param {(cleanup: () => void) => void} [options.registerInvalidationCleanup]
- * @returns {Promise<boolean>} False when the pass stopped (the request is no
- *   longer current, or `visit` said so)
- */
-export async function visitGeneColumnsHere({
-  dataLayer,
-  genes,
-  visit,
-  matrix = 'mapped',
-  values = undefined,
-  owner = null,
-  signal = null,
-  isCurrent = () => true,
-  registerInvalidationCleanup,
-}) {
-  requireGeneList(genes);
-  if (typeof visit !== 'function') throw new TypeError('A gene pass visits each gene with a function');
-  if (genes.length === 0) return isCurrent();
-  const tuner = createRunTunerFor(dataLayer, 1, genes.length);
-  let held = 0;
-  const stopCounting = registerResidentHolder('analysis', {
-    label: GENES_IN_FLIGHT_LABEL,
-    bytes: () => held,
-    trim: () => null,
-  });
-  try {
-    for (let first = 0; first < genes.length;) {
-      if (!isCurrent()) return false;
-      const batch = genes.slice(first, first + Math.max(1, tuner.bufferedTasks() * tuner.genesPerTask()));
-      const readStart = performance.now();
-      const columns = await dataLayer.readGeneColumns(batch, { isCurrent, registerInvalidationCleanup, signal, owner, matrix, values });
-      held = columns.reduce((sum, column) => sum + columnBytes(column), 0);
-      noteMemoryChanged();
-      tuner.observeRead({ bytes: held, ms: performance.now() - readStart, genes: batch.length });
-      for (let k = 0; k < batch.length; k++) {
-        if ((await visit(batch[k], columns[k], first + k)) === false || !isCurrent()) return false;
-        held -= columnBytes(columns[k]);
-        columns[k] = null;
-      }
-      first += batch.length;
-    }
-    return isCurrent();
-  } finally {
-    stopCounting();
-    noteMemoryChanged();
-  }
 }

@@ -1,0 +1,110 @@
+/**
+ * Suo (the developing human immune system, 561,947 cells) from the datasets'
+ * catalog, opened as a person opens a sample, every cell of it: the specs at
+ * Suo share it (the scale bar, a computation never holding the page, the
+ * gestures and scores on Suo, workflow 3). A host on this machine serves the
+ * datasets checkout's catalog with Suo's store held in memory
+ * (`helpers/datasets-host.mjs`), so a measured run waits on the product and
+ * not on this machine's disk.
+ *
+ * The device a test runs on may open a share of Suo's cells (the page plans
+ * the cells to open from the memory it is told it has): every opener raises
+ * it to every cell, as Subsampling's Cells to open does.
+ */
+import path from 'node:path';
+
+import { expect } from './test.mjs';
+import { act } from './compute-rows.mjs';
+import { DATASETS, SAMPLES, serveDatasets } from './datasets-host.mjs';
+import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
+import { serveIsolated } from './isolation.mjs';
+import { DEPLOYED_APP_ORIGIN } from './origins.mjs';
+import { openCollapsedPanels, openSessionSectionsOnLoad } from './panels.mjs';
+import { waitForHistory } from './state-history.mjs';
+import { dismissWelcome } from './welcome.mjs';
+
+export const SUO_CELLS = 561_947;
+export const SUO_NAME = 'Developing human immune system (Suo)';
+/** Suo's Zarr folder in the datasets checkout. */
+export const SUO_STORE = path.join(DATASETS, SAMPLES.suo);
+/** How long Suo's opening, or raising its share to every cell, may take on a loaded machine. */
+const OPENING_MS = 240_000;
+
+/** The datasets' host with Suo's store held in memory; the caller stops it (`stopServing`). */
+export const serveSuo = () => serveDatasets({ held: [SAMPLES.suo] });
+
+/** Stop a host `serveSuo` (or `serveDatasets`) started, its open connections with it. */
+export async function stopServing(server) {
+  server.closeAllConnections();
+  await new Promise(resolve => server.close(resolve));
+}
+
+/**
+ * Every cell of the dataset open, the page at rest: a share the device
+ * opened on is raised to every cell.
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function openEveryCell(page) {
+  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: OPENING_MS }).toBeGreaterThan(0);
+  await waitForHistory(page);
+  await whenActionsDone(page);
+  if (await page.evaluate(() => window._cellucidState.pointCount) !== SUO_CELLS) {
+    expect((await act(page, 'cells.open', { mode: 'all' })).refused, 'every cell opened').toBeUndefined();
+  }
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: OPENING_MS }).toBe(SUO_CELLS);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page, { timeout: OPENING_MS });
+}
+
+/**
+ * Suo opened from `server` (`serveSuo`) by the catalog's link, every cell of
+ * it, at rest.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {import('node:http').Server} server
+ * @param {{
+ *   context?: import('@playwright/test').BrowserContext,
+ *   isolated?: boolean|null,
+ *   deployed?: boolean,
+ *   acceptance?: string|null,
+ *   sections?: boolean,
+ *   panels?: boolean,
+ * }} [opening] - `isolated`: the page served with the isolation headers (it shares memory with its workers) or
+ *   without them (it hands buffers over), with `context`; null leaves the run's own serving. `deployed`: opened as a
+ *   deployed site (`DEPLOYED_APP_ORIGIN`: the page bundle, each worker from its one bundle file), as a measured run
+ *   is. `acceptance`: names the opening in the start address. `sections`: the session's sections open from the
+ *   start. `panels`: every collapsed panel open once it is at rest, as a walk reads them.
+ */
+export async function openSuo(page, server, { context = null, isolated = null, deployed = false, acceptance = null, sections = false, panels = false } = {}) {
+  if (isolated !== null) await serveIsolated(context, isolated);
+  if (sections) await openSessionSectionsOnLoad(page);
+  const catalog = `http://127.0.0.1:${server.address().port}/`;
+  const query = `?sampleCatalog=${encodeURIComponent(catalog)}&dataset=suo${acceptance === null ? '' : `&acceptance=${acceptance}`}`;
+  await page.goto(`${deployed ? DEPLOYED_APP_ORIGIN : ''}/${query}`, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText(SUO_NAME, { timeout: OPENING_MS });
+  await openEveryCell(page);
+  if (panels) await openCollapsedPanels(page);
+  if (isolated !== null) expect(await page.evaluate(() => globalThis.crossOriginIsolated), 'the page shares memory with its workers').toBe(isolated);
+}
+
+/**
+ * Suo opened from a folder of this computer, Open… › Folder…, as a person
+ * opens it: the folder's picker answers with it (`helpers/private-folder.mjs`
+ * `answerFolderPicker`, its files written there by `writeFolder`). Every cell
+ * of it, at rest, its panels open.
+ *
+ * @param {import('@playwright/test').Page} page
+ */
+export async function openSuoFolder(page) {
+  await openCollapsedPanels(page);
+  // A dataset open already may be Suo by its link: the folder's is the next one the page opens.
+  const before = await page.evaluate(() => window._cellucidState?.getDatasetGeneration() ?? -1);
+  await page.locator('#user-data-open-btn').click();
+  await page.locator('#user-data-folder-item').click();
+  await expect.poll(() => page.evaluate(() => window._cellucidState?.getDatasetGeneration() ?? -1), { timeout: OPENING_MS }).toBeGreaterThan(before);
+  await expect(page.locator('#dataset-name')).toHaveText(SUO_NAME, { timeout: OPENING_MS });
+  await openEveryCell(page);
+  await openCollapsedPanels(page);
+}

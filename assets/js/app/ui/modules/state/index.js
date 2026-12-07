@@ -1262,7 +1262,8 @@ export function initStateSection({
         case 'pseudocode': void sharing.copyPseudocode(null); break;
         case 'methods': void sharing.copyMethods(); break;
         case 'report': sharing.printReport(dom.menuButton); break;
-        // Its progress, outcome and refusals are told by the action itself (`history/anndata-copy-save.js`).
+        // The action asks where (`save-anndata-dialog.js`) and tells its progress, outcome and refusals itself
+        // (`history/anndata-copy-save.js`); a cancel says nothing more.
         case 'anndata': void actions.act('history.anndata.save').catch(() => {}); break;
         case 'replay': saved.open(dom.menuButton); break;
         case 'tracker': void ops.startTracker(); break;

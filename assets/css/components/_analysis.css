@@ -1876,6 +1876,48 @@
   display: none;
 }
 
+/* The drawing mode of a family row (`app/compute/ui/gestures/draw-mode.js`): its toggle with its (i) on one
+   line; while it is on, the tools, one status line that never wraps (words of a known length: the names of
+   the data are behind the (i)), and the Scrub's slider or the button that computes its ladder. */
+.compute-draw-slot:empty {
+  display: none;
+}
+
+.compute-draw,
+.compute-draw-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--control-block-gap);
+}
+
+.compute-draw-panel[hidden],
+.compute-draw-scrub[hidden] {
+  display: none;
+}
+
+.compute-draw-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.compute-draw-tools {
+  align-self: flex-start;
+}
+
+.compute-draw-status {
+  min-width: 0;
+  min-height: calc(var(--leading-normal) * 1em);
+  margin: 0;
+  white-space: nowrap;
+}
+
+/* The rungs a search tested, behind the (i): none while nothing was searched. */
+.compute-draw-rungs:empty {
+  display: none;
+}
+
 /* Run, with Cancel beside it while a run of the family is under way; a result's actions.
    One line each: a result's are quiet buttons, which never wrap, with Remove at the far end. */
 .compute-actions,
@@ -1972,10 +2014,11 @@
   line-height: var(--leading-normal);
 }
 
-/* A scanpy line is code (a `code` element), as long as its arguments: it breaks where it must and is never cut off. */
-.compute-scanpy {
+/* A reference's lines are code (a `code` element), as long as their arguments: they break where they must and are
+   never cut off. */
+.compute-reference-line {
   font-size: var(--type-hint);
-  /* Lines of Python: shown, and copied, with their breaks and indents. */
+  /* Lines of Python or R: shown, and copied, with their breaks and indents. */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

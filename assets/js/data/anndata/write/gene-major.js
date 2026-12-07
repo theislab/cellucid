@@ -86,7 +86,7 @@ async function* rowWindows(indptr, rows, entries, readOptions, label) {
  * Write the gene-major copy of the cell-major sparse matrix `matrix`
  * (a `csr_matrix` group) at `path`.
  *
- * @param {import('./ready-writer.js').CellucidReadyWriter} writer
+ * @param {import('./ready-writer.js').ReadyElementWriter} writer
  * @param {string} path
  * @param {Object} matrix - The source group (`data`, `indices`, `indptr`, attribute `shape`)
  * @param {{shape: [number, number], budgetBytes: number, slabBytes?: number, readOptions?: Object,

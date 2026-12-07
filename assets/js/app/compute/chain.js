@@ -43,6 +43,16 @@
  *   names it (`streams: { D: { from: { step, stream } } }`): the engine
  *   holds it in the run or keeps it aside, which the run's taker and fill
  *   serve (`MethodSteps.outputStreams`, `streamReads`).
+ * - **A ladder** (a method's sweep, `methods/define-method.js`) is one
+ *   method of the run whose chain its kernel lays out at every value it
+ *   computes (`sweep`: `kernel.sweepChain`), each value's result given its
+ *   share of what that chain made by the run (`kernel.sweepSplit`).
+ * - **A search** (`search.js`) is one method of a run of its own whose
+ *   chain its kernel lays out for what is searched (`search`:
+ *   `kernel.searchChain`); it answers numbers and makes no result.
+ *   `kernelChain` is the one place a method's own chain is asked for.
+ * - An array a kernel hands its chain from the page (`given`: a search's
+ *   sides) is **filled** as it is, at its own length (`MethodSteps.given`).
  * - **A method's chain in two parts** (`part`: the first step of the second
  *   part). What the steps before it make sizes the steps from it (Palantir's
  *   waypoints, a count known once they are sampled, are the rows of the
@@ -52,6 +62,16 @@
  *   plans the two as one chain, at the lengths the outputs are declared:
  *   the most they can hold. A method in two parts is the last of the chain
  *   it runs on (`price.js` `chainSplit`).
+ * - **A second part made from what the first made** (`second`: a sample's
+ *   cells and genes, known once the first part counted and selected them,
+ *   are the sizes and the groups of the second part's programs). Its
+ *   kernel lays the second part out at the most each size can be, which
+ *   is what a price plans, and says how the run makes it once the first
+ *   part ran (`second.make`, of what the method reads of its first part:
+ *   `reads`): each step's params where they differ, and the arrays it hands
+ *   the second part from the page (`second.inputs`, laid out at the most
+ *   they hold). The run lays the second part out at those
+ *   (`secondPartMade`, `partSteps`).
  * - An output a method gives or reads is read by the run before the first
  *   step the engine no longer holds it for starts (`outputsLeaving`): the
  *   engine holds an output up to its last reader in the chain, and no
@@ -65,6 +85,7 @@
 
 import { fillHandoff, readHandoff } from '../../numerics/engine/handoff.js';
 import { ELEMENTS } from '../../numerics/program.js';
+import { formatCountOf } from '../../utils/format-units.js';
 
 /**
  * @typedef {Object} RunMethod - One method of a run
@@ -75,7 +96,25 @@ import { ELEMENTS } from '../../numerics/program.js';
  * @property {Record<string, {method: number, output: string}>} [feeds] - By input role: the earlier method of the
  *   run (its index) whose output this input reads
  * @property {Record<string, Pass>} [passes] - By pass (`passKey`): how the stream of a matrix and gene set is cut
+ * @property {ReadonlyArray<number>|null} [sweep] - The values of a ladder it computes, ascending (`kernel.sweepChain`);
+ *   absent or null: one run of its recipe
+ * @property {Object|null} [search] - What a search looks for (`kernel.searchChain`, `search.js`); absent or null: no
+ *   search
  */
+
+/**
+ * A method's own chain (`kernels/<id>.js` `chain`), a ladder's at the
+ * values it computes (`sweepChain`), or a search's (`searchChain`): what the
+ * run, its price and its passes all lay out.
+ *
+ * @param {{method: {kernel: {chain: Function, sweepChain?: Function, searchChain?: Function}}, resolved: Object, shape: Object,
+ *   sweep?: ReadonlyArray<number>|null, search?: Object|null}} of
+ * @param {Record<string, {width: number|null}>} [fed]
+ */
+export function kernelChain({ method, resolved, shape, sweep = null, search = null }, fed = {}) {
+  if (search !== null) return method.kernel.searchChain(resolved, shape, search, fed);
+  return sweep === null ? method.kernel.chain(resolved, shape, fed) : method.kernel.sweepChain(resolved, shape, sweep, fed);
+}
 
 /**
  * The name of the pass a stream reads: the method's `expression` input
@@ -110,6 +149,8 @@ export const passKey = (matrix, genes) => (genes === null || genes === undefined
  *   `diagonal`; a gene selection's `positions`; the matrix's stream, `matrix` or `matrix@<genes>`, its `order` and
  *   its cells' stored `totals`), a stream's and an order's with the pass it is of
  * @property {Array<{step: number, input: string}>} empties - The engine inputs handed over with no element (`emptyFill`)
+ * @property {Array<{step: number, input: string, values: ArrayLike<number>}>} given - The engine inputs its kernel hands
+ *   from the page, each filled with its values as they are (`fillHandoff`)
  * @property {Record<string, {step: number, parts: Record<string, string>}>} gives - By output role: the step and
  *   the engine outputs its arrays are read from
  * @property {Record<string, Pass>} passes - By pass (`passKey`): the passes its streams are cut by
@@ -117,6 +158,9 @@ export const passKey = (matrix, genes) => (genes === null || genes === undefined
  *   page once they ran (`arraysRead`)
  * @property {Record<string, number>} widths - By output role: the columns of each array of rows it makes
  * @property {number|null} part - The chain's step its second part starts at (null: it runs in one part)
+ * @property {{inputs: Array<{step: number, input: string}>, make: (read: Record<string, any>) => SecondPart}|null} second -
+ *   Of a second part made from what the first made: the engine inputs of the second part handed from the page, by step
+ *   of the run's chain, and how its steps are made of what the method reads of its first part (null: as laid out)
  * @property {Array<{step: number, output: string}>} carries - The outputs of its first part its second part reads:
  *   read into the page before the first part's chain lets them go (`outputsLeaving`), and handed over when the second
  *   part opens (`partSteps`)
@@ -124,6 +168,14 @@ export const passKey = (matrix, genes) => (genes === null || genes === undefined
  *   stream: each handed a taker of its rows, which the engine calls where it keeps the stream aside
  * @property {Array<{step: number, input: string, from: {step: number, stream: string}}>} streamReads - The streams its
  *   steps read of an earlier step's output stream: each filled from what the taker kept, where the engine kept it aside
+ */
+
+/**
+ * @typedef {Object} SecondPart - A second part as its run makes it of what its first part made (`MethodSteps.second`)
+ * @property {Map<number, Object>} params - By step of the run's chain: the params it runs with, where they are not
+ *   those it was laid out with
+ * @property {Array<{step: number, input: string, values: ArrayLike<number>}>} given - Each input of `second.inputs`,
+ *   with the values handed over from the page: no more than it was laid out to hold
  */
 
 /**
@@ -162,19 +214,20 @@ export function runChain(run) {
   const steps = [];
   /** @type {MethodSteps[]} */
   const methods = [];
-  run.forEach(({ method, resolved, shape, reuse = false, feeds = {}, passes = {} }, index) => {
+  run.forEach(({ method, resolved, shape, reuse = false, feeds = {}, passes = {}, sweep = null, search = null }, index) => {
     const widths = method.kernel.widths?.(resolved, shape) ?? {};
     if (reuse) {
-      methods.push({ method: method.id, reuse: true, steps: [], fills: [], empties: [], gives: {}, passes: {}, reads: {}, widths, part: null, carries: [], outputStreams: [], streamReads: [] });
+      methods.push({ method: method.id, reuse: true, steps: [], fills: [], empties: [], given: [], gives: {}, passes: {}, reads: {}, widths, part: null, second: null, carries: [], outputStreams: [], streamReads: [] });
       return;
     }
     // The inputs a step of this run makes, each with the columns it is made with (read where it lies).
+    /** @type {Record<string, {width: number|null}>} */
     const fed = {};
     for (const [role, feed] of Object.entries(feeds)) {
       const maker = methods[feed.method];
       if (maker !== undefined && feed.method < index && !maker.reuse) fed[role] = { width: maker.widths[feed.output] ?? null };
     }
-    const own = method.kernel.chain(resolved, shape, fed);
+    const own = kernelChain({ method, resolved, shape, sweep, search }, fed);
     const first = steps.length;
     const fills = [];
     /** @type {MethodSteps['outputStreams']} */
@@ -184,6 +237,7 @@ export function runChain(run) {
     if (own.part !== undefined && (!Number.isSafeInteger(own.part) || own.part < 1 || own.part >= own.steps.length)) {
       throw new RangeError(`Method '${method.id}': its chain's second part starts at a step after its first and at or before its last, not at ${String(own.part)}.`);
     }
+    const second = secondOf(method.id, own, first);
     /** The roles whose matrix an earlier step of this method read already. */
     const read = new Set();
     const local = own.steps.map((step, at) => {
@@ -253,10 +307,16 @@ export function runChain(run) {
       if (both !== undefined) throw new RangeError(`Method '${method.id}' reads its output '${both[1].output}' into the page (${both[0]}) and gives it as '${role}': an array handed over crosses once.`);
     }
     const empties = [];
+    // An array handed from the page says its own length.
+    const given = (own.given ?? []).map(({ step, input, values }) => {
+      local[step].inputLengths[input] = values.length;
+      return { step: first + step, input, values };
+    });
     local.forEach((step, at) => {
       for (const [input, length] of Object.entries(step.inputLengths)) {
         if (!Number.isSafeInteger(length) || length < 0) throw new RangeError(`Method '${method.id}': its engine input '${input}' is handed over, so the run says how many elements it holds at most.`);
-        const filled = fills.some(fill => fill.step === first + at && fill.input === input);
+        const filled = fills.some(fill => fill.step === first + at && fill.input === input) || given.some(each => each.step === first + at && each.input === input)
+          || (second?.inputs.some(each => each.step === first + at && each.input === input) ?? false);
         if (filled) continue;
         if (length !== 0) throw new RangeError(`Method '${method.id}': nothing fills its engine input '${input}'.`);
         empties.push({ step: first + at, input });
@@ -269,11 +329,13 @@ export function runChain(run) {
       steps: local.map((_, at) => first + at),
       fills,
       empties,
+      given,
       gives: Object.fromEntries(Object.entries(own.gives).map(([role, gives]) => [role, { step: first + gives.step, parts: { ...gives.parts } }])),
       passes,
       reads,
       widths,
       part: own.part === undefined ? null : first + own.part,
+      second,
       carries: carriesOf(local, first, own.part === undefined ? null : first + own.part),
       outputStreams,
       streamReads,
@@ -301,6 +363,65 @@ function carriesOf(local, first, part) {
     }
   }
   return carries;
+}
+
+/**
+ * A kernel's second part made from its first (`own.second`: `{inputs, make}`,
+ * by step of its own chain) checked and counted in the run's chain from
+ * `first`, or null where its chain gives none. Each input it hands from the
+ * page is of a step of the second part, laid out at the most it holds; what
+ * `make` answers is checked against that when the run makes it
+ * (`secondPartMade`).
+ *
+ * @param {string} id - The method's
+ * @param {{steps: ReadonlyArray<{inputLengths: Record<string, number>}>, part?: number, second?: {inputs: Array<{step: number, input: string}>,
+ *   make: (read: Record<string, any>) => {params?: Record<number, Object>, given?: Array<{step: number, input: string, values: ArrayLike<number>}>}}}} own
+ * @param {number} first - The run's chain's step its first step is
+ * @returns {MethodSteps['second']}
+ */
+function secondOf(id, own, first) {
+  if (own.second === undefined) return null;
+  const said = `its chain's second part is made from its first as second: {inputs: [{step, input}], make(read)}, the inputs of steps of its second part it hands from the page, laid out at the most they hold`;
+  const { inputs, make } = own.second ?? {};
+  if (own.part === undefined || !Array.isArray(inputs) || typeof make !== 'function') throw new RangeError(`Method '${id}': ${said}, of a chain in two parts.`);
+  for (const { step, input } of inputs) {
+    if (!(step >= own.part && step < own.steps.length) || !Number.isSafeInteger(own.steps[step].inputLengths[input])) throw new RangeError(`Method '${id}': ${said}; its input '${input}' of step ${String(step)} is not one.`);
+  }
+  return {
+    inputs: inputs.map(({ step, input }) => ({ step: first + step, input })),
+    make: read => {
+      const made = make(read);
+      const params = new Map(Object.entries(made.params ?? {}).map(([step, value]) => [first + Number(step), value]));
+      const given = (made.given ?? []).map(({ step, input, values }) => ({ step: first + step, input, values }));
+      for (const step of params.keys()) if (!(step >= first + own.part && step < first + own.steps.length)) throw new RangeError(`Method '${id}': its second part made params for step ${step - first}, which is not one of it.`);
+      const handed = inputs.map(({ step, input }) => `${first + step}:${input}`);
+      const handing = given.map(({ step, input }) => `${step}:${input}`);
+      if (handed.length !== handing.length || handed.some(key => !handing.includes(key))) throw new RangeError(`Method '${id}': its second part hands the inputs ${handing.join(', ')} from the page, where its chain laid out ${handed.join(', ')}.`);
+      return { params, given };
+    },
+  };
+}
+
+/**
+ * How the run makes a method's second part of what its first part made
+ * (`MethodSteps.second`), or null where it is made as laid out: its kernel's
+ * `make` of what the method reads of its first part (`reads` of steps
+ * before the part), each read into the page by then (`outputsWanted`).
+ *
+ * @param {MethodSteps} method - Of `runChain`
+ * @param {(step: number) => Record<string, any>} outputsOf - A chain step's outputs, read into the page
+ * @returns {SecondPart|null}
+ */
+export function secondPartMade(method, outputsOf) {
+  if (method.second === null) return null;
+  const read = {};
+  for (const [name, { step, output }] of Object.entries(method.reads)) {
+    if (step >= /** @type {number} */ (method.part)) continue;
+    const array = outputsOf(step)[output];
+    if (!ArrayBuffer.isView(array)) throw new TypeError(`Method '${method.method}': its second part is made of '${name}', which is not read into the page yet.`);
+    read[name] = array;
+  }
+  return method.second.make(read);
 }
 
 /**
@@ -374,21 +495,33 @@ export function heldOn(chain, offset) {
  * links among them counted from the part's first step; a link to an output
  * of a step before it becomes an input of the length that output was made
  * (`madeLength`), which the run hands over (`carried`); a stream read of an
- * output stream of the part counted the same way.
+ * output stream of the part counted the same way. A second part made from
+ * the first (`made`, `secondPartMade`) runs each step at the params made
+ * for it, and each input handed from the page at the length it is handed;
+ * without it (a price, before the first part ran), as laid out.
  *
  * @param {ReadonlyArray<{program: Object, params: Object, inputLengths: Record<string, number>, links: Record<string, {step: number, output: string}>, streams?: Record<string, any>}>} chainSteps - `runChain`'s `steps`
  * @param {MethodSteps} method - Of `runChain`, in two parts
  * @param {(from: {step: number, output: string}) => number} madeLength - The elements an output of the first part holds as it was made
- * @returns {{steps: Array<Object>, carried: Array<{step: number, input: string, from: {step: number, output: string}}>}} `steps`: of the second
- *   part, counted from its first; `carried`: by step of the run's chain and input, the output of the first part it is handed
+ * @param {SecondPart|null} [made]
+ * @returns {{steps: Array<Object>, carried: Array<{step: number, input: string, from: {step: number, output: string}}>,
+ *   given: SecondPart['given']}} `steps`: of the second part, counted from its first; `carried`: by step of the run's
+ *   chain and input, the output of the first part it is handed; `given`: what it is handed from the page
  */
-export function partSteps(chainSteps, method, madeLength) {
+export function partSteps(chainSteps, method, madeLength, made = null) {
   const { part } = method;
   if (part === null) throw new TypeError(`Method '${method.method}' runs in one part.`);
   const carried = [];
+  const given = made?.given ?? [];
   const steps = method.steps.filter(at => at >= part).map(at => {
     const step = chainSteps[at];
     const inputLengths = { ...step.inputLengths };
+    for (const each of given.filter(one => one.step === at)) {
+      if (!(each.values.length <= inputLengths[each.input])) {
+        throw new RangeError(`Method '${method.method}': its second part hands '${each.input}' ${formatCountOf(each.values.length, 'element')}, laid out to hold at most ${inputLengths[each.input]}.`);
+      }
+      inputLengths[each.input] = each.values.length;
+    }
     const links = {};
     for (const [input, link] of Object.entries(step.links)) {
       if (link.step >= part) {
@@ -403,9 +536,9 @@ export function partSteps(chainSteps, method, madeLength) {
       if (stream.from.step < part) throw new RangeError(`Method '${method.method}': its stream '${name}' reads an output stream of its first part, which ends before the second opens.`);
       return [name, { ...stream, from: { step: stream.from.step - part, stream: stream.from.stream } }];
     }));
-    return { ...step, inputLengths, links, ...(streams === undefined ? {} : { streams }) };
+    return { ...step, params: made?.params.get(at) ?? step.params, inputLengths, links, ...(streams === undefined ? {} : { streams }) };
   });
-  return { steps, carried };
+  return { steps, carried, given };
 }
 
 /**

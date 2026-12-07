@@ -5,8 +5,18 @@
  * divergence and kept share within openTSNE's spread over seeds; rows of
  * the start with no place; the locality order serving only memory; the
  * grid's buffers deciding no byte; the learning rate's rule; the divergence
- * by iteration. Its examples' bytes on gangs and transports are
- * `numerics-programs`'.
+ * by iteration.
+ *
+ * How faithful a layout is (`numerics/programs/kept-share.js`): each cell's
+ * kept share, torn and crushed against their definitions written out with
+ * sets, on graphs whose rows are unsorted, one way, shorter than `k`, hold
+ * the cell itself and distances that are not numbers, on layouts with cells
+ * of no place and lists of the exact nearest and of gaps; the summary their
+ * sums; what it refuses. And t-SNE's kept share the exact one of its own
+ * neighbours and its layout, past the size where its layout's nearest were
+ * once searched approximately.
+ *
+ * Their examples' bytes on gangs and transports are `numerics-programs`'.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -14,9 +24,14 @@ import test from 'node:test';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { exampleGraph, exampleOrder } from '../assets/js/numerics/programs/graph-input.js';
 import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
+import { KEPT_SHARE, TORN_REACH } from '../assets/js/numerics/programs/kept-share.js';
+import { LAYOUT_NEIGHBORS } from '../assets/js/numerics/programs/layout-neighbors.js';
+import { EXACT_BELOW_CELLS } from '../assets/js/numerics/programs/neighbor-search.js';
 import { ORDERED_GRAPH } from '../assets/js/numerics/programs/ordered-graph.js';
 import { TSNE_LAYOUT } from '../assets/js/numerics/programs/tsne-layout.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
+import { computeInline } from './helpers/compute-inline.mjs';
+import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
 import { EMBEDDING_REFERENCE, embeddingArray, embeddingGraph } from './helpers/embedding-reference.mjs';
 import { keptShare, nearestNeighbours, tsneKL } from './helpers/layout-quality.mjs';
 
@@ -240,4 +255,120 @@ test('the divergence by iteration: every klEvery iterations on the layout as it 
   // Iteration 0's divergence is the start's, but for the interpolated Z.
   const atStart = layOut({ iterations: 0, exaggerated: 0, boxesLeast: 8 }, P, start);
   assert.ok(Math.abs(atStart.summary.kl - tsneKL(P, atStart.outputs.positions, 2)) <= 1e-3);
+});
+
+/** Whether row `i` of a layout of `dim` values a row is finite throughout. */
+const isPlaced = (positions, dim, i) => Array.from({ length: dim }, (_, t) => positions[i * dim + t]).every(Number.isFinite);
+
+/**
+ * Each cell's kept share, torn and crushed (NaN where it does not count), and their sums, written out from the
+ * definitions (`kept-share.js`) with sets: `H` the `k` nearest steps of the cell's row to placed cells, `L` the cells
+ * of the first `|H|` places of its list, `L3` of the first `3|H|`, `R2` the cells of its row and of their rows.
+ */
+function keptByDefinition({ indptr, indices, data, near, positions }, { k, dim, split }) {
+  const n = indptr.length - 1;
+  const listed = split ? TORN_REACH * k : k;
+  const steps = i => {
+    const out = [];
+    for (let e = indptr[i]; e < indptr[i + 1]; e++) if (indices[e] !== i && !Number.isNaN(data[e])) out.push([data[e], indices[e]]);
+    return out;
+  };
+  const cells = { share: new Float32Array(n), torn: new Float32Array(n), crushed: new Float32Array(n) };
+  const sums = { cells: 0, kept: 0, listed: 0, held: 0, torn: 0, crushed: 0 };
+  for (let i = 0; i < n; i++) {
+    cells.share[i] = cells.torn[i] = cells.crushed[i] = NaN;
+    if (!isPlaced(positions, dim, i)) continue;
+    const H = steps(i).filter(([, j]) => isPlaced(positions, dim, j)).sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, k).map(([, j]) => j);
+    const places = Array.from(near.subarray(i * listed, (i + 1) * listed));
+    const L = places.slice(0, H.length).filter(j => j >= 0);
+    if (L.length === 0) continue;
+    const inH = new Set(H);
+    const kept = L.filter(j => inH.has(j)).length;
+    cells.share[i] = Math.fround(kept / L.length);
+    Object.assign(sums, { cells: sums.cells + 1, kept: sums.kept + kept, listed: sums.listed + L.length });
+    if (!split) continue;
+    const L3 = new Set(places.slice(0, TORN_REACH * H.length));
+    const R2 = new Set(steps(i).flatMap(([, m]) => [m, ...steps(m).map(([, j]) => j)]));
+    const torn = H.filter(j => !L3.has(j)).length;
+    const crushed = L.filter(j => !R2.has(j)).length;
+    cells.torn[i] = Math.fround(torn / H.length);
+    cells.crushed[i] = Math.fround(crushed / L.length);
+    Object.assign(sums, { held: sums.held + H.length, torn: sums.torn + torn, crushed: sums.crushed + crushed });
+  }
+  return { cells, sums: split ? sums : { cells: sums.cells, kept: sums.kept, listed: sums.listed } };
+}
+
+/**
+ * A graph of distances as a neighbors result may hold one: each cell's row its nearest few in a latent, in no order,
+ * one way, a few rows short or empty, a cell listing itself, a few distances that are not numbers; and a layout of a
+ * few cells of no place.
+ */
+function plantedKept(rng, { n, k, dim }) {
+  const latent = Float32Array.from({ length: n * 3 }, (_, t) => (Math.floor(t / 3) % 5) * (t % 3 === 0 ? 4 : 0) + rng.unit());
+  const indptr = new Int32Array(n + 1);
+  const indices = [];
+  const data = [];
+  for (let i = 0; i < n; i++) {
+    const length = i % 23 === 0 ? 0 : i % 7 === 0 ? 1 + rng.below(k) : k + 2 + rng.below(6);
+    const order = Array.from({ length: n }, (_, j) => j).filter(j => j !== i);
+    const distance = j => Math.fround(Math.hypot(...[0, 1, 2].map(t => latent[i * 3 + t] - latent[j * 3 + t])));
+    const row = order.sort((a, b) => distance(a) - distance(b) || a - b).slice(0, length);
+    if (i % 11 === 0 && row.length > 0) row[rng.below(row.length)] = i;
+    for (const j of row.reverse()) {
+      indices.push(j);
+      data.push(i % 13 === 0 && rng.below(2) === 0 ? NaN : j === i ? 0 : distance(j));
+    }
+    indptr[i + 1] = indices.length;
+  }
+  const positions = Float32Array.from({ length: n * dim }, (_, t) => latent[Math.floor(t / dim) * 3 + (t % dim)] + rng.unit());
+  for (const i of [3, 50, n - 2]) positions[i * dim + 1] = i % 2 === 0 ? NaN : Infinity;
+  return { indptr, indices: Int32Array.from(indices), data: Float32Array.from(data), positions };
+}
+
+test('each cell\'s kept share, torn and crushed are their definitions, and the summary their sums: lists of the exact nearest and lists with gaps', () => {
+  const rng = makeStream(12);
+  for (const [n, k, dim] of [[420, 6, 2], [260, 4, 3]]) {
+    const graph = plantedKept(rng, { n, k, dim });
+    for (const split of [false, true]) {
+      const listed = split ? TORN_REACH * k : k;
+      const exact = runInline(LAYOUT_NEIGHBORS, { params: { k: listed, dim }, inputs: { positions: graph.positions } }).outputs.near;
+      const gaps = Int32Array.from(exact, (j, at) => (at % 5 === 2 ? -1 : at % 9 === 4 ? rng.below(n) : j));
+      for (const [lists, near] of [['the exact nearest', exact], ['lists with gaps', gaps]]) {
+        const inputs = { ...graph, near };
+        const { outputs, summary } = runInline(KEPT_SHARE, { params: { k, dim, split }, inputs, guard: true });
+        const expected = keptByDefinition(inputs, { k, dim, split });
+        const what = `${dim}D, k ${k}, ${split ? 'split' : 'the share alone'}, ${lists}`;
+        assert.deepEqual(outputs.share, expected.cells.share, `${what}: the share`);
+        assert.deepEqual(outputs.torn, split ? expected.cells.torn : new Float32Array(0), `${what}: torn`);
+        assert.deepEqual(outputs.crushed, split ? expected.cells.crushed : new Float32Array(0), `${what}: crushed`);
+        assert.deepEqual(summary, expected.sums, `${what}: the summary`);
+        assert.ok(expected.sums.cells > n / 2 && (!split || (expected.sums.torn > 0 && expected.sums.crushed > 0)), `${what}: the case counts cells, torn and crushed`);
+      }
+    }
+  }
+});
+
+test('the kept share refuses lists that are not k (3k with split) a cell, by name', () => {
+  const inputs = { indptr: Int32Array.of(0, 0, 0), indices: new Int32Array(0), data: new Float32Array(0), near: new Int32Array(6), positions: new Float32Array(4) };
+  const run = params => () => runInline(KEPT_SHARE, { params: { k: 3, dim: 2, split: false, ...params }, inputs });
+  assert.doesNotThrow(run({}));
+  for (const params of [{ split: true }, { k: 2 }, { dim: 3 }, { split: 1 }, { k: 0 }]) assert.throws(run(params), /Program 'kept-share'/, JSON.stringify(params));
+  assert.doesNotThrow(() => runInline(KEPT_SHARE, { params: { k: 1, dim: 2, split: true }, inputs }));
+});
+
+test(`t-SNE's kept share is the exact share of its own neighbours and its layout, past ${EXACT_BELOW_CELLS} cells too`, () => {
+  const rng = makeStream(14);
+  const cells = EXACT_BELOW_CELLS + 400;
+  const width = 6;
+  const latent = Float32Array.from({ length: cells * width }, (_, t) => (Math.floor(t / width) % 6) * (t % width === 0 ? 5 : 0) + rng.unit());
+  const neighbors = resolvedMethod('neighbors', { n_neighbors: 16 }, { cells, width });
+  const tsne = resolvedMethod('tsne', { perplexity: 5, early_exaggeration_iter: 6, n_iter: 6 }, { cells, width, entriesMost: null, distances: true }, {
+    feeds: { graph: { method: 0, output: 'distances' } }, graph: neighbors.keys.distances,
+  });
+  const [ownNeighbors, made] = computeInline([{ ...neighbors, arrays: { rep: { values: latent } } }, { ...tsne, arrays: { rep: { values: latent } } }]);
+  const { sparse } = elementOf(ownNeighbors, 'obsp', neighbors.keys.distances);
+  const positions = elementOf(made, 'obsm', 'X_tsne').array.values;
+  const K = 15;
+  const { sums } = keptByDefinition({ ...sparse, near: nearestNeighbours(positions, cells, 2, K), positions }, { k: K, dim: 2, split: false });
+  assert.equal(made.summary.kept_share, sums.kept / sums.listed);
 });

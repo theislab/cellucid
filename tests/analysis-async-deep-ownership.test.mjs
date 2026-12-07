@@ -83,44 +83,6 @@ test('a cancelled correlation job stops its reads and the run publishes nothing'
   assert.equal(job.state, 'cancelled');
 });
 
-test('a cancelled signature job stops its gene reads and the run publishes nothing', async () => {
-  const reads = [];
-  const analysis = Object.create(MultiVariableAnalysis.prototype);
-  analysis.dataLayer = {
-    state: { pointCount: 3 },
-    readGeneColumns(genes, options) {
-      assert.deepEqual(genes, ['Gene A']);
-      assert.equal(options.owner, job.id, 'the reads are owned by the job');
-      return readUntilAborted(options.signal, reads);
-    },
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells(pageIds) {
-      return pageIds.map(pageId => ({ pageId, pageName: pageId, cellIndices: Uint32Array.of(0, 1, 2) }));
-    },
-  };
-  analysis._computeManager = null;
-
-  let current = true;
-  const job = quietJob('Gene signature score');
-  const run = analysis.computeSignatureScore({
-    geneSets: [{ name: 'S', genes: ['Gene A'] }],
-    pageIds: ['page-A'],
-    job,
-    isCurrent: () => current,
-    registerInvalidationCleanup() {},
-  });
-
-  await waitFor(() => reads.length === 1, 'the genes to be read');
-  assert.equal(reads[0], job.signal);
-  current = false;
-  job.cancel();
-  assert.equal(await run, null);
-});
-
 test('correlation snapshots variable records and page IDs before its first await', async () => {
   const gate = deferred();
   const requests = [];
@@ -178,55 +140,6 @@ test('correlation snapshots variable records and page IDs before its first await
   assert.equal(result.xLabel, 'x');
   assert.equal(result.yLabel, 'y');
   assert.equal(result.colorVariable, 'color');
-});
-
-test('signature snapshots genes and page IDs before its first await', async () => {
-  const gate = deferred();
-  const received = {};
-  const analysis = Object.create(MultiVariableAnalysis.prototype);
-  analysis.dataLayer = {
-    state: { pointCount: 3 },
-    async readGeneColumns(genes) {
-      received.genes = genes;
-      await gate.promise;
-      return [Float32Array.of(1, 2, 3), Float32Array.of(3, 4, 5)];
-    },
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells(pageIds) {
-      received.pageIds = pageIds;
-      return pageIds.map(pageId => ({ pageId, pageName: pageId, cellIndices: Uint32Array.of(0, 1, 2) }));
-    },
-  };
-  analysis._computeManager = null;
-
-  const genes = ['Gene A', 'Gene B'];
-  const pageIds = ['page-original'];
-  const geneSets = [{ name: 'S', genes }];
-  const run = analysis.computeSignatureScore({
-    geneSets,
-    pageIds,
-    method: 'mean',
-  });
-
-  genes[0] = 'Gene MUTATED';
-  geneSets[0].name = 'MUTATED';
-  pageIds[0] = 'page-mutated';
-  gate.resolve();
-
-  const { sets: [set] } = await run;
-  const [result] = set.pages;
-  assert.equal(set.name, 'S');
-
-  assert.notEqual(received.genes, genes);
-  assert.notEqual(received.pageIds, pageIds);
-  assert.deepEqual(received.genes, ['Gene A', 'Gene B']);
-  assert.deepEqual(received.pageIds, ['page-original']);
-  assert.equal(result.pageId, 'page-original');
-  assert.equal(result.genesUsed, 2);
 });
 
 function createDEMembershipProbe(indicesByPage) {

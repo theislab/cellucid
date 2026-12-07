@@ -35,6 +35,11 @@ export async function saveAnnDataCopy(page, browserName) {
   await expect(item).toBeVisible();
   await item.focus();
   await page.keyboard.press('Enter');
+  // Where: a dataset that is no folder of this computer is saved as a new file, chosen already; Save has focus.
+  const where = page.locator('dialog.save-anndata-dialog[open]');
+  await expect(where.getByRole('radio', { name: 'As a new file (.zarr.zip)' })).toBeChecked();
+  await expect(where.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1);
   if (!dialog) return readFile(await (await downloaded).path());
   const base64 = await page.evaluate(async () => {

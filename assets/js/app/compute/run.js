@@ -80,6 +80,19 @@
  * reads what the second part takes of it into the page, and opens the
  * second part on a chain of its own, its inputs that length.
  *
+ * **A ladder** (a method's sweep: Leiden's resolutions) is one step on one
+ * place of the queue that lands a result a value (`resolve.js`
+ * `sweepPlanOf`): every rung not shown already is claimed, those found kept
+ * are taken as they are, and the others are computed in one run of the
+ * method's chain at their values (`kernel.sweepChain`), each stored under
+ * its own recipe from its share of what the chain made
+ * (`kernel.sweepSplit`), exactly as a run of its value alone stores it.
+ * The handler lands every rung in one mount (`computed-data.js` `land`),
+ * shows the one nearest the value a run takes by default
+ * (`define-method.js` `shownRung`), and answers a rung each (`rungs`).
+ * Stopped or failed, every write not finished is taken back; a rung stored
+ * already stays kept, and nothing lands.
+ *
  * **One chain a run.** When a run's first method starts, the queue's
  * ticket opens one engine chain for every method the run was forecast to
  * compute, so a later method reads an earlier one's arrays where they lie.
@@ -117,14 +130,14 @@ import { SPILL_REFUSED } from '../../data/kept/computed-store.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
 import { pagaRecord } from '../../data/anndata/paga-record.js';
 import { expressionMatrixName } from '../../data/data-mapping.js';
-import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps } from './chain.js';
+import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, secondPartMade } from './chain.js';
 import { elementKey, indexOf, pageKey } from './computed-value.js';
-import { elementsOf, refusalSentence, summaryOf } from './methods/define-method.js';
+import { elementsOf, refusalSentence, shownRung, stepTitle, summaryOf } from './methods/define-method.js';
 import { METHODS, PUSHED_METHOD, methodOf, recipeOutcome } from './methods/index.js';
 import { notCountsSentence } from './methods/shared.js';
 import {
-  chainOf, chainSplit, fillKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, pricePlans, remakeMsOf,
-  resultPartSlot,
+  actionKindOf, chainOf, chainSplit, fillKindOf, landingKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
+  resultPartSlot, secondPartSteps, wholeChainOf,
 } from './price.js';
 import { shownElements } from './landing.js';
 import { planSignature, selectedGenes } from './resolve.js';
@@ -259,6 +272,8 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         const read = plan.inputs[input.role];
         selected[input.role] = read.key === null ? null : await selectedGenes(adapter, read, genes, signal);
       }
+      // A gene list's genes, ascending: what a stream of its genes alone holds.
+      for (const input of plan.method.inputs.filter(each => each.kind === 'geneList')) selected[input.role] = Int32Array.from(plan.inputs[input.role].positions).sort();
       const majors = {};
       for (const [key, pass] of passGenesOf(plan)) {
         majors[key] = await adapter.matrixPassMajors(path, { scope: plan.scope.digest, genes: pass.genes === null ? null : selected[pass.genes], signal, owner });
@@ -269,10 +284,12 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       return { ...plan, shape, reuse: false, majors, selected };
     }));
     const planned = chainOf(opened);
+    // A share is planned as its price was: bounded by the plan of the dataset's every cell (`price.js` `wholeChainOf`).
+    const whole = wholeChainOf(opened);
     const opening = performance.now();
     if (time !== null) time.beforeChainMs = opening - time.from - time.apartMs;
     const reopening = (held.chainsOpened ?? 0) > 0;
-    const chain = await openChain(openingSteps(planned));
+    const chain = await openChain(openingSteps(planned), { whole: whole === null ? null : openingSteps(whole) });
     held.chainsOpened = (held.chainsOpened ?? 0) + 1;
     // What it waited for the pool's workers to start is not the dispatch's own: the price's `startMs` for the run's first
     // chain, and for a later one, whose gang's workers the chain before ended at its close, `reopenMs`.
@@ -284,6 +301,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       offset: 0,
       plans: opened,
       planned,
+      whole,
       // Taken by the plan as it was asked for: a width read from the store since is the same plan.
       entries: opened.map((plan, at) => ({ signature: planSignature(now[at]), plan, at, steps: planned.methods[at] })),
       outputs: new Map(),
@@ -342,13 +360,14 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * Open a method's second part (`chain.js` `partSteps`) on a chain of its
    * own: what its steps read of the first part read into the page (at the
    * length it was made) and the first part's chain closed, then the second
-   * opened at those lengths. Answers what each carried output holds, by
-   * `<step>:<output>` of the run's chain.
+   * opened at those lengths, and made of what the first made where its
+   * kernel says how (`secondPartMade`). Answers what each carried output
+   * holds, by `<step>:<output>` of the run's chain; what the second part is
+   * handed from the page is the engine's (`given`).
    */
   async function openSecondPart(held, entry, signal) {
     const { engine } = held;
     const { outputs } = engine;
-    const part = partSteps(engine.planned.steps, entry.steps, from => outputs.get(from.step)?.[from.output]?.length ?? 0);
     const firstPart = entry.steps.steps.filter(at => at < entry.steps.part);
     // What the second part reads of the first, and what the method gives or reads of it, read here: its chain closes.
     const wanted = outputsWanted(entry.steps);
@@ -360,8 +379,11 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       }
       outputs.set(at, kept);
     }
+    const part = partSteps(engine.planned.steps, entry.steps, from => outputs.get(from.step)?.[from.output]?.length ?? 0, secondPartMade(entry.steps, at => outputs.get(at)));
     await engine.chain.close();
-    held.engine = { ...engine, chain: await openChain(part.steps), offset: entry.steps.part };
+    held.engine = {
+      ...engine, chain: await openChain(part.steps, { whole: engine.whole === null ? null : secondPartSteps(engine.whole, entry.at) }), offset: entry.steps.part, given: part.given,
+    };
     return part.carried;
   }
 
@@ -392,6 +414,39 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * @returns {Promise<Object>} The result's record
    */
   async function computeAndStore(ticket, plan, write, signal, { store = true, time = null } = {}) {
+    const ran = await computeSteps(ticket, plan, signal, time);
+    if (!store) return null;
+    return storeResult(ticket, plan, write, await madeContext(plan, ran, signal), ran, signal, { time });
+  }
+
+  /**
+   * Compute a ladder's rungs `rungs` (the plans of those to compute, in the
+   * order of `plan.sweep.values`) on the ticket's chain in one run of its
+   * method (`kernel.sweepChain`), and store each under its write: its share
+   * of what the chain made (`kernel.sweepSplit`) taken as the run of that
+   * rung alone takes what its chain made.
+   *
+   * @returns {Promise<Object[]>} Each rung's record, in order
+   */
+  async function computeAndStoreRungs(ticket, plan, rungs, writes, signal, time) {
+    const ran = await computeSteps(ticket, plan, signal, time);
+    const made = await madeContext(plan, ran, signal);
+    const records = [];
+    for (const [at, rung] of rungs.entries()) {
+      const own = { ...made, resolved: rung.resolved, keys: rung.keys, ...plan.method.kernel.sweepSplit(made, at, rungs.length) };
+      records.push(await storeResult(ticket, rung, writes[at], own, ran, signal, { time, rung: true }));
+    }
+    return records;
+  }
+
+  /**
+   * Run `plan`'s steps on the ticket's chain (opening one where the chain
+   * held is not of it): what each step made, its summaries, what each fill
+   * answered, and where in the chain's plans it ran.
+   *
+   * @returns {Promise<{entry: Object, outputs: Map<number, Object>, summaries: Object[], filled: Object, made: Object, startedAt: number}>}
+   */
+  async function computeSteps(ticket, plan, signal, time) {
     const adapter = getAdapter();
     const { held } = ticket;
     const signature = planSignature(plan);
@@ -424,11 +479,14 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       await openEngine(held, follows ? [{ ...plan, feeds: forecast[0].feeds }, ...forecast.slice(1)] : [{ ...plan, feeds: {} }], signal, ticket.owner, time);
       entry = held.engine.entries.shift();
     }
-    const { outputs, plans: opened } = held.engine;
+    const { outputs } = held.engine;
     const startedAt = performance.now();
     let made = null;
     const summaries = [];
-    /** What each fill answered (a labeling's categories, the cells a result read has no value for), by input role and part. */
+    /**
+     * What each fill answered (a labeling's categories, the cells a result read has no value for), by input role and part.
+     * @type {Record<string, Record<string, any>>}
+     */
     const filled = {};
     /** By `<step>:<stream>` of the run's chain: the scratch an output stream the engine kept aside is in. */
     const spills = new Map();
@@ -453,20 +511,46 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         /** By uns key, the one read of a graph of groups whose parts this step is handed. */
         const records = new Map();
         /**
+         * What the reader does for the step, under way: each kind of fill's batch and each stream the step reads or
+         * writes (the matrix's pass, an output stream kept aside, a read of one). A step asks for its inputs at once and
+         * the reader serves them all, a stream's blocks among them, so a batch under way beside any other of them waits
+         * for its reads too: its time says how long the reader took for both, not what its kind takes, and is noted
+         * only where nothing else was under way at any moment of it (`beside`).
+         * @type {Set<{beside: boolean}>}
+         */
+        const underWay = new Set();
+        const begin = work => {
+          if (underWay.size > 0) {
+            work.beside = true;
+            for (const other of underWay) other.beside = true;
+          }
+          underWay.add(work);
+        };
+        /** A stream the reader serves through the step, from its call until it is answered: its time is the step's. */
+        const streamed = stream => {
+          const work = { beside: false };
+          begin(work);
+          return stream().finally(() => underWay.delete(work));
+        };
+        /**
          * By kind of fill (`fillKindOf`): the step's fills of it under way, timed together from the first asked to the
-         * last answered, as the price counts them (`price.js` `besideMs`): a step asks for its inputs at once.
-         * @type {Map<string, {elements: number, from: number, pending: number}>}
+         * last answered, as the price counts them (`price.js` `besideMs`).
+         * @type {Map<string, {elements: number, from: number, pending: number, beside: boolean}>}
          */
         const timing = new Map();
         const timed = (kind, elements, read) => {
           let batch = timing.get(kind);
-          if (batch === undefined) timing.set(kind, batch = { elements: 0, from: performance.now(), pending: 0 });
+          if (batch === undefined) {
+            timing.set(kind, batch = { elements: 0, from: performance.now(), pending: 0, beside: false });
+            begin(batch);
+          }
           batch.elements += elements;
           batch.pending++;
           return read().then(answer => {
             if (--batch.pending === 0) {
               timing.delete(kind);
-              noteFill(kind, batch.elements, performance.now() - batch.from);
+              underWay.delete(batch);
+              if (!batch.beside) noteFill(kind, batch.elements, performance.now() - batch.from);
             }
             return answer;
           });
@@ -543,6 +627,16 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
                 modality: input.modality, axis: geneAxisOfSlot(input.slot), target, signal: stop, owner: ticket.owner,
               }));
               break;
+            case 'geneList': {
+              // The list's genes as the plan found them (`resolve.js`): their var positions in the list's order (a stream
+              // of every gene), or each one's place among them ascending (a stream of the list's genes alone), with the
+              // axis's names beside them, which name a score's control genes.
+              const { positions, names } = input;
+              const placeOf = new Map(Array.from(entry.plan.selected[fill.role], (gene, place) => [gene, place]));
+              const part = fill.part === 'listed' ? positions : Int32Array.from(positions, gene => /** @type {number} */ (placeOf.get(gene)));
+              inputs[fill.input] = (target, stop) => fillHandoff(target, part, stop).then(() => answered({ names }));
+              break;
+            }
             case 'families':
               inputs[fill.input] = (target, stop) => reading(target, stop, 'the gene names', () => adapter.fillGeneFamilies({
                 modality: input.modality, axis: geneAxisOfSlot(input.slot), names: input.key, patterns: input.patterns, target, signal: stop, owner: ticket.owner,
@@ -599,10 +693,10 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
                 // Its traversals are the step's time (`kernel-run.js` `stepTime`), not a fill's.
                 inputs[fill.input] = (target, stop) => {
                   ticket.say(`Reading ${what}`);
-                  return adapter.streamMatrix(path, {
+                  return streamed(() => adapter.streamMatrix(path, {
                     scope: plan.scope.digest, genes: pass.genes, plan: pass.cut, traversals: blocks === 0 ? 1 : target.wire.blocks / blocks,
                     storeKey: pass.storeKey, target, signal: stop, owner: ticket.owner,
-                  }).then(answered);
+                  })).then(answered);
                 };
               }
               break;
@@ -612,20 +706,22 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           }
         }
         for (const empty of entry.steps.empties.filter(each => each.step === at)) inputs[empty.input] = emptyFill;
+        // Handed from the page as the kernel laid them out, or as it made its second part of what its first made.
+        for (const each of [...entry.steps.given, ...(held.engine.given ?? [])].filter(one => one.step === at)) inputs[each.input] = (target, stop) => fillHandoff(target, each.values, stop);
         for (const piece of carried.filter(each => each.step === at)) {
           const array = outputs.get(piece.from.step)[piece.from.output];
           inputs[piece.input] = (target, stop) => fillHandoff(target, array, stop);
         }
         for (const output of entry.steps.outputStreams.filter(each => each.step === at)) {
           // Called only where the engine keeps the stream aside: its blocks go to the store's scratch as they are written.
-          inputs[output.input] = (handoff, stop) => adapter.computedSpill(handoff, { signal: stop }).then(kept => {
+          inputs[output.input] = (handoff, stop) => streamed(() => adapter.computedSpill(handoff, { signal: stop })).then(kept => {
             spills.set(`${at}:${output.input}`, kept.spill);
             return kept;
           });
         }
         for (const read of entry.steps.streamReads.filter(each => each.step === at)) {
           // Called only where the stream it reads was kept aside: filled from the scratch, traversal after traversal.
-          inputs[read.input] = (target, stop) => adapter.computedStreamSpill(spills.get(`${read.from.step}:${read.from.stream}`), { cut: target.cut, target, signal: stop });
+          inputs[read.input] = (target, stop) => streamed(() => adapter.computedStreamSpill(spills.get(`${read.from.step}:${read.from.stream}`), { cut: target.cut, target, signal: stop }));
         }
         const { chain, offset } = held.engine;
         const ran = await chain.run(at - offset, { inputs, signal, onProgress: () => ticket.say(upperFirst(plan.method.title)) });
@@ -637,18 +733,45 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         summaries.push(ran.summary);
         made = ran.made;
       }
+    } catch (error) {
+      // A program's refusal of the data it read is worded with what the fills answered (`ended`).
+      if (error instanceof KernelRefusal) readBeforeRefusal.set(error, filled);
+      throw error;
     } finally {
       // The scratch of an output stream lives as long as the steps that read it: gone however they ended.
       for (const id of spills.values()) await adapter.computedDropSpill(id).catch(() => {});
     }
-    const { chain } = held.engine;
-    if (!store) return null;
-    const context = {
+    return { entry, outputs, summaries, filled, made, startedAt };
+  }
+
+  /**
+   * What the kernel makes a result's elements and summary of, once `plan`'s
+   * steps ran (`computeSteps`): its recipe, its shape and keys, the steps'
+   * summaries, what each fill answered, its arrays as handed over and what
+   * it reads into the page, read before its chain closes.
+   */
+  async function madeContext(plan, { entry, outputs, summaries, filled }, signal) {
+    return {
       resolved: plan.resolved, shape: entry.plan.shape, keys: plan.keys, summaries, filled, varAxis: plan.varAxis, modality: plan.modality,
       inputs: Object.fromEntries(Object.entries(plan.inputs).map(([role, input]) => [role, { key: input.key, columns: input.columns }])),
       arrays: arraysOf(entry.steps, at => outputs.get(at)),
       read: await arraysRead(entry.steps, at => outputs.get(at), signal),
     };
+  }
+
+  /**
+   * Store the result of `plan` under `write` from what its run made
+   * (`context`, `madeContext`; `ran`, `computeSteps`): its elements, then its
+   * record. A run that read values it cannot compute from is refused with
+   * them, and nothing is stored. A ladder's rung is made again as the run
+   * of its value alone (`rung`): its record's remake is priced so.
+   *
+   * @returns {Promise<Object>} The result's record
+   */
+  async function storeResult(ticket, plan, write, context, { entry, made, startedAt }, signal, { time = null, rung = false } = {}) {
+    const adapter = getAdapter();
+    const { held } = ticket;
+    const { chain, plans: opened } = held.engine;
     // Values it could not compute from: refused with what was read, and nothing lands.
     const unreadable = plan.method.kernel.ended?.(context) ?? null;
     if (unreadable !== null) {
@@ -661,9 +784,11 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       const storingAt = performance.now();
       for (const spec of elementsOf(plan.method, context)) stored.push(await adapter.computedPut(write, spec, { signal }));
       const about = Object.fromEntries(plan.outputs.map((output, at) => [output.role, stored[at].about]));
+      // Made again, a rung is a run of its value alone, as the plan the chain opened with but of its own recipe.
+      const remade = rung ? opened.map((each, at) => (at === entry.at ? { ...each, ...plan, sweep: undefined, rungs: undefined, shape: each.shape } : each)) : opened;
       const record = await adapter.computedFinish(write, {
         recipe: plan.recipe, method: plan.method.id, summary: summaryOf(plan.method, { ...context, about }),
-        made: { ms: performance.now() - startedAt, workers: made.workers, transport: made.transport, memoryBits: made.memoryBits, ...remakeOf(opened, entry.at, chain.price.peakBytes) },
+        made: { ms: performance.now() - startedAt, workers: made.workers, transport: made.transport, memoryBits: made.memoryBits, ...remakeOf(remade, entry.at, chain.price.peakBytes) },
       });
       // What a later plan of the run reads of it whose size was known only once it was made (`sizedResults`).
       (held.stored ??= new Map()).set(plan.id, record);
@@ -748,12 +873,19 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     return ms === null ? {} : { remakeMs: ms };
   }
 
+  /**
+   * What a run had read of its inputs when a program refused the data it read (`computeSteps`' `filled`), by the
+   * refusal: its words name what the program knows only by its place (a labeling's category by its code).
+   * @type {WeakMap<KernelRefusal, Record<string, Record<string, any>>>}
+   */
+  const readBeforeRefusal = new WeakMap();
+
   /** What ended a run's work, as the one sentence its action is refused with; a cancellation of the run's own is kept as it is. */
   function ended(error, plan, signal) {
     if (error instanceof ActionRefused) return error;
     // Its kernel's refusal once the run met it (the chain laid out on a width only the run knew, the data a program
-    // read): said in the method's words, as the plan says one it meets.
-    if (error instanceof KernelRefusal) return refusal(refusalSentence(plan.method, error), 'bad-params', error);
+    // read): said in the method's words, as the plan says one it meets, with what the run read of its inputs.
+    if (error instanceof KernelRefusal) return refusal(refusalSentence(plan.method, error, readBeforeRefusal.get(error)), 'bad-params', error);
     if (error?.code === SPILL_REFUSED) {
       return refusal(`${upperFirst(plan.method.title)} needs more memory than this page may use, and this browser gave no room in its storage to keep its intermediate aside: ${sentence(error.message)} Free space in ${placePath(PLACES.session, PLACES.openData, PLACES.stored)} › Manage…, or run it on fewer cells.`, 'not-stored', error);
     }
@@ -806,6 +938,61 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   }
 
   /**
+   * The results of some rungs of a ladder (`rungs`, ascending: those not
+   * shown already; `plan`: the ladder's, `resolve.js` `sweepPlanOf`), kept:
+   * each found under its recipe, else computed with every other one not
+   * found in one run of its method, and each stored. Stopped or failed,
+   * every write not finished is taken back; a rung already stored stays
+   * kept (it is a whole result), and nothing lands.
+   *
+   * @returns {Promise<Map<string, Object>>} By rung id, its record
+   */
+  async function keptRungs(ticket, plan, rungs, signal, index, time) {
+    const adapter = getAdapter();
+    if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'unavailable' });
+    ticket.begin(index);
+    throwIfAborted(signal);
+    /** @type {Map<string, Object>} */
+    const records = new Map();
+    /** The rungs not found kept, each with its write, in ascending order. */
+    const writing = [];
+    try {
+      for (const rung of rungs) {
+        throwIfAborted(signal);
+        const claim = await adapter.computedClaim(rung.id);
+        if (claim.record !== undefined) records.set(rung.id, claim.record);
+        else writing.push({ rung, write: claim.write });
+      }
+      if (writing.length === 0) {
+        // Every rung kept already: what was forecast to be read of it in the chain is read from the store.
+        await closeEngine(ticket.held);
+        ticket.held.forecast = [];
+        ticket.done(index, { reused: true });
+        return records;
+      }
+      const { each } = plan.sweep;
+      let made = { ...plan, resolved: writing[0].rung.resolved, sweep: { ...plan.sweep, values: writing.map(({ rung }) => rung.params[each]) } };
+      for (;;) {
+        try {
+          const stored = await computeAndStoreRungs(ticket, made, writing.map(({ rung }) => rung), writing.map(({ write }) => write), signal, time);
+          stored.forEach((record, at) => records.set(writing[at].rung.id, record));
+          ticket.done(index);
+          return records;
+        } catch (error) {
+          // Laid out with too little room for what only its run finds: made again on a chain of its own, as a run is.
+          const shape = roomOf(made, error, signal);
+          if (shape === null) throw ended(error, plan, signal);
+          await closeEngine(ticket.held);
+          made = { ...made, shape };
+        }
+      }
+    } catch (error) {
+      for (const { write } of writing) await adapter.computedAbort(write).catch(() => {});
+      throw error;
+    }
+  }
+
+  /**
    * The shape to make `plan` again with where its chain was laid out with
    * too little room for what only its run finds (`kernel.roomFor`: t-SNE's
    * grid); null for any other end. Its write is untouched until its steps
@@ -814,6 +1001,18 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   function roomOf(plan, error, signal) {
     if (!(error instanceof KernelRefusal) || signal?.aborted) return null;
     return plan.method.kernel.roomFor?.(error, plan.shape) ?? null;
+  }
+
+  /**
+   * The elements a plan's result is written as, as its step's outcome names
+   * them: a modality's own element with its modality (as `param-names.js`
+   * `arraysNamed` names one), the dataset's without.
+   */
+  function arraysOfPlan(plan) {
+    return plan.outputs.map(output => {
+      const modality = ELEMENT_SLOTS[output.slot].modality ? plan.modality : null;
+      return modality === null ? { slot: output.slot, key: plan.keys[output.role] } : { slot: output.slot, key: plan.keys[output.role], modality };
+    });
   }
 
   /** A result as the `computed` value holds one, from its plan and its kept record: each element its recipe writes, where it is. */
@@ -838,19 +1037,20 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     const run = runOfChain(meta.chain);
     if (run !== null) {
       if (run.ticket === null) {
-        const { methodMs } = pricePlans(run.plans);
+        // Priced once: the price says each step's time too (`priceOfPlans`).
+        const price = priceOfPlans(run.plans);
         run.ticket = queue.join({
-          key: run, kind: 'action', method: run.method, origin: meta.origin, price: priceOfPlans(run.plans),
-          steps: run.plans.map((each, at) => ({ method: each.method.id, title: each.method.title, why: each.why, ms: methodMs[at], reuse: each.reuse })),
+          key: run, kind: 'action', method: run.method, origin: meta.origin, price,
+          steps: run.plans.map((each, at) => ({ method: each.method.id, title: stepTitle(each.method, each.sweep), why: each.why, ms: price.steps[at].ms, reuse: each.reuse })),
         });
         run.ticket.held.forecast = run.plans.filter(each => !each.reuse);
       }
       return run.ticket;
     }
-    const { methodMs } = pricePlans([plan]);
+    const price = priceOfPlans([plan]);
     const ticket = queue.join({
-      key: null, kind: 'action', method: plan.method, origin: meta.origin, price: priceOfPlans([plan]),
-      steps: [{ method: plan.method.id, title: plan.method.title, why: 'asked', ms: methodMs[0], reuse: false }],
+      key: null, kind: 'action', method: plan.method, origin: meta.origin, price,
+      steps: [{ method: plan.method.id, title: stepTitle(plan.method, plan.sweep), why: 'asked', ms: price.steps[0].ms, reuse: false }],
     });
     alone.set(meta, ticket);
     return ticket;
@@ -909,24 +1109,42 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   /** The ticket a dispatch's work ran on, or null when it took no turn. */
   const ticketWith = meta => alone.get(meta) ?? runOfChain(meta.chain)?.ticket ?? null;
 
-  /** A step applied again in its place: found kept, or as the step recorded it; never computed. */
+  /**
+   * A step applied again in its place: each result it lands (a ladder's
+   * every rung) found kept, or as the step recorded it; never computed.
+   * `made`: every one of them found kept.
+   */
   async function preparedAgain(planned, meta) {
     const adapter = getAdapter();
-    const claim = await adapter.computedClaim(planned.id);
-    if (claim.record !== undefined) return { result: mountedResult(planned, claim.record, planned.asked), made: true };
-    await adapter.computedAbort(claim.write);
-    let recorded = null;
-    try {
-      // The value's shape: a `computed` value holds no array, so its shape is the value, read at once.
-      const before = getHistory()?.shapeAt(meta.rewrite, 'computed') ?? null;
-      recorded = before === null ? null : indexOf(before).byId.get(planned.id) ?? null;
-    } catch {
-      // The step is not one of the history in use: nothing says what its result held.
+    const { type, v } = planned.asked;
+    /** The value the step recorded, read once: a `computed` value holds no array, so its shape is the value. */
+    let before;
+    const recordedOf = id => {
+      try {
+        if (before === undefined) before = getHistory()?.shapeAt(meta.rewrite, 'computed') ?? null;
+        return before === null ? null : indexOf(before).byId.get(id) ?? null;
+      } catch {
+        // The step is not one of the history in use: nothing says what its result held.
+        return null;
+      }
+    };
+    const results = [];
+    let made = true;
+    for (const each of planned.rungs ?? [planned]) {
+      const claim = await adapter.computedClaim(each.id);
+      if (claim.record !== undefined) {
+        results.push(mountedResult(each, claim.record, each === planned ? planned.asked : { type, v, params: each.params }));
+        continue;
+      }
+      await adapter.computedAbort(claim.write);
+      const recorded = recordedOf(each.id);
+      if (recorded === null) {
+        throw new ActionRefused(`${upperFirst(planned.method.title)} would be computed from other inputs here than when its step was recorded, and a step applied again in its place computes nothing: run it again.`, { code: 'not-applicable', type: planned.method.action });
+      }
+      results.push(recorded);
+      made = false;
     }
-    if (recorded === null) {
-      throw new ActionRefused(`${upperFirst(planned.method.title)} would be computed from other inputs here than when its step was recorded, and a step applied again in its place computes nothing: run it again.`, { code: 'not-applicable', type: planned.method.action });
-    }
-    return { result: recorded, made: false };
+    return { results, made };
   }
 
   /** Whether the scopes plans told are being waited to be let go (`settleScopes`). */
@@ -989,22 +1207,28 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           // What it needs first was to be there by now (`requires`): it is refused, not computed here.
           throw new ActionRefused(`${upperFirst(method.title)} needs ${needs[0].method.title} first, and ${needs.length === 1 ? 'it is' : 'they are'} not there.`, { code: 'requirement-missing', type: method.action });
         }
-        const mounted = indexOf(computed.value()).byId.get(plan.id);
+        const mounted = indexOf(computed.value()).byId;
+        // A result shown already with every element it writes, its values here: nothing is to be computed for it.
+        const shownOf = each => {
+          const held = mounted.get(each.id);
+          return each.reuse && held !== undefined && held.elements.length === each.outputs.length ? held : null;
+        };
+        const shown = (plan.rungs ?? [plan]).map(shownOf);
         return {
           ...plan,
           // What the dispatcher narrows the step's recorded inputs to.
           reads: plan.reads,
           asked: { type: method.action, v: version, params },
           again: meta.rewrite !== null,
-          // Its result is shown already with every element it writes and its values are here: nothing is to be computed.
-          shown: plan.reuse && mounted !== undefined && mounted.elements.length === plan.outputs.length ? mounted : null,
+          // Each result it lands (a ladder's rungs, in order) as shown already, or null for one to be found or computed.
+          shown,
         };
       },
 
       async prepare(planned, { signal, meta }) {
         if (planned.again) return preparedAgain(planned, meta);
         const prepared = await (async () => {
-          if (planned.shown !== null) return { result: planned.shown, made: true };
+          if (planned.shown.every(held => held !== null)) return { results: planned.shown, made: true };
           const ticket = ticketOf(meta, planned);
           const both = AbortSignal.any([signal, ticket.signal]);
           const time = actionTimes.get(meta) ?? null;
@@ -1015,8 +1239,16 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
             apart(time, turnFrom);
             const index = stepOf(ticket, planned);
             ticket.passed(index);
-            const record = await working(ticket, keptResult(ticket, planned, both, index, time));
-            return { result: mountedResult(planned, record, planned.asked), made: true };
+            if (planned.rungs === undefined) {
+              const record = await working(ticket, keptResult(ticket, planned, both, index, time));
+              return { results: [mountedResult(planned, record, planned.asked)], made: true };
+            }
+            // A ladder: the rungs not shown already, found kept or computed together; each mounted as a run of its value.
+            const records = await working(ticket, keptRungs(ticket, planned, planned.rungs.filter((_, at) => planned.shown[at] === null), both, index, time));
+            return {
+              results: planned.rungs.map((rung, at) => planned.shown[at] ?? mountedResult(rung, records.get(rung.id), { type: method.action, v: version, params: rung.params })),
+              made: true,
+            };
           } catch (error) {
             // Its ticket ends with its dispatch (the events above); a run stopped while it waits has left already.
             throw both.aborted && !isCancellation(error) ? both.reason : error;
@@ -1033,40 +1265,48 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         const startedAt = performance.now();
         const asked = params.show === true;
         const showing = asked && prepared.made && showsAtLanding(meta);
-        const landed = await computed.land({ result: prepared.result }, { show: showing, signal, heavy });
+        const { results } = prepared;
+        // One result shows: a run's own, or the ladder's rung nearest the value a run takes by default.
+        const showAt = planned.sweep === undefined ? 0 : shownRung(method, planned.rungs.map(rung => rung.params[planned.sweep.each]));
+        const shownResult = results[showAt];
+        const landed = await computed.land({ results }, { show: showing, showResult: shownResult.id, signal, heavy });
         // A landing asked to show its result is priced with what it shows (`price.js` `landingMs`); one shown unasked
         // (a view that showed no embedding takes it) is priced, and so measured, as one not asked.
-        noteLanded(prepared.result.elements.length, performance.now() - startedAt, showing && landed.shown ? shownElements(prepared.result.elements).length : 0);
+        const elements = results.flatMap(result => result.elements);
+        noteLanded(landingKindOf(method, elements), elements.length, performance.now() - startedAt, showing && landed.shown ? shownElements(shownResult.elements).length : 0);
         // Landed: what the dispatch spent of its own until the person has its result is what the next price counts.
         const time = actionTimes.get(meta) ?? null;
         apart(time, startedAt);
-        if (time?.computed === true) noteAction(performance.now() - time.from - time.apartMs, time.beforeChainMs);
+        if (time?.computed === true) noteAction(actionKindOf(planned), performance.now() - time.from - time.apartMs, time.beforeChainMs);
         const { shown } = landed;
         // Held back from someone doing something else, or not shown for what the landing's notes say: the run's
         // notification offers what its row does.
-        if (asked && prepared.made && !shown) ticketWith(meta)?.offer({ label: 'Show', run: () => showLater(planned.id) });
-        const summary = prepared.result.summary ?? {};
+        if (asked && prepared.made && !shown) ticketWith(meta)?.offer({ label: 'Show', run: () => showLater(shownResult.id) });
         // The fields its labelings read, one left to Automatic as it resolved: what the data guard holds the run's
         // numbers to once it ran (`agent/bridge/data-guard.js` `SHAPED_INPUTS`).
         const labelings = method.inputs.filter(input => input.kind === 'labeling')
-          .map(input => prepared.result.recipe.inputs.find(read => read.role === input.role)?.key)
+          .map(input => shownResult.recipe.inputs.find(read => read.role === input.role)?.key)
           .filter(key => typeof key === 'string');
-        return {
-          result: planned.id,
-          name: planned.name,
-          // A modality's own element names its modality (as `param-names.js` `arraysNamed` names one); the dataset's does not.
-          arrays: planned.outputs.map(output => {
-            const modality = ELEMENT_SLOTS[output.slot].modality ? planned.modality : null;
-            return modality === null ? { slot: output.slot, key: planned.keys[output.role] } : { slot: output.slot, key: planned.keys[output.role], modality };
-          }),
-          ...summary,
+        // What each result it made is: its id, its name, where it was written and its numbers.
+        const resultSaid = (plan, result) => ({ result: plan.id, name: plan.name, arrays: arraysOfPlan(plan), ...(result.summary ?? {}) });
+        // Its numbers' notes, each once: a ladder's rungs say the same of the cells none clusters.
+        const numbersNotes = [...new Set(results.flatMap(result => (result.summary === null ? [] : method.notes(result.summary))))];
+        const said = {
           // How its inputs were resolved (an Automatic choice made without a fact it needed), then its numbers' own,
           // then why its landing showed less than asked.
-          notes: [...planned.notes, ...(prepared.result.summary === null ? [] : method.notes(summary)), ...landed.notes],
+          notes: [...planned.notes, ...numbersNotes, ...landed.notes],
           ...(planned.followed.length === 0 ? {} : { followed: planned.followed.join(' ') }),
           ...(labelings.length === 0 ? {} : { labelings }),
           ...(asked || shown ? { shown } : {}),
-          ...recipeOutcome(method, params, prepared.result.recipe.params),
+        };
+        if (planned.sweep === undefined) return { ...resultSaid(planned, results[0]), ...said, ...recipeOutcome(method, params, results[0].recipe.params) };
+        // A ladder: each rung by its value, ascending; what its recipes share as one recipe, the value each sets apart.
+        const { each } = planned.sweep;
+        const shared = Object.fromEntries(Object.entries(shownResult.recipe.params).filter(([key]) => key !== each));
+        return {
+          rungs: planned.rungs.map((rung, at) => ({ [each]: rung.params[each], ...resultSaid(rung, results[at]) })),
+          ...said,
+          ...recipeOutcome(method, params, shared),
         };
       },
     };
@@ -1092,10 +1332,9 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     if (within !== null) return makePlans(within, plans, within.signal, null);
     const price = priceOfPlans(plans);
     if (typeof heavy === 'function') await heavy({ ms: price.ms, bytes: price.downloadBytes, what: `computes ${method.title} again (${formatCountOf(price.cells, 'cell')})` });
-    const { methodMs } = pricePlans(plans);
     const ticket = queue.join({
       key: null, kind: 'make', method, origin: 'page', price,
-      steps: plans.map((plan, at) => ({ method: plan.method.id, title: plan.method.title, why: plan.why, ms: methodMs[at], reuse: false })),
+      steps: plans.map((plan, at) => ({ method: plan.method.id, title: plan.method.title, why: plan.why, ms: price.steps[at].ms, reuse: false })),
     });
     let host = null;
     try {
@@ -1185,9 +1424,31 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     }
   }
 
+  /**
+   * A search (`search.js`): its plan made in its turn (`planOf`, a plan of the method whose `search` says what is
+   * searched), computed on the ticket's chain of the method's search chain (`chain.js` `kernelChain`), its inputs
+   * filled as a run's are; nothing is claimed, stored or landed, and however it ends the chain is closed and the cells
+   * its plan told the reader are let go. Answers what the kernel reads of it (`kernel.searched`).
+   *
+   * @param {{held: Object, say: (phase: string) => void, owner: string}} ticket - The search's place in the queue
+   * @param {(signal: AbortSignal) => Promise<Object>} planOf
+   * @param {AbortSignal} signal
+   */
+  async function search(ticket, planOf, signal) {
+    try {
+      const plan = await planOf(signal);
+      const ran = await computeSteps(ticket, plan, signal, null);
+      return plan.method.kernel.searched(await madeContext(plan, ran, signal));
+    } finally {
+      await closeEngine(ticket.held);
+      settleScopes();
+    }
+  }
+
   return Object.freeze({
     implementationOf,
     make,
+    search,
     /** The method an action type is of, or null. */
     methodOfAction,
     /** Forget every run and stop hearing the actions (the page's teardown). */

@@ -49,6 +49,7 @@ import {
 } from './math-utils.js';
 import { exp, expm1, log, log1p, log2 } from '../../../numerics/det-math.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { describeSample, neumaierStep, sampleSumOfSquares } from '../../../numerics/scores/column-moments.js';
 import { SCANPY_METHODS } from '../shared/rank-genes-groups.js';
 
 /**
@@ -193,49 +194,6 @@ function sampleOrderError(owner) {
 }
 
 /**
- * What a two-sample test needs of one sample, in one pass: the finite count,
- * the sum of the finite values in position order, their minimum, and the
- * non-zero finite values (for ranking).
- *
- * @param {GeneSample} sample
- * @param {string} owner
- */
-function describeSample(sample, owner) {
-  const { length, indices, values } = sample;
-  let nonFinite = 0;
-  let nonZero = 0;
-  let sum = 0;
-  let compensation = 0;
-  let minimum = Infinity;
-  let maximum = -Infinity;
-  let previous = -1;
-  for (let k = 0; k < indices.length; k++) {
-    const position = indices[k];
-    if (position <= previous || position >= length) throw sampleOrderError(owner);
-    previous = position;
-    const value = values[k];
-    if (!Number.isFinite(value)) {
-      nonFinite++;
-      continue;
-    }
-    if (value === 0) continue;
-    nonZero++;
-    const total = sum + value;
-    compensation += Math.abs(sum) >= Math.abs(value) ? (sum - total) + value : (value - total) + sum;
-    sum = total;
-    if (value < minimum) minimum = value;
-    if (value > maximum) maximum = value;
-  }
-  const n = length - nonFinite;
-  const zeros = n - nonZero;
-  // Every measured value the same: the mean is that value, the spread none.
-  const constant = zeros === n || (zeros === 0 && minimum === maximum);
-  const mean = n === 0 ? NaN : constant ? (zeros === n ? 0 : minimum) : (sum + compensation) / n;
-  if (zeros > 0 && minimum > 0) minimum = 0;
-  return { n, zeros, nonZero, mean, constant, minimum };
-}
-
-/**
  * The non-zero finite values of a sample, in position order.
  * @param {GeneSample} sample
  * @param {number} count
@@ -249,52 +207,6 @@ function nonZeroValues(sample, count) {
     if (value !== 0 && Number.isFinite(value)) out[k++] = value;
   }
   return out;
-}
-
-/**
- * A sample's centered sum of squares about its mean (see the module header):
- * over its non-zero entries plus the zeros in one product, O(nnz); exactly 0
- * for a constant sample.
- *
- * @param {GeneSample} sample
- * @param {{zeros: number, mean: number, constant: boolean}} described - `describeSample`
- * @returns {number}
- */
-function sampleSumOfSquares(sample, described) {
-  return described.constant ? 0 : sumOfSquaresAbout(sample.values, described.zeros, described.mean);
-}
-
-/**
- * `Σ(v − mean)²` over the non-zero finite entries of `values` and `zeros`
- * zeros (`zeros · mean²`, one rounding).
- *
- * @param {Float32Array|Float64Array} values
- * @param {number} zeros
- * @param {number} mean
- * @returns {number}
- */
-function sumOfSquaresAbout(values, zeros, mean) {
-  let squares = 0;
-  for (let k = 0; k < values.length; k++) {
-    const value = values[k];
-    if (value === 0 || !Number.isFinite(value)) continue;
-    squares += (value - mean) * (value - mean);
-  }
-  return squares + zeros * (mean * mean);
-}
-
-/**
- * A gene column's moments over every cell (`shared/gene-moments-cache.js`):
- * the mean and centered sum of squares of its finite values (exactly 0 for a
- * constant column, which then has no z-score), its non-zero finite values
- * and its finite values (`n`).
- *
- * @param {GeneSample} sample
- * @returns {{mean: number, m2: number, nonZero: number, n: number}}
- */
-export function columnMoments(sample) {
-  const described = describeSample(sample, 'Gene column');
-  return { mean: described.mean, m2: sampleSumOfSquares(sample, described), nonZero: described.nonZero, n: described.n };
 }
 
 // ============================================================================
@@ -744,7 +656,7 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
     nonZeroAll++;
     const running = sumIn[group];
     const total = running + value;
-    compensationIn[group] += Math.abs(running) >= Math.abs(value) ? (running - total) + value : (value - total) + running;
+    compensationIn[group] += neumaierStep(running, value, total);
     sumIn[group] = total;
     if (value < minimumNonZero) minimumNonZero = value;
     if (value < minimumIn[group]) minimumIn[group] = value;
@@ -823,9 +735,6 @@ export function groupMarkers(sample, context, { method, minCells, pConvention = 
 
   const result = {
     nAll,
-    // The whole column's moments over every cell, grouped or not
-    // (`shared/gene-moments-cache.js`), for the module score.
-    column: columnMoments(sample),
     pValues,
     scores,
     auroc,

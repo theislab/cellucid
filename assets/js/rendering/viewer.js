@@ -51,6 +51,7 @@ import { CELL_MARKER_OVERLAY_ID, CellMarkerOverlay } from './overlays/cell-marke
 import { PAGA_OVERLAY_ID, PagaOverlay } from './overlays/paga/paga-overlay.js';
 import { isPagaPlan, pagaInk } from './overlays/paga/paga-plan.js';
 import { createCellPickGesture } from './cell-pick-gesture.js';
+import { createStrokeGesture } from './stroke-gesture.js';
 import { highlightRingColorFor } from './shaders/high-perf-shaders.js';
 import {
   DEFAULT_VELOCITY_PARTICLE_CAPACITY,
@@ -287,7 +288,7 @@ import { DEFAULT_CELL_PRIORITY, requireCellPriority } from '../data/cell-priorit
 import { cellLayerColors } from './read-cell-layer.js';
 import { StyleManager } from '../utils/style-manager.js';
 import { onReducedMotionChange, prefersReducedMotion } from '../utils/reduced-motion.js';
-import { isPageKey } from '../utils/key-ownership.js';
+import { isPageEscape, isPageKey } from '../utils/key-ownership.js';
 import { NAVIGATION_KEYS, NAVIGATION_KEY_CODES, createHeldKeys } from './navigation-keys.js';
 import { createListenerSet } from '../utils/listener-set.js';
 import { debounce } from '../utils/debounce.js';
@@ -951,6 +952,28 @@ export function createViewer({
     },
   });
 
+  // Strokes armed by the page (`stroke-gesture.js`), the pick's sibling: one
+  // plot gesture is armed at a time, so arming either ends the other. The
+  // canvas shows them with a crosshair (`drawing-strokes`), and each stroke
+  // reads the pane under its press as the lasso does (`capturePaneAt`).
+  const strokes = createStrokeGesture({
+    capturePane: (clientX, clientY) => (
+      highlightTools === null || getViewportInfoAtScreen(clientX, clientY) === -1
+        ? null
+        : highlightTools.capturePaneAt(clientX, clientY, 'Stroke')
+    ),
+    paneStatus: capture => highlightTools?.paneCaptureStatus(capture) ?? 'stale',
+    canvasPoint: (clientX, clientY) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: clientX - rect.left, y: clientY - rect.top };
+    },
+    paint: paths => { highlightTools?.paintOverlayPaths(paths); },
+    onArmedChange: armed => {
+      if (armed) canvas.classList.add('drawing-strokes');
+      else canvas.classList.remove('drawing-strokes');
+    },
+  });
+
   /**
    * Under a pointer lock the pointer does not move: a click picks where the
    * crosshair is, at the centre of the focused pane as it is drawn (its
@@ -974,8 +997,8 @@ export function createViewer({
 
   /**
    * The person switched select mode or a selection tool: another use of the
-   * plot, which ends an armed pick. `change` sets it; a call that changes
-   * nothing (the same tool chosen again) leaves the pick armed.
+   * plot, which ends an armed pick or armed strokes. `change` sets it; a
+   * call that changes nothing (the same tool chosen again) leaves them armed.
    */
   function changeSelectionTool(change) {
     const toolState = () => {
@@ -984,7 +1007,10 @@ export function createViewer({
     };
     const before = toolState();
     change();
-    if (toolState() !== before) cellPick.end('tool');
+    if (toolState() !== before) {
+      cellPick.end('tool');
+      strokes.end('tool');
+    }
   }
 
   // === BUFFERS ===
@@ -3300,6 +3326,22 @@ export function createViewer({
   }
 
   addEventListenerWithCleanup(canvas, 'mousedown', (e) => {
+    // While strokes are armed a primary press on a pane draws one
+    // (`stroke-gesture.js`), and no press starts a selection gesture; a press
+    // while one is drawn is part of it. Under a pointer lock the pointer
+    // does not move on the screen, so a press there stays the camera's.
+    if (strokes.isDrawing()) {
+      e.preventDefault();
+      return;
+    }
+    if (
+      e.button === 0 && !pointerLockActive && strokes.press({
+        pointerId: lastMousePointerId ?? -1, pointerType: 'mouse', clientX: e.clientX, clientY: e.clientY,
+      })
+    ) {
+      e.preventDefault();
+      return;
+    }
     // While a cell pick is armed a press is a camera press, never a
     // selection gesture, and its primary button may be the click that picks
     // (`cell-pick-gesture.js`).
@@ -3310,7 +3352,7 @@ export function createViewer({
           pointerId: lastMousePointerId ?? -1, pointerType: 'mouse', x: e.clientX, y: e.clientY, locked: pointerLockActive,
         });
       }
-    } else if (highlightTools && highlightTools.handlePointerDown(e)) {
+    } else if (!strokes.isArmed() && highlightTools && highlightTools.handlePointerDown(e)) {
       return;
     }
     captureCameraPointer();
@@ -3368,6 +3410,8 @@ export function createViewer({
   const handleMouseUp = (e) => {
     // The press that focused a pane has ended: the sidebar follows now.
     if (sidebarFocusPending && !commitAtWheelRest.pending) commitSidebarFocus();
+    // A stroke ends where its button is let go, wherever that is.
+    if (e.button === 0 && strokes.release(lastMousePointerId ?? -1, e.clientX, e.clientY)) return;
     // A click of an armed pick takes the cell under the release (under a
     // pointer lock, under the crosshair) against the camera as it is now,
     // before the release hands the camera any inertia.
@@ -3430,6 +3474,13 @@ export function createViewer({
       cursorY = e.clientY;
     }
     cellPick.move(lastMousePointerId ?? -1, e.clientX, e.clientY, e.movementX ?? 0, e.movementY ?? 0);
+    if (strokes.isDrawing()) {
+      // No button held: the release landed where the page could not see it
+      // (another window), and the stroke is not the person's any more.
+      if (e.buttons === 0) strokes.abandon();
+      else strokes.move(lastMousePointerId ?? -1, e.clientX, e.clientY);
+      return;
+    }
 
     if (highlightTools && highlightTools.handlePointerMove(e)) {
       invalidateFrame();
@@ -3544,6 +3595,18 @@ export function createViewer({
   };
   addPageInputListenerWithCleanup(window, 'keydown', handleAltKeyDown);
 
+  // Escape while strokes are armed cancels the stroke under way, else ends
+  // the strokes. It runs in the capture phase on the window, before the
+  // page's own Escape (select mode's), and is stopped there, so it does
+  // nothing else; a dialog or a field keeps its own (`isPageEscape`).
+  const handleStrokesEscape = (e) => {
+    if (!strokes.isArmed() || !isPageEscape(e)) return;
+    if (!strokes.escape()) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  addPageInputListenerWithCleanup(window, 'keydown', handleStrokesEscape, true);
+
   // Letting Alt go ends what it armed wherever focus is now: Alt pressed on
   // the canvas and released in a field would otherwise stay armed.
   const handleAltKeyUp = (e) => {
@@ -3563,6 +3626,7 @@ export function createViewer({
   const handleWindowBlur = () => {
     const interactionWasLive = highlightTools?.isInteractionActive?.() === true;
     highlightTools?.handleWindowBlur?.();
+    strokes.abandon();
     if (interactionWasLive) invalidateFrame();
     releaseHeldKeys();
   };
@@ -3845,7 +3909,7 @@ export function createViewer({
   // moves and release keep arriving here even over the sidebar; that is why
   // the release is located with `elementFromPoint` rather than by its target.
   const touchPointers = new Map();
-  /** @type {'idle'|'select'|'camera'|'two-pointer'|'spent'} */
+  /** @type {'idle'|'select'|'stroke'|'camera'|'two-pointer'|'spent'} */
   let touchGesture = 'idle';
   let selectPointerId = null;
   let twoPointerLast = null;
@@ -3862,10 +3926,14 @@ export function createViewer({
   }
 
   function beginOnePointerGesture(e) {
+    if (strokes.press({ pointerId: e.pointerId, pointerType: e.pointerType, clientX: e.clientX, clientY: e.clientY })) {
+      touchGesture = 'stroke';
+      return;
+    }
     if (cellPick.isArmed()) {
       // A finger or pen of an armed pick: a camera gesture, whose tap picks.
       cellPick.press({ pointerId: e.pointerId, pointerType: e.pointerType, x: e.clientX, y: e.clientY, locked: false });
-    } else if (highlightTools && highlightTools.handlePointerDown(e)) {
+    } else if (!strokes.isArmed() && highlightTools && highlightTools.handlePointerDown(e)) {
       touchGesture = 'select';
       selectPointerId = e.pointerId;
       return;
@@ -3885,8 +3953,10 @@ export function createViewer({
   }
 
   function beginTwoPointerGesture() {
-    // A second pointer makes a pinch of the press: nothing is picked from it.
+    // A second pointer makes a pinch of the press: nothing is picked or
+    // drawn from it.
     cellPick.abandonPress();
+    strokes.abandon();
     if (touchGesture === 'select') {
       highlightTools.interruptPointerGesture();
       selectPointerId = null;
@@ -3921,6 +3991,10 @@ export function createViewer({
     pointer.x = e.clientX;
     pointer.y = e.clientY;
     cellPick.move(e.pointerId, e.clientX, e.clientY, 0, 0);
+    if (touchGesture === 'stroke') {
+      strokes.move(e.pointerId, e.clientX, e.clientY);
+      return;
+    }
     if (touchGesture === 'select') {
       invalidateFrame();
       if (e.pointerId === selectPointerId) highlightTools.handlePointerMove(e);
@@ -3952,7 +4026,11 @@ export function createViewer({
     // A tap of an armed pick takes the cell under where it was let go.
     if (e.type === 'pointercancel') cellPick.abandonPress();
     else if (cellPick.release(e.pointerId, e.clientX, e.clientY)) takeCellPickAt(e.clientX, e.clientY);
-    if (touchGesture === 'select' && e.pointerId === selectPointerId) {
+    if (touchGesture === 'stroke') {
+      if (e.type === 'pointercancel') strokes.abandon();
+      else strokes.release(e.pointerId, e.clientX, e.clientY);
+      touchGesture = 'spent';
+    } else if (touchGesture === 'select' && e.pointerId === selectPointerId) {
       selectPointerId = null;
       if (e.type === 'pointercancel') {
         highlightTools.interruptPointerGesture();
@@ -8225,14 +8303,15 @@ export function createViewer({
     );
     projectileSystem.setEnabled(false);
     pointCount = nextPointCount;
-    // A cell pick and the marks name cells of the dataset shown: another
-    // dataset ends the pick and drops the marks. Cells added or removed in
-    // place keep the open positions of the cells kept: only the marks of the
-    // cells cut go.
+    // A cell pick, strokes and the marks name cells of the dataset shown:
+    // another dataset ends the pick and the strokes and drops the marks.
+    // Cells added or removed in place keep the open positions of the cells
+    // kept: only the marks of the cells cut go.
     // The marks follow the cells; shown again only when some went.
     const markedBefore = cellMarkers.size;
     if (!keepView) {
       cellPick.end('dataset');
+      strokes.end('dataset');
       cellMarkers.clear();
     } else {
       for (const [key, cell] of cellMarkers) if (cell >= nextPointCount) cellMarkers.delete(key);
@@ -8962,12 +9041,40 @@ export function createViewer({
      * @returns {{ disarm(): void }}
      */
     armCellPick(callbacks) {
+      strokes.end('replaced');
       return cellPick.arm(callbacks);
     },
 
     /** Whether a cell pick is armed. */
     isCellPickArmed() {
       return cellPick.isArmed();
+    },
+
+    /**
+     * Arm strokes on the plot: each primary press on a pane draws one, an
+     * open line or a closed region (`callbacks.mode`), handed to `onStroke`
+     * when it is let go with the pane it was drawn on, its camera and its
+     * cells' projection (`stroke-gesture.js`). While armed no press starts a
+     * selection gesture; the wheel, the keys, a secondary drag and two
+     * fingers move the camera. Escape cancels a stroke under way
+     * (`onCancel`), else ends the strokes (`onEnd('escape')`). One plot
+     * gesture is armed at a time: a pick or other strokes end these
+     * (`'replaced'`); so do another dataset (`'dataset'`), the person
+     * switching select mode or a selection tool (`'tool'`) and the viewer's
+     * disposal (`'disposed'`).
+     *
+     * @param {import('./stroke-gesture.js').StrokeCallbacks} callbacks
+     * @returns {{ disarm(): void, setMode(mode: 'line'|'region'): void,
+     *   keep(stroke: import('./stroke-gesture.js').Stroke|null): void }}
+     */
+    armStrokes(callbacks) {
+      cellPick.end('replaced');
+      return strokes.arm(callbacks);
+    },
+
+    /** Whether strokes are armed. */
+    isStrokesArmed() {
+      return strokes.isArmed();
     },
 
     /**
@@ -11811,6 +11918,9 @@ export function createViewer({
 	      attempt('cell pick retirement', () => {
 	        cellMarkers.clear();
 	        cellPick.end('disposed');
+	      });
+	      attempt('stroke retirement', () => {
+	        strokes.end('disposed');
 	      });
 	      attempt('pointer-lock retirement', () => {
 	        retirePointerLockLifecycle(null);

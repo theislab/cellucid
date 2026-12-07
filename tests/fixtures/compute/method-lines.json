@@ -74,6 +74,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -133,6 +134,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -241,6 +243,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -345,6 +348,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -497,6 +501,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -524,7 +529,8 @@
    "ran": {
     "scanpy": "1.11.5",
     "anndata": "0.12.19",
-    "umap-learn": "0.5.12"
+    "umap-learn": "0.5.12",
+    "scipy": "1.16.3"
    },
    "steps": [
     {
@@ -565,6 +571,151 @@
      "code": [
       "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
       "sc.tl.embedding_density(subset, basis=\"umap\", key_added=\"crowding\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "the graph tools: purity, propagation and agreement of labelings, and a layout's quality",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12",
+    "numpy": "1.26.4",
+    "sklearn": "1.9.0"
+   },
+   "steps": [
+    {
+     "method": "label-purity",
+     "code": [
+      "graph = adata.obsp[\"connectivities\"].tocoo()",
+      "off = graph.row != graph.col",
+      "row, col, weight = graph.row[off], graph.col[off], graph.data[off].astype(np.float64)",
+      "codes = adata.obs[\"clusters\"].cat.codes.to_numpy()",
+      "known = codes[col] >= 0",
+      "same = np.bincount(row, weights=weight * (known & (codes[col] == codes[row])), minlength=adata.n_obs)",
+      "total = np.bincount(row, weights=weight * known, minlength=adata.n_obs)",
+      "with np.errstate(invalid=\"ignore\", divide=\"ignore\"):",
+      "    adata.obs[\"clusters_purity\"] = np.where((codes >= 0) & (total > 0), same / total, np.nan).astype(np.float32)"
+     ]
+    },
+    {
+     "method": "label-propagation",
+     "code": [
+      "import sklearn.semi_supervised",
+      "graph = adata.obsp[\"connectivities\"].tocsr().astype(np.float64)",
+      "graph.setdiag(0)",
+      "graph.eliminate_zeros()",
+      "labels = adata.obs[\"clusters\"]",
+      "codes = labels.cat.codes.to_numpy().copy()",
+      "codes[labels.isin([\"Ngn3 low EP\"]).to_numpy()] = -1",
+      "model = sklearn.semi_supervised.LabelSpreading(kernel=lambda X, Y: graph.copy(), alpha=0.2, max_iter=30, tol=0.001)",
+      "model.fit(np.arange(adata.n_obs).reshape(-1, 1), codes)",
+      "best = model.classes_[model.label_distributions_.argmax(axis=1)]",
+      "reached = model.label_distributions_.sum(axis=1) > 0",
+      "share = model.label_distributions_.max(axis=1)",
+      "given = codes >= 0",
+      "best[given] = codes[given]",
+      "share[given] = model.label_distributions_[given, np.searchsorted(model.classes_, codes[given])]",
+      "adata.obs[\"clusters_propagated\"] = pd.Categorical.from_codes(np.where(reached, best, -1), categories=labels.cat.categories).remove_categories([\"Ngn3 low EP\"])",
+      "adata.obs[\"clusters_propagated_confidence\"] = np.where(reached, share, np.nan).astype(np.float32)"
+     ]
+    },
+    {
+     "method": "label-agreement",
+     "code": [
+      "import sklearn.metrics",
+      "labels = adata.obs[\"clusters\"].cat",
+      "reference = adata.obs[\"clusters_coarse\"].cat",
+      "l, r = labels.codes.to_numpy(), reference.codes.to_numpy()",
+      "both = (l >= 0) & (r >= 0)",
+      "ari = sklearn.metrics.adjusted_rand_score(r[both], l[both])",
+      "nmi = sklearn.metrics.normalized_mutual_info_score(r[both], l[both])",
+      "table = np.zeros((len(labels.categories), len(reference.categories)), dtype=np.int64)",
+      "np.add.at(table, (l[both], r[both]), 1)",
+      "import scipy.optimize",
+      "rows, cols = scipy.optimize.linear_sum_assignment(table, maximize=True)",
+      "match = np.full(len(labels.categories), -1)",
+      "held = table[rows, cols] > 0",
+      "match[rows[held]] = cols[held]",
+      "agree = both & (match[np.maximum(l, 0)] == r)",
+      "adata.obs[\"clusters_vs_clusters_coarse_agreement\"] = pd.array(np.where(both, agree, None), dtype=\"boolean\")",
+      "adata.uns[\"clusters_vs_clusters_coarse_agreement\"] = {\"ari\": ari, \"nmi\": nmi, \"matching\": \"one-to-one\", \"categories\": list(labels.categories.astype(str)), \"matched\": [str(reference.categories[c]) if c >= 0 else \"\" for c in match], \"matched_cells\": int(agree.sum()), \"cells\": int(both.sum()), \"contingency\": table}"
+     ]
+    },
+    {
+     "method": "label-agreement",
+     "code": [
+      "import sklearn.metrics",
+      "labels = adata.obs[\"clusters\"].cat",
+      "reference = adata.obs[\"clusters_coarse\"].cat",
+      "l, r = labels.codes.to_numpy(), reference.codes.to_numpy()",
+      "both = (l >= 0) & (r >= 0)",
+      "ari = sklearn.metrics.adjusted_rand_score(r[both], l[both])",
+      "nmi = sklearn.metrics.normalized_mutual_info_score(r[both], l[both])",
+      "table = np.zeros((len(labels.categories), len(reference.categories)), dtype=np.int64)",
+      "np.add.at(table, (l[both], r[both]), 1)",
+      "rows = np.flatnonzero(table.sum(axis=1) > 0)",
+      "cols = table[rows].argmax(axis=1)",
+      "match = np.full(len(labels.categories), -1)",
+      "held = table[rows, cols] > 0",
+      "match[rows[held]] = cols[held]",
+      "agree = both & (match[np.maximum(l, 0)] == r)",
+      "adata.obs[\"clusters_vs_clusters_coarse_agreement_majority\"] = pd.array(np.where(both, agree, None), dtype=\"boolean\")",
+      "adata.uns[\"clusters_vs_clusters_coarse_agreement_majority\"] = {\"ari\": ari, \"nmi\": nmi, \"matching\": \"majority\", \"categories\": list(labels.categories.astype(str)), \"matched\": [str(reference.categories[c]) if c >= 0 else \"\" for c in match], \"matched_cells\": int(agree.sum()), \"cells\": int(both.sum()), \"contingency\": table}"
+     ]
+    },
+    {
+     "method": "layout-quality",
+     "code": [
+      "# sc.pp.neighbors(adata, n_neighbors=15, key_added=\"layout_quality_neighbors\") first: it reads obsp[\"layout_quality_neighbors_distances\"]",
+      "import sklearn.neighbors",
+      "distances = adata.obsp[\"layout_quality_neighbors_distances\"].tocsr()",
+      "layout = np.asarray(adata.obsm[\"X_umap\"], dtype=np.float64)",
+      "k = 14",
+      "near = sklearn.neighbors.NearestNeighbors(n_neighbors=3 * k, algorithm=\"brute\").fit(layout).kneighbors(return_distance=False)",
+      "share = np.full(adata.n_obs, np.nan, dtype=np.float32)",
+      "torn = share.copy()",
+      "crushed = share.copy()",
+      "for i in range(adata.n_obs):",
+      "    row = slice(distances.indptr[i], distances.indptr[i + 1])",
+      "    cells, lengths = distances.indices[row], distances.data[row]",
+      "    order = np.lexsort((cells, lengths))",
+      "    held = cells[order][cells[order] != i][:k]",
+      "    if len(held) == 0:",
+      "        continue",
+      "    laid = near[i, :len(held)]",
+      "    share[i] = np.isin(laid, held).mean()",
+      "    torn[i] = 1 - np.isin(held, near[i, :3 * len(held)]).mean()",
+      "    steps = distances.indices[row]",
+      "    within = np.concatenate([steps] + [distances.indices[distances.indptr[j]:distances.indptr[j + 1]] for j in steps])",
+      "    crushed[i] = 1 - np.isin(laid, within).mean()",
+      "adata.obs[\"umap_quality\"] = share",
+      "adata.obs[\"umap_torn\"] = torn",
+      "adata.obs[\"umap_crushed\"] = crushed"
+     ]
+    },
+    {
+     "method": "layout-quality",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "import sklearn.neighbors",
+      "distances = subset.obsp[\"distances\"].tocsr()",
+      "layout = np.asarray(subset.obsm[\"X_umap_3d\"], dtype=np.float64)",
+      "k = 14",
+      "near = sklearn.neighbors.NearestNeighbors(n_neighbors=k, algorithm=\"brute\").fit(layout).kneighbors(return_distance=False)",
+      "share = np.full(subset.n_obs, np.nan, dtype=np.float32)",
+      "for i in range(subset.n_obs):",
+      "    row = slice(distances.indptr[i], distances.indptr[i + 1])",
+      "    cells, lengths = distances.indices[row], distances.data[row]",
+      "    order = np.lexsort((cells, lengths))",
+      "    held = cells[order][cells[order] != i][:k]",
+      "    if len(held) == 0:",
+      "        continue",
+      "    laid = near[i, :len(held)]",
+      "    share[i] = np.isin(laid, held).mean()",
+      "subset.obs[\"umap_3d_quality\"] = share"
      ]
     }
    ]
@@ -611,6 +762,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -669,6 +821,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -711,6 +864,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -767,6 +921,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -797,6 +952,103 @@
       "palantir.core.run_palantir(palantir_of, early_cell, num_waypoints=1200, knn=30, max_iterations=25, use_early_cell_as_start=False, seed=0)",
       "for key in (\"palantir_pseudotime\", \"palantir_entropy\"): subset.obs[key] = palantir_of.obs[key]",
       "subset.obsm[\"palantir_fate_probabilities\"] = palantir_of.obsm[\"palantir_fate_probabilities\"].reindex(subset.obs_names); subset.uns[\"palantir_waypoints\"] = palantir_of.uns[\"palantir_waypoints\"]"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a gene list scored by UCell, by scanpy's module score, and the cell cycle",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "score-genes",
+     "code": [
+      "import scipy.sparse",
+      "import scipy.stats",
+      "def ucell_score(matrix, columns, max_rank):",
+      "    matrix = scipy.sparse.csr_matrix(matrix); cap = min(max_rank, matrix.shape[1]); size = len(columns); least = size * (size + 1) / 2",
+      "    ranks = np.array([np.minimum(scipy.stats.rankdata(-matrix[row].toarray().ravel(), method=\"average\")[columns], cap).sum() for row in range(matrix.shape[0])])",
+      "    return 1 - (ranks - least) / (size * cap - least)",
+      "adata.obs[\"Endocrine\"] = ucell_score(adata.X, adata.var_names.get_indexer([\"Ins2\",\"Gcg\",\"Sst\",\"Ppy\",\"Ghrl\"]), 1500)"
+     ]
+    },
+    {
+     "method": "score-genes",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.tl.score_genes(adata, gene_list=[\"Ins2\",\"Gcg\",\"Sst\",\"Ppy\",\"Ghrl\"], ctrl_size=50, n_bins=25, score_name=\"module\", random_state=0, use_raw=False)"
+     ]
+    },
+    {
+     "method": "score-genes-cell-cycle",
+     "code": [
+      "sc.tl.score_genes_cell_cycle(adata, s_genes=[\"Mcm5\",\"Pcna\",\"Cenpu\",\"MCM2\"], g2m_genes=[\"Cdk1\",\"Top2a\",\"Fam64a\",\"NDC80\"], n_bins=25, random_state=0, use_raw=False)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "a gene list's mean z-score, mean and median",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12",
+    "numpy": "1.26.4"
+   },
+   "steps": [
+    {
+     "method": "score-genes",
+     "code": [
+      "sc.pp.log1p(adata)",
+      "values = adata[:, [\"Ins2\",\"Gcg\",\"Sst\",\"Ppy\",\"Ghrl\"]].to_df().to_numpy(dtype=float)",
+      "spread = np.nanstd(values, axis=0, ddof=1)",
+      "kept = spread > 0",
+      "adata.obs[\"Endocrine\"] = np.nanmean((values[:, kept] - np.nanmean(values[:, kept], axis=0)) / spread[kept], axis=1)"
+     ]
+    },
+    {
+     "method": "score-genes",
+     "code": [
+      "adata.obs[\"mean\"] = np.nanmean(adata[:, [\"Ins2\",\"Gcg\",\"Sst\",\"Ppy\",\"Ghrl\"]].to_df().to_numpy(dtype=float), axis=1)"
+     ]
+    },
+    {
+     "method": "score-genes",
+     "code": [
+      "adata.obs[\"median\"] = np.nanmedian(adata[:, [\"Ins2\",\"Gcg\",\"Sst\",\"Ppy\",\"Ghrl\"]].to_df().to_numpy(dtype=float), axis=1)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "the cell cycle of counts, and a gene list of a layer of some of the cells",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "score-genes-cell-cycle",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000)",
+      "sc.pp.log1p(adata)",
+      "sc.tl.score_genes_cell_cycle(adata, s_genes=[\"MCM5\",\"PCNA\",\"TYMS\"], g2m_genes=[\"CDK1\",\"TOP2A\",\"MKI67\",\"CENPF\"], n_bins=25, random_state=0, use_raw=False)"
+     ]
+    },
+    {
+     "method": "score-genes",
+     "code": [
+      "subset = adata[adata.obs[\"sample\"].isin([\"a\"])].copy()",
+      "sc.tl.score_genes(subset, gene_list=[\"CD3E\",\"CD3D\",\"IL7R\"], ctrl_size=50, n_bins=25, score_name=\"T cells\", random_state=0, use_raw=False, layer=\"counts\")"
      ]
     }
    ]
@@ -961,6 +1213,7 @@
     "umap-learn": "0.6.0",
     "igraph": "1.0.0",
     "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
     "fa2_modified": "0.4"
    },
    "steps": [
@@ -1023,6 +1276,29 @@
       "# sc.pp.highly_variable_genes first: it reads var[\"highly_variable\"]",
       "sc.pp.scale(adata)",
       "sc.pp.pca(adata, n_comps=20, mask_var=\"highly_variable\", random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "doublets by a sample field, and as one sample with its threshold given",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "scrublet",
+     "code": [
+      "sc.pp.scrublet(adata, batch_key=\"sample\", sim_doublet_ratio=2, expected_doublet_rate=0.05, n_neighbors=None, threshold=None, n_prin_comps=30, mean_center=True, normalize_variance=True, random_state=0)"
+     ]
+    },
+    {
+     "method": "scrublet",
+     "code": [
+      "sc.pp.scrublet(adata, batch_key=None, sim_doublet_ratio=2, expected_doublet_rate=0.05, n_neighbors=None, threshold=0.3, n_prin_comps=20, mean_center=True, normalize_variance=True, random_state=0)"
      ]
     }
    ]
@@ -1123,6 +1399,138 @@
       "sc.pp.normalize_total(subset, target_sum=10000)",
       "sc.pp.log1p(subset)",
       "sc.pp.pca(subset, n_comps=5, mask_var=None, random_state=0)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "the dendrogram of a labeling on a stored latent",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "dendrogram",
+     "code": [
+      "sc.tl.dendrogram(adata, groupby=\"clusters\", use_rep=\"X_pca\")"
+     ]
+    },
+    {
+     "method": "dendrogram",
+     "code": [
+      "sc.tl.dendrogram(adata, groupby=\"clusters\", use_rep=\"X_pca\", n_pcs=10, cor_method=\"kendall\", linkage_method=\"average\", key_added=\"mine\")"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "batch mixing of a planted batch, and of cell types in some of the cells",
+   "dataset": "pancreas",
+   "ran": {
+    "scanpy": "1.12.6",
+    "anndata": "0.13.4",
+    "umap-learn": "0.6.0",
+    "igraph": "1.0.0",
+    "palantir": "1.4.6",
+    "scikit-misc": "0.5.3",
+    "fa2_modified": "0.4",
+    "scib": "1.1.7"
+   },
+   "steps": [
+    {
+     "method": "neighbors",
+     "code": [
+      "sc.pp.neighbors(adata, n_neighbors=91, use_rep=\"X_pca\", random_state=0, key_added=\"batch_mixing_neighbors\")"
+     ]
+    },
+    {
+     "method": "batch-mixing",
+     "code": [
+      "import scib",
+      "# scib's LISI is of each cell's 90 nearest by shortest paths over a graph of 15 neighbors, its median scaled; this one is of the 90 nearest in the latent space, a value a cell",
+      "ilisi = scib.metrics.ilisi_graph(adata, batch_key=\"batch\", type_=\"embed\", use_rep=adata.uns[\"batch_mixing_neighbors\"][\"params\"][\"use_rep\"], k0=90, scale=True)"
+     ]
+    },
+    {
+     "method": "neighbors",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "sc.pp.neighbors(subset, n_neighbors=31, use_rep=\"X_pca\", random_state=0, key_added=\"batch_mixing_neighbors\")"
+     ]
+    },
+    {
+     "method": "batch-mixing",
+     "code": [
+      "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "import scib",
+      "# scib's LISI is of each cell's 30 nearest by shortest paths over a graph of 15 neighbors, its median scaled; this one is of the 30 nearest in the latent space, a value a cell (scib reads 90)",
+      "ilisi = scib.metrics.ilisi_graph(subset, batch_key=\"batch\", type_=\"embed\", use_rep=\"X_pca\", k0=30, scale=True)",
+      "clisi = scib.metrics.clisi_graph(subset, label_key=\"clusters\", type_=\"embed\", use_rep=\"X_pca\", k0=30, scale=True)"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "condition enrichment across planted samples, with a covariate, and with no samples",
+   "dataset": "pancreas",
+   "ran": {
+    "R": "4.5.3",
+    "SingleCellExperiment": "1.34.0",
+    "edgeR": "4.10.7",
+    "limma": "3.68.5",
+    "miloR": "2.8.1"
+   },
+   "steps": [
+    {
+     "method": "condition-enrichment",
+     "code": [
+      "# sce: the dataset as a SingleCellExperiment, its latent space \"X_pca\" as a reducedDim",
+      "rep <- \"X_pca\"",
+      "milo <- miloR::Milo(sce)",
+      "milo <- miloR::buildGraph(milo, k = 30, d = ncol(reducedDim(sce, rep)), reduced.dim = rep)",
+      "milo <- miloR::makeNhoods(milo, prop = 0.1, k = 30, d = ncol(reducedDim(sce, rep)), refined = TRUE, reduced_dims = rep)",
+      "milo <- miloR::countCells(milo, meta.data = as.data.frame(colData(milo)), sample = \"sample\")",
+      "milo <- miloR::calcNhoodDistance(milo, d = ncol(reducedDim(sce, rep)), reduced.dim = rep)",
+      "design <- unique(as.data.frame(colData(milo))[, c(\"sample\", \"condition\")])",
+      "design <- design[design[[\"condition\"]] %in% c(\"ctrl\", \"stim\"), ]",
+      "design[[\"condition\"]] <- factor(design[[\"condition\"]], levels = c(\"ctrl\", \"stim\"))",
+      "rownames(design) <- design[[\"sample\"]]",
+      "# Cellucid fits edgeR's quasi-likelihood test as testNhoods does (estimateDisp, glmQLFit(robust = TRUE) in its edgeR 3 form, glmQLFTest)",
+      "res <- miloR::testNhoods(milo, design = ~ condition, design.df = design, reduced.dim = rep, fdr.weighting = \"k-distance\")"
+     ]
+    },
+    {
+     "method": "condition-enrichment",
+     "code": [
+      "# sce: the dataset as a SingleCellExperiment, its latent space \"X_pca\" as a reducedDim",
+      "rep <- \"X_pca\"",
+      "milo <- miloR::Milo(sce)",
+      "milo <- miloR::buildGraph(milo, k = 30, d = 20, reduced.dim = rep)",
+      "milo <- miloR::makeNhoods(milo, prop = 0.2, k = 30, d = 20, refined = TRUE, reduced_dims = rep)",
+      "milo <- miloR::countCells(milo, meta.data = as.data.frame(colData(milo)), sample = \"sample\")",
+      "milo <- miloR::calcNhoodDistance(milo, d = 20, reduced.dim = rep)",
+      "design <- unique(as.data.frame(colData(milo))[, c(\"sample\", \"batch\", \"condition\")])",
+      "design <- design[design[[\"condition\"]] %in% c(\"ctrl\", \"stim\"), ]",
+      "design[[\"condition\"]] <- factor(design[[\"condition\"]], levels = c(\"ctrl\", \"stim\"))",
+      "rownames(design) <- design[[\"sample\"]]",
+      "# Cellucid fits edgeR's quasi-likelihood test as testNhoods does (estimateDisp, glmQLFit(robust = TRUE) in its edgeR 3 form, glmQLFTest)",
+      "res <- miloR::testNhoods(milo, design = ~ batch + condition, design.df = design, reduced.dim = rep, fdr.weighting = \"k-distance\")"
+     ]
+    },
+    {
+     "method": "condition-enrichment",
+     "code": [
+      "# sce: the dataset as a SingleCellExperiment, its latent space \"X_pca\" as a reducedDim",
+      "rep <- \"X_pca\"",
+      "milo <- miloR::Milo(sce)",
+      "milo <- miloR::buildGraph(milo, k = 30, d = ncol(reducedDim(sce, rep)), reduced.dim = rep)",
+      "milo <- miloR::makeNhoods(milo, prop = 0.1, k = 30, d = ncol(reducedDim(sce, rep)), refined = TRUE, reduced_dims = rep)",
+      "side <- colData(milo)[[\"condition\"]]",
+      "a <- Matrix::colSums(miloR::nhoods(milo)[side == \"stim\", , drop = FALSE]); b <- Matrix::colSums(miloR::nhoods(milo)[side == \"ctrl\", , drop = FALSE])",
+      "logratio <- log2((a + 0.5) / (sum(side == \"stim\", na.rm = TRUE) + 1)) - log2((b + 0.5) / (sum(side == \"ctrl\", na.rm = TRUE) + 1))"
      ]
     }
    ]

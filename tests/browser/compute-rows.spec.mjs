@@ -7,7 +7,9 @@
  *   on one line, with the sentence behind the same (i).
  * - Run adds the results while the page stays usable; the Computed row
  *   counts and lists them, and from a result it is colored by, run again
- *   and removed.
+ *   and removed. Leiden's Ladder fills its resolutions: one step lands a
+ *   column a resolution, a rung draws its clusters by resolution, and one
+ *   Undo takes the ladder back.
  * - Run with Show when done on, then color by another field while it
  *   computes: the result lands and the view is as the person left it; the
  *   run's notification and the result's row offer Show, and Show changes
@@ -67,6 +69,12 @@
  *   them by their peak and its axis says so; expanded it shows more, and its
  *   images say which genes and in what order, its CSV every gene as
  *   `compute.result` answers it.
+ * - Layout quality's second layout in the Quality row: None by default;
+ *   Automatic, the first layout in its other dimension, needs one where the
+ *   file holds the layout in one dimension, and says it once a UMAP in 3D is
+ *   computed; Run writes both layouts' shares and their difference, the
+ *   first's less the second's, which cellucid-python and cellucid-r apply
+ *   from the saved session as the page holds them.
  * - The empty view's Compute one opens UMAP, priced with the chain it needs;
  *   that chain runs as one run of the Neighbors row, its steps listed
  *   there, nothing of it in the Prepare row, and one Cancel stops it.
@@ -76,15 +84,22 @@
  * sidebar's narrowest and widest widths. With `CELLUCID_WALK_DIR` set, each
  * state is also a picture there.
  */
+import { writeFile } from 'node:fs/promises';
+
 import { expect, test } from './helpers/test.mjs';
-import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, act, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
+import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, ROWS_FIXTURE, act, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { idle } from './helpers/compute-workflow.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
+import { WITH_VALUES, shared } from './helpers/compute-first-class-walks.mjs';
+import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
+import { RSCRIPT, R_ENV, SKIP_R } from '../helpers/r-package.mjs';
+import { runChild } from '../helpers/sync-child.mjs';
 
 /**
  * Put `window.__adapter` in the page: the adapter of the dataset shown, as the page's own code reaches it. A
@@ -96,7 +111,6 @@ const exposeAdapter = page => page.evaluate(async () => {
   window.__adapter = manager.getSource(manager.getCurrentSourceType()).getAnnDataSource(manager.getCurrentDatasetId()).getAdapter();
 });
 
-const idle = page => page.evaluate(() => window._cellucidCompute.queue.whenIdle());
 const stateOf = page => page.evaluate(() => window._cellucidCompute.results().map(row => [row.result, row.state]));
 
 test('a family row prices a run and says its steps, runs it, and the Computed row lists, shows, runs again and removes what was computed', async ({ page }, testInfo) => {
@@ -112,7 +126,7 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   // The Clustering row: its options, one status line that says what it needs first and about how long, Run.
   await header('clustering').click();
   const clustering = region('clustering');
-  await expect(clustering.getByRole('textbox', { name: 'Resolution' })).toHaveValue('1');
+  await expect(clustering.getByRole('textbox', { name: 'Resolution', exact: true })).toHaveValue('1');
   await expect(clustering.getByRole('combobox', { name: 'Cells', exact: true })).toHaveValue('all');
   const status = clustering.locator('.compute-status');
   await expect(status).toHaveAttribute('role', 'status');
@@ -179,7 +193,7 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   const leiden = computed.locator('.compute-result', { hasText: 'obs/leiden' });
   await leiden.locator('.compute-result-header').press('Enter');
   await expect(leiden.locator('.compute-result-header')).toHaveAttribute('aria-expanded', 'true');
-  await expect(leiden.locator('.compute-scanpy')).toContainText('sc.tl.leiden(adata');
+  await expect(leiden.locator('.compute-reference-line')).toContainText('sc.tl.leiden(adata');
   await expect(leiden.locator('.fact-list').first().locator('dt')).not.toHaveCount(0);
   await look(page, testInfo, 'result-details', 'computed', { at: '.compute-result[data-result="obs/leiden"]' });
   await leiden.getByRole('button', { name: 'Color by: obs/leiden' }).click();
@@ -211,6 +225,58 @@ test('a family row prices a run and says its steps, runs it, and the Computed ro
   // Undo brings both back.
   await act(page, 'history.undo');
   await expect(header('computed')).toHaveText('Computed (2)');
+});
+
+test('a ladder from the Clustering row: Ladder fills the resolutions and hides the one resolution, the line prices one step of them, Run lands a column a resolution, a result draws its clusters by resolution, and one Undo takes the ladder back', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const { header, region } = await openRows(page, 'compute-rows-ladder');
+  await act(page, 'compute.neighbors', { show: false });
+  await idle(page);
+  await header('clustering').click();
+  const clustering = region('clustering');
+  const resolutions = clustering.getByRole('textbox', { name: 'Resolutions' });
+  await expect(clustering.getByRole('textbox', { name: 'Resolution', exact: true })).toBeVisible();
+  await expect(resolutions).toHaveAttribute('placeholder', 'One resolution');
+  await clustering.getByRole('button', { name: /^Resolutions: Ladder/ }).click();
+  await expect(resolutions).toHaveValue('0.1, 0.2, 0.4, 0.6, 0.8, 1, 1.5, 2');
+  await expect(clustering.getByRole('textbox', { name: 'Resolution', exact: true })).toBeHidden();
+  const about = clustering.getByRole('button', { name: 'About a run of clustering' });
+  await about.click();
+  const tip = page.getByRole('dialog', { name: 'About a run of clustering' });
+  await expect(tip.locator('.compute-status-steps dt').first()).toHaveText('Leiden · 8 resolutions');
+  await look(page, testInfo, 'ladder-priced', 'clustering', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+
+  // Run: one step, a column a resolution, each listed as a result of its own.
+  const labels = async () => (await act(page, 'history.get')).steps.map(step => step.label);
+  const before = (await labels()).length;
+  await clustering.locator('.compute-run').click();
+  // Idle once the ladder has landed and its step is recorded: the history is read at once, with no wait for the list.
+  await idle(page);
+  // One step made every rung: the ladder's.
+  const made = (await labels()).slice(before).filter(label => label.startsWith('Computed Leiden'));
+  expect(made).toHaveLength(1);
+  expect(made[0]).toMatch(/^Computed Leiden clusters at 8 resolutions \(0\.1 to 2\)/);
+  const rungs = ['obs/leiden_r0.1', 'obs/leiden_r0.2', 'obs/leiden_r0.4', 'obs/leiden_r0.6', 'obs/leiden_r0.8', 'obs/leiden', 'obs/leiden_r1.5', 'obs/leiden_r2'];
+  await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
+
+  // One Undo takes every rung back; Redo brings them.
+  await act(page, 'history.undo');
+  await expect(header('computed')).toHaveText('Computed (1)');
+  await act(page, 'history.redo');
+  await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
+
+  await header('computed').click();
+  const computed = region('computed');
+  expect((await computed.locator('.compute-result-name').allTextContents()).slice(1)).toEqual(rungs);
+
+  // A rung's details: its clusters beside the other resolutions of its ladder, its own marked.
+  const usual = computed.locator('.compute-result[data-result="obs/leiden"]');
+  await usual.locator('.compute-result-header').click();
+  await expect(usual.locator('.compute-diagnostic-title > span').first()).toHaveText('Clusters by resolution');
+  await expect(usual.locator('.compute-diagnostic .js-plotly-plot')).toHaveCount(1);
+  await usual.locator('.compute-diagnostic').getByRole('combobox', { name: 'Number' }).selectOption('modularity');
+  await look(page, testInfo, 'ladder-diagnostic', 'computed', { at: '.compute-result[data-result="obs/leiden"]' });
 });
 
 test('with Show when done on, a result lands without changing the view of someone who colored by another field meanwhile, and Show changes it', async ({ page }, testInfo) => {
@@ -312,6 +378,8 @@ test('with Show when done on, a result lands without changing the view of someon
       menu: document.querySelector('#categorical-field option:checked')?.textContent ?? null,
     };
   });
+  // Run is brought into view first, as clicking it would: the places are of the window the person runs it from.
+  await clustering.locator('.compute-run').scrollIntoViewIfNeeded();
   const atRun = await places();
   await holdRead('fillGraph');
   await clustering.locator('.compute-run').click();
@@ -1005,11 +1073,11 @@ test.describe('in a window whose storage lasts', () => {
     expect(Object.fromEntries(await stateOf(page))['obs/made_later']).toBe('not-made');
     await expect(stateText('obs/made_later')).not.toHaveText('ready');
     await row('obs/made_later').locator('.compute-result-header').click();
-    await expect(row('obs/made_later').getByRole('button', { name: 'Make obs/made_later' })).toBeVisible();
+    await expect(row('obs/made_later').getByRole('button', { name: 'Make obs/made_later', exact: true })).toBeVisible();
     await expect(row('obs/made_later').getByRole('button', { name: 'Run obs/made_later again' })).toHaveCount(0);
     await look(page, testInfo, 'not-made', 'computed', { at: '.compute-result[data-result="obs/made_later"]' });
     const stepsBefore = await page.evaluate(() => window._cellucidHistories.current().active.steps.size);
-    await row('obs/made_later').getByRole('button', { name: 'Make obs/made_later' }).click();
+    await row('obs/made_later').getByRole('button', { name: 'Make obs/made_later', exact: true }).click();
     await expect(stateText('obs/made_later')).toHaveText('ready');
     await idle(page);
     await expect(row('obs/made_later').getByRole('button', { name: 'Run obs/made_later again' })).toBeVisible();
@@ -1028,9 +1096,9 @@ test.describe('in a window whose storage lasts', () => {
     await expect(row('obsm/X_pushed').getByRole('button', { name: 'Show: obsm/X_pushed' })).toBeVisible();
     await expect(row('obsm/X_pushed').getByRole('button', { name: 'Remove obsm/X_pushed' })).toBeVisible();
     await expect(row('obsm/X_pushed').getByRole('button', { name: /again$/ })).toHaveCount(0);
-    // It stands for no scanpy call: its details hold no line of code. They say what it is, its size and who pushed
-    // it, and none of the digests its recipe records (those are an agent's to read, with `compute.result`).
-    await expect(row('obsm/X_pushed').locator('.compute-scanpy')).toHaveCount(0);
+    // It stands for nothing: its details hold no line of code. They say what it is, its size and who pushed it, and
+    // none of the digests its recipe records (those are an agent's to read, with `compute.result`).
+    await expect(row('obsm/X_pushed').locator('.compute-reference-line')).toHaveCount(0);
     const digests = await page.evaluate(() => {
       const pushed = window._cellucidComputed.value().results.find(result => result.method === 'pushed');
       return JSON.stringify(pushed.recipe).match(/[0-9a-f]{64}/g) ?? [];
@@ -1265,10 +1333,33 @@ test('Prepare\'s steps run one after another from its row: each result lands wit
   expect(await page.evaluate(() => window._cellucidState.getDataMapping().highlyVariable)).toBe('highly_variable');
 });
 
-test('QC flags on a file with no sample field: Per sample stays on and Samples says every cell is held together, the result says so, and its expanded view reserves no empty area', async ({ page }, testInfo) => {
+test('on a file with no field each labeling left to Automatic says what its run takes, or that it needs one; QC flags keeps Per sample on, its result says every cell together, and its expanded view reserves no empty area', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   // A Cell Ranger .h5 of counts and nothing else: no field names a sample.
   const { header, region } = await openRows(page, 'compute-qc-flags-no-sample', { file: NO_FIELDS_FILE, cells: NO_FIELDS_CELLS });
+  // Every labeling a run may read of no field says what the run takes then, in its input's own words, while the file
+  // holds no field (the QC flags computed below are fields): no cell types (batch mixing's iLISI alone), no covariate
+  // (enrichment's test of the condition alone), and, where the run reads one always, none found, and the line asks for
+  // one, as for a field a person must name. Each row is opened in turn, Prepare last.
+  await header('quality').click();
+  const quality = region('quality');
+  const qualityMethod = quality.getByRole('combobox', { name: 'Method' });
+  await qualityMethod.selectOption('batch-mixing');
+  await expect(quality.getByRole('combobox', { name: 'Batch field' }).locator('option')).toHaveText(['Choose…']);
+  await expect(quality.getByRole('combobox', { name: 'Cell types' }).locator('option')).toHaveText(['Automatic: no cell types']);
+  await look(page, testInfo, 'batch-mixing-no-fields', 'quality');
+  await qualityMethod.selectOption('label-purity');
+  await expect(quality.getByRole('combobox', { name: 'Labeling' }).locator('option')).toHaveText(['Automatic: none found']);
+  // Purity is of a labeling's categories: with none found, the line asks for one and Run is off, as a required one.
+  await expect(quality.locator('.compute-status')).toHaveText('Needs a labeling');
+  await expect(quality.locator('.compute-run')).toBeDisabled();
+  await look(page, testInfo, 'label-purity-no-fields', 'quality');
+  await header('conditions').click();
+  const conditions = region('conditions');
+  // Its one method, condition enrichment, is the row's form (no Method select).
+  await conditions.getByRole('button', { name: 'More options' }).click();
+  await expect(conditions.getByRole('combobox', { name: 'Covariate' }).locator('option')).toHaveText(['Automatic: no covariate']);
+  await look(page, testInfo, 'condition-enrichment-no-fields', 'conditions');
   await header('prepare').click();
   const prepare = region('prepare');
   await prepare.getByRole('combobox', { name: 'Method' }).selectOption('qc-flags');
@@ -1489,6 +1580,134 @@ test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'
   await look(page, testInfo, 'gene-selection-details', 'computed', { at: '.compute-result[data-result="var/highly_variable"]' });
 });
 
+/**
+ * cellucid-python applies a session onto a file and answers some obs columns; and writes what an R object of the
+ * file's cells holds of it (its names, embeddings and graphs: JSON written here, as JavaScript's writes -0 as 0).
+ */
+const APPLIED_IN_PYTHON = String.raw`
+import json, sys
+import numpy as np, anndata as ad, scipy.sparse as sp
+from cellucid import apply_cellucid_session_to_anndata
+asked = json.load(sys.stdin)
+adata = ad.read_h5ad(asked["file"])
+source = adata.copy()
+apply_cellucid_session_to_anndata(adata, asked["session"], dry_run=False)
+column = lambda values: [None if np.isnan(value) else float(value) for value in np.asarray(values, dtype=np.float64).ravel()]
+with open(asked["forR"], "w", encoding="utf-8") as out:
+    json.dump({
+        "cells": [str(name) for name in source.obs_names], "genes": [str(name) for name in source.var_names],
+        "obsm": {key: {"width": int(np.asarray(value).shape[1]), "values": column(value)} for key, value in source.obsm.items()},
+        "obsp": {key: {"i": (sp.coo_matrix(value).row + 1).tolist(), "j": (sp.coo_matrix(value).col + 1).tolist(), "x": sp.coo_matrix(value).data.tolist()} for key, value in source.obsp.items()},
+    }, out)
+print(json.dumps({"values": {key: column(adata.obs[key]) for key in asked["keys"]}, "dtypes": {key: str(adata.obs[key].dtype) for key in asked["keys"]}}))
+`;
+
+/** cellucid-r applies a session onto a SingleCellExperiment of the file's cells, embeddings and graphs, and answers some columns. */
+const APPLIED_IN_R = String.raw`
+args <- commandArgs(trailingOnly = TRUE)
+suppressMessages({library(cellucid); library(SingleCellExperiment)})
+asked <- jsonlite::read_json(args[[1]], simplifyVector = FALSE)
+file <- jsonlite::read_json(asked$file, simplifyVector = FALSE)
+cells <- unlist(file$cells); genes <- unlist(file$genes)
+numbers <- function(values) vapply(values, function(value) if (is.null(value)) NaN else as.double(value), 0)
+counts <- Matrix::sparseMatrix(i = integer(0), j = integer(0), x = numeric(0), dims = c(length(genes), length(cells)), dimnames = list(genes, cells))
+object <- SingleCellExperiment(assays = list(counts = counts))
+for (key in names(file$obsm)) {
+  entry <- file$obsm[[key]]
+  reducedDim(object, cellucid:::.computed_reduction_name(key, "sce")) <- matrix(numbers(entry$values), ncol = entry$width, byrow = TRUE, dimnames = list(cells, NULL))
+}
+for (key in names(file$obsp)) {
+  entries <- file$obsp[[key]]
+  SingleCellExperiment::colPair(object, key) <- Matrix::sparseMatrix(i = unlist(entries$i), j = unlist(entries$j), x = numbers(entries$x), dims = c(length(cells), length(cells)))
+}
+object <- cellucid_apply_session(object, asked$session, dry_run = FALSE)
+values <- lapply(unlist(asked$keys), function(key) lapply(as.double(colData(object)[[key]]), function(value) if (is.na(value)) NULL else sprintf("%.17g", value)))
+names(values) <- unlist(asked$keys)
+cat(jsonlite::toJSON(list(values = values), auto_unbox = TRUE, null = "null"), "\n")
+`;
+
+test('layout quality compares a second layout: None by default, Automatic its other dimension once the file holds one, and Run writes both and their difference, which the packages apply', async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const { header, region } = await openRows(page, 'compute-rows-layouts');
+  await header('quality').click();
+  const quality = region('quality');
+  await quality.getByRole('combobox', { name: 'Method' }).selectOption('layout-quality');
+  await quality.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('X_umap');
+  const second = quality.getByRole('combobox', { name: 'Second layout' });
+  const status = quality.locator('.compute-status');
+  const run = quality.locator('.compute-run');
+  // None by default, a choice of its own after Automatic; the file holds X_umap in 2 dimensions alone.
+  await expect(second.locator('option').nth(0)).toHaveText('Automatic: none');
+  await expect(second.locator('option').nth(1)).toHaveText('None');
+  expect(await second.evaluate(select => select.selectedOptions[0].textContent)).toBe('None');
+  await expect(run).toBeEnabled();
+  await look(page, testInfo, 'layout-quality-one', 'quality');
+  // Automatic: the first layout's other dimension, which the file does not hold: the line says what is needed.
+  await second.selectOption({ label: 'Automatic: none' });
+  await expect(status).toHaveText('Needs a second layout');
+  await expect(run).toBeDisabled();
+  expect(await run.getAttribute('title')).toMatch(/compares X_umap with its layout in the other dimension .* name a layout in Second layout, or choose None\./);
+  await look(page, testInfo, 'layout-quality-needs-second', 'quality');
+
+  // A UMAP in 3 dimensions (a few epochs: its values are not what is walked) is X_umap's other dimension.
+  expect((await act(page, 'compute.umap', { n_components: 3, maxiter: 5, show: false })).refused).toBeUndefined();
+  await idle(page);
+  await expect(second.locator('option').nth(0)).toHaveText('Automatic: X_umap_3d');
+  await expect(status).not.toHaveText(/^Needs a second layout/);
+  await expect(run).toBeEnabled();
+  await look(page, testInfo, 'layout-quality-two', 'quality');
+  await run.click();
+  // Its own neighbors first, then both layouts judged against them in one run: one result, its elements each column.
+  const keys = ['umap_quality', 'umap_3d_quality', 'umap_vs_umap_3d_quality'];
+  const landed = () => page.evaluate(() => window._cellucidComputed.value().results.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`)));
+  await expect.poll(async () => {
+    const results = await landed();
+    return keys.filter(key => !results.includes(`obs/${key}`));
+  }, { timeout: 120_000 }).toEqual([]);
+  await idle(page);
+  // The difference is each cell's first share less its second, as float32.
+  await exposeAdapter(page);
+  const values = await page.evaluate(async names => {
+    const { indexOf } = await import('/assets/js/app/compute/computed-value.js');
+    const byKey = indexOf(window._cellucidComputed.value()).byKey;
+    return Promise.all(names.map(async key => Array.from((await window.__adapter.computedRead(byKey.get(`obs/${key}`).result.id, { slot: 'obs', key, modality: null })).parts.values)));
+  }, keys);
+  const [first, other, difference] = values;
+  expect(difference).toEqual(first.map((value, cell) => Math.fround(value - other[cell])));
+  expect(difference.some(value => value !== 0)).toBe(true);
+
+  // Saved with its values, the session is applied by cellucid-python onto the file, and by cellucid-r onto an object of
+  // its cells: each writes the three columns the page holds.
+  if (PYTHON_SKIP !== false) {
+    testInfo.annotations.push({ type: 'not run', description: `cellucid-python's apply: ${PYTHON_SKIP}` });
+    return;
+  }
+  const session = testInfo.outputPath('layouts.cellucid-session');
+  await writeFile(session, await shared(page, WITH_VALUES));
+  const held = Object.fromEntries(keys.map((key, at) => [key, values[at].map(value => (Number.isNaN(value) ? null : value))]));
+  const forR = testInfo.outputPath('r-file.json');
+  const applied = python(APPLIED_IN_PYTHON, { file: ROWS_FIXTURE, session, keys, forR });
+  for (const key of keys) {
+    expect(applied.values[key], `cellucid-python's ${key}`).toEqual(held[key]);
+    expect(applied.dtypes[key]).toBe('float32');
+  }
+  if (SKIP_R !== false) {
+    testInfo.annotations.push({ type: 'not run', description: `cellucid-r's apply: ${SKIP_R}` });
+    return;
+  }
+  // An R object of the file here holds one matrix (X), its embeddings and graphs, and neither the file's gene columns
+  // nor its velocities: the session R is given maps what such an object holds.
+  expect((await act(page, 'mapping.set', { expression: 'X', highly_variable: null, vector_fields: [] })).refused).toBeUndefined();
+  const inRSession = testInfo.outputPath('layouts-r.cellucid-session');
+  await writeFile(inRSession, await shared(page, WITH_VALUES));
+  const asked = testInfo.outputPath('r-input.json');
+  await writeFile(asked, JSON.stringify({ session: inRSession, keys, file: forR }));
+  const r = runChild(RSCRIPT, ['-e', APPLIED_IN_R, asked], { encoding: 'utf8', env: R_ENV, maxBuffer: 64 * 1024 * 1024 });
+  expect(r.status, `${r.stderr}\n${r.stdout}`).toBe(0);
+  const inR = JSON.parse(r.stdout.trim().split('\n').at(-1)).values;
+  for (const key of keys) expect(inR[key].map(value => (value === null ? null : Number(value))), `cellucid-r's ${key}`).toEqual(held[key]);
+});
+
 test('the empty view\'s Compute one opens UMAP priced with its chain, which runs as one run of the Neighbors row with its steps there and none in the Prepare row, and one Cancel stops it', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
   const { header, region } = await openRows(page, 'compute-prepare-chain', { file: PREPARE_FIXTURE, cells: PREPARE_CELLS });
@@ -1618,9 +1837,12 @@ test('trajectory results draw their diagnostics, expand and download them with t
   const answered = await act(page, 'compute.result', { result: 'obs/dpt_pseudotime', top: 1000 });
   expect(rootCell).toBe(7);
   expect(answered.tables.find(each => each.id === 'by-group').rows[0][0]).toBe(category);
-  // Its lines as they are drawn, and so as a person copies them, are the lines it answers, break for break.
-  expect(answered.scanpy.split('\n').length).toBeGreaterThan(3);
-  expect(await dpt.locator('.compute-scanpy').innerText()).toBe(answered.scanpy);
+  // Its lines as they are drawn, and so as a person copies them, are the lines it answers, break for break, under the
+  // name of what it stands for.
+  expect(answered.reference).toBe('scanpy');
+  expect(answered.reference_line.split('\n').length).toBeGreaterThan(3);
+  expect(await dpt.locator('.compute-reference-line').innerText()).toBe(answered.reference_line);
+  await expect(dpt.locator('.compute-detail-title').filter({ hasText: /^In / })).toHaveText(`In ${answered.reference}`);
   await dpt.locator('.compute-result-header').click();
   expect(await page.evaluate(() => window.__marks.at(-1))).toEqual(['computed-details', null]);
 
@@ -1700,6 +1922,10 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   const item = region('computed').locator('.compute-result', { hasText: name });
   await item.locator('.compute-result-header').click();
   await expect(item.locator('.compute-diagnostic-title > span').first()).toHaveText('Gene trends');
+  // It stands for Palantir's gene trends: its line, and where it differs, are titled by Palantir's name.
+  expect(answered.reference).toBe('Palantir');
+  await expect(item.locator('.compute-detail-title').filter({ hasText: /^(In|Where it differs from) / })).toHaveText([`In ${answered.reference}`, `Where it differs from ${answered.reference}`]);
+  expect(await item.locator('.compute-reference-line').innerText()).toBe(answered.reference_line);
   const plot = item.locator('.compute-diagnostic .js-plotly-plot');
   await expect(plot).toHaveCount(1);
   // What the plot says it shows: the line above it, the row axis's title, the window's bar.

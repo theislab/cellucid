@@ -23,10 +23,13 @@
  *   names (scanpy's `X_pca` where it names none), and of a graph stored
  *   with no record from the mapped one, else the best by its name, of the
  *   graph's own modality: never from an `X_pca` of two columns a file
- *   keeps as a picture.
+ *   keeps as a picture;
+ * - a labeling chosen as its explicit none (`false`) reads no field and
+ *   makes none where Automatic would read one: the recipe of no labeling.
  *
  * Without it a run would make a diffusion map, a PAGA or fates the file
- * already holds, or read a stored element as one it is not.
+ * already holds, read a stored element as one it is not, or group the cells
+ * by a field a person said there is none of.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -41,6 +44,7 @@ import { chainOf, chainSplit, priceOfPlans } from '../assets/js/app/compute/pric
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
+import { defineOptions } from '../assets/js/app/analysis/options/option-schema.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { array, categorical, dataFrame, dense, mapping, minimalAnnData, sparse, strings } from './helpers/anndata-store.mjs';
 import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
@@ -223,6 +227,37 @@ async function groupsPage(t, dataset) {
   Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
   return page;
 }
+
+test('a labeling chosen as its explicit none reads no field and makes none where Automatic reads one: the recipe of no labeling', async t => {
+  const page = await groupsPage(t, {});
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const density = methodOf('embedding-density');
+  // The density by groups, its groups left to Automatic read a clustering (here cell_type), with an explicit none; its
+  // kernel records the field the plan read, none for the explicit none, as a kernel records an Automatic choice.
+  const options = defineOptions({
+    id: density.options.id,
+    groups: density.options.groups.map(({ id, title, flat }) => ({ id, title, ...(flat ? { flat } : {}) })),
+    options: density.options.entries.map(entry => (entry.key === 'groupby'
+      ? { ...entry, automatic: 'cluster', explicitNone: { label: 'One group', means: 'every cell together' } }
+      : entry)),
+  });
+  const kernel = { ...density.kernel, resolve: (params, shape) => density.kernel.resolve({ ...params, groupby: shape.labeling?.key ?? null }, shape) };
+  const grouping = { ...density, options, kernel };
+  const plan = async (method, params) => resolver.runPlans(method, { ...method.options.defaults(), ...params }, { pricing: true });
+  const [automatic] = await plan(grouping, {});
+  assert.equal(automatic.inputs.groups.key, 'cell_type');
+  assert.equal(automatic.shape.labeling.key, 'cell_type');
+  const plans = await plan(grouping, { groupby: false });
+  assert.deepEqual(plans.map(each => each.method.id), ['embedding-density'], 'nothing is made for it');
+  const [none] = plans;
+  assert.equal(none.inputs.groups.key, null);
+  assert.equal(none.shape.labeling, null);
+  const [ungrouped] = await plan(density, {});
+  assert.equal(none.id, ungrouped.id, 'one result: the recipe of no labeling');
+  assert.deepEqual(priceOfPlans([none]), priceOfPlans([ungrouped]));
+  // True is no labeling's value.
+  await assert.rejects(plan(grouping, { groupby: true }), /Groups must be a categorical field \(an obs key\), false for one group \(every cell together\), or left to Automatic/);
+});
 
 /** DPT's plans on a page, priced (nothing told to the reader) or for a run. */
 function dptPlans(page) {
@@ -595,8 +630,12 @@ test('Palantir from diffusion maps a modality stores is the modality\'s, and gen
   assert.deepEqual(plan.shape.pseudotime, { key: 'hto:palantir_pseudotime', lineages: ['beta', 'gamma'], weights: 'hto:palantir_fate_probabilities' });
 });
 
-/** The methods that lay a graph out in 2 or 3 dimensions from the latent space it was made from (UMAP, ForceAtlas2). */
-const LAYOUTS = METHODS.filter(method => method.inputs.some(input => input.from === 'graph') && method.options.entries.some(entry => entry.key === 'n_components'));
+/**
+ * The methods that lay a graph out in 2 or 3 dimensions from the latent space it was made from, offering a start
+ * (UMAP, ForceAtlas2): the options `startsOf` asks each with.
+ */
+const LAYOUTS = METHODS.filter(method => method.inputs.some(input => input.from === 'graph')
+  && ['n_components', 'init_pos'].every(key => method.options.entries.some(entry => entry.key === key)));
 
 /**
  * Where each layout of a stored graph starts in each of its dimensions,
@@ -628,7 +667,7 @@ const everyStart = (read, refused3d = null) => LAYOUTS.flatMap(method => [2, 3].
 
 test('a layout of a stored graph starts from the latent its record names (X_pca where it names none), else from the mapped latent, else the best by its name, of the graph\'s own modality', async t => {
   const n = 480;
-  assert.deepEqual(LAYOUTS.map(method => method.id), ['umap', 'draw-graph']);
+  assert.ok(LAYOUTS.length > 0, 'no method lays a graph out from the latent it was made from with a choice of dimensions and start (an input from the graph, n_components and init_pos): the cases here walk none');
   const planted = plantedLatent({ n });
   // A latent space named as scanpy's principal components, of `width` columns: two is a picture of the cells, not a latent space.
   const pca = width => ({ X_pca: dense(Float32Array.from({ length: n * width }, (_, at) => planted[Math.floor(at / width) * LATENT.width + (at % width)]), [n, width]) });

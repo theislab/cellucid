@@ -11,7 +11,11 @@
  * every cell in file order). The file's own keys keep their order and the
  * mounted ones follow in the order of the requests. A key the dataset
  * already has is refused, and so is a name Cellucid or anndata writes for
- * itself (`write/names.js` `computedKeyRefusal`).
+ * itself (`write/names.js` `computedKeyRefusal`); the one exception is an
+ * element an earlier save into the folder wrote (both its marks name it,
+ * `write/in-place.js` `writtenInPlace`): a result is presented in its place,
+ * keeping its key and its place in every list, until a save writes the
+ * result there (`AnnDataReader.adoptFolderChanges`).
  *
  * **Where an element is.** Each slot of `element-slots.js` is mounted at
  * its path: `raw.var` and `raw.varm` below `raw/` (the gene axis of
@@ -83,6 +87,7 @@ import { loadFrameStructure } from '../dataframe.js';
 import { frameIndex } from '../views/view-nodes.js';
 import { computedKeyRefusal, requireElementKey } from '../write/names.js';
 import { readPriorityLayout } from '../priority-layout.js';
+import { IN_PLACE_RECORD, writtenInPlace } from '../write/in-place.js';
 import { cellMapOf, placedFrame, placedNumbers, placedObsColumn } from '../views/modalities.js';
 import {
   cellNames, cellRow, framedRows, modalityRowsOriginals, mountedRoot, notMadeElement, placedColumn, placedGraph,
@@ -417,6 +422,19 @@ export class AnnDataReaderMountedMethods {
   }
 
   /**
+   * Whether the stored element `ref` names is one an earlier save into the
+   * folder wrote, both its marks naming it alike (`write/in-place.js`
+   * `writtenInPlace`): a result may be presented in its place.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @private
+   */
+  _writtenInPlace(ref) {
+    const node = child(this._baseFullRoot, elementPath(ref));
+    return node !== null && writtenInPlace(this._cellucid?.[IN_PLACE_RECORD] ?? null, ref, node.attrs);
+  }
+
+  /**
    * The node of one mounted element on a base, made once: the result's own
    * (or its stand-in), a per-cell element placed on the base's rows (a
    * modality's own on the modality's rows there).
@@ -509,12 +527,13 @@ export class AnnDataReaderMountedMethods {
     for (const entry of this._mounted.values()) {
       if (without.has(refKey(entry))) continue;
       const make = () => this._mountedNode(entry, base);
-      additions.push({ parent: elementGroupPath(entry), key: entry.key, make });
+      const over = entry.over === true;
+      additions.push({ parent: elementGroupPath(entry), key: entry.key, make, over });
       if (onModalityCells(entry)) {
         const presented = presentedRef(entry);
-        additions.push({ parent: presented.slot, key: presented.key, make: () => this._presentedNode(entry, base) });
+        additions.push({ parent: presented.slot, key: presented.key, make: () => this._presentedNode(entry, base), over });
       } else if (entry.modality !== null && entry.modality === this._defaultModality && slotOf(entry.slot).axis === 'genes' && rootPresents(entry.slot, root)) {
-        additions.push({ parent: slotOf(entry.slot).path, key: entry.key, make });
+        additions.push({ parent: slotOf(entry.slot).path, key: entry.key, make, over });
       }
     }
     return additions;
@@ -531,7 +550,8 @@ export class AnnDataReaderMountedMethods {
     const sameBase = this._baseFullRoot === this._baseRoot;
     this._fullRoot = mountedRoot(this._baseFullRoot, this._additions('stored', this._baseFullRoot));
     this._root = sameBase ? this._fullRoot : mountedRoot(this._baseRoot, this._additions('open', this._baseRoot));
-    const mounted = [...this._mounted.values()].filter(entry => entry.slot === 'obs').map(entry => presentedRef(entry).key);
+    // One presented in an element's place keeps that element's place among the file's keys.
+    const mounted = [...this._mounted.values()].filter(entry => entry.slot === 'obs' && entry.over !== true).map(entry => presentedRef(entry).key);
     this._obsKeys = [...this._baseObsKeys, ...mounted];
   }
 
@@ -626,7 +646,8 @@ export class AnnDataReaderMountedMethods {
    * @returns {Promise<Object>} A `MountSnapshot`: `{generation, obsKeys, obsmFields, notes, probes, added,
    *   removed, replaced, results}`. `obsmFields`: the columns of `obsm` offered as fields (`obsm-fields.js`
    *   `ObsmFieldListing`). `added`, `removed`, `replaced`: the elements (`{slot, key, modality}`) that joined,
-   *   left, or are another result's or newly made under the same key, each as the root presents it (a modality's per-cell element by the name of the cells': `{slot: 'obs', key: 'rna:total_counts',
+   *   left, or are another result's or newly made under the same key (a result presented in the place of an
+   *   element an earlier save wrote, or leaving it, is one under that element's key), each as the root presents it (a modality's per-cell element by the name of the cells': `{slot: 'obs', key: 'rna:total_counts',
    *   modality: null}`); `results`: each result's
    *   `{id, made, reason, bytes, path, elements: [{slot, key, modality, digest}]}`, `reason` null when
    *   made, else `'never'`, `'evicted'`, `'other-code'` or `'damaged'`
@@ -686,9 +707,13 @@ export class AnnDataReaderMountedMethods {
       for (const entry of wanted.values()) {
         const presented = presentedRef(entry);
         const at = [elementPath(entry), ...(onModalityCells(entry) ? [`${presented.slot}/${presented.key}`] : [])];
-        if (at.some(path => base.has(path))) {
+        if (!at.some(path => base.has(path))) continue;
+        // An element an earlier save into the folder wrote is presented under a result in its place, which the
+        // next save writes over it (`write/in-place.js`); every other stored element keeps its key.
+        if (!this._writtenInPlace(entry)) {
           throw new Error(`${presented.slot}['${presented.key}'] is part of the dataset as stored: a computed element never takes a stored one's key.`);
         }
+        entry.over = true;
       }
     }
     for (const entry of wanted.values()) {
@@ -729,7 +754,9 @@ export class AnnDataReaderMountedMethods {
       const result = results.get(entry.id);
       const was = before.get(ref);
       const same = was !== undefined && was.id === entry.id && this._mountedResults.get(entry.id) === result;
-      if (was === undefined) added.push(refOf(entry));
+      // Presented in the place of an element an earlier save wrote, it is another array under a key the dataset
+      // had: replaced, not added (the page reads the key again); leaving, it puts that element back under the key.
+      if (was === undefined) (entry.over === true ? replaced : added).push(refOf(entry));
       else if (!same) replaced.push(refOf(entry));
       const listed = result.made ? result.record.elements.find(item => item.slot === entry.slot && item.key === entry.key && (item.modality ?? null) === entry.modality) : null;
       if (listed === undefined) throw new Error(`The computed result ${entry.id.slice(0, 12)} holds no ${entry.slot}['${entry.key}'].`);
@@ -747,9 +774,12 @@ export class AnnDataReaderMountedMethods {
       // A modality's per-cell element is placed on the modality's stored rows now: one computed on a cell the
       // modality did not measure is refused before anything changes.
       if (onModalityCells(entry)) this._placement(scopeOf.get(scopes.get(entry.id)), 'stored', entry.modality);
-      table.set(ref, same ? was : { id: entry.id, slot: entry.slot, key: entry.key, modality: entry.modality, form: entry.form, about: entry.about, scope: scopes.get(entry.id), nodes: {}, presented: {} });
+      table.set(ref, same ? was : {
+        id: entry.id, slot: entry.slot, key: entry.key, modality: entry.modality, form: entry.form, about: entry.about, scope: scopes.get(entry.id),
+        over: entry.over === true, nodes: {}, presented: {},
+      });
     }
-    for (const [ref, entry] of before) if (!wanted.has(ref)) removed.push(refOf(entry));
+    for (const [ref, entry] of before) if (!wanted.has(ref)) (entry.over === true ? replaced : removed).push(refOf(entry));
     // Results that left are let go; a result opened anew replaces what stood in for it.
     for (const [id, result] of this._mountedResults) {
       if (results.get(id) === result) continue;
@@ -770,6 +800,47 @@ export class AnnDataReaderMountedMethods {
     this._buildRoots();
     this._noteMapsHeld();
     return this._mountSnapshot({ added: added.map(presentedRef), removed: removed.map(presentedRef), replaced: replaced.map(presentedRef) });
+  }
+
+  /**
+   * The mount after a save into the folder (`AnnDataReader.adoptFolderChanges`,
+   * its bases the folder as it is now): the elements `written` are the
+   * file's own and leave the mount, and a result none of whose elements is
+   * left is let go, as a mount lets it go; every other element is made again
+   * over the new bases when first reached; what was read of an element
+   * `removed` goes. Answers the mount as it is now, `removed` naming those
+   * that left the dataset.
+   *
+   * @this {import('../reader.js').AnnDataReader}
+   * @param {{written: ReadonlyArray<{slot: string, key: string, modality?: string|null}>,
+   *   removed: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} saved
+   * @returns {Promise<Object>} A `MountSnapshot`
+   */
+  _mountAfterSave({ written, removed }) {
+    const writtenRefs = new Set(written.map(element => refKey(element)));
+    const table = new Map();
+    for (const [ref, entry] of this._mounted) {
+      if (writtenRefs.has(ref)) continue;
+      // Presented in an element's place only while the folder holds that element.
+      table.set(ref, { ...entry, over: entry.over === true && this._baseFullRoot.has(elementPath(entry)), nodes: {}, presented: {} });
+    }
+    const kept = new Set([...table.values()].map(entry => entry.id));
+    for (const [id, result] of this._mountedResults) {
+      if (kept.has(id)) continue;
+      result.root?.close?.();
+      if (result.made) void this.computed?.release(id);
+    }
+    this._mountedResults = new Map([...this._mountedResults].filter(([id]) => kept.has(id)));
+    this._mounted = table;
+    const used = new Set([...table.values()].map(entry => entry.scope));
+    this._scopes = new Map([...this._scopes].filter(([name]) => used.has(name)));
+    const placed = new Set([...table.values()].filter(onModalityRows).map(entry => entry.modality));
+    for (const name of [...this._modalityRows.keys()]) if (!placed.has(name)) this._modalityRows.delete(name);
+    this._forgetElements(removed.map(refOf));
+    this._mountGeneration++;
+    this._buildRoots();
+    this._noteMapsHeld();
+    return this._mountSnapshot({ removed: removed.map(element => presentedRef(refOf(element))) });
   }
 
   /**

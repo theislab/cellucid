@@ -19,6 +19,9 @@
 
 import { cbrt, exp, log, log1p } from './det-math.js';
 
+/** ln 2, the double nearest it. */
+const LN2 = 0.6931471805599453;
+
 // ============================================================================
 // The log-gamma function
 // ============================================================================
@@ -82,6 +85,22 @@ function stirlingRemainder(z) {
     power *= inverseSquare;
   }
   return sum;
+}
+
+/**
+ * ln Γ(a + x) − ln Γ(a) for a > 0 and x ≥ 0, without the cancellation of
+ * two log-gammas near a ln a: from a = 12 on, Stirling's form
+ * `(a − ½)·ln(1 + x/a) + x·ln(a + x) − x` and the two remainders; below it,
+ * the two log-gammas (their sizes keep the difference's error small).
+ *
+ * @param {number} a
+ * @param {number} x
+ * @returns {number}
+ */
+export function gammaLnRatio(a, x) {
+  if (x === 0) return 0;
+  if (a < ASYMPTOTIC_FROM) return gammaLn(a + x) - gammaLn(a);
+  return (a - 0.5) * log1p(x / a) + x * log(a + x) - x + stirlingRemainder(a + x) - stirlingRemainder(a);
 }
 
 // ============================================================================
@@ -319,6 +338,115 @@ export function fSurvival(f, df1, df2) {
   if (f === Infinity) return 0;
   const scaled = df1 * f;
   return betaRegularized(df2 / (df2 + scaled), scaled / (df2 + scaled), df2 / 2, df1 / 2);
+}
+
+// ============================================================================
+// The F distribution, its χ² limit included
+// ============================================================================
+
+/**
+ * The F distribution's lower (`upper` false) or upper tail at `f`; an
+ * infinite `df2` is the limit, χ²_df1 / df1.
+ *
+ * @param {number} f
+ * @param {number} df1 - Above 0, finite
+ * @param {number} df2 - Above 0; Infinity for the χ² limit
+ * @param {boolean} upper
+ * @returns {number}
+ */
+export function fTail(f, df1, df2, upper) {
+  if (!(df1 > 0) || df1 === Infinity || !(df2 > 0) || Number.isNaN(f)) return NaN;
+  if (f <= 0) return upper ? 1 : 0;
+  if (f === Infinity) return upper ? 0 : 1;
+  if (df2 === Infinity) {
+    const q = gammaQ(df1 / 2, (df1 * f) / 2);
+    return upper ? q : 1 - q;
+  }
+  const scaled = df1 * f;
+  const x = df2 / (df2 + scaled);
+  const complement = scaled / (df2 + scaled);
+  return upper ? betaRegularized(x, complement, df2 / 2, df1 / 2) : betaRegularized(complement, x, df1 / 2, df2 / 2);
+}
+
+/**
+ * The F distribution's density at `f` (R's `df`); an infinite `df2` is the
+ * χ² limit's, `df1 · dchisq(df1·f, df1)`.
+ *
+ * @param {number} f
+ * @param {number} df1 - Above 0, finite
+ * @param {number} df2 - Above 0; Infinity for the χ² limit
+ * @returns {number}
+ */
+export function fDensity(f, df1, df2) {
+  if (!(f > 0) || f === Infinity) return 0;
+  const half = df1 / 2;
+  if (df2 === Infinity) {
+    const x = df1 * f;
+    return exp(log(df1) + (half - 1) * log(x) - x / 2 - half * LN2 - gammaLn(half));
+  }
+  return exp(gammaLnRatio(df2 / 2, half) - gammaLn(half) + half * log(df1 / df2) + (half - 1) * log(f) - (half + df2 / 2) * log1p((df1 * f) / df2));
+}
+
+/**
+ * The F distribution's quantile of lower (`upper` false) or upper tail
+ * probability `p` (R's `qf`): the incomplete beta's inverse in the variable
+ * whose tail is `p`, by Newton's steps in a bracket (`betaQuantile`); at an
+ * infinite `df2`, the incomplete gamma's by bisection, until the bracket
+ * holds no double between its ends.
+ *
+ * @param {number} p - In (0, 1)
+ * @param {number} df1 - Above 0, finite
+ * @param {number} df2 - Above 0; Infinity for the χ² limit
+ * @param {boolean} upper
+ * @returns {number}
+ */
+export function fQuantile(p, df1, df2, upper) {
+  if (!(p > 0 && p < 1) || !(df1 > 0) || df1 === Infinity || !(df2 > 0)) return NaN;
+  if (df2 === Infinity) {
+    // χ²: the quantile q of df1·F, bracketed by doubling, then halved.
+    let low = 0;
+    let high = df1;
+    const below = q => (upper ? gammaQ(df1 / 2, q / 2) > p : 1 - gammaQ(df1 / 2, q / 2) < p);
+    while (below(high)) {
+      low = high;
+      high *= 2;
+    }
+    for (;;) {
+      const middle = (low + high) / 2;
+      if (middle <= low || middle >= high) break;
+      if (below(middle)) low = middle;
+      else high = middle;
+    }
+    return (low + high) / 2 / df1;
+  }
+  // Lower: t with I_t(df1/2, df2/2) = p, F = (df2/df1)·t/(1 − t). Upper: s with I_s(df2/2, df1/2) = p,
+  // F = (df2/df1)·(1 − s)/s.
+  const t = betaQuantile(p, upper ? df2 / 2 : df1 / 2, upper ? df1 / 2 : df2 / 2);
+  return upper ? ((df2 / df1) * (1 - t)) / t : ((df2 / df1) * t) / (1 - t);
+}
+
+/**
+ * The t in (0, 1) with `I_t(a, b) = p`: Newton's steps on the incomplete
+ * beta (its derivative the beta density, `betaFront / (t·(1 − t))`) inside
+ * a bracket that each evaluation narrows, a step that would leave the
+ * bracket replaced by its midpoint, until a step moves t by no more than
+ * four of its last bits or the bracket holds no double between its ends.
+ */
+function betaQuantile(p, a, b) {
+  let low = 0;
+  let high = 1;
+  let t = 0.5;
+  for (let step = 0; step < 2000; step++) {
+    const value = betaRegularized(t, 1 - t, a, b);
+    if (value < p) low = t;
+    else high = t;
+    const density = betaFront(t, 1 - t, a, b) / (t * (1 - t));
+    let next = density > 0 ? t - (value - p) / density : NaN;
+    if (!(next > low && next < high)) next = (low + high) / 2;
+    if (Math.abs(next - t) <= 4 * Number.EPSILON * t || next <= low || next >= high) return next;
+    t = next;
+  }
+  return t;
 }
 
 // ============================================================================

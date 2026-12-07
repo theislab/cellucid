@@ -25,7 +25,7 @@ import {
   SELECT_MODE_COMBINES
 } from '../../../../rendering/select-mode.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
-import { isPageKey } from '../../../../utils/key-ownership.js';
+import { isPageEscape } from '../../../../utils/key-ownership.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { positionsUnavailableReason } from '../../../dataset/positions-availability.js';
 
@@ -76,31 +76,6 @@ function hasSelectionInProgress(selectionState, mode) {
   }
   return selectionState.lastLassoCandidates !== null
     || selectionState.lastLassoStep > 0;
-}
-
-/**
- * Is this keystroke a plain Escape the page may answer (`isPageKey`)?
- *
- * Modals and popovers in this app own Escape from a capture-phase listener and
- * stop the event or mark it handled, and inline renames call `preventDefault`
- * on their own input; a text field or a select keeps its own Escape.
- * Deferring to them keeps one Escape from closing a dialog and throwing away
- * a selection behind it.
- *
- * @param {KeyboardEvent} event
- * @returns {boolean}
- */
-function isUnclaimedEscape(event) {
-  if (event.key !== 'Escape') return false;
-  if (
-    event.altKey === true
-    || event.ctrlKey === true
-    || event.metaKey === true
-    || event.shiftKey === true
-  ) {
-    return false;
-  }
-  return isPageKey(event);
 }
 
 function requireModeHandlers(modeHandlers) {
@@ -407,7 +382,7 @@ export function initHighlightModeUI(options) {
     });
   }
   listen(documentOwner, 'keydown', event => {
-    if (!isUnclaimedEscape(event)) return;
+    if (!isPageEscape(event)) return;
     if (!cancelActiveSelection() && !leaveSelectMode()) return;
     event.preventDefault();
     event.stopPropagation();

@@ -141,7 +141,7 @@ export const QC_FLAGS_METHOD = defineMethod({
     { text: 'Germain, P.-L., Sonrel, A. & Robinson, M. D. pipeComp, a general framework for the evaluation of computational pipelines, reveals performant single cell RNA-seq preprocessing tools. Genome Biol. 21, 227 (2020).', doi: '10.1186/s13059-020-02136-7' },
     { text: 'Heumos, L. et al. Best practices for single-cell analysis across modalities. Nat. Rev. Genet. 24, 550-572 (2023).', doi: '10.1038/s41576-023-00586-w' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'scanpy has no outlier flags: this is Single-cell Best Practices\' rule as its quality control chapter stood when it was read (its notebook of 2026-09-29).',
     'The medians and deviations are over the values that are numbers, where Best Practices\' code gives no number and flags nothing.',
     'A metric whose median absolute deviation is 0 flags nothing.',

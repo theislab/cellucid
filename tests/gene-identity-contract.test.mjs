@@ -17,6 +17,9 @@ import { createGeneIndex, geneIdentities, resolveGenes } from '../assets/js/app/
 import { createCellIdentity } from '../assets/js/data/cell-identity.js';
 import { encodeViewerResult } from '../assets/js/data/viewer-protocol.js';
 
+/** The page's computed data with nothing computed (`app/compute/computed-data.js`). */
+const NOTHING_COMPUTED = { mounted: () => ({ results: [], inputs: {} }), statusOf: () => null, subscribe: () => () => {} };
+
 const SYMBOLS = ['SFTPC', 'EPCAM', 'CD3E', 'Cd3e'];
 const IDS = ['ENSG00000168484', 'ENSG00000119888', 'ENSG00000198851', 'ENSMUSG00000032093'];
 const varData = () => ({
@@ -61,7 +64,7 @@ test('gene sets and the gene the viewer colors by go out by identifier', async (
     notifyResults() { return true; },
     notifyColorBy(colorBy) { sent.push({ colorBy }); return true; },
   };
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 4 }) });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 4 }), computed: NOTHING_COMPUTED });
   state.getDerivedResults().replaceOwned('markers', {
     geneSets: [{ name: 'AT2', description: 'Marker genes', genes: ['SFTPC', 'EPCAM'] }],
     scores: [],
@@ -107,7 +110,7 @@ test('named by the var index, genes go out by it alone: no symbols, no color-by 
     notifyResults() { return true; },
     notifyColorBy(colorBy) { sent.push({ colorBy }); return true; },
   };
-  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 4 }) });
+  const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => createCellIdentity({ nObs: 4 }), computed: NOTHING_COMPUTED });
   state.getDerivedResults().replaceOwned('markers', {
     geneSets: [{ name: 'AT2', description: 'Marker genes', genes: [IDS[0], IDS[1]] }],
     scores: [],

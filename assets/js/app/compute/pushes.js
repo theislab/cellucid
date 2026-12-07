@@ -39,7 +39,7 @@ import { computedKeyRefusal, requireElementKey } from '../../data/anndata/write/
 import { connectivityEdgesOf } from '../../data/connectivity-edges.js';
 import { throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { indexOf } from './computed-value.js';
+import { indexOf, resultsMadeBy } from './computed-value.js';
 import { takenKeys } from './keys.js';
 import { PUSHED_METHOD } from './methods/index.js';
 import { recipeId } from './recipe.js';
@@ -293,14 +293,14 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     const { version } = catalog.get(type);
     const asked = params.show === true;
     const landed = await computed.land({
-      result: {
+      results: [{
         id: plan.id, method: PUSHED_METHOD.id,
         // What was asked, without its arrays (a value of the state holds none): the step holds them.
         asked: { type, v: version, params: { key: plan.key, n_obs: params.n_obs, ...(plan.role === 'embedding' ? { dimensions: params.dimensions } : {}) } },
         recipe: plan.recipe,
         elements: [{ slot: kept.slot, key: kept.key, modality: kept.modality ?? null, role: kept.role, structure: plan.output.structure, digest: kept.digest, about: kept.about }],
         summary: record.summary ?? plan.said,
-      },
+      }],
     }, { show: asked, signal, heavy });
     // Why its landing showed less than asked, and whether it is shown (asked, or a view that showed no embedding
     // took it), as a computation's outcome says it (`run.js`).
@@ -316,7 +316,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
     if (history === null || history === undefined) return null;
     for (const tracker of history.allTrackers()) {
       for (const step of everyStep(tracker)) {
-        if (Object.hasOwn(PUSH_ACTIONS, step.type ?? '') && step.outcome?.result === id) return { history, step };
+        if (Object.hasOwn(PUSH_ACTIONS, step.type ?? '') && resultsMadeBy(step.outcome).includes(id)) return { history, step };
       }
     }
     return null;

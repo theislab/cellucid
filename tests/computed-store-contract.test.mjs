@@ -530,7 +530,7 @@ test('whether a result is kept is one read of the catalog; a store\'s first ques
   t.after(() => store.close());
   const recipe = recipeOf('leiden');
   const [missing, other, id] = [await idOf(recipeOf('x')), await idOf(recipeOf('y')), await idOf(recipe)];
-  /** A question of a result not kept: the path's entry, read in one transaction. */
+  /** A question of a result not kept: its record by what it is filed under (the dataset and the id), one read in one transaction. */
   const notKept = { files: {}, database: { transactions: 1, get: 1 }, locks: {} };
   const first = await counted.during(() => store.record(missing));
   assert.equal(first.result, null);
@@ -542,7 +542,7 @@ test('whether a result is kept is one read of the catalog; a store\'s first ques
     locks: { request: 1 },
   });
   for (const asked of [other, missing]) assert.deepEqual((await counted.during(() => store.record(asked))).calls, notKept);
-  // The write that follows files nothing again, and a kept result is answered by the same read with its record.
+  // The write that follows files nothing again, and a kept result is answered by the same one read: its record.
   const claimed = await counted.during(() => store.claim(id));
   assert.equal(claimed.calls.files.getDirectory, undefined, 'filed once: the storage\'s root is not asked again');
   await store.put(claimed.result.write, { slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'numbers', values: Float32Array.of(1, 2, 3) } });
@@ -550,7 +550,7 @@ test('whether a result is kept is one read of the catalog; a store\'s first ques
   for (let i = 0; i < 2; i++) {
     const asked = await counted.during(() => store.record(id));
     assert.equal(asked.result.id, record.id);
-    assert.deepEqual(asked.calls, { files: {}, database: { transactions: 1, get: 2 }, locks: {} });
+    assert.deepEqual(asked.calls, notKept);
   }
 });
 

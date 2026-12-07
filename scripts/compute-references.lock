@@ -9,9 +9,16 @@
 # fixtures compare numpy's percentile, median and linspace exactly:
 #   scanpy==1.11.5 anndata==0.12.19 scikit-misc==0.5.2 scipy==1.16.3
 #   scikit-learn==1.9.0 statsmodels==0.14.6 pandas==2.3.3
-#   numpy h5py mudata networkx umap-learn openTSNE==1.0.4
+#   numpy h5py mudata networkx umap-learn openTSNE==1.0.4 scikit-image==0.25.2
 # openTSNE (BSD-3, scripts/generate-embedding-reference.py) needs only numpy,
 # scipy and scikit-learn: adding it moved no other version.
+# scikit-image (BSD-3) holds the threshold scanpy's pp.scrublet calls
+# (skimage.filters.threshold_minimum; scripts/generate-scrublet-reference.py),
+# at the version the doublet measurements ran with. It adds imageio,
+# lazy-loader and tifffile and moved no other version.
+# scib is not here: it requires igraph and leidenalg, which are GPL. Its
+# source (MIT; scib 1.1.7, scib/metrics/lisi.py) is read for LISI's
+# arithmetic.
 # To move a version: change the request, install it into a fresh venv,
 # replace the list below with its `pip freeze`, rebuild, and regenerate every
 # fixture whose generator runs here.
@@ -25,8 +32,10 @@ donfig==0.8.1.post1
 fonttools==4.68.0
 google-crc32c==1.9.0
 h5py==3.16.0
+ImageIO==2.38.2
 joblib==1.6.0
 kiwisolver==1.5.1
+lazy-loader==0.6
 legacy-api-wrap==1.5
 llvmlite==0.50.0
 matplotlib==3.11.2
@@ -53,6 +62,7 @@ python-dotenv==1.2.4
 pytz==2026.6
 PyYAML==6.0.3
 scanpy==1.11.5
+scikit-image==0.25.2
 scikit-learn==1.9.0
 scikit-misc==0.5.2
 scipy==1.16.3
@@ -61,6 +71,7 @@ seaborn==0.13.2
 session-info2==0.4.2
 statsmodels==0.14.6
 threadpoolctl==3.8.0
+tifffile==2026.11.26
 tqdm==4.70.1
 typing-inspection==0.4.5
 typing_extensions==4.16.0

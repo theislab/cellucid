@@ -8,7 +8,7 @@
  * | SingleCellExperiment | AnnData |
  * | --- | --- |
  * | `colnames` / `colData` | `obs` index / `obs` columns (`Rle` columns expanded) |
- * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE`, `DiffusionMap` as `X_pca`, `X_umap`, `X_tsne`, `X_diffmap`; one an apply wrote under its key; any other `<name>` as `X_<name>`; a frame when its colnames are a table's |
+ * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE`, `DiffusionMap` as `X_pca`, `X_umap`, `X_tsne`, `X_diffmap`; one an apply wrote under its key; one named `X_<name>` (zellkonverter's) as itself; any other `<name>` as `X_<name>`; a frame when its colnames are a table's |
  * | `int_colData$sizeFactor` (or `colData$sizeFactor`) | `obs['size_factor']` |
  * | `assays`: `logcounts`, else `counts`, else the first | `X`; the others `layers` |
  * | row names, `rowData` (`rowRanges` mcols for ranged objects) | `var` |
@@ -23,11 +23,17 @@
  * cellucid-r reads both ways as the shared `reduced-dim-names.json`: its
  * `cellucid_prepare(data = )` and `cellucid_view()` read an object's
  * reducedDims by it, and its session apply writes `X_pca` as `PCA`, so an
- * object written and read again shows the session's keys. A key without
- * `X_` (Palantir's `DM_EigenVectors`) would come back as `X_<name>`: a
- * reduction the object's record says an apply wrote (`computed`, each
- * result's keys `obsm/<key>`) is read under that key first
- * (`recordedReductionKeys`, cellucid-r's `.recorded_reduction_keys`).
+ * object written and read again shows the session's keys. A reducedDim
+ * already named as a key (`X_umap`, as zellkonverter names an AnnData's
+ * obsm) is that key. A key without `X_` (Palantir's `DM_EigenVectors`,
+ * scANVI's `scanvi`) is written as the reduction of its own name, which
+ * would come back as `X_<name>`: a reduction the object's record says an
+ * apply wrote (`computed`, each result's keys `obsm/<key>`) is read under
+ * that key first (`recordedReductionKeys`, cellucid-r's
+ * `.recorded_reduction_keys`). The shared file's `keys` cases hold the
+ * reading in both languages (cellucid-r's `.reduction_obsm_keys`, which
+ * also reads a reduction under the key a session applied to the object
+ * names).
  *
  * A reducedDim whose colnames are a table's (`Alpha`, `Beta`: a fate table
  * an apply wrote), not only each column's place (`PC1`…, `UMAP_1`…,
@@ -61,7 +67,8 @@ import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.
  * The reducedDim name scater gives each obsm key it names its own way
  * (`runPCA()`, `runUMAP()`, `runTSNE()`, and `plotDiffusionMap()`'s
  * `dimred`, the name its defunct `runDiffusionMap()` wrote); every other
- * reducedDim `<name>` is `X_<name>`, its case kept.
+ * reducedDim `<name>` is `X_<name>`, its case kept, or itself when already
+ * named `X_<name>`.
  */
 const SCATER_REDUCED_DIMS = Object.freeze({ X_diffmap: 'DiffusionMap', X_pca: 'PCA', X_tsne: 'TSNE', X_umap: 'UMAP' });
 
@@ -102,10 +109,39 @@ export function positionalColumnNames(names) {
   return [1, 0].some(first => names.every((name, at) => name === `${prefix}${at + first}`));
 }
 
-/** The obsm key a reducedDim is read as: the key an apply wrote it from, scanpy's for scater's names, else `X_<name>`. */
-function reducedDimKey(name, recorded) {
-  return recorded.get(name) ?? SCATER_KEYS.get(name) ?? `X_${name}`;
+/**
+ * The obsm key a reduction (Seurat) or reducedDim is read as: the key an
+ * apply wrote it from, scanpy's for a reducedDim scater names, the name
+ * itself when it is already a key (`X_umap`), else `X_<name>`.
+ *
+ * @param {string} name
+ * @param {'sce'|'seurat'} kind
+ * @param {ReadonlyMap<string, string>} recorded - `recordedReductionKeys`
+ * @returns {string}
+ */
+export function reductionKey(name, kind, recorded) {
+  return recorded.get(name) ?? (kind === 'sce' ? SCATER_KEYS.get(name) : undefined) ?? (name.startsWith('X_') ? name : `X_${name}`);
 }
+
+/**
+ * Reduction names and the obsm key each is read as with no record: the
+ * cases `reductionKey` and cellucid-r's `.reduction_obsm_keys` both run
+ * (the shared file holds them).
+ */
+const KEY_CASES = Object.freeze([
+  { kind: 'sce', name: 'PCA', key: 'X_pca' },
+  { kind: 'sce', name: 'DiffusionMap', key: 'X_diffmap' },
+  { kind: 'sce', name: 'umap', key: 'X_umap' },
+  { kind: 'sce', name: 'Diffmap', key: 'X_Diffmap' },
+  { kind: 'sce', name: 'X_umap', key: 'X_umap' },
+  { kind: 'sce', name: 'X_pca', key: 'X_pca' },
+  { kind: 'sce', name: 'scanvi', key: 'X_scanvi' },
+  { kind: 'seurat', name: 'PCA', key: 'X_PCA' },
+  { kind: 'seurat', name: 'umap', key: 'X_umap' },
+  { kind: 'seurat', name: 'X_umap_2d', key: 'X_umap_2d' },
+  { kind: 'seurat', name: 'scanvi', key: 'X_scanvi' },
+  { kind: 'seurat', name: 'x_umap', key: 'X_x_umap' },
+]);
 
 /**
  * The obsm key of each reduction an apply wrote, by the name it wrote it
@@ -166,9 +202,9 @@ export function annDataCellucidRecord(record) {
   return out;
 }
 
-/** `SCATER_REDUCED_DIMS` and the positional cases as the exact bytes of the shared `reduced-dim-names.json`. */
+/** `SCATER_REDUCED_DIMS`, the positional cases and the key cases as the exact bytes of the shared `reduced-dim-names.json`. */
 export function reducedDimNamesJson() {
-  return `${JSON.stringify({ schema: 1, names: SCATER_REDUCED_DIMS, positional: POSITIONAL_CASES }, null, 2)}\n`;
+  return `${JSON.stringify({ schema: 1, names: SCATER_REDUCED_DIMS, positional: POSITIONAL_CASES, keys: KEY_CASES }, null, 2)}\n`;
 }
 
 /** Whether a parsed object is a SummarizedExperiment (or a class extending it). */
@@ -336,7 +372,7 @@ export async function sceModel(root, context) {
       notes.push(`reducedDims$${name} is not a ${nCells}-row numeric matrix and was not read.`);
       continue;
     }
-    const key = reducedDimKey(name, recorded);
+    const key = reductionKey(name, 'sce', recorded);
     if (readAs.has(key)) {
       notes.push(`reducedDims$${name} is read as obsm['${key}'], as reducedDims$${readAs.get(key)} is, and was not read.`);
       continue;

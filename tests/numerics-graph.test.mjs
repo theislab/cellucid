@@ -22,12 +22,16 @@
  *   (`compute-validation-palantir-diffmap.test.mjs`: its eigenvalues and
  *   multiscale space on Pancreas, within the black box's spread over its
  *   seeds).
- * - t-SNE's perplexity kernel, which reads a graph of distances: openTSNE's
- *   P from the same distances, on Pancreas and on the planted sets (a pair
- *   at distance 0, a group smaller than the neighbours, fewer cells than
- *   them, a perplexity lowered on 25 cells); each cell's conditionals at the
- *   perplexity's entropy, by hand, far from every other cell included; the
- *   graph a run of the weights writes read as a stored one.
+ * - t-SNE's perplexity kernel, which reads a graph of distances: each
+ *   cell's conditionals at the perplexity's entropy, by hand, far from every
+ *   other cell included; the graph a run of the weights writes read as a
+ *   stored one; the perplexity's searches against scib's.
+ * - The LISI program on that graph, by hand: categories of equal weight, one
+ *   category, a row of one, no neighbour, neighbours of no category; one
+ *   result however a row is ordered; its refusals.
+ *
+ * openTSNE's P from the same distances and scib's LISI cell for cell are
+ * `numerics-graph-references.test.mjs`'s.
  *
  * References: `fixtures/numerics/graph-reference.json`
  * (`scripts/generate-numerics-fixtures.py`) and
@@ -37,12 +41,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { runInline } from '../assets/js/numerics/engine/inline.js';
-import { NEIGHBOR_GRAPH_WEIGHTS, NEIGHBOR_WEIGHTS, PERPLEXITY_BISECTION } from '../assets/js/numerics/programs/neighbor-weights.js';
+import { NEIGHBOR_GRAPH_WEIGHTS, NEIGHBOR_WEIGHTS, exampleGraph } from '../assets/js/numerics/programs/neighbor-weights.js';
+import { PERPLEXITY_FOUND, PERPLEXITY_FOUND_LENGTH, PERPLEXITY_SEARCHES, PERPLEXITY_SIDE, perplexityPrecision } from '../assets/js/numerics/perplexity.js';
+import { LISI } from '../assets/js/numerics/programs/lisi.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
+import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
 import { EMBEDDING_REFERENCE, embeddingArray, embeddingGraph } from './helpers/embedding-reference.mjs';
+import { entriesOf, lisiOf, referenceAffinities, scibSearch } from './helpers/graph-references.mjs';
 import { assertCostsRise, assertSymmetricGraph, costOf, float32Steps, graphReference, unpacked, unpackedMatrix } from './helpers/numerics-fixtures.mjs';
 
 const REFERENCE = graphReference().weights;
@@ -277,63 +285,6 @@ test('every kernel\'s graph is symmetric, and a kernel\'s parameters are its own
   assert.equal(graphWeights({ kernel: 'perplexity', perplexity: 30 }).outputs.data.length, 2, 'a perplexity over what the rows hold is computed');
 });
 
-/** openTSNE's P and its distances, of a set of the embedding references, as the kernel takes and gives them. */
-function referenceAffinities(name) {
-  const { tsne } = EMBEDDING_REFERENCE.datasets[name];
-  const neighbors = embeddingGraph(tsne.neighbors);
-  return {
-    tsne,
-    inputs: { neighborsIndptr: Int32Array.from(neighbors.indptr), neighborsIndices: neighbors.indices, neighborsDistances: Float32Array.from(neighbors.data) },
-    P: embeddingGraph(tsne.P),
-  };
-}
-
-/** The entries of a graph by `row column`, a stored zero left out (it weighs nothing). */
-function entriesOf({ indptr, indices, data }) {
-  const entries = new Map();
-  for (let i = 0; i + 1 < indptr.length; i++) for (let e = indptr[i]; e < indptr[i + 1]; e++) if (data[e] !== 0) entries.set(`${i} ${indices[e]}`, data[e]);
-  return entries;
-}
-
-test('the perplexity kernel gives openTSNE\'s P on the same distances', () => {
-  for (const name of Object.keys(EMBEDDING_REFERENCE.datasets)) {
-    const { tsne, inputs, P } = referenceAffinities(name);
-    const { outputs, summary } = runInline(NEIGHBOR_GRAPH_WEIGHTS, { params: { kernel: 'perplexity', perplexity: tsne.effectivePerplexity }, inputs });
-    assertSymmetricGraph(outputs, name);
-    assert.deepEqual([summary.cellsFewNeighbors, summary.cellsTiedNearest], [0, 0], `${name}: every cell reaches the perplexity`);
-    const mine = entriesOf(outputs);
-    const theirs = entriesOf(P);
-    // openTSNE stores the pairs that underflow float32 as zeros (the planted set's small group); neither holds a weight
-    // the other does not.
-    assert.deepEqual([...mine.keys()].sort(), [...theirs.keys()].sort(), `${name}: the same pairs`);
-    let total = 0;
-    let largest = 0;
-    let most = 0;
-    let apart = 0;
-    let moved = 0;
-    for (const [key, value] of theirs) {
-      total += mine.get(key);
-      largest = Math.max(largest, value);
-      most = Math.max(most, Math.abs(mine.get(key) - value));
-      moved += Math.abs(mine.get(key) - value);
-      // Two precisions whose entropies are each within the tolerance of the target weigh an entry alike to about a
-      // millionth of it.
-      if (Math.abs(mine.get(key) - value) > 1e-6 * value) apart++;
-    }
-    assert.ok(Math.abs(total - 1) < 1e-6, `${name}: P sums to ${total}`);
-    if (name !== 'pancreas') {
-      assert.equal(apart, 0, `${name}: every entry within a millionth of openTSNE's`);
-      continue;
-    }
-    // On Pancreas openTSNE leaves three cells' conditionals 4e-6 to 2e-4 off the entropy it bisects for, where this
-    // kernel holds every cell within the tolerance (the test after this one): their pairs move, by a share of P too
-    // small to move a layout.
-    assert.ok(apart <= theirs.size / 500, `${name}: ${apart} entries are more than a millionth from openTSNE's`);
-    assert.ok(most <= 5e-5 * largest, `${name}: an entry moved ${most}, ${most / largest} of the largest`);
-    assert.ok(moved <= 1e-7, `${name}: P moved ${moved} in all`);
-  }
-});
-
 test('the perplexity kernel by hand: each cell\'s conditionals hold the perplexity\'s entropy, far from every other cell too', () => {
   // Cell 0 lists five cells about 300 away (exp(−d²) underflows at any precision near 1), which list only each
   // other: its pairs hold its conditionals alone, p_j|0 = 2m · P_0j, m the six cells with a neighbour.
@@ -361,7 +312,7 @@ test('the perplexity kernel by hand: each cell\'s conditionals hold the perplexi
   assert.deepEqual([...even.outputs.data], [0.25, 0.25, 0.25, 0.25]);
   const over = runInline(NEIGHBOR_GRAPH_WEIGHTS, { params: { kernel: 'perplexity', perplexity: 9 }, inputs: { neighborsIndptr, neighborsIndices, neighborsDistances } });
   assert.deepEqual([over.summary.cellsFewNeighbors, over.summary.cellsTiedNearest], [6, 0], 'more perplexity than neighbours: below the target at every precision');
-  assert.equal(over.summary.perplexitySteps, 6 * PERPLEXITY_BISECTION.steps);
+  assert.equal(over.summary.perplexitySteps, 6 * PERPLEXITY_SEARCHES.openTSNE.steps);
   // The other side: a cell with five neighbours tied at its nearest distance holds an entropy of at least log 5 at
   // any precision, over a perplexity of 2's target; a perplexity under 1 asks an entropy under 0 of every cell.
   const tied = runInline(NEIGHBOR_GRAPH_WEIGHTS, {
@@ -441,4 +392,106 @@ test('a share of the cells never costs more than a larger share', () => {
     const n = Math.round(cells * share);
     return costOf(NEIGHBOR_GRAPH_WEIGHTS, { kernel: 'perplexity', perplexity: 30 }, { neighborsIndptr: n + 1, neighborsIndices: n * 90, neighborsDistances: n * 90 });
   }), 'neighbor-graph-weights, perplexity');
+  assertCostsRise([0.1, 0.25, 0.5, 1].map(share => {
+    const n = Math.round(cells * share);
+    return costOf(LISI, { perplexity: 30, batchClasses: 25, labelClasses: 69 }, { neighborsIndptr: n + 1, neighborsIndices: n * 90, neighborsDistances: n * 90, batch: n, labels: n });
+  }), 'lisi');
+});
+
+test('the perplexity\'s search: the squaring search handed √c weighs as the plain one handed c, and each steps as its reference', () => {
+  // Whole numbers whose squares float32 holds exactly: the costs the two searches read are the same numbers.
+  const roots = Float32Array.of(1, 2, 2, 3, 5, 7, 8, 11, 12, 13);
+  const costs = Float32Array.from(roots, root => root * root);
+  for (const [name, search] of Object.entries(PERPLEXITY_SEARCHES)) {
+    for (const perplexity of [1.5, 3, 6, 20]) {
+      const squared = new Float64Array(PERPLEXITY_FOUND_LENGTH);
+      const plain = new Float64Array(PERPLEXITY_FOUND_LENGTH);
+      const beta = perplexityPrecision(roots, 0, roots.length, true, Math.log(perplexity), search, squared);
+      assert.equal(perplexityPrecision(costs, 0, costs.length, false, Math.log(perplexity), search, plain), beta, `${name} at ${perplexity}`);
+      assert.deepEqual(plain, squared, `${name} at ${perplexity}: what it found`);
+      const side = perplexity >= roots.length ? PERPLEXITY_SIDE.below : PERPLEXITY_SIDE.reached;
+      assert.equal(plain[PERPLEXITY_FOUND.side], side, `${name} at ${perplexity}: the side`);
+      if (side === PERPLEXITY_SIDE.reached) assert.ok(Math.abs(plain[PERPLEXITY_FOUND.entropy] - Math.log(perplexity)) <= search.tolerance, `${name} at ${perplexity}`);
+      else assert.equal(plain[PERPLEXITY_FOUND.steps], search.steps);
+    }
+  }
+  // harmony's search is scib's: from 1, doubled or halved until bracketed, then bisected; Newton's steps reach the
+  // target in fewer evaluations.
+  const found = new Float64Array(PERPLEXITY_FOUND_LENGTH);
+  const scib = scibSearch(Array.from(costs), Math.log(3));
+  assert.equal(perplexityPrecision(costs, 0, costs.length, false, Math.log(3), PERPLEXITY_SEARCHES.harmony, found), scib.beta);
+  assert.equal(found[PERPLEXITY_FOUND.steps], scib.evaluations);
+  perplexityPrecision(costs, 0, costs.length, false, Math.log(3), PERPLEXITY_SEARCHES.openTSNE, found);
+  assert.ok(found[PERPLEXITY_FOUND.steps] < scib.evaluations);
+});
+
+test('the LISI by hand: categories of equal weight, one category, a row of one, no neighbour, neighbours of no category', () => {
+  // Batches of cells 0 … 7: 0, 1, 0, 1, none, none, 0, none.
+  // Cell 0's four neighbours at one distance, two of each batch: p = 1/4 each, masses 1/2, Simpson 1/2, LISI 2.
+  // Cell 1's two neighbours are of one batch, at two distances: LISI 1. Cell 2 lists one neighbour: −1 (scib's mark
+  // of an entropy of 0). Cell 3 lists none: NaN. Cell 4's neighbours are of no batch: NaN. Cell 5's two neighbours at
+  // one distance, one of no batch: its one batch holds all the mass of the neighbours that have one, LISI 1 (not the 4
+  // of a mass of 1/2 left unrenormalised). Cell 6's two at one
+  // distance, one of each batch: 2. Cell 7's two are of one batch: 1.
+  const neighborsIndptr = Int32Array.of(0, 4, 6, 7, 7, 9, 11, 13, 15);
+  const neighborsIndices = Int32Array.of(1, 2, 3, 6, 0, 2, 0, 5, 7, 0, 4, 0, 1, 6, 0);
+  const neighborsDistances = Float32Array.of(2, 2, 2, 2, 1, 1.5, 0.5, 1, 2, 1, 1, 1, 1, 1, 3);
+  const codes = Int32Array.of(0, 1, 0, 1, -1, -1, 0, -1, ...new Array(8).fill(0));
+  const { lisi, summary } = lisiOf({ neighborsIndptr, neighborsIndices, neighborsDistances }, 2, [2, 1], codes);
+  assert.deepEqual([...lisi.subarray(0, 8)], [2, 1, -1, NaN, NaN, 1, 2, 1]);
+  assert.deepEqual([...lisi.subarray(8)], [1, 1, -1, NaN, 1, 1, 1, 1], 'one category: 1 wherever a neighbour holds it');
+  assert.deepEqual([summary.cellsNoEntropy, summary.weighed, summary.entries], [1, 7, 15]);
+});
+
+test('the LISI is one result however a row is ordered and whichever labelings run beside it', () => {
+  const rng = makeStream(5);
+  const n = 400;
+  const graph = exampleGraph(rng, { n, d: 4, k: 30, duplicates: 6, fewer: 7, empty: 2 });
+  const codes = Int32Array.from({ length: 2 * n }, (_, at) => (at % 17 === 0 ? -1 : rng.below(at < n ? 3 : 9)));
+  const both = lisiOf(graph, 10, [3, 9], codes).lisi;
+  for (const [l, classes] of [[0, 3], [1, 9]]) {
+    const alone = lisiOf(graph, 10, [classes], codes.slice(l * n, (l + 1) * n)).lisi;
+    assert.deepEqual(alone, both.slice(l * n, (l + 1) * n), `labeling ${l} alone`);
+  }
+  // Each row in ascending column order, as the reader hands a stored graph over.
+  const stored = { neighborsIndptr: graph.neighborsIndptr, neighborsIndices: graph.neighborsIndices.slice(), neighborsDistances: graph.neighborsDistances.slice() };
+  for (let i = 0; i < n; i++) {
+    const first = graph.neighborsIndptr[i];
+    const order = [...graph.neighborsIndices.subarray(first, graph.neighborsIndptr[i + 1]).keys()].sort((a, b) => graph.neighborsIndices[first + a] - graph.neighborsIndices[first + b]);
+    order.forEach((at, e) => {
+      stored.neighborsIndices[first + e] = graph.neighborsIndices[first + at];
+      stored.neighborsDistances[first + e] = graph.neighborsDistances[first + at];
+    });
+  }
+  assert.deepEqual(lisiOf(stored, 10, [3, 9], codes).lisi, both);
+});
+
+test('the LISI refuses what is no graph of distances or no labeling of its cells', () => {
+  const graph = { neighborsIndptr: Int32Array.of(0, 1, 2), neighborsIndices: Int32Array.of(1, 0), neighborsDistances: Float32Array.of(1, 1) };
+  const two = Int32Array.of(0, 1);
+  const run = (params, inputs) => runInline(LISI, { params: { perplexity: 2, batchClasses: 2, labelClasses: null, ...params }, inputs: { ...graph, batch: two, labels: new Int32Array(0), ...inputs } });
+  // Each refusal names what it refuses.
+  const refused = (params, inputs, name) => assert.throws(() => run(params, inputs), error => error instanceof RangeError && error.message.includes(name), name);
+  assert.deepEqual(run({}, {}).outputs.batchLisi, Float32Array.of(-1, -1), 'a cell of one neighbour: −1');
+  for (const perplexity of [0, -1, NaN, Infinity, null]) refused({ perplexity }, {}, 'perplexity');
+  for (const batchClasses of [1.5, -1, null]) refused({ batchClasses }, {}, 'batchClasses');
+  refused({ labelClasses: 2.5 }, {}, 'labelClasses');
+  refused({ labelClasses: 2 }, {}, 'labels');
+  refused({}, { labels: two }, 'labels');
+  refused({}, { batch: Int32Array.of(0) }, 'batch');
+  refused({}, { batch: Int32Array.of(0, 2) }, 'category');
+  refused({ labelClasses: 1 }, { labels: Int32Array.of(0, 1) }, 'category');
+  refused({}, { neighborsIndices: Int32Array.of(1) }, 'column');
+  // A row that lists a cell twice (or itself) lists more than the other cells: no graph of distances.
+  refused({}, { neighborsIndptr: Int32Array.of(0, 2, 3), neighborsIndices: Int32Array.of(1, 1, 0), neighborsDistances: Float32Array.of(1, 1, 1) }, 'row');
+  // Cells none of whose weighed neighbours has a category: no cell has a LISI of that labeling, which is refused by
+  // code, naming the labeling (a median of no cell says nothing).
+  const three = { neighborsIndptr: Int32Array.of(0, 2, 4, 6), neighborsIndices: Int32Array.of(1, 2, 0, 2, 0, 1), neighborsDistances: Float32Array.of(1, 2, 1, 3, 2, 3) };
+  const none = Int32Array.of(-1, -1, -1);
+  const lisiNone = (params, inputs, labeling) => assert.throws(
+    () => runInline(LISI, { params: { perplexity: 1.5, batchClasses: 2, labelClasses: null, ...params }, inputs: { ...three, batch: Int32Array.of(0, 1, 0), labels: new Int32Array(0), ...inputs } }),
+    error => error instanceof KernelRefusal && error.code === 'lisi-none' && error.facts.labeling === labeling,
+  );
+  lisiNone({}, { batch: none }, 'batch');
+  lisiNone({ labelClasses: 3 }, { labels: none }, 'labels');
 });

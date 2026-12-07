@@ -74,6 +74,10 @@ by genes give the same bits, however the pass is cut and whoever runs it.
   (it is then a block alone).
 - **A float is never merged across blocks in a partial**; the kinds of entries
   are integer counters.
+- **A score sums in its recipe's gene order** (`../programs/gene-score.js`):
+  fixed by the recipe, never by a cut. It is the one pass program that does
+  not sum a cell's values in ascending gene: a gene set's are added in the
+  set's order (`../scores/README.md`).
 
 ## Tests
 

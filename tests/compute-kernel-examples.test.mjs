@@ -9,7 +9,9 @@
  * (`helpers/kernel-examples.mjs` `runOnChain`) on two and three workers,
  * on shared memory and on handed-over buffers. Every element's bytes,
  * type and length, its other parts and the summary are compared with the
- * first run's; nothing is compared with a stored value.
+ * first run's; nothing is compared with a stored value. A method with a
+ * sweep runs each example as a ladder too (its value and one on either
+ * side), and each rung is held to the run of its value alone.
  *
  * The programs' own examples are compared the same way, cut by cut, in
  * `numerics-programs.test.mjs`; the same examples run in each browser
@@ -105,6 +107,75 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
       }
     }
     assert.ok(several, 'some example ran on several workers');
+  });
+}
+
+/**
+ * Three values of what a sweep sets around an example's own, within its bounds: the ladder an example of a method
+ * with a sweep is run as.
+ */
+function ladderAround(method, asked) {
+  const entry = method.options.entry(method.sweep.each);
+  const value = asked[method.sweep.each];
+  const near = entry.integer === true ? [value - 1, value, value + 1] : [value / 2, value, value * 2];
+  return near.filter(each => (entry.min === undefined || each >= entry.min) && (entry.above === undefined || each > entry.above) && (entry.max === undefined || each <= entry.max));
+}
+
+/**
+ * The examples of every method with a sweep as ladders (those a ladder may be asked of: a refinement is one resolution),
+ * each with the runs of its rungs alone and the ladder that computes them in one chain (`compute-inline.mjs`).
+ */
+function laddersOf() {
+  return examplesOf(METHODS.filter(method => method.sweep !== null)).flatMap(([method, example]) => {
+    const asked = { ...method.options.defaults(), ...example.params };
+    const values = ladderAround(method, asked);
+    if (!method.options.validate({ ...asked, [method.sweep.list]: values }).valid) return [];
+    const alone = values.map(value => exampleEntry(method, { ...example, params: { ...example.params, [method.sweep.each]: value } }));
+    const ladder = { ...alone[0], sweep: values, rungs: alone.map(entry => ({ resolved: entry.resolved, keys: entry.keys })) };
+    return [{ what: `${method.id}, ${example.name}, at ${values.join(', ')}`, alone, ladder }];
+  });
+}
+
+test('every rung of a ladder is the run of its value alone, in one thread with its units in either order', async () => {
+  const ladders = laddersOf();
+  assert.ok(ladders.length > 0, 'some example is run as a ladder');
+  for (const { what, alone, ladder } of ladders) {
+    const expected = await Promise.all(alone.map(async entry => recordOf(computeInline([entry])[0])));
+    for (const order of ['forward', 'reverse']) {
+      const [made] = computeInline([ladder], { order });
+      assert.equal(made.rungs.length, alone.length);
+      assert.deepEqual(await Promise.all(made.rungs.map(recordOf)), expected, `${what}: units ${order}`);
+    }
+  }
+});
+
+for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
+  test(`${transport}: every rung of a ladder computed on the page's workers is the run of its value alone, on two workers and on three`, async t => {
+    installPoolWorkers(t);
+    const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
+    Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
+    t.after(() => {
+      getWorkerPool().terminate();
+      holdMachine(null);
+      resetMemoryModel();
+      if (before === undefined) delete globalThis.crossOriginIsolated;
+      else Object.defineProperty(globalThis, 'crossOriginIsolated', before);
+    });
+    let several = false;
+    for (const { what, alone, ladder } of laddersOf()) {
+      const expected = await Promise.all(alone.map(async entry => recordOf(computeInline([entry])[0])));
+      for (const workers of [2, 3]) {
+        holdMachine({ cores: 5, gangWorkers: workers });
+        forgetKernelRuns();
+        forgetGangWorkers();
+        resetMemoryModel();
+        const made = await runOnChain(ladder);
+        assert.equal(made.transport, transport);
+        several ||= made.workers > 1;
+        assert.deepEqual(await Promise.all(made.rungs.map(recordOf)), expected, `${what}: ${workers} workers, ${transport}`);
+      }
+    }
+    assert.ok(several, 'a ladder ran a rung a worker');
   });
 }
 

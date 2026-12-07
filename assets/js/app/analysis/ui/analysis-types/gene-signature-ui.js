@@ -11,6 +11,17 @@
  * not have are left out of the score and named behind the result line's (i)
  * ("2 not found").
  *
+ * **The scores are Compute's.** Run dispatches `analysis.run`, which first
+ * scores each set with the method `score-genes` over every open cell
+ * (`signatureComputes`: one step a set, a field named after the set, found
+ * kept when its recipe is mounted, replaced when the set is scored
+ * otherwise), then this analysis reads those fields at its pages' or
+ * groups' cells and compares them. Its result holds each set's field and
+ * result, the genes it was scored by (the result's record) and the
+ * statistics, not the scores: a restored result reads the fields again, and
+ * one whose fields were removed or computed again since is kept, unshown,
+ * as out of date.
+ *
  * @module analysis-types/gene-signature-ui
  */
 
@@ -25,23 +36,22 @@ import {
   renderStatisticalAnnotations
 } from '../components/stats-display.js';
 import { createSlicedYield } from '../../shared/concurrency-utils.js';
-import {
-  createResultEnvelope,
-  readResultEnvelope,
-  requireDatasetGenes,
-  requireResultGroups
-} from '../../shared/analysis-result-session.js';
-import { SIGNATURE_DISPLAY_KEYS, SIGNATURE_OPTIONS } from '../../options/signature-options.js';
-import { createGeneIndex, geneIdentities, notebookGeneSets, resolveGenes } from '../../shared/gene-sets.js';
+import { createResultEnvelope, readResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
+import { restoredResultPayload } from '../../shared/analysis-result-checks.js';
+import { SIGNATURE_DISPLAY_KEYS, SIGNATURE_OPTIONS, signatureComputes } from '../../options/signature-options.js';
+import { BUILT_IN_GENE_SETS, createGeneIndex, geneIdentities, notebookGeneSets, resolveGenes } from '../../shared/gene-sets.js';
+import { scoreElementsOf, scoreFieldIs, scoreResultOf } from '../../shared/signature-scores.js';
+import { folderKey, portableNames } from '../../../../data/anndata/write/names.js';
 import { writePerCellCSV } from '../base-analysis-ui.js';
-import { listNames, namedError, quoteName } from '../../../actions/targets/names.js';
+import { PLAIN_QUOTE, listNames, namedError, quoteName } from '../../../actions/targets/names.js';
 import { runStatisticalTests } from '../../stats/statistical-tests.js';
 import { sharedCellsReason } from '../../shared/page-overlap.js';
 import { createFieldGroups } from './field-groups.js';
 import { missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
 import { fieldCategoryCss } from '../../../utils/category-state.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
-import { RAW_VALUES, describeValues, isValuesRecord } from '../../../../data/expression-transform.js';
+import { RAW_VALUES, describeValues } from '../../../../data/expression-transform.js';
+import { throwIfAborted } from '../../../../utils/abort.js';
 
 /** A category's group id in a result scored by a field ("Group by"). */
 const categoryGroupId = name => `category:${name}`;
@@ -72,6 +82,10 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
       onReady: () => this._refreshOptionsContext(),
       onError: error => this._notifications.error(`Gene signature groups: ${sayFailure(error)}`, { ...failureDetails(error), category: 'analysis' })
     });
+    /** Stops hearing the computed data's changes (`_watchComputed`), once heard. */
+    this._stopComputedWatch = null;
+    /** A restored result held unshown while its scores cannot be read (`importResult`), or null. */
+    this._heldEnvelope = null;
   }
 
   /** Another set of open cells: the categories' counts are counted again on them. @override */
@@ -145,7 +159,9 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
         const sets = this.comparisonModule?.getUIManager?.()?.peekUI?.('genesPanel')?.getMarkerGeneSets?.() ?? [];
         return sets.length > 0 ? sets : null;
       },
-      getNotebookSets: () => notebookGeneSets(this.dataLayer.state)
+      getNotebookSets: () => notebookGeneSets(this.dataLayer.state),
+      // The sets Cellucid ships (the cell-cycle genes), as Compute's Scores row offers them.
+      getBuiltInSets: () => BUILT_IN_GENE_SETS
     };
   }
 
@@ -176,7 +192,55 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     const resolved = this._resolveSets(options.geneSets);
     if (options.geneSets.every(set => set.genes.length === 0)) return 'Add genes to a set';
     if (resolved.every(set => set.resolved.length === 0)) return 'None of the genes are in this dataset';
+    // Each set's score is a field named after it, as a store can name it: two sets of one name would be one field.
+    const fieldOf = new Map();
+    for (const set of resolved.filter(each => each.resolved.length > 0)) {
+      const field = folderKey(portableNames([set.name], new Set())[0]);
+      if (fieldOf.has(field)) return `Sets ${PLAIN_QUOTE(fieldOf.get(field))} and ${PLAIN_QUOTE(set.name)} would be one field: rename one`;
+      fieldOf.set(field, set.name);
+    }
     return null;
+  }
+
+  /**
+   * The steps a run takes first (`analysis-modes.js` `computes`, Gene
+   * signature's `signatureComputes`): one score a set of which the dataset
+   * holds a gene; none while Run is refused, so a run refused computes
+   * nothing.
+   *
+   * @param {(options: Object, scored: (set: {name: string, genes: string[]}) => boolean) => Array<{type: string, params: Object}>} computes
+   * @returns {Array<{type: string, params: Object}>}
+   */
+  requiredSteps(computes) {
+    const options = this._requireOptions();
+    if (this._runBlockerNow(options) !== null) return [];
+    return computes(options, set => this._resolveSets([set])[0].resolved.length > 0);
+  }
+
+  /**
+   * A person's Run (Run, Run again): `analysis.run`, which scores the sets
+   * first (`ComparisonModule.requestRun`); Run says it runs until that ends.
+   * @override
+   */
+  async _runFromPerson() {
+    const button = this._runRow?.button ?? null;
+    const hold = () => {
+      if (button === null) return;
+      button.disabled = true;
+      button.dataset.running = 'true';
+      button.textContent = 'Running…';
+    };
+    hold();
+    try {
+      await this.comparisonModule.requestRun(this);
+    } finally {
+      if (button !== null && !this._isDestroyed && !this.isRunning()) {
+        delete button.dataset.running;
+        button.textContent = 'Run';
+        button.disabled = false;
+        this._updateRunRow();
+      }
+    }
   }
 
   // ===========================================================================
@@ -270,67 +334,76 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
   // Run
   // ===========================================================================
 
-  /** @override */
-  _takesCellSample() {
-    return true;
-  }
-
-  async _runAnalysisImpl(options, requestId, job, sample = null) {
-    // A first pass scores each page's (each group's) cells in the sample.
+  /**
+   * The scores the sets' steps made (`analysis.run` requires them), read at
+   * each page's cells, or each category's of the Group by field, and
+   * compared. A set of which the dataset holds no gene is named, not scored.
+   */
+  async _runAnalysisImpl(options, requestId, job) {
+    const link = this.comparisonModule?.computedResults?.() ?? null;
+    if (link === null) throw new Error('Gene signature reads the scores Compute makes, and this page reads none yet');
+    const { signal } = job;
     const byField = options.groupBy !== '';
-    const groups = byField ? await this._categoryGroups(options, sample, job.signal) : null;
+    const groups = byField
+      ? (await this._categoryGroups(options, null, signal)).map(group => ({ pageId: group.id, pageName: group.name, cellIndices: group.cellIndices }))
+      : this.dataLayer.getPageCells([...this._selectedPages]);
     if (!this._isCurrentAnalysisRequest(requestId)) return null;
-    const pageIds = byField ? null : sample === null ? [...this._selectedPages] : sample.pageIds([...this._selectedPages]);
     const resolution = this._resolveSets(options.geneSets);
-    const scored = resolution.filter(set => set.resolved.length > 0);
-    const counts = this.dataLayer.matrixHoldsCounts('mapped');
-    const result = await this.multiVariableAnalysis.computeSignatureScore({
-      geneSets: scored.map(set => ({ name: set.name, genes: set.resolved })),
-      ...(byField ? { groups } : { pageIds }),
-      method: options.method,
-      controlSize: options.controlSize,
-      bins: options.bins,
-      seed: options.seed,
-      maxRank: options.maxRank,
-      job,
-      isCurrent: () => this._isCurrentAnalysisRequest(requestId),
-      registerInvalidationCleanup: cleanup => this._registerAnalysisInvalidationCleanup(requestId, cleanup)
+    const scoredNames = new Set(resolution.filter(set => set.resolved.length > 0).map(set => set.name));
+    const steps = signatureComputes(options, set => scoredNames.has(set.name));
+    job.step('Reading the scores');
+    const value = link.value();
+    const read = [];
+    for (const step of steps) {
+      const { name } = step.params.gene_list;
+      const result = scoreResultOf(value, step);
+      if (result === null) throw namedError(RangeError, `${quoteName(name)} has no score in this dataset: run Gene signature, which scores it first.`);
+      const { record, field } = scoreElementsOf(result);
+      const [column, said] = await Promise.all([
+        this.dataLayer.ensureObsFieldLoaded(field, { signal }),
+        link.read(result, record, { signal }),
+      ]);
+      throwIfAborted(signal);
+      const scoredBy = said.value;
+      read.push({
+        name, field, result: result.id, recipe: result.recipe,
+        genes: scoredBy.genes, controlGenes: scoredBy.control_genes, constantGenes: scoredBy.constant_genes, unmatched: scoredBy.missing_genes,
+        scores: column.values,
+      });
+    }
+    if (!this._isCurrentAnalysisRequest(requestId)) return null;
+    const compared = await this.multiVariableAnalysis.signatureOfScores({
+      sets: read, groups, signal, isCurrent: () => this._isCurrentAnalysisRequest(requestId),
     });
-    if (result === null || !this._isCurrentAnalysisRequest(requestId)) return null;
-
-    const sets = result.sets.map(set => {
-      const resolved = resolution.find(entry => entry.name === set.name);
-      return {
-        name: set.name,
-        genes: set.genes,
-        controlGenes: set.controlGenes,
-        constantGenes: set.constantGenes,
-        unmatched: [...resolved.unmatched, ...resolved.ambiguous.map(entry => entry.requested)],
-        pages: set.pages.map(page => ({
-          pageId: sample === null || byField ? page.pageId : sample.basePageId(page.pageId),
-          pageName: page.pageName,
-          scores: page.scores,
-          cellIndices: page.cellIndices
-        }))
-      };
-    });
+    if (compared === null || !this._isCurrentAnalysisRequest(requestId)) return null;
+    const sets = compared.sets.map((set, at) => ({
+      name: set.name,
+      field: read[at].field,
+      result: read[at].result,
+      genes: set.genes,
+      controlGenes: set.controlGenes,
+      constantGenes: set.constantGenes,
+      unmatched: [...read[at].unmatched],
+      statistics: set.pages.map(page => page.statistics),
+      pages: set.pages.map(({ pageId, pageName, scores, cellIndices }) => ({ pageId, pageName, scores, cellIndices })),
+    }));
     // Sets with no gene of this dataset are named, not scored.
     const unscored = resolution
       .filter(set => set.resolved.length === 0)
       .map(set => ({ name: set.name, unmatched: [...set.unmatched, ...set.ambiguous.map(entry => entry.requested)] }));
-    // Genes read for a sample of the open cells: each page was scored on its
-    // cells among them (`cellIndices`), and the result keeps which.
     const built = await this._buildResult({
       sets,
       unscored,
       method: options.method,
-      geneSample: result.geneSample ?? null,
       // The field whose categories were scored, null for pages.
       groupBy: byField ? options.groupBy : null,
-      counts,
-      values: result.values
+      groups: groups.map(({ pageId, pageName, cellIndices }) => ({ pageId, pageName, cellIndices })),
+      counts: this.dataLayer.matrixHoldsCounts('mapped'),
+      values: options.method === 'ucell' ? null : valuesOfRecipe(read[0].recipe, this.dataLayer.expressionTransformOf('mapped')),
     }, options);
-    return this._isCurrentAnalysisRequest(requestId) ? built : null;
+    if (!this._isCurrentAnalysisRequest(requestId)) return null;
+    this._watchComputed();
+    return built;
   }
 
   /**
@@ -370,7 +443,8 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
       plotType,
       data,
       raw,
-      geneSample: raw.geneSample ?? null,
+      // The scores are of every open cell (Compute reads every cell of its scope), never of a gene sample.
+      geneSample: null,
       options: { showPoints: 'outliers', showMean: true },
       title: 'Gene signature',
       subtitle: raw.sets.length === 1
@@ -598,56 +672,6 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
   }
 
   /**
-   * The shown result's scores and sets reach the dataset's derived results
-   * (and from there a notebook): one score per set over every scored cell
-   * (a cell in two pages has one score), and each set's genes as scored.
-   */
-  _publishDerivedResults(result) {
-    const state = this.dataLayer?.state;
-    if (state === null || state === undefined) return;
-    const registry = state.getDerivedResults();
-    const raw = result?.raw;
-    if (!raw) {
-      registry.replaceOwned('signature', {});
-      return;
-    }
-    const pointCount = state.pointCount;
-    const scores = raw.sets.map(set => {
-      const byCell = new Float32Array(pointCount).fill(NaN);
-      const scored = new Uint8Array(pointCount);
-      let count = 0;
-      for (const page of set.pages) {
-        for (let index = 0; index < page.cellIndices.length; index++) {
-          const cell = page.cellIndices[index];
-          // A result restored onto other open cells (out of date, withdrawn
-          // once that is known) may name a cell this page does not have.
-          if (cell >= pointCount || scored[cell] === 1) continue;
-          scored[cell] = 1;
-          byCell[cell] = page.scores[index];
-          count++;
-        }
-      }
-      const cells = new Uint32Array(count);
-      const values = new Float32Array(count);
-      let at = 0;
-      for (let cell = 0; cell < pointCount; cell++) {
-        if (scored[cell] === 1) {
-          cells[at] = cell;
-          values[at++] = byCell[cell];
-        }
-      }
-      return { key: `${set.name} score`, cells, values };
-    });
-    const geneSets = raw.sets.map(set => ({ name: set.name, description: 'Gene signature', genes: [...set.genes] }));
-    registry.replaceOwned('signature', { geneSets, scores });
-  }
-
-  /**
-   * The shown result for a session: every set's raw scores per page (typed
-   * columns), its genes, controls and genes not found.
-   * @returns {null|{kind: 'signature', version: number, payload: unknown}}
-   */
-  /**
    * Each gene set's score per page (cells scored, mean, median), as an agent
    * reads the result (`describeResult`).
    * @override
@@ -711,73 +735,117 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     };
   }
 
+  /**
+   * The shown result for a session: what it compared and by what, not the
+   * scores (they are the fields its sets were scored into): each set's
+   * field and result, its genes, controls, constant genes and genes not
+   * found, and its statistics a group; the groups' cells; the sets not
+   * scored.
+   * @returns {null|{kind: 'signature', version: number, payload: unknown}}
+   */
   _exportResult() {
     const raw = this._lastResult?.raw;
     if (!raw) return null;
-    return createResultEnvelope('signature', raw);
+    const { sets, ...rest } = raw;
+    return createResultEnvelope('signature', { ...rest, sets: sets.map(({ pages, ...set }) => set) });
   }
 
+  /**
+   * Restore a result: its scores read again from the fields its sets were
+   * scored into, at the groups' cells it compared. A result whose fields
+   * are gone or hold another result's scores now (removed, or scored again
+   * since) is kept as it was, unshown and out of date, until it is run
+   * again: drawn from the fields now, it would show other scores than its
+   * statistics. So is one whose scores are not in this browser (a session
+   * opened elsewhere): a restore computes nothing, and reading the field
+   * would (`compute/computed-data.js`); Run computes them. A held result
+   * is shown once its scores can be read again (a move of the history puts
+   * the computed data back after the analyses, `_watchComputed`).
+   */
   async importResult(envelope) {
+    this._heldEnvelope = null;
     if (envelope === null) {
       await this._discardFormResult();
       return;
     }
-    const raw = readResultEnvelope(envelope, 'signature');
-    if (
-      !Array.isArray(raw?.sets) || !Array.isArray(raw.unscored) || typeof raw.method !== 'string' ||
-      (raw.groupBy !== null && (typeof raw.groupBy !== 'string' || raw.groupBy.length === 0)) ||
-      typeof raw.counts !== 'boolean' || !isValuesRecord(raw.values)
-    ) {
-      throw new TypeError('A gene signature result must hold its sets, what they were scored by and their values');
-    }
-    const byField = raw.groupBy !== null;
-    // The gene sample the pages were scored on (`computeSignatureScore`):
-    // each page's cells among the first `cells` open cells; null when every
-    // open cell's genes were read.
-    const geneSample = raw.geneSample ?? null;
-    if (geneSample !== null && (typeof geneSample !== 'object' || !Number.isSafeInteger(geneSample.cells) || geneSample.cells < 1
-      || !Number.isSafeInteger(geneSample.of) || geneSample.of < geneSample.cells || !Array.isArray(geneSample.groups))) {
-      throw new TypeError('A gene signature result\'s gene sample must name its cells, of how many, and its groups');
-    }
-    for (const set of raw.sets) {
+    const payload = restoredResultPayload(envelope, 'signature');
+    for (const set of payload.sets) {
       await requireDatasetGenes(this.dataLayer, [...set.genes, ...set.controlGenes], 'The gene signature result');
-      // A page's cells are those of it genes were read for; a category's are counted on the cells of its pass.
-      this._requireScoredGroups(set.pages, byField ? null : geneSample);
     }
-    const result = await this._buildResult(raw, this._requireOptions());
+    const link = this.comparisonModule?.computedResults?.() ?? null;
+    const value = link?.value() ?? null;
+    const gone = value === null ? payload.sets : payload.sets.filter(set => !scoreFieldIs(value, set.field, set.result));
+    const away = payload.sets.filter(set => !gone.includes(set) && link.statusOf(set.result)?.made !== true);
+    if (gone.length > 0 || away.length > 0) {
+      await this._discardFormResult();
+      // Given back as it was (`exportResult`) until a run replaces it, or shown once its scores are here again.
+      this._leftOutResult = structuredClone(envelope);
+      this._heldEnvelope = envelope;
+      this._watchComputed();
+      this._showResultStale(gone.length > 0
+        ? `The scores of ${namesWords(gone)} were removed or scored again since this result: run it again.`
+        : `The scores of ${namesWords(away)} are not computed in this browser: Run computes them and shows the result.`);
+      return;
+    }
+    const sets = [];
+    for (const set of payload.sets) {
+      const { values } = await this.dataLayer.ensureObsFieldLoaded(set.field);
+      sets.push({
+        ...set,
+        pages: payload.groups.map(({ pageId, pageName, cellIndices }) => {
+          const scores = new Float32Array(cellIndices.length);
+          for (let at = 0; at < cellIndices.length; at++) {
+            if (cellIndices[at] >= values.length) throw new RangeError(`The gene signature result names cell ${cellIndices[at]} of "${pageName}", which is not open`);
+            scores[at] = values[cellIndices[at]];
+          }
+          return { pageId, pageName, scores, cellIndices };
+        }),
+      });
+    }
+    const result = await this._buildResult({ ...payload, sets }, this._requireOptions());
     await this._restoreAnalysisResult(result, envelope.provenance);
+    this._watchComputed();
   }
 
   /**
-   * A result's groups (the pages it scored, or the categories of its Group
-   * by field), checked as the payload they are: each identified, its scores
-   * one a cell, its cells ascending and, where genes were read for a sample
-   * of the open cells (`geneSample`), among those. They are the groups it
-   * ran on and the cells that were each one's then: neither a page nor the
-   * field is asked whether it still has them.
-   *
-   * @param {Array<{pageId: string, pageName: string, scores: ArrayLike<number>, cellIndices: ArrayLike<number>}>} groups
-   * @param {{cells: number}|null} geneSample
+   * Why the shown result is out of date: what the form compares, and a
+   * score it read that is no longer the one mounted (removed, or scored
+   * again with other options since). @override
    */
-  _requireScoredGroups(groups, geneSample) {
-    requireResultGroups(groups, group => group?.pageId, 'The gene signature result');
-    for (const group of groups) {
-      if (!ArrayBuffer.isView(group.scores) || !ArrayBuffer.isView(group.cellIndices) || group.cellIndices instanceof DataView ||
-        group.scores.length !== group.cellIndices.length) {
-        throw new TypeError(`Gene signature scores of "${group.pageName}" and their cells must be typed arrays of one length`);
+  async getStaleReasons(options) {
+    const reasons = await super.getStaleReasons(options);
+    const sets = this._lastResult?.raw?.sets ?? [];
+    const value = this.comparisonModule?.computedResults?.()?.value() ?? null;
+    if (value === null || sets.length === 0) return reasons;
+    const gone = sets.filter(set => !scoreFieldIs(value, set.field, set.result));
+    return gone.length === 0 ? reasons : [...reasons, `The scores of ${namesWords(gone)} were removed or scored again since this result.`];
+  }
+
+  /**
+   * Hear the computed data's changes once a result reads it: a score removed
+   * or replaced makes the shown result stale, and a held one is shown once
+   * every score it read is mounted and here again. Showing it changes no
+   * state: what it gives a session is the record it was restored from.
+   * @private
+   */
+  _watchComputed() {
+    if (this._stopComputedWatch !== null) return;
+    const link = this.comparisonModule?.computedResults?.() ?? null;
+    if (link === null) return;
+    this._stopComputedWatch = link.subscribe(() => {
+      if (this._isDestroyed) return;
+      if (this._lastResult !== null) {
+        void this._updateStale();
+        return;
       }
-      let previous = -1;
-      for (const cell of group.cellIndices) {
-        if (cell <= previous) throw new RangeError(`The gene signature result's cells of group "${group.pageName}" must be in ascending order`);
-        previous = cell;
+      const held = this._heldEnvelope;
+      if (held === null || this._leftOutResult === null) return;
+      const value = link.value();
+      const { sets } = readResultEnvelope(held, 'signature');
+      if (sets.every(set => scoreFieldIs(value, set.field, set.result) && link.statusOf(set.result)?.made === true)) {
+        this._trackInteractiveTask(this.importResult(held), this._getTitle());
       }
-      if (geneSample !== null && previous >= geneSample.cells) {
-        throw new RangeError(
-          `The gene signature result holds scores of "${group.pageName}" for cells beyond the first ` +
-          `${formatCountOf(geneSample.cells, 'open cell')}, those genes were read for`
-        );
-      }
-    }
+    });
   }
 
   // ===========================================================================
@@ -795,6 +863,8 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     }
     this._pageSelector = null;
     this._pageSelectContainer = null;
+    this._stopComputedWatch?.();
+    this._stopComputedWatch = null;
     const parentTask = super.destroy();
     if (errors.length === 0) return parentTask;
     const destruction = Promise.resolve(parentTask).then(
@@ -809,6 +879,33 @@ export class GeneSignatureUI extends FormBasedAnalysisUI {
     void destruction.catch(() => {});
     return destruction;
   }
+}
+
+/** Sets by name in a sentence a person and an agent read alike (as a result's out-of-date reasons name pages). */
+function namesWords(sets) {
+  const names = sets.map(set => PLAIN_QUOTE(set.name));
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/**
+ * The values a score read, as an analysis's result records them
+ * (`data/expression-transform.js` `valuesRecord`), from the score's recipe:
+ * as stored (null), log1p, or normalised to the target Expression values
+ * names (`transform.target`) by the cells' totals the recipe read (an obs
+ * field, or summed over every gene of the matrix).
+ *
+ * @param {{params: {values: string, totals?: {source: string, key?: string}}}} recipe
+ * @param {import('../../../../data/expression-transform.js').ExpressionTransform} transform - The mapped matrix's
+ */
+function valuesOfRecipe(recipe, transform) {
+  const { values, totals } = recipe.params;
+  const normalize = values === 'normalized' || values === 'normalized_log1p';
+  const log1p = values === 'log1p' || values === 'normalized_log1p';
+  if (!normalize && !log1p) return null;
+  if (!normalize) return { normalize: false, log1p: true, totals: null, target: null };
+  const source = totals.source === 'stored' ? `obs['${totals.key}']` : 'the sum of every gene of the matrix';
+  const { rule, sum, cells } = transform.target;
+  return { normalize: true, log1p, totals: source, target: { rule, sum, cells } };
 }
 
 /**

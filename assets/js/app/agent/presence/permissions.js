@@ -12,6 +12,7 @@
  * | `change` | any change in the tab: what the history can undo (color, filter, highlight, views, a new field, an analysis…), and another dataset opened (the open one's history stays kept) |
  * | `heavy` | work estimated to take longer than `HEAVY_MS` on this device and link (`estimate.ms`, from what the page measured) |
  * | `writes-file`, `deletes-saved`, `large-download`, `publishes` | what the history cannot take back (the action's `confirm`) |
+ * | `writes-dataset` | writing into the folder the dataset was opened from (a save into a Zarr folder, `history.anndata.save` with `in_place`): its own setting, so allowing files to be written never allows the person's data to be written into |
  * | `pauses-recording` | pausing the history, after which a change cannot be undone on its own (`history.recording.pause`) |
  * | `unseen-link` | fetching an address the person has not seen in this tab (an action with `opensLinks`: a dataset opened by a link): an agent misled by text it read could otherwise send what it read to any host |
  *
@@ -49,7 +50,10 @@ import { createListenerSet } from '../../../utils/listener-set.js';
  */
 export const HEAVY_MS = 10_000;
 
-export const PERMISSION_KINDS = Object.freeze(['change', 'heavy', 'writes-file', 'deletes-saved', 'large-download', 'publishes', 'pauses-recording', 'unseen-link', 'replaces-unkept']);
+export const PERMISSION_KINDS = Object.freeze([
+  'change', 'heavy', 'writes-file', 'writes-dataset', 'deletes-saved', 'large-download', 'publishes', 'pauses-recording', 'unseen-link',
+  'replaces-unkept',
+]);
 export const PERMISSION_CHOICES = Object.freeze(['ask', 'allow', 'deny']);
 
 /** Each choice as the settings' menus show it (a value is not a label). */
@@ -60,6 +64,7 @@ export const KIND_LABELS = Object.freeze({
   change: 'Changes in this tab',
   heavy: 'Heavy work (longer than about 10 s)',
   'writes-file': 'Writing files',
+  'writes-dataset': 'Writing into a dataset\'s folder',
   'deletes-saved': 'Deleting what was saved',
   'large-download': 'Large downloads',
   publishes: 'Publishing',
@@ -73,6 +78,7 @@ const KIND_DOINGS = Object.freeze({
   change: 'change anything in this tab',
   heavy: 'start work this long',
   'writes-file': 'write files',
+  'writes-dataset': 'write into a dataset\'s folder',
   'deletes-saved': 'delete what was saved',
   'large-download': 'start large downloads',
   publishes: 'publish',
@@ -83,6 +89,8 @@ const KIND_DOINGS = Object.freeze({
 
 const IRREVERSIBLE = Object.freeze({
   'writes-file': 'ask', 'deletes-saved': 'ask', 'large-download': 'ask', publishes: 'ask', 'pauses-recording': 'ask',
+  // What a save into the folder writes stays in the person's own data: no undo reaches it.
+  'writes-dataset': 'ask',
   // Not irreversible, but outbound: a request to an address only the agent named is asked in every preset that runs anything.
   'unseen-link': 'ask',
   // The person's steps on the dataset shown would be gone for good (`app/unkept-work-guard.js`).

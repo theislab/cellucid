@@ -1,6 +1,7 @@
 /**
- * Analysis results in a session: one envelope per result, and the checks a
- * restored result must pass.
+ * Analysis results in a session: one envelope per result, read back by its
+ * kind and version, and the open dataset's check of a restored one (its
+ * genes). What its payload must hold is `analysis-result-checks.js`.
  *
  * `exportResult()` of an analysis UI returns
  *
@@ -29,8 +30,10 @@
  * step in the history), never by refusing it: a state with a result whose
  * page was removed since is one a person is in, and Undo must put it back.
  * So `importResult()` asks the open dataset for no field, no category and
- * no page: it checks the payload itself (`requireResultGroups`) and refuses
- * only a gene the open dataset lacks (`requireDatasetGenes`).
+ * no page: it checks the payload itself, by its analysis's rules
+ * (`shared/analysis-result-checks.js`, which a test holds every golden
+ * history's results to), and refuses only a gene the open dataset lacks
+ * (`requireDatasetGenes`).
  *
  * A result **left out** of a shared session (Share › Results: compute again
  * on open, `session/share-scope.js`) is `{kind, leftOut: true, provenance}`:
@@ -151,25 +154,5 @@ export async function requireDatasetGenes(dataLayer, genes, label, matrix = 'map
       `${label} names ${missing.length === 1 ? 'a gene' : `${formatCountOf(missing.length, 'gene')}`} ` +
       `the open dataset lacks: ${missingList(missing)}`
     );
-  }
-}
-
-/**
- * Throw unless a restored result's groups are each identified by a text of
- * its own (a payload read from a session is not trusted): what its list,
- * its plot and the group chosen in it tell the groups apart by. The ids are
- * the result's own; the column it grouped by is not asked for them.
- *
- * @param {ReadonlyArray<unknown>} groups
- * @param {(group: any) => unknown} idOf - A group's id
- * @param {string} label
- */
-export function requireResultGroups(groups, idOf, label) {
-  const seen = new Set();
-  for (const group of groups) {
-    const id = idOf(group);
-    if (typeof id !== 'string' || id.length === 0) throw new TypeError(`${label} must identify each of its groups`);
-    if (seen.has(id)) throw new TypeError(`${label} holds the group "${id}" more than once`);
-    seen.add(id);
   }
 }

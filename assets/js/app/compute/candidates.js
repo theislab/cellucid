@@ -12,7 +12,9 @@
  * - **embedding**: the dense obsm arrays of 2 or 3 columns; automatic, the
  *   one the view in focus shows, else the data mapping's first enabled one
  *   of them, else the first (never one made first: which layout is the
- *   person's choice).
+ *   person's choice); or, for an option that says so, the layout of the
+ *   same basis in the other dimension of an embedding another option reads
+ *   (`otherDimensionEmbedding`).
  * - **expression**: the matrices of the mapped modality, each with whether
  *   it holds counts; automatic, the counts by the ranked rule, else the
  *   mapped matrix read as stored, with its counts (`matrixRead`).
@@ -107,6 +109,35 @@ export function automaticEmbedding(state) {
 }
 
 /**
+ * The token a key of an embedding ends in that says its dimensions
+ * (`X_umap_3d`, `X_umap_2d`): the key without it is its basis, which the
+ * layouts of one basis in 2 and in 3 dimensions share (`X_umap` and
+ * `X_umap_3d`, as `sc.tl.umap` and Cellucid's UMAP name them).
+ */
+const DIMENSIONS_TOKEN = /_[123]d$/i;
+
+/** The basis an embedding's key names: the key without its dimensions' token. */
+const basisOfKey = key => key.replace(DIMENSIONS_TOKEN, '');
+
+/**
+ * The layout of the same basis as the embedding `key` in its other
+ * dimension (of 2 and 3): the first candidate, in the file's order, whose
+ * key names the same basis and whose columns are not as many; null where
+ * there is none, or `key` is no candidate.
+ *
+ * @param {any} state - The page's state (`getMappingCandidates`)
+ * @param {string} key
+ * @returns {{key: string, width: number}|null}
+ */
+export function otherDimensionEmbedding(state, key) {
+  const candidates = embeddingCandidates(state);
+  const of = candidates.find(candidate => candidate.key === key);
+  if (of === undefined) return null;
+  const basis = basisOfKey(key);
+  return candidates.find(candidate => candidate.width !== of.width && basisOfKey(candidate.key) === basis) ?? null;
+}
+
+/**
  * The graphs of the dataset, each with the entries it stores (null where
  * the file does not say).
  *
@@ -148,10 +179,13 @@ export function matrixCandidates(state) {
 
 /**
  * The matrix a method reads for an `expression` option set to `named`, with
- * whether it holds counts: the matrix named; left to Automatic (null), the
- * counts by the ranked rule (`utils/field-roles.js` `countsMatrix`: a layer
+ * whether it holds counts: the matrix named; left to Automatic (null), what
+ * the option's `automatic` says: the counts by the ranked rule
+ * (`'counts'`, the default: `utils/field-roles.js` `countsMatrix`, a layer
  * named as counts, then `raw`, then `X`, each when it holds whole numbers),
- * else the mapped matrix, read as stored. Null when the dataset has none.
+ * else the mapped matrix, read as stored; or the mapped matrix (`'mapped'`,
+ * a method that computes from the values a person looks at). Null when the
+ * dataset has none.
  *
  * The one answer to what Automatic reads: the run's plan reads the matrix it
  * names (`resolve.js`), the form rules out the choices that need counts by
@@ -161,11 +195,13 @@ export function matrixCandidates(state) {
  *
  * @param {any} state
  * @param {string|null} named - `X`, `raw`, `layer:<name>`, or null for Automatic
+ * @param {'counts'|'mapped'} [automatic] - The option's (`option-schema.js` `MATRIX_AUTOMATIC`)
  * @returns {{key: string, counts: boolean|null}|null}
  */
-export function matrixRead(state, named) {
+export function matrixRead(state, named, automatic = 'counts') {
   const matrices = matrixCandidates(state);
-  const key = named ?? (countsMatrix(matrices) || (state.getDataMapping()?.expression ?? null));
+  const mapped = state.getDataMapping()?.expression ?? null;
+  const key = named ?? (automatic === 'mapped' ? mapped : (countsMatrix(matrices) || mapped));
   if (key === null) return null;
   return { key, counts: matrices.find(matrix => matrix.key === key)?.counts ?? null };
 }
@@ -224,14 +260,15 @@ export function labelingCandidates(state) {
  * `sampleField`); a clustering by its name, else the first categorical
  * field in the ranked order (`'cluster'`, `clusterField`,
  * `firstColoringCandidates`), else the first in the file's order; none
- * (`'none'`, every cell together). Null when it finds none.
+ * (`'none'`, every cell together; and an option that has no Automatic, a
+ * `required` one, whose field a person names). Null when it finds none.
  *
  * @param {any} state
- * @param {'sample'|'cluster'|'none'} automatic - The option's
+ * @param {'sample'|'cluster'|'none'|undefined} automatic - The option's
  * @returns {string|null}
  */
 export function automaticLabelingKey(state, automatic) {
-  if (automatic === 'none') return null;
+  if (automatic === 'none' || automatic === undefined) return null;
   const fields = labelingCandidates(state).map(({ key, categories }) => ({ key, categoryCount: categories }));
   if (automatic === 'sample') return sampleField(fields) || null;
   // Any categorical field before none: with none at all, a method that reads one makes clusters.

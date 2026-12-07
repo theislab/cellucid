@@ -16,29 +16,13 @@ import { createVariableSelectorComponent } from '../shared/variable-selector.js'
 import { PageSelectorComponent } from '../shared/page-selector.js';
 import { CORRELATION_OPTIONS } from '../../options/correlation-options.js';
 import { isFiniteNumber } from '../../shared/number-utils.js';
-import {
-  createResultEnvelope,
-  readResultEnvelope,
-  requireDatasetGenes
-} from '../../shared/analysis-result-session.js';
+import { createResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
+import { correlationVariableProblem, restoredResultPayload } from '../../shared/analysis-result-checks.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
 
 function requireCorrelationVariable(variable, label) {
-  if (
-    variable === null ||
-    typeof variable !== 'object' ||
-    Array.isArray(variable) ||
-    Object.keys(variable).length !== 2 ||
-    !Object.hasOwn(variable, 'type') ||
-    !Object.hasOwn(variable, 'key') ||
-    (variable.type !== 'continuous_obs' && variable.type !== 'gene_expression') ||
-    typeof variable.key !== 'string' ||
-    variable.key.length === 0
-  ) {
-    throw new TypeError(
-      `${label} must contain exactly a continuous_obs or gene_expression type and non-empty key`
-    );
-  }
+  const problem = correlationVariableProblem(variable, label);
+  if (problem !== null) throw new TypeError(problem);
 }
 
 function requireReadyPageData(pageData, pageIds, variableKey) {
@@ -516,18 +500,8 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
       await this._discardFormResult();
       return;
     }
-    const result = readResultEnvelope(envelope, 'correlation');
-    const metadata = result?.metadata;
-    if (
-      result?.type !== 'correlation' ||
-      !Array.isArray(result.data) ||
-      metadata === null ||
-      typeof metadata !== 'object'
-    ) {
-      throw new TypeError('A correlation result must hold its pages and variables');
-    }
-    requireCorrelationVariable(metadata.variableX, 'Correlation result X variable');
-    requireCorrelationVariable(metadata.variableY, 'Correlation result Y variable');
+    const result = restoredResultPayload(envelope, 'correlation');
+    const { metadata } = result;
     const genes = [metadata.variableX, metadata.variableY]
       .filter(variable => variable.type === 'gene_expression')
       .map(variable => variable.key);

@@ -9,15 +9,30 @@
  *   cannot be listed is asked for `.zmetadata` first, then `zarr.json` only
  *   when that is absent: a consolidated Zarr v2 store opens in one request.
  * - Consolidated metadata (Zarr v2 `.zmetadata`, the `consolidated_metadata`
- *   of a Zarr v3 root `zarr.json`) describes the whole tree in one read. A
- *   store that can be listed (a folder, a ZIP) also has every metadata file
- *   the consolidated copy does not mention read, all in one batch; a store
- *   that cannot be listed (a web host) must be consolidated.
+ *   of a Zarr v3 root `zarr.json`) describes the whole tree in one read, and
+ *   a store that has it is the tree it describes, as anndata and
+ *   zarr-python read it: a listing (a folder, a ZIP) only says which of the
+ *   nodes it names exist; a metadata file it does not name is no node of
+ *   the store (what a save into a folder writes before its commit,
+ *   `data/anndata/write/in-place.js`). A store that cannot be listed (a web
+ *   host) must be consolidated.
  * - Without consolidated metadata, every metadata file the listing shows is
- *   read at once (a ZIP archive serves them in a few merged requests).
+ *   read at once (a ZIP archive serves them in a few merged requests). A
+ *   Zarr v2 node is declared by its `.zgroup` or `.zarray`: attributes alone
+ *   (`.zattrs`) make no node, as zarr-python reads a store.
  *
  * Groups that exist only as the parent of other nodes (no metadata of their
  * own) are opened as empty-attribute groups, so no node is lost.
+ *
+ * A folder of this computer changes in place when a save writes into it
+ * (`data/anndata/write/in-place.js`): the root's `refresh({files,
+ * removed})` hands the store the files written and the paths removed, reads
+ * the metadata again as at open, and answers the tree made again: each array
+ * whose document is the same and below which no file changed is the node it
+ * was, with what was read and cached of it; every other node is made anew,
+ * its pieces cached under a name of its own, and a node of the tree before
+ * refuses to read a file that changed since it was made, so no read of an
+ * old node ever takes the new files for its own.
  *
  * Every read made through the opened store (a chunk, a shard index, the
  * check that a host serves a hidden path) runs within the store's lifetime
@@ -100,6 +115,8 @@ async function readV2(store, keys, rootFetched, consolidatedWanted, options, sto
       covered.add(sameForm(key));
     }
   }
+  // A consolidated store is the tree its consolidated metadata describes.
+  if (covered.size > 0) return withDeclaringDocuments(docs);
   if (keys === null) {
     if (covered.size === 0) {
       // A web host cannot list: only a store that is one array can be read
@@ -123,6 +140,18 @@ async function readV2(store, keys, rootFetched, consolidatedWanted, options, sto
   missing.forEach((key, i) => {
     if (bytes[i] !== null) put(key, jsonOf(bytes[i], `${storeName}/${key}`));
   });
+  return withDeclaringDocuments(docs);
+}
+
+/**
+ * The Zarr v2 nodes of documents by path: those a `.zgroup` or `.zarray`
+ * declares (the root as well when its attributes are all it has: a store
+ * whose root group never wrote one).
+ */
+function withDeclaringDocuments(docs) {
+  for (const [path, doc] of docs) {
+    if (path !== '' && doc['.zgroup'] === undefined && doc['.zarray'] === undefined) docs.delete(path);
+  }
   return docs;
 }
 
@@ -162,6 +191,8 @@ async function readV3(store, keys, rootFetched, consolidatedWanted, options, sto
       }
     };
     add('', consolidated);
+    // A consolidated store is the tree its consolidated metadata describes.
+    return docs;
   } else if (keys === null && root.node_type === 'group') {
     throw new ZarrFormatError(`${storeName} has no consolidated metadata, and a web host cannot list its contents. Consolidate the store (zarr.consolidate_metadata) before publishing it.`);
   }
@@ -259,7 +290,10 @@ function hiddenPathChecks(store, nodes, storeName) {
  *   store's decoded chunks); `version` forces a format when a store holds both;
  *   `consolidated: false` ignores consolidated metadata (listed stores only).
  * @returns {Promise<Object>} The root node (a Group, or an ArrayNode for a
- *   store that is a single array), with `close(reason?)` and `stats()`
+ *   store that is a single array), with `close(reason?)`, `stats()` and
+ *   `refresh({files, removed}, {signal, activity})` (a folder of this
+ *   computer whose files changed in place: the store's new root; module
+ *   overview)
  */
 export async function openZarr(store, {
   decodedChunkCacheBytes = 64 * MiB,
@@ -275,7 +309,7 @@ export async function openZarr(store, {
   const options = { signal, activity };
   const storeName = store.name ?? 'The Zarr store';
   const listing = typeof store.list === 'function' ? await store.list() : null;
-  const keys = listing === null ? null : new Set(listing);
+  let keys = listing === null ? null : new Set(listing);
   const rootFetched = new Map();
 
   let format = version;
@@ -322,110 +356,200 @@ export async function openZarr(store, {
   };
   /** Aborted by `close()`: every read made through the store stops (module overview). */
   const lifetime = new AbortController();
-  const reads = storeWithin(store, lifetime.signal);
+  /**
+   * The paths each `refresh` changed (a file written or removed below
+   * them), in order: the reads of a node made before a refresh refuse a
+   * key it changed (`storeOfGeneration`).
+   * @type {Array<Set<string>>}
+   */
+  const changes = [];
+  /** The newest tree's nodes: only its root refreshes (an older root's tree is no longer the folder's). */
+  let newest = null;
 
-  // Every node: path -> {kind, attrs, array metadata}.
-  const nodes = new Map();
-  if (format === 2) {
-    const docs = await readV2(store, keys, rootFetched, consolidated, options, storeName);
-    for (const [path, doc] of docs) {
-      const what = `The Zarr array '/${path}'`;
-      if (doc['.zarray'] !== undefined && doc['.zgroup'] !== undefined) {
-        throw new ZarrFormatError(`'/${path}' is both an array (.zarray) and a group (.zgroup).`);
+  /**
+   * The store as the nodes made at generation `generation` read it: within
+   * the store's lifetime, and refusing a key a later refresh changed. A
+   * node kept across a refresh reads none such (nothing below it changed);
+   * one the refresh made again leaves its predecessor reading nothing of
+   * the new files as if it were the old ones.
+   */
+  const storeOfGeneration = generation => {
+    const reads = storeWithin(store, lifetime.signal);
+    const refuse = key => {
+      for (let i = generation; i < changes.length; i++) {
+        if (underAny(changes[i], key)) {
+          throw new ZarrFormatError(`${storeName}: '${key}' changed in the folder after it was read; read it again.`);
+        }
       }
-      if (doc['.zgroup'] !== undefined && doc['.zgroup']?.zarr_format !== 2) {
-        throw new ZarrFormatError(`'/${path}/.zgroup' must declare "zarr_format": 2.`);
-      }
-      const attrs = doc['.zattrs'] ?? {};
-      if (!isObjectRecord(attrs)) throw new ZarrFormatError(`'/${path}/.zattrs' is not a JSON object.`);
-      const docFile = ['.zarray', '.zgroup', '.zattrs'].find(file => doc[file] !== undefined);
-      nodes.set(path, doc['.zarray'] !== undefined
-        ? { kind: 'array', attrs, meta: parseV2Array(doc['.zarray'], `/${path}`, what), docKey: joinPath(path, docFile) }
-        : { kind: 'group', attrs, docKey: joinPath(path, docFile) });
+    };
+    const checked = {
+      get: { value: (key, options) => { refuse(key); return reads.get(key, options); } },
+      getMany: { value: (keys, options) => { keys.forEach(refuse); return reads.getMany(keys, options); } },
+    };
+    if (typeof reads.getRanges === 'function') {
+      checked.getRanges = { value: (key, ranges, options) => { refuse(key); return reads.getRanges(key, ranges, options); } };
     }
-  } else {
-    const docs = await readV3(store, keys, rootFetched, consolidated, options, storeName);
-    for (const [path, doc] of docs) {
-      if (!isObjectRecord(doc) || doc.zarr_format !== 3) {
-        throw new ZarrFormatError(`'/${joinPath(path, 'zarr.json')}' must declare "zarr_format": 3.`);
-      }
-      const attrs = doc.attributes ?? {};
-      if (!isObjectRecord(attrs)) throw new ZarrFormatError(`'/${path}': attributes must be a JSON object.`);
-      const docKey = joinPath(path, 'zarr.json');
-      if (doc.node_type === 'array') {
-        nodes.set(path, { kind: 'array', attrs, meta: parseV3Array(doc, `/${path}`, `The Zarr array '/${path}'`), docKey });
-      } else if (doc.node_type === 'group') {
-        nodes.set(path, { kind: 'group', attrs, docKey });
-      } else {
-        throw new ZarrFormatError(`'/${path}': node_type must be 'group' or 'array'.`);
-      }
-    }
-  }
-  if (!nodes.has('')) {
-    if (nodes.size === 0) throw new ZarrFormatError(`${storeName} holds no Zarr metadata.`);
-    nodes.set('', { kind: 'group', attrs: {} });
-  }
-  // Parents that have no metadata of their own.
-  for (const path of [...nodes.keys()]) {
-    const parts = path === '' ? [] : path.split('/');
-    for (let i = 1; i < parts.length; i++) {
-      const parent = parts.slice(0, i).join('/');
-      if (!nodes.has(parent)) nodes.set(parent, { kind: 'group', attrs: {} });
-    }
-  }
-
-  const rootExtra = {
-    zarrFormat: format,
-    /** Close the store: `reason`, what its reads still under way reject with (a `closed` cancellation by default). */
-    close(reason = cancelled('closed', `${storeName} was closed.`)) {
-      context.closed = true;
-      lifetime.abort(reason);
-      context.decoded.clear();
-      context.indexes.clear();
-      context.inflight.clear();
-      releaseIdleDecodeWorkers();
-    },
-    stats() {
-      return {
-        ...store.stats(),
-        ...context.stats,
-        cachedChunkBytes: context.decoded.bytes,
-      };
-    },
+    return Object.freeze(Object.create(reads, checked));
   };
 
-  const served = keys === null ? hiddenPathChecks(reads, nodes, storeName) : new Map();
-
-  const built = new Map();
-  const childrenOf = new Map();
-  // Parents before children: sorting by depth.
-  const ordered = [...nodes.keys()].sort((a, b) => (a === '' ? 0 : a.split('/').length) - (b === '' ? 0 : b.split('/').length));
-  for (const path of ordered) {
-    const info = nodes.get(path);
-    const absolute = `/${path}`;
-    const name = path === '' ? '' : path.slice(path.lastIndexOf('/') + 1);
-    const attrs = deepFreeze(info.attrs);
-    const extra = path === '' ? rootExtra : {};
-    let node;
-    if (info.kind === 'array') {
-      if (path === '') {
-        const arrayNode = createArrayNode({ path: absolute, name, attrs, meta: info.meta, store: reads, context, served: served.get(path) ?? null });
-        node = Object.freeze({ ...arrayNode, ...rootExtra });
-      } else {
-        node = createArrayNode({ path: absolute, name, attrs, meta: info.meta, store: reads, context, served: served.get(path) ?? null });
+  /** Every node's metadata (path -> {kind, attrs, meta, docKey, document}), from the documents `keys` names. */
+  const describe = async (keys, rootFetched, readOptions) => {
+    const nodes = new Map();
+    if (format === 2) {
+      const docs = await readV2(store, keys, rootFetched, consolidated, readOptions, storeName);
+      for (const [path, doc] of docs) {
+        const what = `The Zarr array '/${path}'`;
+        if (doc['.zarray'] !== undefined && doc['.zgroup'] !== undefined) {
+          throw new ZarrFormatError(`'/${path}' is both an array (.zarray) and a group (.zgroup).`);
+        }
+        if (doc['.zgroup'] !== undefined && doc['.zgroup']?.zarr_format !== 2) {
+          throw new ZarrFormatError(`'/${path}/.zgroup' must declare "zarr_format": 2.`);
+        }
+        const attrs = doc['.zattrs'] ?? {};
+        if (!isObjectRecord(attrs)) throw new ZarrFormatError(`'/${path}/.zattrs' is not a JSON object.`);
+        const docFile = ['.zarray', '.zgroup', '.zattrs'].find(file => doc[file] !== undefined);
+        nodes.set(path, doc['.zarray'] !== undefined
+          ? { kind: 'array', attrs, meta: parseV2Array(doc['.zarray'], `/${path}`, what), docKey: joinPath(path, docFile), document: doc }
+          : { kind: 'group', attrs, docKey: joinPath(path, docFile), document: doc });
       }
     } else {
-      const children = new Map();
-      childrenOf.set(path, children);
-      node = createGroupNode({ path: absolute, name, attrs, children, extra });
+      const docs = await readV3(store, keys, rootFetched, consolidated, readOptions, storeName);
+      for (const [path, doc] of docs) {
+        if (!isObjectRecord(doc) || doc.zarr_format !== 3) {
+          throw new ZarrFormatError(`'/${joinPath(path, 'zarr.json')}' must declare "zarr_format": 3.`);
+        }
+        const attrs = doc.attributes ?? {};
+        if (!isObjectRecord(attrs)) throw new ZarrFormatError(`'/${path}': attributes must be a JSON object.`);
+        const docKey = joinPath(path, 'zarr.json');
+        if (doc.node_type === 'array') {
+          nodes.set(path, { kind: 'array', attrs, meta: parseV3Array(doc, `/${path}`, `The Zarr array '/${path}'`), docKey, document: doc });
+        } else if (doc.node_type === 'group') {
+          nodes.set(path, { kind: 'group', attrs, docKey, document: doc });
+        } else {
+          throw new ZarrFormatError(`'/${path}': node_type must be 'group' or 'array'.`);
+        }
+      }
     }
-    built.set(path, node);
-    if (path !== '') {
-      const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-      const siblings = childrenOf.get(parentPath);
-      if (siblings === undefined) throw new ZarrFormatError(`'/${path}' lies inside the array '/${parentPath}'.`);
-      siblings.set(name, node);
+    if (!nodes.has('')) {
+      if (nodes.size === 0) throw new ZarrFormatError(`${storeName} holds no Zarr metadata.`);
+      nodes.set('', { kind: 'group', attrs: {} });
     }
+    // Parents that have no metadata of their own.
+    for (const path of [...nodes.keys()]) {
+      const parts = path === '' ? [] : path.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const parent = parts.slice(0, i).join('/');
+        if (!nodes.has(parent)) nodes.set(parent, { kind: 'group', attrs: {} });
+      }
+    }
+    return nodes;
+  };
+
+  /**
+   * The tree of `nodes`, its root returned. An array whose document is the
+   * same as in `kept` (the tree before a refresh) and below which no file
+   * changed (`changed`) is the node it was, with what was read and cached
+   * of it; every other node is made now.
+   *
+   * @param {Map<string, Object>} nodes
+   * @param {{nodes: Map<string, Object>, built: Map<string, Object>, changed: Set<string>}|null} kept
+   */
+  const build = (nodes, kept) => {
+    const generation = changes.length;
+    const reads = storeOfGeneration(generation);
+    const served = keys === null ? hiddenPathChecks(reads, nodes, storeName) : new Map();
+    const built = new Map();
+    const childrenOf = new Map();
+    const rootExtra = {
+      zarrFormat: format,
+      /** Close the store: `reason`, what its reads still under way reject with (a `closed` cancellation by default). */
+      close(reason = cancelled('closed', `${storeName} was closed.`)) {
+        context.closed = true;
+        lifetime.abort(reason);
+        context.decoded.clear();
+        context.indexes.clear();
+        context.inflight.clear();
+        releaseIdleDecodeWorkers();
+      },
+      stats() {
+        return {
+          ...store.stats(),
+          ...context.stats,
+          cachedChunkBytes: context.decoded.bytes,
+        };
+      },
+      refresh: (changed, refreshOptions) => refresh(nodes, built, changed, refreshOptions),
+    };
+    // Parents before children: sorting by depth.
+    const ordered = [...nodes.keys()].sort((a, b) => (a === '' ? 0 : a.split('/').length) - (b === '' ? 0 : b.split('/').length));
+    for (const path of ordered) {
+      const info = nodes.get(path);
+      const absolute = `/${path}`;
+      const name = path === '' ? '' : path.slice(path.lastIndexOf('/') + 1);
+      const attrs = deepFreeze(info.attrs);
+      let node;
+      if (info.kind === 'array') {
+        const before = kept?.nodes.get(path);
+        const same = path !== '' && before?.kind === 'array' && !underAny(kept.changed, path) &&
+          JSON.stringify(before.document) === JSON.stringify(info.document);
+        if (same) {
+          node = kept.built.get(path);
+        } else {
+          // Made again after a refresh: its pieces are cached under a name of their own (`createArrayNode`'s `cacheId`).
+          const arrayNode = createArrayNode({
+            path: absolute, name, attrs, meta: info.meta, store: reads, context, served: served.get(path) ?? null,
+            ...(generation === 0 ? {} : { cacheId: `${absolute}#${generation}#` }),
+          });
+          node = path === '' ? Object.freeze({ ...arrayNode, ...rootExtra }) : arrayNode;
+        }
+      } else {
+        const children = new Map();
+        childrenOf.set(path, children);
+        node = createGroupNode({ path: absolute, name, attrs, children, extra: path === '' ? rootExtra : {} });
+      }
+      built.set(path, node);
+      if (path !== '') {
+        const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+        const siblings = childrenOf.get(parentPath);
+        if (siblings === undefined) throw new ZarrFormatError(`'/${path}' lies inside the array '/${parentPath}'.`);
+        siblings.set(name, node);
+      }
+    }
+    newest = built;
+    return { root: built.get(''), built };
+  };
+
+  /**
+   * The store after files of it changed in place (a save into a folder of
+   * this computer, `data/anndata/write/in-place.js`): the store takes them
+   * (`directoryStore`'s `update`), its metadata is read again as at open
+   * (the documents its listing names now), and its tree is made again,
+   * each array whose document is the same and below which nothing changed
+   * kept with what was read and cached of it.
+   */
+  const refresh = async (nodes, built, { files = new Map(), removed = [] } = {}, { signal: refreshSignal = null, activity: refreshActivity = null } = {}) => {
+    if (context.closed) throw new ZarrFormatError(`${storeName} was closed.`);
+    if (built !== newest) throw new TypeError(`${storeName} is refreshed from its newest root.`);
+    if (typeof store.update !== 'function' || typeof store.list !== 'function') {
+      throw new TypeError(`${storeName} is not a folder of this computer: no file of it changes in place.`);
+    }
+    store.update({ files, removed });
+    const changed = new Set([...files.keys(), ...removed]);
+    changes.push(changed);
+    const listed = new Set(await store.list());
+    keys = listed;
+    const fresh = await describe(listed, new Map(), { signal: refreshSignal, activity: refreshActivity });
+    if (fresh.get('')?.kind !== nodes.get('')?.kind) throw new ZarrFormatError(`${storeName}: its root is no longer a ${nodes.get('').kind}.`);
+    return build(fresh, { nodes, built, changed }).root;
+  };
+
+  return build(await describe(keys, rootFetched, options), null).root;
+}
+
+/** Whether `path` is one of `paths`, or lies below one, or has one below it (a document of a node a file of it changed). */
+function underAny(paths, path) {
+  for (const changed of paths) {
+    if (changed === path || changed.startsWith(`${path}/`) || path.startsWith(`${changed}/`)) return true;
   }
-  return built.get('');
+  return false;
 }

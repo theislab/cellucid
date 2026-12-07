@@ -15,8 +15,9 @@
  *
  * This module holds the state of the pick and of its press; the viewer feeds
  * it the presses of its mouse and touch paths and finds the cell
- * (`pickCellRecordAtScreen`). One pick is armed at a time: arming another
- * ends the first (`onEnd('replaced')`).
+ * (`pickCellRecordAtScreen`). One plot gesture is armed at a time, a pick or
+ * strokes (`stroke-gesture.js`): arming either ends the one armed
+ * (`onEnd('replaced')`).
  *
  * @module rendering/cell-pick-gesture
  */
@@ -25,6 +26,17 @@
 export const PICK_CLICK_SLOP_PX = 4;
 /** CSS pixels a finger or a pen may move between press and release for a tap. */
 export const PICK_TAP_SLOP_PX = 8;
+
+/**
+ * The farthest a press of `pointerType` may go and still be a click (a tap):
+ * the slop of every gesture armed on the plot.
+ *
+ * @param {string} pointerType - A PointerEvent's `pointerType`
+ * @returns {number} CSS pixels
+ */
+export function pressSlopPx(pointerType) {
+  return pointerType === 'mouse' ? PICK_CLICK_SLOP_PX : PICK_TAP_SLOP_PX;
+}
 
 /**
  * Why a pick ended without a cell, as `onEnd` hears it: another pick was
@@ -138,7 +150,7 @@ export function createCellPickGesture({ onArmedChange }) {
         pointerId,
         x,
         y,
-        slop: pointerType === 'mouse' ? PICK_CLICK_SLOP_PX : PICK_TAP_SLOP_PX,
+        slop: pressSlopPx(pointerType),
         travel: 0,
         locked,
         lockedX: 0,

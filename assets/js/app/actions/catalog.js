@@ -79,7 +79,11 @@
  *   `writes-file`, `deletes-saved`, `large-download`, `publishes`, and
  *   `pauses-recording` (while the history is paused, an agent's change
  *   cannot be undone on its own). Anything the history can undo needs no
- *   confirmation.
+ *   confirmation. An action that writes files and asks at its handler may
+ *   find it writes into the folder the dataset was opened from instead
+ *   (`history.anndata.save` with `in_place`): its implementation then asks
+ *   of the kind `writes-dataset` (`ctx.confirmDatasetWrite`), a permission
+ *   setting of its own.
  * - `opensLinks`: true for an action that may fetch an address its
  *   parameters name (a dataset's link, an accession, a server): its
  *   implementation asks the person first (`ctx.confirmLink(address)`, of the

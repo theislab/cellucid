@@ -24,9 +24,17 @@
  * (`indexOf`), never by a scan: staleness asks once for each pair of values
  * it compares (`app/history/parts.js`).
  *
+ * **What a step made** is read from its outcome through one pair of
+ * functions, `resultsMadeBy` and `arraysMadeBy`: a step of one run answers
+ * one result (`result`, `arrays`), a ladder's step one a rung (`rungs`,
+ * each with its own), and every reader (staleness, the parts of the value
+ * a step is about, the Computed list, the pushes, a replay's names) asks
+ * them, never the outcome's fields.
+ *
  * @module app/compute/computed-value
  */
 
+import { canonicalJson } from '../../data/anndata/transcode/kept-format.js';
 import { presentedRef } from '../../data/anndata/element-slots.js';
 import { STRUCTURES } from './structures.js';
 
@@ -248,6 +256,61 @@ export function unionOf(mounted, value) {
 }
 
 // ---------------------------------------------------------------------------
+// What a step made
+
+/** The outcomes of a step that each name one result: a ladder's rungs, else the outcome itself. */
+const madeOutcomes = outcome => {
+  if (outcome === null || typeof outcome !== 'object') return [];
+  return Array.isArray(outcome.rungs) ? outcome.rungs.filter(rung => rung !== null && typeof rung === 'object') : [outcome];
+};
+
+/**
+ * The ids of the results a step made, by its outcome (as its action
+ * answered it, or as its step recorded it): a ladder's every rung, in
+ * order, else the one result it names; none for a step that made none.
+ *
+ * @param {unknown} outcome
+ * @returns {string[]}
+ */
+export function resultsMadeBy(outcome) {
+  return madeOutcomes(outcome).map(made => made.result).filter(id => typeof id === 'string');
+}
+
+/**
+ * The stored arrays a step's outcome says it made, as it lists them (each
+ * `{slot, key, modality?}`, unchecked: `app/history/replay.js`
+ * `arraysOfOutcome` holds them to that form): a ladder's rungs' one after
+ * another, else its own; undefined where it lists none.
+ *
+ * @param {unknown} outcome
+ * @returns {unknown[]|undefined}
+ */
+export function arraysMadeBy(outcome) {
+  const lists = madeOutcomes(outcome).map(made => made.arrays);
+  if (lists.length === 0 || lists.some(arrays => !Array.isArray(arrays))) return undefined;
+  return lists.flat();
+}
+
+/**
+ * The rungs of one ladder `result` stands in: the results mounted in
+ * `results` of its method whose recipes are its own but for the value
+ * `each` and the keys (another resolution of the same graph, cells and
+ * seed), it among them, by that value, ascending.
+ *
+ * @template {{id: string, method: string, recipe: any}} R
+ * @param {ReadonlyArray<R>} results
+ * @param {R} result
+ * @param {string} each - The option the method's sweep sets
+ * @returns {R[]}
+ */
+export function siblingsOf(results, result, each) {
+  const apart = of => canonicalJson({ ...of.recipe, params: { ...of.recipe.params, [each]: null }, keys: null });
+  const own = apart(result);
+  return results.filter(other => other.method === result.method && typeof other.recipe?.params?.[each] === 'number' && apart(other) === own)
+    .sort((a, b) => a.recipe.params[each] - b.recipe.params[each]);
+}
+
+// ---------------------------------------------------------------------------
 // The part of a value a step is about (the owner contract, `app/actions/domains.js`)
 
 /** A result as a part: its id and each element it presents with its digest. */
@@ -256,12 +319,13 @@ function presented(result) {
 }
 
 /**
- * Which part of the value a step made: the result its outcome names
- * (`result`, the id a computation's step answers), or none.
- * @param {{outcome: {result?: unknown}|null}} of
+ * Which part of the value a step made: the results its outcome names
+ * (`resultsMadeBy`: a ladder's every rung), or none.
+ * @param {{outcome: unknown}} of
  */
 export function computedPartMade(of) {
-  return typeof of.outcome?.result === 'string' ? { result: of.outcome.result } : undefined;
+  const made = resultsMadeBy(of.outcome);
+  return made.length === 0 ? undefined : { made };
 }
 
 /**
@@ -280,37 +344,42 @@ export function computedHolds(value, array) {
  * stored arrays it names (`of.arrays`, `history/parts.js` `arraysOfStep`:
  * a coloring by a computed column, a mapping set to a computed graph, the
  * latent space the cells a computation runs on are read through); and of
- * a step that made a result, the results it was computed from (its
- * recipe's inputs) and the keys it was mounted under (what they held was
- * replaced). Undefined (the whole value) for a step that did neither, or
- * that made a result its own value after it does not hold. Every key is
- * the page's (`pageKey`), each array with its modality, once.
- * @param {{outcome: {result?: unknown}|null, after: ComputedValue|null|undefined, arrays?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} of
+ * a step that made results (a ladder's rungs), the results they were
+ * computed from (their recipes' inputs) and the keys they were mounted
+ * under (what those held was replaced). Undefined (the whole value) for a
+ * step that did neither, or that made a result its own value after it
+ * does not hold. Every key is the page's (`pageKey`), each array with its
+ * modality, once.
+ * @param {{outcome: unknown, after: ComputedValue|null|undefined, arrays?: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} of
  */
 export function computedPartRead(of) {
   const named = (of.arrays ?? []).map(pageKey);
-  const id = of.outcome?.result;
-  if (typeof id !== 'string') return named.length === 0 ? undefined : { results: [], keys: [...new Set(named)] };
+  const ids = resultsMadeBy(of.outcome);
+  if (ids.length === 0) return named.length === 0 ? undefined : { results: [], keys: [...new Set(named)] };
   if (of.after === undefined || of.after === null) return undefined;
-  const made = indexOf(of.after).byId.get(id);
-  if (made === undefined) return undefined;
-  return { results: inputIdsOf(made.recipe), keys: [...new Set([...made.elements.map(pageKey), ...named])] };
+  const made = ids.map(id => indexOf(of.after).byId.get(id));
+  if (made.some(result => result === undefined)) return undefined;
+  const inputs = [];
+  for (const result of made) for (const id of inputIdsOf(result.recipe)) if (!inputs.includes(id)) inputs.push(id);
+  return { results: inputs, keys: [...new Set([...made.flatMap(result => result.elements.map(pageKey)), ...named])] };
 }
 
 /**
- * That part of a value: a result as it is presented (undefined when the
- * value does not mount it), or the results read, each as presented or null,
- * with what each key holds (the result's id and the element's digest, or
- * null).
+ * That part of a value: the results made, each as it is presented or null
+ * where the value does not mount it, or the results read, each as presented
+ * or null, with what each key holds (the result's id and the element's
+ * digest, or null).
  * @param {ComputedValue|null|undefined} value
- * @param {{result: string}|{results: string[], keys: string[]}} which
+ * @param {{made: string[]}|{results: string[], keys: string[]}} which
  */
 export function computedPart(value, which) {
   if (value === null || value === undefined) return undefined;
   const index = indexOf(value);
-  if ('result' in which) {
-    const result = index.byId.get(which.result);
-    return result === undefined ? undefined : presented(result);
+  if ('made' in which) {
+    return which.made.map(id => {
+      const result = index.byId.get(id);
+      return result === undefined ? null : presented(result);
+    });
   }
   return {
     results: which.results.map(id => {

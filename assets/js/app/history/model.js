@@ -227,7 +227,13 @@ export const APPLY_ROW_KINDS = Object.freeze([
 ]);
 /** The analysis results an apply or a copy writes as scanpy keeps them (`AppliedAnalysis.kind`): Marker genes, as `rank_genes_groups`. */
 const APPLIED_ANALYSIS_KINDS = Object.freeze(['markers']);
-export const APPLY_ROW_STATUSES = Object.freeze(['write', 'replace', 'unchanged', 'not-applied']);
+/**
+ * What an apply plan does with a row. `remove` is a save into a Zarr folder's
+ * alone (`app/history/exports/anndata-copy.js`, its in-place mode): an element
+ * an earlier save into the folder wrote, which the state no longer holds. The
+ * packages never plan it.
+ */
+export const APPLY_ROW_STATUSES = Object.freeze(['write', 'replace', 'unchanged', 'remove', 'not-applied']);
 const APPLY_PACKAGES = Object.freeze(['python', 'r', 'web']);
 
 export class HistoryModelError extends TypeError {
@@ -902,7 +908,7 @@ const RECORDS = {
       column: about(nullable(T.text), 'The column a category row is in.'),
       from: about(list(T.text), 'The earlier names (renames, merges).'),
       cells: about(nullable(integer(0)), 'The cells it marks or labels; a computed element on an axis (cells or genes): the cells it was computed on; an analysis result: the cells it was computed on.'),
-      status: about(oneOf(APPLY_ROW_STATUSES), 'write, replace (an earlier apply\'s column, with overwrite), unchanged (already applied) or not-applied.'),
+      status: about(oneOf(APPLY_ROW_STATUSES), 'write, replace (an earlier apply\'s column, with overwrite; in a save into a Zarr folder, an element an earlier save into it wrote), unchanged (already applied), remove (a computed element the object holds that no longer follows the categories of the labeling it was computed by, which the apply changed; in a save into a Zarr folder also an element an earlier save into it wrote, which the state no longer holds) or not-applied.'),
       note: about(nullable(T.text), 'Why, when not applied or replaced; for a computed element or an analysis result written, the cells it was computed on when they are not every cell.'),
     },
   },

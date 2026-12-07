@@ -65,7 +65,8 @@
  *   to the storage the page keeps (`narrowCategoricalCodes`), and a text or
  *   boolean column coded by the reader as one (`discovered`: under the
  *   categories the page names, with any label the cells add); with `rows`,
- *   only those open cells' values.
+ *   only those open cells' values. `writtenObsKeys()` answers the obs
+ *   columns `uns['cellucid']` records Cellucid wrote (`AnnDataReader.writtenObsKeys`).
  * - `getMatrixColumn` / `getMatrixColumns` answer dense float32 gene columns
  *   (with `rows`, on open cells `[start, end)` only, reading what those
  *   cells need: `AnnDataReader.getMatrixColumn`), each as `{column, form}`:
@@ -130,6 +131,8 @@
  *   `fillObsmRows(key, {scope, columns, target, owner})` fills an array the
  *   computation holds with a latent space's rows (the handoff's port
  *   transferred);
+ *   `storedReadBytes(refs, {scope})` what reads of the file's elements
+ *   fetch from its store;
  *   `graphShape(key, {scope})` and `fillGraph(key, {scope, targets,
  *   owner})` a neighbor graph among the scope's cells, in rows;
  *   `readUns(path, {modality})` an `uns` record with its arrays;
@@ -178,6 +181,27 @@
  *   `cells`, of the job `owner`: values copied of all). The reply
  *   (`{bytes, entries, zip64, chunks, layout, nObs, priorityOrder, notes}`)
  *   comes once the page has written every byte.
+ * - `{id, method: 'writeInPlace', args: [folder, save, owner, without]}` writes
+ *   a save into the Zarr folder this reader opened, in place
+ *   (`anndata/write/in-place.js`): `folder` the folder's
+ *   `FileSystemDirectoryHandle` (granted read and write by the page), `save`
+ *   its `InPlaceSave` (`{write, replace, remove, changes}`), `without` the
+ *   mounted elements the save does not write, as a copy's. Refused but for
+ *   an AnnData or MuData Zarr folder opened from this computer. Its chunks
+ *   are encoded on the decode workers; how far it is is its read activity's
+ *   (kind `cells`, of the job `owner`). Before it answers, the reader takes
+ *   the folder as the save left it (`adoptSaved`: no reopen; what is kept
+ *   of the folder in this browser filed under its new identity). The reply:
+ *   the elements written, replaced and removed, the `in_place` record as
+ *   written, `changed` (every file written or rewritten, below the store's
+ *   root) and `gone` (every path removed), `finishedEarlier` (an
+ *   interrupted save was finished first), `notes`, `files` (every file
+ *   written or rewritten, as a `File`, by `changed`'s key: what the page's
+ *   folder source holds of the folder from now on) and `mount` (the mount
+ *   as it is now, a `MountSnapshot`: the elements written
+ *   are the file's own and left it; `removed` names those that left the
+ *   dataset). The open reply's `interruptedSave` says that the folder holds
+ *   the journal of a save that did not finish.
  * - `{id, method, args}` for every other reader method; the reply is
  *   `{id, result}` with typed arrays transferred, or `{id, error}`. Every
  *   typed array of a reply owns its whole buffer (a view is copied out
@@ -269,7 +293,7 @@
 import { AnnDataReader } from './anndata/reader.js';
 import {
   defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, graphShape, listAbstractions, modalityCells, readPaga, readUns,
-  releaseScopes, scopeCells, storedElementFits, storedKeys, storedRoot, varFlagCount,
+  releaseScopes, scopeCells, storedElementFits, storedKeys, storedReadBytes, storedRoot, varFlagCount,
 } from './anndata/reader/compute-reads.js';
 import { fillPassOrder, matrixPassFacts, matrixPassMajors, streamFree, streamLanded, streamMatrix } from './anndata/reader/matrix-pass.js';
 import { describeAnnDataStore } from './anndata/probe.js';
@@ -277,7 +301,7 @@ import { keptAbout } from './anndata/transcode/kept-format.js';
 import { createComputedStore } from './kept/computed-store.js';
 import { createOpaqueId } from '../utils/opaque-id.js';
 import { linkIdentity } from '../formats/io/link-credentials.js';
-import { explainFormatError, openDatasetStore, openTranscodedStore } from './anndata/open.js';
+import { explainFormatError, openDatasetStore, openTranscodedStore, refreshFolderStore } from './anndata/open.js';
 import { embeddingHintOf } from './anndata/views/refusal.js';
 import { folderFormatOfName } from './input-formats.js';
 import { requestOfOpenCells } from './cell-subset-policy.js';
@@ -289,6 +313,10 @@ import { adoptRangeCachePort, endRangeCachePort, rangeCacheChannel, rangeCacheKe
 import { flushKeptParts, keepsParts } from './kept/kept-parts.js';
 import { LatentOutlierReader } from './latent-outliers-stream.js';
 import { writeAnnDataCopy } from './anndata/write/copy.js';
+import { IN_PLACE_JOURNAL, inPlaceKey, writeInPlace } from './anndata/write/in-place.js';
+import { refileKept } from './anndata/transcode/space.js';
+import { requireCellucidFileMetadata } from './anndata-cellucid-metadata.js';
+import { storeRootPrefix } from '../formats/zarr/stores/common.js';
 import { readCopyTarget } from './anndata/write/copy-target.js';
 import { COPY_BATCH_BYTES, COPY_WINDOW_BYTES, createAcknowledgedSink } from './anndata/write/acknowledged-sink.js';
 import { WHOLE_CHUNK } from './anndata/write/layout.js';
@@ -302,14 +330,12 @@ import { configureByteReaders, heldReaderBytes, trimReaderBytes } from '../forma
 import { narrowCategoricalCodes } from './categorical-storage-contract.js';
 import { sparseFormOf } from './column-forms.js';
 import { PieceSender, canTransfer, isMemoryBacked, placeArrays } from '../utils/large-arrays.js';
-import {
-  requireColumnDelivery,
-  requireRunDelivery,
-  splitColumnsByCellRanges,
-  subsetRun,
-} from './gene-delivery.js';
+import { requireRunDelivery, subsetRun } from './gene-delivery.js';
 import { abortReason, awaitWithSignal, cancel, cancelled, isCancellation } from '../utils/abort.js';
 import { toWire } from '../utils/error-wire.js';
+
+/** The input formats a save into the folder writes into (`data/input-formats.js`), each as a folder. */
+const IN_PLACE_FORMATS = Object.freeze(['zarr', 'mudata-zarr']);
 
 /** How often a running activity is reported, at most. */
 const ACTIVITY_INTERVAL_MS = 250;
@@ -721,6 +747,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   /** Copies being written (`writeAnnDataCopy`), by ticket: what the page's `{copyWritten}` answers. */
   const copies = new Map();
   let nextCopy = 1;
+  /** Saves into the folder made (`writeInPlace`), to name each one's working-set part. */
+  let nextInPlace = 0;
   let nextChoice = 1;
   /** Complete kept directories the page is to hold, by name: what resolves when it says it does (`{storeHeld}`). */
   const heldByPage = new Map();
@@ -1032,11 +1060,51 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     if (remote.length === 0) return 'local';
     return remote.every(file => file.keptParts !== false && keepsParts(file.identity ?? null)) ? 'local' : 'fetch';
   };
+  /**
+   * What each holder of computed results last told the store it refers to
+   * (`computedRefer`), by the holder's id: told again once the open file
+   * holds more results whole (a save into its folder, `adoptSaved`).
+   * @type {Map<string, {holder: Object, ids: string[], scopes: string[]}>}
+   */
+  const referred = new Map();
+  /**
+   * The results among `ids` that the open file holds whole: every element
+   * of the result's kept record is under a key the file's own record lists
+   * for it (`uns['cellucid']['computed']`). Its values are the file's, so no
+   * holder keeps its bytes in the store (`refer`): a step that names it
+   * finds it in the file, and one whose element a later save replaced makes
+   * it again from its recipe.
+   */
+  const heldWhole = async ids => {
+    let computed;
+    try {
+      computed = requireCellucidFileMetadata(reader?.storedCellucid ?? null, 'anndata').computed;
+    } catch {
+      return new Set();
+    }
+    const keysOf = new Map(computed.map(({ id, keys }) => [id, new Set(keys)]));
+    const whole = new Set();
+    for (const id of ids) {
+      const keys = keysOf.get(id);
+      if (keys === undefined) continue;
+      const record = await computedStore().record(id);
+      if (record !== null && record.elements.every(element => keys.has(inPlaceKey(element)))) whole.add(id);
+    }
+    return whole;
+  };
+  /** Tell the store what `holder` refers to: the results `ids` less those the open file holds whole. */
+  const refer = async (holder, ids, scopes) => {
+    referred.set(holder.id, { holder, ids, scopes });
+    const whole = await heldWhole(ids);
+    return computedStore().refer(holder, whole.size === 0 ? ids : ids.filter(id => !whole.has(id)), scopes);
+  };
+
   /** The open dataset is another, or none: its computed results are let go (a write under way stops, and its hold). */
   const closeComputed = () => {
     const store = computed;
     computed = null;
     computedOf = null;
+    referred.clear();
     for (const write of [...runs.keys()]) letGoRun(write);
     void store?.close();
   };
@@ -1122,7 +1190,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const record = await computedStore().record(id);
       return record === null ? null : { id: record.id, method: record.method };
     },
-    computedRefer: (_context, holder, ids, scopes) => computedStore().refer(holder, ids, scopes ?? []),
+    computedRefer: (_context, holder, ids, scopes) => refer(holder, [...ids], [...(scopes ?? [])]),
     async mount({ signal }, requests) {
       computedStore();
       const snapshot = await reader.mount(requests, { signal });
@@ -1141,6 +1209,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     fillGeneFamilies: ({ signal }, options) => fillGeneFamilies(reader, { ...options, signal }),
     modalityCells: ({ signal }, name) => modalityCells(reader, name, { signal }),
     storedKeys: ({ signal }, slot, options) => storedKeys(reader, slot, { ...options, signal }),
+    storedReadBytes: ({ signal }, refs, options) => storedReadBytes(readerWithStore(), refs, { ...options, signal }),
     graphShape: ({ signal }, key, options) => graphShape(readerWithStore(), key, { ...options, signal }),
     fillGraph: ({ signal }, key, options) => fillGraph(readerWithStore(), key, { ...options, signal }),
     readUns: ({ signal }, path, options) => readUns(reader, path, { ...options, signal }),
@@ -1164,6 +1233,38 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       computed?.spillStreamLanded(id, upTo);
     },
   });
+
+  /**
+   * The open folder after a save into it (`writeInPlace`'s `result`): the
+   * store takes the files written and the paths removed and reads its
+   * metadata again, and the reader takes the folder as it is now
+   * (`AnnDataReader.adoptFolderChanges`: what was written is the file's own,
+   * no reopen). The folder's identity is another (every file's name, size
+   * and time), and what is kept of it in this browser is filed under the new
+   * one: the gene index runs (`space.js` `refileKept`), the computed results
+   * (`computed-store.js` `refile`); what the holders refer to is told again,
+   * less the results the folder now holds whole (`refer`). The source read
+   * again with other cells is the folder as it is now. Answers the mount as
+   * it is now.
+   */
+  const adoptSaved = async result => {
+    const opened = held.opened;
+    const changes = { files: result.files, removed: result.gone };
+    const { opened: now, files } = await refreshFolderStore(opened, openSource.files, changes);
+    const mount = await reader.adoptFolderChanges(now.root, { written: result.written, removed: result.removed, replaced: result.replaced });
+    // The store kept of the folder as it was, before the dataset is filed under what it is now.
+    const store = computedOf === null ? null : computedStore();
+    openSource = { ...openSource, files };
+    held = { ...held, key: sourceKey(openSource) ?? openingSourceKey(openSource, openingTab), opened: now };
+    if (computedOf !== null) computedOf = { ...computedOf, identity: now.identity };
+    if (opened.identity != null && now.identity != null) {
+      const rekey = await reader.keptIdentityChanged(now.identity);
+      await refileKept(opened.identity, now.identity, { rekey });
+      await store?.refile(now.identity);
+    }
+    for (const { holder, ids, scopes } of [...referred.values()]) await refer(holder, ids, scopes).catch(() => {});
+    return mount;
+  };
 
   // Every method takes the request's context (`signal`, aborted by a cancel
   // message) first, then the arguments the client sent.
@@ -1388,6 +1489,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         // alone, so a converted store kept in this browser gets the same
         // sentence on every visit.
         embeddingHint: embeddingHintOf({ format: opened.format, fromLink, matrixPath: opened.matrixPath ?? null }),
+        // A save into this folder that did not finish left its journal: the next save finishes it.
+        interruptedSave: source?.files instanceof Map && opened.layout === 'folder' &&
+          [...source.files.keys()].some(key => key === IN_PLACE_JOURNAL || key.endsWith(`/${IN_PLACE_JOURNAL}`)),
       };
     },
     /**
@@ -1568,6 +1672,62 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         setWorkingSet(workingPart, 0);
       }
     },
+    // A save into the Zarr folder this reader opened (`anndata/write/in-place.js`): checked against the files the
+    // reader read, its chunks encoded on the decode workers, its progress its read activity's; then taken by the
+    // reader (`adoptSaved`).
+    writeInPlace: async ({ signal }, folder, save, owner = null, without = null) => {
+      const opened = held?.opened ?? null;
+      if (opened === null || !(openSource?.files instanceof Map) || opened.layout !== 'folder' || !IN_PLACE_FORMATS.includes(opened.format)) {
+        throw new Error('Only a Zarr folder opened from this computer can be added to.');
+      }
+      const root = reader.storedRoot({ without });
+      // The files as the reader read them, by key below the store's root.
+      const prefix = storeRootPrefix(openSource.files.keys()) ?? '';
+      const read = new Map();
+      for (const [key, file] of openSource.files) if (key.startsWith(prefix)) read.set(key.slice(prefix.length), file);
+      const budgetBytes = residencyBudgetBytes('columnIndex');
+      const inFlight = encodeInFlight();
+      // What the save holds while it runs, counted as a copy's is: the block, two slabs, the chunks being encoded.
+      const workingPart = `anndata in place ${++nextInPlace}`;
+      setWorkingSet(workingPart, budgetBytes + 2 * SLAB_BYTES + inFlight * 2 * 8 * WHOLE_CHUNK);
+      const activity = createActivity({ kind: 'cells', label: 'a save into the folder', owner });
+      try {
+        const result = await writeInPlace(root, folder, save, {
+          read,
+          zarrFormat: opened.zarrVersion,
+          encode: poolEncoder({ signal }),
+          inFlight,
+          budgetBytes,
+          readOptions: { signal, activity },
+        });
+        activity.finish();
+        // The folder changed: the reader takes what was written before anything else reads it. Not stopped by the
+        // request's signal: the folder holds the save whatever the page does now.
+        let adopted;
+        try {
+          adopted = await adoptSaved(result);
+        } catch (error) {
+          throw new Error(`The save into the folder is done, but the open dataset could not take what it wrote (${error?.message ?? error}): open the folder again.`, { cause: error });
+        }
+        return {
+          written: result.written,
+          replaced: result.replaced,
+          removed: result.removed,
+          inPlace: result.inPlace,
+          changed: [...result.files.keys()],
+          gone: result.gone,
+          finishedEarlier: result.finishedEarlier,
+          notes: result.notes,
+          files: result.files,
+          mount: adopted,
+        };
+      } catch (error) {
+        activity.finish(error);
+        throw error;
+      } finally {
+        setWorkingSet(workingPart, 0);
+      }
+    },
     getMatrixCellSubset: async ({ signal }, element, cells, genes, owner = null, runGenes = null) => {
       await awaitHeldGenes(element, signal);
       return reader.getMatrixCellSubset(element, cells, genes, { signal, owner, runGenes });
@@ -1597,26 +1757,16 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       for (const port of route?.ports ?? []) port.close();
     },
     async deliverColumns({ signal }, element, genes, owner, delivery) {
-      requireColumnDelivery(delivery, genes.length);
+      requireRunDelivery(delivery, genes.length);
       const route = requireRoute(delivery.route);
       await awaitHeldGenes(element, signal);
       const columns = await reader.getMatrixColumnsSparse(element, genes, { signal, owner });
       const bytes = columns.map(column => column.indices.byteLength + column.values.byteLength);
-      if (delivery.split === undefined) {
-        for (const run of delivery.runs) {
-          deliverTo(route, run.worker, run.generation, {
-            id: run.id,
-            generation: run.generation,
-            columns: columns.slice(run.first, run.last),
-          });
-        }
-      } else {
-        if (delivery.split.length - 1 !== route.ports.length) {
-          throw new RangeError('A split gene delivery names one range per worker of its route.');
-        }
-        splitColumnsByCellRanges(columns, delivery.split).forEach((ranges, worker) => {
-          const generation = delivery.generations[worker];
-          deliverTo(route, worker, generation, { id: delivery.id, generation, ranges });
+      for (const run of delivery.runs) {
+        deliverTo(route, run.worker, run.generation, {
+          id: run.id,
+          generation: run.generation,
+          columns: columns.slice(run.first, run.last),
         });
       }
       return { bytes };
@@ -1671,6 +1821,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     getConnectivityEdges: ({ signal }, key, keys = null) => reader.getConnectivityEdges(key, { signal, keys }),
     getConnectivityRows: ({ signal }, key, cells) => reader.getConnectivityRows(key, cells, { signal }),
     getDatasetMetadata: () => reader.getDatasetMetadata(),
+    writtenObsKeys: ({ signal }) => reader.writtenObsKeys({ signal }),
     ...computation,
     clearCache() {
       latent?.clear();

@@ -6,7 +6,8 @@
  * (`Resolution`), or, for a value a rule derived, by the label the method
  * gives it (`recorded`: `Trees`, `Columns searched`). An input says what it
  * read in the words of its kind (`INPUT_KINDS`): an element by its slot and
- * key, a matrix as Data mapping names it, a result by its name. An input
+ * key, a matrix as Data mapping names it, a result by its name, a gene list
+ * by the names its genes were found by. An input
  * named by an option the recipe records (a root, the groups, the gene
  * families) is said in that option's row, after its value ("Ductal
  * (cell_type), its earliest cell; obs['cell_type'] (stored in the file)"),
@@ -20,7 +21,7 @@ import { expressionMatrixName } from '../../data/data-mapping.js';
 import { matrixValue, varAxisOf } from '../../data/anndata/element-slots.js';
 import { formatCount, formatCountOf } from '../../utils/format-units.js';
 import { upperFirst } from '../../utils/text-case.js';
-import { INPUT_KINDS, outputsOf } from './methods/define-method.js';
+import { outputsOf } from './methods/define-method.js';
 import { referenceWords, resultMethodOf } from './methods/index.js';
 
 /**
@@ -42,10 +43,11 @@ const fromWords = input => (typeof input.from.result === 'string' ? 'computed' :
 
 /**
  * One input of a recipe, in the words of its kind: one that read nothing (a
- * labeling or a gene selection left to Automatic with none found) says what
- * the run took instead (`INPUT_KINDS[kind].none`).
+ * labeling or a gene selection left to Automatic with none found, Leiden's
+ * categories to refine left to none) says what the run took instead (the
+ * input's own words, else its kind's: `define-method.js` `none`).
  */
-function inputWords(input, kind) {
+function inputWords(input, declared) {
   switch (input.slot) {
     case 'X':
     case 'raw':
@@ -58,9 +60,12 @@ function inputWords(input, kind) {
     const names = input.key === null ? 'var_names' : `var['${input.key}']`;
     return `gene families ${input.patterns.map(pattern => pattern.family).join(', ')} by ${names}`;
   }
+  // A gene list (its genes are its option's value) is found by the gene names of the axis read: a column of them, or
+  // the axis's index where none is named.
+  if (declared?.kind === 'geneList') return `its genes found by ${input.key === null ? `${input.slot}_names` : `${input.slot}['${input.key}']`}`;
   if (input.key === null) {
-    const none = INPUT_KINDS[kind]?.none;
-    if (none === undefined) throw new TypeError(`A recipe's ${kind} input reads something: its key is not null.`);
+    const none = declared?.none ?? null;
+    if (none === null) throw new TypeError(`A recipe's ${declared?.kind ?? 'unknown'} input reads something: its key is not null.`);
     return none;
   }
   if (input.keys !== undefined) return `${Object.values(input.keys).map(key => `${input.slot}/${key}`).join(', ')} (${fromWords(input)})`;
@@ -87,7 +92,7 @@ export function recipeRows(recipe) {
   const ownRows = [];
   for (const input of recipe.inputs) {
     const declared = method.inputs.find(candidate => candidate.role === input.role);
-    const words = inputWords(input, declared?.kind);
+    const words = inputWords(input, declared);
     const option = declared?.option ?? null;
     if (option !== null && Object.hasOwn(recipe.params, option)) readBy.set(option, [...(readBy.get(option) ?? []), words]);
     else ownRows.push({ name: option === null ? upperFirst(input.role) : method.options.entry(option).label, value: words });

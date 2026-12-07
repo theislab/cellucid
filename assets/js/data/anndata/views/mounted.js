@@ -580,27 +580,32 @@ export function notMadeElement({ id, slot, key, about }, path) {
  * key. A dataframe gains columns (`column-order` extended), a mapping
  * entries; a mapping the base lacks (a file without `obsp`) is made. The
  * base's own children keep their order and the added ones follow in the
- * order given. Each node is made on its first access.
+ * order given. Each node is made on its first access. An addition `over`
+ * is presented in the place of the base's own child of its key (it keeps
+ * that child's place in every list); any other addition of a key the base
+ * has is refused (`groupWith`).
  *
  * @param {Object} base - A root (or any group)
- * @param {Array<{parent: string, key: string, make: () => Object}>} additions
+ * @param {Array<{parent: string, key: string, make: () => Object, over?: boolean}>} additions
  * @returns {Object}
  */
 export function mountedRoot(base, additions) {
   if (additions.length === 0) return base;
-  const tree = { added: new Map(), below: new Map() };
-  for (const { parent, key, make } of additions) {
+  const tree = { added: new Map(), over: new Map(), below: new Map() };
+  for (const { parent, key, make, over = false } of additions) {
     let at = tree;
     for (const name of parent.split('/').filter(Boolean)) {
-      if (!at.below.has(name)) at.below.set(name, { added: new Map(), below: new Map() });
+      if (!at.below.has(name)) at.below.set(name, { added: new Map(), over: new Map(), below: new Map() });
       at = at.below.get(name);
     }
-    if (at.added.has(key)) throw new RangeError(`${parent}['${key}'] is presented once.`);
-    at.added.set(key, make);
+    if (at.added.has(key) || at.over.has(key)) throw new RangeError(`${parent}['${key}'] is presented once.`);
+    (over ? at.over : at.added).set(key, make);
   }
-  const extend = (group, { added, below }, path) => {
+  const extend = (group, { added, over, below }, path) => {
     const children = new Map(added);
-    const replaced = new Map();
+    // Presented in the place of the group's own children of those names.
+    const replaced = new Map([...over].filter(([name]) => group.has(name)));
+    for (const [name, make] of over) if (!replaced.has(name)) children.set(name, make);
     for (const [name, sub] of below) {
       const child = group.get(name);
       if (isGroup(child)) replaced.set(name, () => extend(child, sub, joinPath(path, name)));

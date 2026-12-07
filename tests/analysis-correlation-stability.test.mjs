@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { computeCorrelation } from '../assets/js/app/analysis/operations/operation-handlers.js';
-import { pairwiseDistanceRows } from '../assets/js/app/analysis/operations/hierarchical-clustering.js';
+import { pairwiseDistanceRows } from '../assets/js/numerics/hierarchy.js';
 
 const ramp = Float32Array.from({ length: 100 }, (_, index) => index);
 

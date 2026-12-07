@@ -448,7 +448,9 @@ test('a stale lasso retires with one empty preview and no selection callback', t
       }),
       viewMatrix: identityMatrix(),
       modelMatrix: identityMatrix(),
+      mvpMatrix: identityMatrix(),
       spatialOwner: firstOwner,
+      transparencyGeneration: 0,
     },
     mat4: createExactMat4(),
     proximityEnabled: false,
@@ -748,7 +750,7 @@ for (const [mode, flag] of [['knn', 'knnEnabled'], ['proximity', 'proximityEnabl
   );
 }
 
-/** Arm a lasso whose polygon is `path`, ready for release. */
+/** Arm a lasso whose polygon is `path`, ready for release (its pane captured as `capturePaneAt` does). */
 function armLasso(owner, path) {
   owner.tools.isLassoing = true;
   owner.tools.lassoEnabled = true;
@@ -764,7 +766,10 @@ function armLasso(owner, path) {
     }),
     viewMatrix: identityMatrix(),
     modelMatrix: identityMatrix(),
+    // The projection is the identity (no shift), so the product is too.
+    mvpMatrix: identityMatrix(),
     spatialOwner: owner.owner,
+    transparencyGeneration: 0,
   };
 }
 

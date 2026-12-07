@@ -96,7 +96,7 @@ export const DPT = defineMethod({
   cite: [
     { text: 'Haghverdi, L., Büttner, M., Wolf, F. A., Buettner, F. & Theis, F. J. Diffusion pseudotime robustly reconstructs lineage branching. Nat. Methods 13, 845-848 (2016).', doi: '10.1038/nmeth.3971' },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'Branchings (n_branchings above 0) are not offered: a branching process is ordered by a pseudotime with fates (Palantir).',
     'A cell in another connected part of the graph than the root has no pseudotime (a missing value), where scanpy writes infinity.',
     'A root whose connected part none of the components read varies on is refused, where scanpy divides by 0 and gives every cell of that part no pseudotime.',

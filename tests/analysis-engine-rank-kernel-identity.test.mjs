@@ -33,6 +33,9 @@ import {
 } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { computeStats as numberUtilsComputeStats } from '../assets/js/app/analysis/shared/number-utils.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
+import { runInline } from '../assets/js/numerics/engine/inline.js';
+import { blocksOf, inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
+import { GENE_SCORE } from '../assets/js/numerics/programs/gene-score.js';
 import { exp, log2, pow } from '../assets/js/numerics/det-math.js';
 
 // ---------------------------------------------------------------------------
@@ -619,22 +622,38 @@ test('signature median scores and their statistics equal the sort-based definiti
     }
   }
 
+  // The per-cell medians as the gene score's program makes them (the scores Gene signature reads), over the page's
+  // cells, read as a stream of the set's genes by cells; then the analysis's statistics of them.
+  const entriesOf = column => (ArrayBuffer.isView(column)
+    ? Array.from(column, (value, cell) => [cell, value]).filter(([, value]) => value !== 0)
+    : Array.from(column.indices, (cell, k) => [cell, column.values[k]]));
+  const indptr = [0];
+  const indices = [];
+  const data = [];
+  for (const column of columns) {
+    for (const [cell, value] of entriesOf(column)) {
+      indices.push(cell);
+      data.push(value);
+    }
+    indptr.push(indices.length);
+  }
+  const matrix = inMemoryMatrix({ format: 'csc', shape: [pointCount, genes.length], indptr, indices, data });
+  const scope = Int32Array.from(cellIndices);
+  const { outputs } = runInline(GENE_SCORE, {
+    params: { flavor: 'median', values: 'stored' },
+    inputs: {
+      X: blocksOf(matrix, { scope, genes: Int32Array.from(genes.keys()) }),
+      scopeRow: new Uint32Array(0),
+      totals: new Float64Array(0),
+      setGenes: Int32Array.from(genes.keys()),
+    },
+  });
   const analysis = Object.create(MultiVariableAnalysis.prototype);
-  analysis.dataLayer = {
-    state: { pointCount },
-    readGeneColumns: async () => columns,
-    // Genes are read for every open cell (no gene sample).
-    geneCellsOf: async () => null,
-    matrixHoldsCounts: () => false,
-    expressionTransformOf: () => ({ normalize: false, log1p: false }),
-    runValues: async () => ({ transform: { normalize: false, log1p: false }, sizes: null, key: 'raw', record: null }),
-    getPageCells: pageIds => pageIds.map(pageId => ({ pageId, pageName: 'Page A', cellIndices })),
-  };
   analysis._computeManager = null;
-  const { sets: [{ pages: [result] }] } = await analysis.computeSignatureScore({
-    geneSets: [{ name: 'S', genes }],
-    pageIds: ['page-A'],
-    method: 'median',
+  const pageCells = Uint32Array.from({ length: cellCount }, (_, i) => i);
+  const { sets: [{ pages: [result] }] } = await analysis.signatureOfScores({
+    sets: [{ name: 'S', genes, controlGenes: [], constantGenes: [], scores: outputs.score }],
+    groups: [{ pageId: 'page-A', pageName: 'Page A', cellIndices: pageCells }],
   });
 
   const expected = new Float32Array(cellCount);

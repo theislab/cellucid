@@ -17,13 +17,21 @@
  * Display options (re-drawn without scoring again): plotType, rescale,
  * layout.
  *
+ * The scores are Compute's (`signatureComputes`): each set is scored by
+ * the method `score-genes` over every open cell, a field of its own named
+ * after the set, and the analysis reads those fields. Its scoring options
+ * are the method's under the analysis's names, the flavours the method's
+ * choices.
+ *
  * @module analysis/options/signature-options
  */
 
+import { SCORE_GENES } from '../../compute/methods/score-genes.js';
 import { CELL_SCOPE_MEANS, defineOptions } from './option-schema.js';
 import { cellScopeChoices } from './marker-options.js';
 
-export const SIGNATURE_METHODS = Object.freeze(['mean', 'median', 'mean_z', 'module', 'ucell']);
+/** The action each set is scored by. */
+const SIGNATURE_SCORE_ACTION = SCORE_GENES.action;
 
 export const SIGNATURE_OPTIONS = defineOptions({
   id: 'signature',
@@ -65,13 +73,7 @@ export const SIGNATURE_OPTIONS = defineOptions({
       key: 'method', kind: 'select', label: 'Method', tip: 'signature-methods', group: 'scoring',
       means: 'mean, median or mean_z (each gene z-scored) of the set\'s genes; module: scanpy\'s score_genes (minus binned control genes); ucell: rank-based',
       default: 'mean',
-      choices: [
-        { value: 'mean', label: 'Mean' },
-        { value: 'median', label: 'Median' },
-        { value: 'mean_z', label: 'Mean z-score' },
-        { value: 'module', label: 'Module score (scanpy)' },
-        { value: 'ucell', label: 'Rank-based (UCell)' },
-      ],
+      choices: SCORE_GENES.options.entry('flavor').choices,
     },
     {
       key: 'controlSize', kind: 'number', label: 'Control genes', tip: 'signature-methods', group: 'scoring',
@@ -123,3 +125,34 @@ export const SIGNATURE_OPTIONS = defineOptions({
 });
 
 export const SIGNATURE_DISPLAY_KEYS = Object.freeze(['plotType', 'rescale', 'layout']);
+
+/**
+ * The steps a run of the analysis takes first (`analysis-modes.js`
+ * `computes`): one `compute.score-genes` a set, the set its gene list (its
+ * genes as typed: the method matches them to the matrix by the one name
+ * rule), the method and its options those of the analysis, over every open
+ * cell, under the set's name (a field named after the set, replaced when
+ * the set is scored again), not shown. `scored` says which sets are scored:
+ * a set of which the dataset holds no gene is named by the result, not
+ * scored.
+ *
+ * @param {Object} options - The analysis's options record
+ * @param {(set: {name: string, genes: string[]}) => boolean} [scored]
+ * @returns {Array<{type: string, params: Object}>}
+ */
+export function signatureComputes(options, scored = () => true) {
+  const { method } = options;
+  return options.geneSets.filter(scored).map(set => ({
+    type: SIGNATURE_SCORE_ACTION,
+    params: {
+      gene_list: { name: set.name, genes: [...set.genes] },
+      flavor: method,
+      ...(method === 'module' ? { ctrl_size: options.controlSize, n_bins: options.bins, random_state: options.seed } : {}),
+      ...(method === 'ucell' ? { max_rank: options.maxRank } : {}),
+      cells: 'all',
+      key_added: null,
+      if_exists: 'replace',
+      show: false,
+    },
+  }));
+}

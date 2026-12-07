@@ -115,7 +115,7 @@ buffers or plan are first used), naming the program and the part.
 | `partial`, `merge` | A unit's numbers in `c.part` (zero when the unit starts). A call answers the plan their column sums in unit order, or what `merge(parts, units, out)` makes of them (`parts` holds `units × partial` numbers in unit order; `out` has `merged` numbers, zero at the start) |
 | `plan` | Reads `S`, `params` and the answers of its calls, nothing else: it runs once in every worker and must make the same calls in each. A call's arguments are finite numbers; they reach `run`, `writes` and `weight` as `a`. A call's answer is the plan's until its next call, which writes the same memory: read what you keep of it before you yield again, and keep it in plain numbers (a guarded run fills each answer with NaN once the plan has stepped past it, so the comparison shows a plan that kept one, `toy-keeps-answer`) |
 | `work` | For each phase that costs time, how much work the whole run does in it, in a unit of your choice that is the same for every run (distances, edge visits), and how many times the plan calls it at most (`calls`: each call costs its barrier and what its workers are handed, beside its count). Where one phase does another's work inside its calls in some runs and the other phase does it once in others (PCA's readers make each log1p value they read unless `values` made it once), the work says so: `{ phase: 'values', count, by: 'rows' }`. It makes no call of its own: it is priced as `values`' count on the workers `rows` runs on, and the time measured for `rows` less it is `rows`' own (`workWithinOf`, `worker-pool/kernel-run.js`), so each phase's runs are its own whichever way a run goes. The exchanges of owned state the plan makes are stated too (`exchangesOf`); a contract runs every program's examples and fails a phase called that its work does not state, or called more often than it states, and a guarded run in one thread a stated phase called more often, or an exchange it does not state. A member times a stream call from the moment the block it reads is whole (`phaseMs`), its waits for blocks apart (`waitMs`), and each exchange with its time (`exchanges`) |
-| `rates` | For each transport (`shared`, `handed`: `TRANSPORTS`) and each phase of `work`, the nanoseconds one worker takes for one count, as one of a gang of every worker the pool runs takes it (the gang's time a count, times the workers the phase ran on: its units, at most the gang's; a phase of one unit, that unit's time), measured in the page beside the engine's parts a run, a call and a member (`STATED_PHASE_NS`, taken out of the time first): what a price uses before a run has measured the phase on this machine, divided among the workers a run takes (the decision record holds where they were measured). The same phases under both; where the transport changes nothing the two rows are the same. A program without them has no price until its first run |
+| `rates` | For each transport (`shared`, `handed`: `TRANSPORTS`) and each phase of `work`, the nanoseconds one worker takes for one count, as one of a gang of every worker the pool runs takes it (the gang's time a count, times the workers the phase ran on: its units, at most the gang's; a phase of one unit, that unit's time), measured in the page beside the engine's parts a run, a call and a member (`STATED_PHASE_NS`, taken out of the time first): what a price uses before a run has measured the phase on this machine, divided among the workers a run takes (the decision record holds where they were measured). The same phases under both; where the transport changes nothing the two rows are the same. A phase whose units may run on fewer workers than the pool has, each worker slowed by the others beside it (a ladder's resolutions, each a worker, walking memory the others walk too), states `{alone, perOther}` instead of a number: its rate on one worker alone, and what each other worker running it adds (`program.js` `rateOn`); a price takes the rate on the workers the phase runs on, and a time measured on one number of workers is carried to another slowed as the rate says (`kernel-run.js` `acrossWorkers`). A program without them has no price until its first run |
 | `warmup` | Optional, by phase: the nanoseconds a run of the phase takes beside its calls and its count, once a run: its code coming up to speed on the workers of a fresh gang (each chain starts its workers anew), measured in the page. A price adds it to the engine's part a run (`STATED_PHASE_NS`); a phase it does not name has the engine's part alone |
 | `examples` | At least one small case; inputs are made from the `rng` handed (`../rng.js` `makeStream`), so they are the same on every run. Include the awkward ones: fewer cells than a unit, a length that is no multiple of a unit, duplicates, empty rows. The first is the program's representative case: `npm run test:core` compares it alone, and `npm test` every one |
 
@@ -424,7 +424,8 @@ memory what its plan counts. `runInline` with `guard: true` and with
    `Math.floor` and integer operations. `exp`, `log`, `log1p`, `expm1`, `log2`,
    `log10`, `pow`, `cbrt`, `sin`, `cos`, the exponent of a double (`exponentOf`)
    and a power of two (`powerOfTwo`) are the library's own (`numerics/det-math.js`), never
-   `Math`'s; a power is its `tablePow`, written out where a call
+   `Math`'s, and so is the correctly rounded logarithm (`logRounded`) a value held to a
+   reference's last bit takes; a power is its `tablePow`, written out where a call
    would cost more than the arithmetic (`POW_TABLE`). Random numbers from `../rng.js`: `draw(key3(seed, a, b), i)`
    for a draw that belongs to a position, never a generator shared by units.
 6. **Ties go to the smaller index**, wherever an order is chosen.
@@ -590,8 +591,9 @@ A kernel takes every array as a pointer and nothing else of the memory: pass
 `c.at.<buffer>` as it is, and name an element inside the buffer by an integer
 argument (a row, a tree). Do no arithmetic on a pointer: it is a number in a
 32-bit memory and a BigInt in a 64-bit one, and the same program runs on
-both. Where a kernel takes "no buffer", pass `nonePointer(c.at)`
-(`../programs/neighbor-exact.js`).
+both. Where a kernel takes "no buffer", pass `nonePointer` of any pointer of
+the run (`nonePointer(c.at.latent)`, `../programs/neighbor-exact.js`): it is
+null of the same type.
 
 ### A program in a chain
 
@@ -660,7 +662,13 @@ what a step holds beside it, which the step gives back when it ends: its
 members' shares of its streams' blocks (`streamBytes`), the scratch its
 members make (`scratchBytes`), the pieces its calls send (`meshBytes`),
 the arrays its members hold for its calls (`callBytes`) and the pieces of
-its inputs they hold as they are fed (`feedBytes`).
+its inputs they hold as they are fed (`feedBytes`). A planner that tries
+a chain on several gangs and with several streams held passes one
+`share.js` `SharesMade` to every `planChain` it makes (`made`), so a
+stream's shares, which follow from its step's shape, its streams' cuts and
+the gang alone, are worked out once; `stepsPlanned` is a chain's steps
+planned without their layout and memory, for what reads a step's declared
+buffers alone.
 `tests/numerics-held-memory-contract.test.mjs` holds every program to it,
 with what the members hold measured as they hold it.
 `layout.js` `chainLayout` places every step's buffers in one arena: an

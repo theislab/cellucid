@@ -34,6 +34,8 @@ import { createBy, createTracker } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { EMPTY_COMPUTED, withResult } from '../assets/js/app/compute/computed-value.js';
 import { recipeId } from '../assets/js/app/compute/recipe.js';
+import { outputsOf } from '../assets/js/app/compute/methods/define-method.js';
+import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
 import { readBundle } from '../assets/js/app/session/bundle/reader.js';
 import { writeBundle } from '../assets/js/app/session/bundle/writer.js';
@@ -67,16 +69,24 @@ test('a file lists every computed result its values mount; the values it carries
   assert.deepEqual(results.map(result => result.id), [...results.map(result => result.id)].sort(), 'by id');
   const carried = results.filter(result => result.elements[0].arrays !== null);
   const recipes = results.filter(result => result.elements[0].arrays === null);
-  // The golden's branch of computations (three carried, one not), the branch that prepares the counts and the
-  // trajectory's (every one carried).
+  // The golden's results: each carried, but those the writing store did not hold (the second clustering of the branch
+  // of computations, t-SNE's quality), which travel as their recipes.
   assert.equal(carried.length, expected.computed.results.filter(result => result.carried).length);
-  assert.equal(recipes.length, 1, 'the result the writing store did not hold travels as its recipe');
-  assert.deepEqual(recipes[0].elements.map(({ slot, key, literals }) => [slot, key, literals]), [['obs', 'leiden_r0.5', null], ['uns', 'leiden_r0.5', null]]);
-  assert.deepEqual(carried.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`)).sort(),
-    Object.keys(expected.computed.elements).sort());
-  // One scope, every result on it; its cells among the first chunks, the values with the rest (the head mounts none).
+  const notCarried = expected.computed.results.filter(result => !result.carried);
+  assert.deepEqual(recipes.map(result => result.id), notCarried.map(result => result.id).sort(), 'the results the writing store did not hold travel as their recipes');
+  assert.deepEqual(recipes.map(result => result.elements.map(({ slot, key, literals }) => [`${slot}/${key}`, literals])),
+    recipes.map(result => notCarried.find(each => each.id === result.id).keys.map(name => [name, null])));
+  // Every element the tips mount: what every tip applied in order leaves, those a later result replaced under the same
+  // keys (the cut's leiden_R) and those an apply took off the object (the dendrogram of the groups the cut refined).
+  assert.deepEqual(carried.flatMap(result => result.elements.map(element => `${element.slot}/${element.key}`)).sort(), [
+    ...Object.keys(expected.computed.elements), ...Object.values(expected.computed.replaced).flatMap(Object.keys),
+    ...Object.values(expected.computed.removed).flatMap(Object.keys),
+  ].sort());
+  // One scope, every result on it but the one of every cell (a scope of no digest); its cells among the first
+  // chunks, the values with the rest (the head mounts none).
   const [scope] = Object.keys(scopes);
-  assert.deepEqual(results.map(result => result.scope), results.map(() => scope));
+  assert.equal(scope, expected.computed.scope.digest);
+  assert.deepEqual(results.map(result => result.scope), results.map(result => expected.computed.results.find(each => each.id === result.id).scope));
   const chunkOf = digest => manifest.chunks.find(chunk => chunk.kind === 'array' && chunk.digest === digest);
   assert.equal(chunkOf(scopes[scope]).priority, 'eager');
   assert.equal(chunkOf(scopes[scope]).encoding, 'cell-set');
@@ -135,21 +145,21 @@ test('Results decides the results a person asked for, Intermediates what was com
     snapshot, shown, choice, valueOf: hash => session.values.get(hash), catalog: session.catalog,
     newTrackerId: () => 't-77777777-7777-4777-8777-777777777777', now: Date.UTC(2026, 10, 4),
   });
-  const methodOf = new Map();
-  for (const value of session.values.values()) for (const result of value?.results ?? []) methodOf.set(result.id, result.method);
-  const carriedOf = shared => Object.fromEntries(shared.computed.results.map(result => [`${methodOf.get(result.id)}${result.elements.some(element => element.key.includes('r0.5')) ? ' 0.5' : ''}`, result.carry]));
-  // Save keeps both; a Share keeps the results and leaves the intermediates (the neighbor graphs, t-SNE's own among
-  // them, PCA, the diffusion maps) to their recipes; either may be turned.
-  const finals = carry => ({
-    leiden: carry, umap: carry, 'leiden 0.5': carry, 'qc-metrics': carry, 'qc-flags': carry, 'highly-variable-genes': carry,
-    dpt: carry, paga: carry, palantir: carry, 'gene-trends': carry, tsne: carry, 'draw-graph': carry, 'embedding-density': carry,
-  });
-  const intermediates = carry => ({ neighbors: carry, pca: carry, diffmap: carry, 'palantir-diffmap': carry });
-  assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), { ...intermediates(true), ...finals(true) });
-  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, intermediates: 'recompute' })), { ...intermediates(false), ...finals(true) });
-  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, results: 'recompute' })), { ...intermediates(true), ...finals(false) });
+  const recipeOf = new Map();
+  for (const value of session.values.values()) for (const result of value?.results ?? []) recipeOf.set(result.id, result);
+  const labelOf = id => `${recipeOf.get(id).method}${recipeOf.get(id).elements.some(element => element.key.includes('r0.5')) ? ' 0.5' : ''}`;
+  const carriedOf = shared => Object.fromEntries(shared.computed.results.map(result => [labelOf(result.id), result.carry]));
+  // A result a person asked for writes an output its method declares final at its recipe (a clustering, an
+  // embedding); one computed on the way writes none (the neighbor graphs, t-SNE's own among them, PCA, the diffusion
+  // maps). Save keeps both; a Share keeps the results and leaves the intermediates to their recipes; either may be turned.
+  const asked = new Map([...recipeOf.values()].map(result => [labelOf(result.id), outputsOf(methodOf(result.method), result.recipe.params).some(output => output.final)]));
+  assert.ok([...asked.values()].includes(true) && [...asked.values()].includes(false), 'the golden holds results asked for and intermediates');
+  const carried = (results, intermediates) => Object.fromEntries([...asked].map(([label, final]) => [label, final ? results : intermediates]));
+  assert.deepEqual(carriedOf(await share(SAVE_DEFAULTS)), carried(true, true));
+  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, intermediates: 'recompute' })), carried(true, false));
+  assert.deepEqual(carriedOf(await share({ ...SAVE_DEFAULTS, results: 'recompute' })), carried(false, true));
   const everyBranch = { ...SHARE_DEFAULTS, branches: null };
-  assert.deepEqual(carriedOf(await share(everyBranch)), { ...intermediates(false), ...finals(true) });
+  assert.deepEqual(carriedOf(await share(everyBranch)), carried(true, false));
   assert.equal((await share(everyBranch)).scope.intermediates, 'recompute');
   // The branches a Share holds by default (main and shown) hold no computation here.
   assert.deepEqual((await share(SHARE_DEFAULTS)).computed, { results: [], scopes: [] });

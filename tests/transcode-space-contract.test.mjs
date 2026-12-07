@@ -8,7 +8,9 @@
  * - only what the store refers to is kept (a payload kept while the file
  *   streamed and not used is deleted), and the manifest is written last;
  * - the same file opened again finds the complete directory and reads none
- *   of the file;
+ *   of the file; a directory filed anew under another identity of the file
+ *   (`refileKept`: a folder a save wrote into) is found under that one, and
+ *   no longer under the one before;
  * - what each kept directory's record says it takes is every file the
  *   directory holds: its blobs, their page checksums, a journal's records
  *   and data, and its manifest;
@@ -26,6 +28,7 @@ import test from 'node:test';
 import { TRANSCODERS } from '../assets/js/data/anndata/transcode/index.js';
 import {
   TRANSCODED_DIRECTORY, findKeptStore, findKeptStores, holdTranscodedStore, keepDownload, listKeptStores, openKeptJournal, openTranscodeSpace,
+  refileKept,
 } from '../assets/js/data/anndata/transcode/space.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { collectKept, reconcileNames, sweepPending } from '../assets/js/data/kept/room.js';
@@ -167,6 +170,26 @@ test('the same file opened again reads its kept store, not the file', async t =>
   assert.deepEqual(events.map(event => event.state), ['complete']);
   assert.equal(directories(disk.root).length, 1);
   assert.deepEqual(await allKeys(two.store), await allKeys(one.store));
+});
+
+test('a kept directory filed anew under another identity of its file is found under it, its manifest and record with it, and no longer under the one before', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  const before = await fileOf('seurat5_xz.rds');
+  // The same bytes under another identity: what a folder is after a save into it wrote other files beside these.
+  const after = new File([before], before.name, { lastModified: 2 });
+  const identityOf = file => createByteReader(blobByteSource(file)).identity;
+  const one = await TRANSCODERS.rds.transcode({ file: before }, { byteReaderOf: counted().byteReaderOf, environment: disk.environment });
+  const [directory] = directories(disk.root);
+  assert.equal(await refileKept(identityOf(before), identityOf(after), { environment: disk.environment }), 1);
+  assert.deepEqual(directories(disk.root), [directory], 'its bytes stay where they are');
+  const again = counted();
+  const two = await TRANSCODERS.rds.transcode({ file: after }, { byteReaderOf: again.byteReaderOf, environment: disk.environment });
+  assert.equal(again.reads.bytes, 0, 'found under the identity it is filed under now: no byte of the file is read');
+  assert.deepEqual(await allKeys(two.store), await allKeys(one.store));
+  assert.equal((await keptCatalog(disk.environment).list()).length, 1, 'one record, filed anew');
+  assert.equal(await findKeptStore(identityOf(before), disk.environment), null, 'nothing is found under the identity before');
+  assert.equal(await refileKept(identityOf(before), identityOf(after), { environment: disk.environment }), 0, 'nothing is left to file anew');
 });
 
 test('a save() file of several objects keeps them all in one pass; a later choice reads what was kept', async t => {

@@ -23,13 +23,10 @@ import { CORRECTION_LABELS, TEST_METHOD_LABELS } from '../../options/marker-opti
 import { GenesPanelController, categoryOptionId } from '../../genes-panel/genes-panel-controller.js';
 import { countGeneFamilies, geneIdentities } from '../../shared/gene-sets.js';
 import { describePseudobulkModel, describePseudobulkNormalisation, pairedUnits, pseudobulkUnits } from '../../stats/pseudobulk.js';
-import { describeValues, geneValueLabel, isValuesRecord, RAW_VALUES } from '../../../../data/expression-transform.js';
+import { describeValues, geneValueLabel, RAW_VALUES } from '../../../../data/expression-transform.js';
 import { missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
-import {
-  createResultEnvelope,
-  readResultEnvelope,
-  requireDatasetGenes
-} from '../../shared/analysis-result-session.js';
+import { createResultEnvelope, requireDatasetGenes } from '../../shared/analysis-result-session.js';
+import { restoredResultPayload } from '../../shared/analysis-result-checks.js';
 import { sharedCellCount } from '../../shared/page-overlap.js';
 import { failureDetails, joinFailure, sayFailure } from '../../../../utils/errors.js';
 import { buttonClassName } from '../../../ui/components/controls.js';
@@ -780,20 +777,7 @@ export class DEAnalysisUI extends FormBasedAnalysisUI {
       await this._discardFormResult();
       return;
     }
-    const full = readResultEnvelope(envelope, 'differential');
-    if (
-      !Array.isArray(full?.results) || typeof full.summary !== 'object' || full.summary === null ||
-      typeof full.summary.matrix !== 'string' || typeof full.summary.matrixLabel !== 'string' ||
-      typeof full.summary.counts !== 'boolean' || !isValuesRecord(full.summary.values) ||
-      full.summary.replicates === undefined ||
-      (full.summary.replicates !== null && (
-        !Number.isSafeInteger(full.summary.replicates.genesWithUnmeasuredSamples) ||
-        !Number.isSafeInteger(full.summary.replicates.samplesInBoth) || typeof full.summary.replicates.paired !== 'boolean' ||
-        typeof full.summary.replicates.model !== 'object' || full.summary.replicates.model === null
-      ))
-    ) {
-      throw new TypeError('A differential expression result must hold its gene table, summary and expression matrix');
-    }
+    const full = restoredResultPayload(envelope, 'differential');
     await requireDatasetGenes(
       this.dataLayer, full.results.map(row => row?.gene), 'The differential expression result', full.summary.matrix
     );

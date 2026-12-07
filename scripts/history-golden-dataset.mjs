@@ -1,8 +1,9 @@
 /**
  * The dataset the golden histories are made against
  * (`scripts/generate-history-golden.mjs`), said once: 600 cells of three
- * types, two stored clusterings, a stored embedding, and the counts of 40
- * genes, drawn from a counter-based generator (`numerics/rng.js` `key3`,
+ * types, two stored clusterings, the samples the cells were captured in
+ * and the condition of each sample, a stored embedding, and the counts of
+ * 40 genes, drawn from a counter-based generator (`numerics/rng.js` `key3`,
  * `draw`), so every machine draws the same integers.
  *
  * The counts hold what the Prepare methods are run for: B cells and T
@@ -26,6 +27,18 @@ export const CELL_TYPES = ['B cell', 'T cell', 'NK cell'];
 export const cellTypeOf = i => (i < 200 ? 0 : i < 450 ? 1 : 2);
 export const LEIDEN = ['0', '1', '2', '3', '4', '5'];
 export const leidenOf = i => i % 6;
+/**
+ * The samples: the cells dealt to the first four in turns of five, so that every sample holds cells of every type and
+ * none follows the stored clustering; and a fifth, a capture of the first six cells alone, too few for its simulated
+ * doublets' scores to part in two modes (doublets find no threshold there).
+ */
+export const SAMPLES = ['s1', 's2', 's3', 's4', 's5'];
+/** The cells of the fifth sample: the first six. */
+const SMALL_SAMPLE = 6;
+export const sampleOf = i => (i < SMALL_SAMPLE ? 4 : [0, 1, 2, 0, 1, 2, 3, 0, 1, 2][Math.floor(i / 5) % 10]);
+/** The condition of each sample, one value a sample: the first two are controls, the others stimulated. */
+export const CONDITIONS = ['ctrl', 'stim'];
+export const conditionOf = i => (sampleOf(i) < 2 ? 0 : 1);
 export const OBS_NAMES = range(0, N).map(i => `cell_${i}`);
 
 /** The genes: the marker genes the steps name first, then the families, then the rest. */

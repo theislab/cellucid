@@ -34,7 +34,11 @@
  * models are of) are an input at scope rows: a stored total, or the
  * `matrix-totals` step before this one. A batch is a code of `batchOf` at
  * scope rows (none: one batch); a cell of no batch (code −1) is a slot of
- * its own, in the moments over every cell and in no batch.
+ * its own, in the moments over every cell and in no batch. Normalised
+ * values scale each cell to one target (`targetSum`), or each to its own
+ * batch's (`batchTarget`, scanpy's `normalize_total` run batch by batch:
+ * a sample's median total, for doublets), where a cell of no batch has no
+ * target and so no value.
  *
  * Every sum a gene and a batch is one float64 sum in ascending pass row,
  * by cells (a unit owning a run of genes walks the block's rows) and by
@@ -44,16 +48,17 @@
  * ends there when one is not a count.
  *
  * Params: `flavor`, `values` (`raw`, `norm`, `lognorm`, `expm1`, `stored`),
- * `targetSum` (norm, lognorm), `logBase` (expm1: null for e), `batches`
- * (the batch codes, 1 with none), `span` (seurat_v3), `theta`, `clip`
- * (pearson_residuals; null: √cells of each batch). Inputs: `scopeRow`,
- * `totals` (f64 at scope rows, or none), `batchOf` (i32 at scope rows, or
- * none). Outputs: `moments` (f64, four a gene and a slot: mean, ddof-1
- * variance, cells with a value, cells known; slots are the batches then the
- * cells of none), `global` (the same over every cell), `batchStat` (f64, one
- * a gene and a slot: seurat_v3's normalised variance, the residual
- * variance, the deviance; NaN in a slot no batch fills), `cells` (f64, each
- * slot's cells).
+ * `targetSum` (norm, lognorm; null with `batchTarget`), `logBase` (expm1:
+ * null for e), `batches` (the batch codes, 1 with none), `span`
+ * (seurat_v3), `theta`, `clip` (pearson_residuals; null: √cells of each
+ * batch). Inputs: `scopeRow`, `totals` (f64 at scope rows, or none),
+ * `batchOf` (i32 at scope rows, or none), `batchTarget` (f64, one a batch:
+ * given only for normalised values of a target a batch). Outputs:
+ * `moments` (f64, four a gene and a slot: mean, ddof-1 variance, cells
+ * with a value, cells known; slots are the batches then the cells of none),
+ * `global` (the same over every cell), `batchStat` (f64, one a gene and a
+ * slot: seurat_v3's normalised variance, the residual variance, the
+ * deviance; NaN in a slot no batch fills), `cells` (f64, each slot's cells).
  *
  * @module numerics/programs/hvg-pass
  */
@@ -292,7 +297,14 @@ export const HVG_PASS = defineProgram({
     if (row.needsCounts && values !== 'raw') refuse(`values are read as counts ('raw') for the flavor ${flavor}, not '${values}'.`);
     if (!Number.isSafeInteger(batches) || batches < 1) refuse(`batches is how many batch codes the cells have, 1 or more, not ${String(batches)}.`);
     const factors = values === 'norm' || values === 'lognorm' ? 1 : 0;
-    if (factors === 1 && !(params.targetSum > 0)) refuse(`normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
+    const targeted = lengths.batchTarget === undefined ? 0 : 1;
+    if (targeted === 1) {
+      if (factors === 0) refuse(`a target a batch is of normalised values, not '${values}'.`);
+      if (params.targetSum !== null) refuse(`a target a batch takes the place of one target sum: targetSum is null, not ${String(params.targetSum)}.`);
+      if (lengths.batchTarget !== batches) refuse(`batchTarget holds ${formatCountOf(lengths.batchTarget, 'target')}: one a batch (${batches}).`);
+    } else if (factors === 1 && !(params.targetSum > 0)) {
+      refuse(`normalised values need a target sum above 0, not ${String(params.targetSum)}.`);
+    }
     const totalsAsked = factors === 1 || row.summedTotals;
     if (lengths.totals !== (totalsAsked ? X.rows : 0)) refuse(`totals holds ${formatCountOf(lengths.totals, 'cell')}: ${totalsAsked ? `one a cell (${X.rows})` : 'none, as the values need none'}.`);
     const pass = streamShape(X, lengths, refuse);
@@ -304,7 +316,7 @@ export const HVG_PASS = defineProgram({
     const B = batches;
     return {
       ...pass,
-      mode, values: VALUES[values], factors, totals: totalsAsked ? 1 : 0, batched: lengths.batchOf === 0 ? 0 : 1,
+      mode, values: VALUES[values], factors, targeted, totals: totalsAsked ? 1 : 0, batched: lengths.batchOf === 0 ? 0 : 1,
       asCounts: values === 'raw' || factors === 1 ? 1 : 0, B, slots: B + 1, grains: grainsOf(X.rows),
       // The genes that hold an entry, as far as the reader knows: a gene of none has no moments to fit or share.
       genesWithEntries: X.genesWithEntries,
@@ -321,6 +333,7 @@ export const HVG_PASS = defineProgram({
       ...streamBuffers(S, 'X'),
       totals: { type: 'f64', length: S.totals * S.n, role: 'input' },
       batchOf: { type: 'i32', length: S.batched * S.n, role: 'input' },
+      ...(S.targeted === 1 ? { batchTarget: { type: 'f64', length: S.B, role: 'input' } } : {}),
       // By pass row: the cell's slot, its factor or total, and the deviance's log of its total.
       rowSlot: { type: 'i32', length: S.n, role: 'state' },
       rowValue: { type: 'f64', length: S.factors === 1 || S.totals === 1 ? S.n : 0, role: 'state' },
@@ -365,7 +378,8 @@ export const HVG_PASS = defineProgram({
     };
   },
   phases: {
-    // Each pass row's slot, and its factor or total (the deviance's with its logarithm).
+    // Each pass row's slot, and its factor (to its batch's target, with one a batch) or total (the deviance's with its
+    // logarithm).
     rows: {
       units: S => S.grains,
       scratch: [],
@@ -388,7 +402,8 @@ export const HVG_PASS = defineProgram({
           rowSlot[p] = code >= 0 && code < S.B ? code : S.B;
           if (S.totals === 0) continue;
           const total = totals[at];
-          if (S.factors === 1) rowValue[p] = cellFactor(total, params.targetSum);
+          // A cell of no batch has no batch's target, and so no factor.
+          if (S.factors === 1) rowValue[p] = S.targeted === 0 ? cellFactor(total, params.targetSum) : rowSlot[p] < S.B ? cellFactor(total, v.batchTarget[rowSlot[p]]) : NaN;
           else rowValue[p] = knownTotal(total);
           if (S.mode === DEVIANCE) rowLog[p] = total > 0 ? log(total) : 0;
         }
@@ -715,6 +730,20 @@ export const HVG_PASS = defineProgram({
           scopeRow: new Uint32Array(0),
           totals: totalsOf(matrix),
           batchOf: Int32Array.from({ length: 130 }, (_, cell) => (cell % 11 === 0 ? -1 : cell % 2)),
+        };
+      },
+    },
+    {
+      name: 'seurat: counts normalised to each batch\'s own target, three batches and cells of none',
+      params: { flavor: 'seurat', values: 'norm', targetSum: null, logBase: null, batches: 3 },
+      inputs: rng => {
+        const matrix = exampleCounts(rng, { rows: 120, genes: 21, density: 0.35, dropRows: [4], dropGenes: [8] });
+        return {
+          X: streamOfMatrix(matrix, { slotEntries: 300, unitEntries: 50 }),
+          scopeRow: new Uint32Array(0),
+          totals: totalsOf(matrix),
+          batchOf: Int32Array.from({ length: 120 }, (_, cell) => (cell % 13 === 0 ? -1 : cell % 3)),
+          batchTarget: Float64Array.of(1500, 2400.5, 37),
         };
       },
     },

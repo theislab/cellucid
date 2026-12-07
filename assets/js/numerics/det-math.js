@@ -1,7 +1,7 @@
 /**
  * @fileoverview Elementary functions that answer the same bits in every
  * engine: `exp`, `log`, `log1p`, `expm1`, `log2`, `log10`, `pow`, `cbrt`,
- * `sin` and `cos`;
+ * `sin` and `cos`; `logRounded`, the logarithm correctly rounded;
  * `expOfNonPositive`, `exp` for a hot loop whose argument is at or below 0;
  * `exponentOf` and `powerOfTwo` for the exponent of a double and the power
  * of two it names; and a table-driven power for a hot loop.
@@ -12,8 +12,8 @@
  * addition where another build cannot, so their last bit is not one value
  * everywhere. The functions here use only what IEEE 754 defines exactly
  * (`+ − × ÷`, `Math.sqrt`, `Math.abs`, comparisons, integer operations on the
- * bits of a double), one operation a rounding, so they are the same function
- * on every machine. A kernel program takes its elementary functions from
+ * bits of a double), one operation a rounding, and whole numbers of any size
+ * (BigInt, exact), so they are the same function on every machine. A kernel program takes its elementary functions from
  * here and never from `Math` (`engine/README.md`, rule 5), and so do the
  * app's statistics and every numeric decision whose result is data.
  *
@@ -41,7 +41,10 @@
  * (`s_cbrt.c` is SunPro's, optimized by Bruce D. Evans; so is
  * `e_rem_pio2.c`.)
  *
- * `exponentOf`, `powerOfTwo` and `tablePow` are the app's own. `tablePow` is
+ * `logRounded`, `exponentOf`, `powerOfTwo` and `tablePow` are the app's
+ * own. `logRounded` is for a value held to a reference's last bit, where a
+ * platform's correctly rounded logarithm made the reference; it costs many
+ * times `log`, so a hot loop takes `log`. `tablePow` is
  * a logarithm and an exponential by table, in the manner of musl's `log` and
  * `exp` (a table on the leading bits of the mantissa, a short polynomial on
  * what is left), cut to the accuracy a float32 result needs. Its tables are
@@ -52,6 +55,8 @@
  *
  * @module numerics/det-math
  */
+
+import { splitHigh } from './fused-multiply-add.js';
 
 const WORD = new Float64Array(1);
 const HALVES = new Uint32Array(WORD.buffer);
@@ -287,6 +292,241 @@ export function log(x) {
   }
   if (k === 0) return f - s * (f - R);
   return k * LN2_HI - ((s * (f - R) - k * LN2_LO) - f);
+}
+
+// ---------------------------------------------------------------------------
+// logRounded: the logarithm correctly rounded (Ziv's two steps)
+// ---------------------------------------------------------------------------
+
+// A double-double is a head and a tail whose sum is the value, the tail at most half a unit in the last place of
+// the head. The helpers below answer one in `DD_HEAD` and `DD_TAIL`, so a step of the series makes nothing.
+let DD_HEAD = 0;
+let DD_TAIL = 0;
+
+/** `a + b` exactly (Knuth's two-sum), into `DD_HEAD` and `DD_TAIL`. */
+function twoSum(a, b) {
+  const s = a + b;
+  const back = s - a;
+  DD_TAIL = (a - (s - back)) + (b - back);
+  DD_HEAD = s;
+}
+
+/** `a × b` exactly (Dekker's product of Veltkamp's halves), for factors under `SPLIT_MOST`. */
+function twoProduct(a, b) {
+  const p = a * b;
+  const aHigh = splitHigh(a);
+  const bHigh = splitHigh(b);
+  const aLow = a - aHigh;
+  const bLow = b - bHigh;
+  DD_TAIL = ((aHigh * bHigh - p) + aHigh * bLow + aLow * bHigh) + aLow * bLow;
+  DD_HEAD = p;
+}
+
+/** `(ah + al) × (bh + bl)` as a double-double, within a few units of 2^−106 of it relatively. */
+function ddMultiply(ah, al, bh, bl) {
+  twoProduct(ah, bh);
+  const head = DD_HEAD;
+  const tail = DD_TAIL + (ah * bl + al * bh);
+  const s = head + tail;
+  DD_TAIL = tail - (s - head);
+  DD_HEAD = s;
+}
+
+/** `(ah + al) + (bh + bl)` as a double-double: heads and tails each summed exactly, then joined. */
+function ddAdd(ah, al, bh, bl) {
+  twoSum(ah, bh);
+  const s = DD_HEAD;
+  const e = DD_TAIL;
+  twoSum(al, bl);
+  const t = DD_HEAD;
+  const f = DD_TAIL;
+  let tail = e + t;
+  const head = s + tail;
+  tail = (tail - (head - s)) + f;
+  const sum = head + tail;
+  DD_TAIL = tail - (sum - head);
+  DD_HEAD = sum;
+}
+
+/** ln 2 as a double-double: within 2^−108 of it. */
+const LN2_HEAD = 6.93147180559945286227e-01;
+const LN2_TAIL = 2.31904681384629955842e-17;
+
+/**
+ * The series `Q(z) = Σ zⁿ / (2n + 3)` of `log m = 2s + 2s·z·Q(z)` (s = (m − 1)/(m + 1), z = s², |s| ≤ (√2 − 1)/(√2 + 1)):
+ * terms up to `n = ODD_LAST` leave less than 2^−105 of Q; those from `ODD_IN_DOUBLES` on carry under 2^−46 of Q and are
+ * summed in doubles, the first ones in double-doubles.
+ */
+const ODD_LAST = 21;
+const ODD_IN_DOUBLES = 9;
+/** `1 / (2n + 3)` as a double-double, head at `2n` and tail at `2n + 1`: made here, from the exact product's remainder. */
+const ODD_RECIPROCALS = (() => {
+  const reciprocals = new Float64Array(2 * (ODD_LAST + 1));
+  for (let n = 0; n <= ODD_LAST; n++) {
+    const d = 2 * n + 3;
+    const head = 1 / d;
+    twoProduct(head, d);
+    reciprocals[2 * n] = head;
+    // 1 − head·d is exact: the product's head is within half a unit of 1.
+    reciprocals[2 * n + 1] = ((1 - DD_HEAD) - DD_TAIL) / d;
+  }
+  return reciprocals;
+})();
+
+/**
+ * The relative error the estimate of `logRounded` is held within: its double-double arithmetic is within 2^−102 of
+ * the logarithm (developer doc 40, "The correctly rounded logarithm"), so this is that bound with a margin of 2^6.
+ */
+const ESTIMATE_ERROR = 1.262177448353619e-29; // 2^−96
+const TWO_107 = 1.6225927682921336e+32;
+
+/**
+ * The natural logarithm of `x`, correctly rounded: the double nearest the
+ * true logarithm, for every double, the same bits in every engine. It is
+ * what a correctly rounded library answers, and a platform's logarithm
+ * wherever that rounds correctly, where `log` is within one unit in the
+ * last place; a statistic held to a reference's last bit takes this one.
+ * At 0, at a negative number, at NaN, at Infinity and at 1 it answers what
+ * `log` answers.
+ *
+ * In two steps (Ziv's). With x = 2^k · m and √2/2 ≤ m < √2, as `log` cuts
+ * it, the logarithm is `k·ln 2 + 2·atanh((m − 1)/(m + 1))`, estimated in
+ * double-double arithmetic to within 2^−102 of itself. Where the estimate
+ * widened by `ESTIMATE_ERROR` rounds to one double, that double is the
+ * answer: everywhere but within about 2^−43 of a unit in the last place of
+ * a halfway point. Elsewhere the answer is one of the two doubles the
+ * widened estimate rounds to, and the logarithm is computed in integers
+ * (`logBetween`) until it says on which side of the point between them it
+ * lies. That ends: the logarithm of a double other than 1 is irrational, so
+ * it is no halfway point.
+ *
+ * @param {number} x
+ * @returns {number}
+ */
+export function logRounded(x) {
+  if (!(x > 0) || x === Infinity || x === 1) return log(x);
+  let hx = highWord(x);
+  let k = 0;
+  if (hx < 0x00100000) {
+    // A subnormal number: scaled into the normal range.
+    k = -54;
+    x *= TWO_54;
+    hx = highWord(x);
+  }
+  k += (hx >> 20) - 1023;
+  hx &= 0x000fffff;
+  // x = 2^k · m with √2/2 < m < √2, as `log` cuts it.
+  const i = (hx + 0x95f64) & 0x100000;
+  const m = withHighWord(x, hx | (i ^ 0x3ff00000));
+  k += i >> 20;
+
+  // s = (m − 1) / (m + 1): m − 1 is exact, m + 1 a double-double, the quotient corrected by its remainder.
+  const f = m - 1;
+  twoSum(m, 1);
+  const dh = DD_HEAD;
+  const dl = DD_TAIL;
+  const sh = f / dh;
+  twoProduct(sh, dh);
+  const sl = (((f - DD_HEAD) - DD_TAIL) - sh * dl) / dh;
+  ddMultiply(sh, sl, sh, sl);
+  const zh = DD_HEAD;
+  const zl = DD_TAIL;
+  let qh = ODD_RECIPROCALS[2 * ODD_LAST];
+  for (let n = ODD_LAST - 1; n >= ODD_IN_DOUBLES; n--) qh = ODD_RECIPROCALS[2 * n] + zh * qh;
+  // Q = c + z·Q in double-doubles, z split once: each c is far larger than z·Q and every value is positive, so the
+  // product's head is added to c exactly and the tails after it.
+  const zHigh = splitHigh(zh);
+  const zLow = zh - zHigh;
+  let ql = 0;
+  for (let n = ODD_IN_DOUBLES - 1; n >= 0; n--) {
+    const p = zh * qh;
+    const qHigh = splitHigh(qh);
+    const qLow = qh - qHigh;
+    const e = (((zHigh * qHigh - p) + zHigh * qLow + zLow * qHigh) + zLow * qLow) + (zh * ql + zl * qh);
+    const c = ODD_RECIPROCALS[2 * n];
+    const sum = c + p;
+    const t = ((c - sum) + p) + ODD_RECIPROCALS[2 * n + 1] + e;
+    qh = sum + t;
+    ql = t - (qh - sum);
+  }
+  // log m = 2·(s + s·z·Q).
+  ddMultiply(zh, zl, qh, ql);
+  ddMultiply(sh, sl, DD_HEAD, DD_TAIL);
+  ddAdd(sh, sl, DD_HEAD, DD_TAIL);
+  const lh = 2 * DD_HEAD;
+  const ll = 2 * DD_TAIL;
+  // + k·ln 2.
+  twoProduct(k, LN2_HEAD);
+  ddAdd(DD_HEAD, DD_TAIL + k * LN2_TAIL, lh, ll);
+  const head = DD_HEAD;
+  const tail = DD_TAIL;
+  const bound = (head < 0 ? -head : head) * ESTIMATE_ERROR;
+  const below = head + (tail - bound);
+  const above = head + (tail + bound);
+  if (below === above) return below;
+  return logBetween(k, m, below, above);
+}
+
+/** Fraction bits `logBetween` computes with first; it doubles them until the side is known. */
+const EXACT_BITS_FIRST = 256n;
+const TWO_53_INTEGER = 9007199254740992n;
+
+/**
+ * Which of two neighbouring doubles `below < above` is nearer
+ * `k·ln 2 + log m` (m a double in [√2/2, √2)), from the logarithm computed
+ * in integers: each value is an integer `v` standing for `v / 2^bits`. With
+ * `bits` fraction bits the logarithm is within `(|k| + 1)·bits` units of
+ * the integer computed (each series' truncations, ln 2's times k); once it
+ * is farther than that from the point halfway between the two doubles (an
+ * integer multiple of 2^−108, as each double is one of 2^−107: the
+ * logarithm of a double other than 1 is above 2^−54 in magnitude), its side
+ * is known.
+ *
+ * @param {number} k
+ * @param {number} m
+ * @param {number} below
+ * @param {number} above
+ * @returns {number} `below` or `above`
+ */
+function logBetween(k, m, below, above) {
+  const kInteger = BigInt(k);
+  // m = a / 2^53 exactly, and log m = 2·atanh((a − 2^53)/(a + 2^53)).
+  const a = BigInt(m * TWO_53);
+  // Twice the halfway point, in units of 2^−107.
+  const halfway = BigInt(below * TWO_107) + BigInt(above * TWO_107);
+  for (let bits = EXACT_BITS_FIRST; ; bits *= 2n) {
+    const value = kInteger * twoAtanhFixed(1n, 3n, bits) + twoAtanhFixed(a - TWO_53_INTEGER, a + TWO_53_INTEGER, bits);
+    const gap = value - (halfway << (bits - 108n));
+    const error = ((kInteger < 0n ? -kInteger : kInteger) + 1n) * bits;
+    if (gap > error) return above;
+    if (-gap > error) return below;
+  }
+}
+
+/**
+ * `2·atanh(p / q)` (|p / q| ≤ 1/3) in integers standing for multiples of
+ * 2^−bits: the quotient, the square and each power and term of the series
+ * truncated once, the series run until its powers are 0. Each term is at
+ * most a ninth of the one before, so there are at most `bits / 3 + 1`, each
+ * off by at most two units, and the doubled sum is within `bits` units of
+ * the true value for `bits` of 256 or more.
+ *
+ * @param {bigint} p
+ * @param {bigint} q - Above 0
+ * @param {bigint} bits
+ * @returns {bigint}
+ */
+function twoAtanhFixed(p, q, bits) {
+  const negative = p < 0n;
+  const s = ((negative ? -p : p) << bits) / q;
+  const z = (s * s) >> bits;
+  let power = s;
+  let sum = 0n;
+  for (let d = 1n; power !== 0n; d += 2n) {
+    sum += power / d;
+    power = (power * z) >> bits;
+  }
+  return negative ? -2n * sum : 2n * sum;
 }
 
 // ---------------------------------------------------------------------------

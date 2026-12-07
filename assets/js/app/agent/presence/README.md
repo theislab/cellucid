@@ -15,8 +15,10 @@ at the start with the estimate its implementation provides of its work (`provide
 is asked before it runs, and, for an action whose implementation asks once it knows the cost
 (`confirmAt: 'handler'`, a download), again then with `detail` (what it costs). The kinds are
 `change` (anything in the tab: an undoable step, another dataset opened), `heavy` (estimated at
-`HEAVY_MS`, about ten seconds, or longer on this device and link) and the four `confirm` kinds
-(writing a file, deleting what was saved, a large download, publishing), each Ask, Allow or Deny;
+`HEAVY_MS`, about ten seconds, or longer on this device and link), the `confirm` kinds
+(writing a file, deleting what was saved, a large download, publishing, pausing the history) and
+the kinds an implementation asks (`writes-dataset`: writing into the folder the dataset was opened
+from, a setting of its own; `unseen-link`; `replaces-unkept`), each Ask, Allow or Deny;
 the strictest of a question's kinds decides. Modes are presets: Ask before heavy or irreversible
 (the default), Allow everything undoable without asking, Read only. Deny refuses with one sentence
 the agent reads (`deniedSentence`); Allow runs it; Ask shows the card.

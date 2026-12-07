@@ -3,9 +3,10 @@
  * viewer: Python pushes a column, a score and a gene set and highlights cells
  * by obs name; the viewer -- a subsample of 5 of the dataset's 6 cells -- adds
  * them as fields, a gene set and a highlight group, a person draws a lasso
- * and makes a label field, and `viewer.pull(adata)` writes every one of them
- * onto the AnnData, each cell at its row of `obs`, the cell the viewer did
- * not open left unknown.
+ * and makes a label field, a computation lands Leiden's labels and a count
+ * of each cell, and `viewer.pull(adata)` writes every one of them onto the
+ * AnnData, each cell at its row of `obs`, the cell the viewer did not open
+ * left unknown.
  *
  * The page runs the viewer's own modules: the viewer channel
  * (`data/viewer-host-source.js`), the state, the command handler and the
@@ -103,6 +104,8 @@ try:
     # cell comes later than this script's next line).
     held("highlight", "Lasso")
     held("categorical", "annotation")
+    computed = held("categorical", "leiden_2")
+    held("continuous", "total_counts")
     summary = viewer.pull(adata, include_pushed=True)
     obs = adata.obs
     say({
@@ -115,6 +118,10 @@ try:
         "score": plain(obs["score"].astype(float).tolist()),
         "gene_sets": adata.uns["cellucid"]["gene_sets"]["T"]["genes"],
         "subset": viewer.subset(adata, "Lasso").obs_names.tolist(),
+        "computed": {"id": computed.id, "origin": computed.meta["origin"]},
+        "leiden_2": plain(obs["leiden_2"].astype(object).tolist()),
+        "leiden_2_colors": list(adata.uns["leiden_2_colors"]),
+        "total_counts": plain(obs["total_counts"].astype(float).tolist()),
     })
 finally:
     server.stop()
@@ -192,7 +199,20 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       source.setCellIdentityProvider(() => identity);
       // The host's dataset is the one shown.
       source.setShownDatasetProvider(() => 'round-trip');
-      const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity });
+      // The page's computed data (`app/compute/computed-data.js`) as the
+      // publisher reads it: nothing computed until a computation lands below.
+      const listeners = new Set();
+      const computed = {
+        value: { results: [], inputs: {} },
+        mounted() { return this.value; },
+        statusOf: id => (computed.value.results.some(result => result.id === id) ? { made: true } : null),
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        mount(results) {
+          this.value = { results, inputs: {} };
+          for (const listener of listeners) listener();
+        },
+      };
+      const results = createViewerHostResults({ state, viewerHostSource: source, getCellIdentity: () => identity, computed });
       const handlers = createViewerHostCommandHandlers({
         getShownHostDataset: () => source.getShownHostDataset(),
         getHostRuntime: () => source.getHostRuntime(),
@@ -204,7 +224,7 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       source.acceptCommands();
       await source.notifyReady({ dimensions: 2 });
       await results.resync();
-      window.__roundTrip = { state };
+      window.__roundTrip = { state, computed };
     }, config);
 
     const pushed = await next();
@@ -220,9 +240,23 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       step: { id: expect.stringMatching(/^s[1-4]$/), label: 'Highlighted 3 cells as "From Python" on page "Page 2"' },
     });
 
-    // A person lassos two cells, labels the open cells and recolors T in the legend.
+    // A person lassos two cells, labels the open cells and recolors T in the
+    // legend; a computation lands Leiden's labels (beside the file's own
+    // `leiden`) and a count of each cell, as the reader mounts them.
     const openedB = await page.evaluate(async () => {
-      const { state } = window.__roundTrip;
+      const { state, computed } = window.__roundTrip;
+      state.obsData.fields.push(
+        { key: 'leiden_2', kind: 'category', categories: ['0', '1'], codes: Uint8Array.of(1, 0, 1, 0, 1), loaded: true },
+        { key: 'total_counts', kind: 'continuous', values: Float32Array.of(10, 20, 30, 50, 60), loaded: true },
+      );
+      state.adoptComputedArrays({ obs: ['leiden_2', 'total_counts'], obsm: [], obsp: [] });
+      computed.mount([{
+        id: 'leiden-result',
+        elements: [{ slot: 'obs', key: 'leiden_2', modality: null }],
+      }, {
+        id: 'qc-result',
+        elements: [{ slot: 'obs', key: 'total_counts', modality: null }],
+      }]);
       const { withCategoryColor } = await import('/assets/js/app/utils/category-state.js');
       const { hexOfRgb01 } = await import('/assets/js/utils/hex-color.js');
       state.addHighlightDirect({ type: 'lasso', label: 'Lasso', cellIndices: Uint32Array.of(1, 3) });
@@ -240,7 +274,10 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
     });
     child.stdin.write('\n');
     expect(await next()).toEqual({
-      columns: ['annotation', 'cellucid_highlight__highlight_1', 'cellucid_highlight__highlight_2', 'leiden_nb', 'score'],
+      columns: [
+        'annotation', 'cellucid_highlight__highlight_1', 'cellucid_highlight__highlight_2', 'leiden_2', 'leiden_nb', 'score',
+        'total_counts',
+      ],
       python: [true, false, true, null, false, true],
       lasso: [false, true, false, null, true, false],
       annotation: ['B', 'T', null, null, 'B', 'T'],
@@ -250,6 +287,11 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       score: [null, 2.5, null, null, 1.5, null],
       gene_sets: ['CD3E', 'CD3D'],
       subset: ['c1', 'c4'],
+      // Under its key, by the key the page finds it by, the unopened row unknown.
+      computed: { id: 'obs/leiden_2', origin: 'computed' },
+      leiden_2: ['1', '0', '1', null, '0', '1'],
+      leiden_2_colors: ['#ff9900', '#0077c8'],
+      total_counts: [10, 20, 30, null, 50, 60],
     });
   } finally {
     if (child.exitCode === null) {

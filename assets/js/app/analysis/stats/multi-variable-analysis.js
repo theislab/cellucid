@@ -4,7 +4,7 @@
  * Provides advanced analysis capabilities for comparing multiple variables:
  * - Correlation analysis between two continuous variables
  * - Differential expression analysis between pages
- * - Multi-gene signature scoring
+ * - Gene signature: gene sets' scores compared across groups of cells
  *
  * Designed for scientists who need deeper insights beyond single-variable comparisons.
  */
@@ -17,29 +17,20 @@ import {
   createSlicedYield
 } from '../shared/concurrency-utils.js';
 import { GeneRoute } from '../data/gene-route.js';
-import { lowerBoundOf, sparseEntriesOf, splitColumnsByCellRanges } from '../../../data/gene-delivery.js';
 import { isFiniteNumber } from '../shared/number-utils.js';
 import { benjaminiHochbergTestable, bonferroniAdjusted } from './statistical-tests.js';
 import { selectSorted } from '../operations/math-utils.js';
 import { P_CONVENTIONS, TEST_METHODS } from '../operations/gene-statistics.js';
 import { SCANPY_CORRECTIONS } from '../shared/rank-genes-groups.js';
 import { sharedCellCount } from '../shared/page-overlap.js';
-import { cellsReadFor, describeGroupInGeneSample, fillUnread, geneSampleUse } from '../shared/gene-sample-cells.js';
-import { SignaturePageScorer } from './signature-score.js';
-import { ucellContextBytesPerCell } from '../operations/ucell.js';
+import { cellsReadFor, describeGroupInGeneSample, geneSampleUse } from '../shared/gene-sample-cells.js';
 import { pairedUnits, pseudobulkLimma, pseudobulkUnits, unitLibrarySizes } from './pseudobulk.js';
 import { runScale, taskTransform, withCellScale } from '../operations/task-values.js';
-import { moduleScoreControls } from './module-score.js';
-import { geneMomentsOf } from '../operations/operation-handlers.js';
-import { geneMomentsFor, momentsMatrixOf, momentsMean, momentsStd } from '../shared/gene-moments-cache.js';
-import { createRunTunerFor, runGeneStream, taskGenes, visitGeneColumnsHere } from '../shared/gene-stream-runner.js';
-import { ANALYSIS_CONTEXT_BYTES_PER_CELL, analysisRunBudgetBytes, getWorkerPool } from '../../worker-pool/worker-pool.js';
-import { SIGNATURE_METHODS } from '../options/signature-options.js';
+import { createRunTunerFor, runGeneStream, taskGenes } from '../shared/gene-stream-runner.js';
+import { ANALYSIS_CONTEXT_BYTES_PER_CELL } from '../../worker-pool/worker-pool.js';
 import { startMemoryTracking } from '../shared/memory-tracker.js';
-import { registerResidentHolder } from '../../../data/memory-budget.js';
-import { abortReason, cancel } from '../../../utils/abort.js';
+import { cancel } from '../../../utils/abort.js';
 import { geneValueLabel } from '../../../data/expression-transform.js';
-import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 
 function requireCurrentPredicate(value, label) {
   if (value === undefined) return () => true;
@@ -97,22 +88,6 @@ function cellsWithin(cells, within) {
   return out;
 }
 
-/**
- * A gene's non-zero entries in cells `[start, end)`, cells as they are
- * (`SparseColumn`): a part of a dense column scanned, a part of a sparse one
- * copied, never the whole column's entries.
- */
-function entriesInCells(column, start, end) {
-  if (ArrayBuffer.isView(column)) {
-    const part = sparseEntriesOf(column.subarray(start, end));
-    for (let k = 0; k < part.indices.length; k++) part.indices[k] += start;
-    return { length: column.length, indices: part.indices, values: part.values };
-  }
-  const from = lowerBoundOf(column.indices, start);
-  const to = lowerBoundOf(column.indices, end);
-  return { length: column.length, indices: column.indices.slice(from, to), values: column.values.slice(from, to) };
-}
-
 /** |x| for ordering, NaN as 0 (no effect). */
 const magnitude = value => (Number.isFinite(value) ? Math.abs(value) : (Number.isNaN(value) ? 0 : Infinity));
 
@@ -133,11 +108,6 @@ export function compareDifferentialResults(a, b) {
   if (finiteA !== finiteB) return finiteA ? -1 : 1;
   if (finiteA && a.pValue !== b.pValue) return a.pValue - b.pValue;
   return (magnitude(b.score) - magnitude(a.score)) || (magnitude(b.log2FoldChange) - magnitude(a.log2FoldChange)) || 0;
-}
-
-/** Gene `k`'s moments of a batch (`COMPUTE_GENE_MOMENTS`: four numbers a gene). */
-function momentsAt(moments, k) {
-  return { mean: moments[k * 4], m2: moments[k * 4 + 1], nonZero: moments[k * 4 + 2], n: moments[k * 4 + 3] };
 }
 
 /**
@@ -166,23 +136,6 @@ export function twoGroupSubset(cellsA, cellsB) {
     }
   }
   return { cells, groupOfPosition };
-}
-
-/**
- * UCell workers hold one module-global range context each, so one UCell run
- * owns them at a time; another waits for it.
- */
-let ucellLease = Promise.resolve();
-async function acquireUcellLease(signal) {
-  const previous = ucellLease;
-  const { promise: lease, resolve: release } = promiseWithResolvers();
-  ucellLease = lease;
-  await previous;
-  if (signal?.aborted) {
-    release();
-    throw abortReason(signal);
-  }
-  return release;
 }
 
 const DE_PHASES = Object.freeze(['Loading & Computing', 'Multiple Testing Correction']);
@@ -1345,581 +1298,53 @@ export class MultiVariableAnalysis {
   }
 
   // =========================================================================
-  // Gene Signature Scoring
+  // Gene Signature
   // =========================================================================
 
   /**
-   * Score every cell by one or more gene sets, and summarize the scores of
-   * each page.
-   *
-   * Methods (`docs …/07_analysis_mode_gene_signature.md`):
-   * - `mean`, `median`: of the set genes' values in the cell;
-   * - `mean_z`: each gene z-scored over every cell (ddof 1), then averaged;
-   *   a gene constant over every cell has no z and is left out (reported);
-   * - `module`: scanpy's `score_genes`: the mean of the set genes less the
-   *   mean of control genes drawn from the same expression bins (every gene
-   *   binned by its mean over all cells into `bins` bins by rank;
-   *   `controlSize` drawn per bin with a seeded generator, the set's own
-   *   genes removed);
-   * - `ucell`: UCell's rank-based score (`_ucellScores`).
-   *
-   * Each set's genes (then its controls) are read as whole columns, a batch
-   * at a time within the run's memory (`visitGeneColumnsHere`), and each is
-   * added to every page's scores as it arrives, then let go: no more genes
-   * are held at once than the `analysis` share holds, whatever the sets and
-   * controls number. A gene in two sets is read for each. The set genes must
-   * already be the dataset's (`shared/gene-sets.js` `resolveGenes`).
+   * Each gene set's scores at each group's cells, with their statistics:
+   * what Gene signature compares. The scores are Compute's (the method
+   * `score-genes`, one field a set over every open cell); here they are
+   * read at each group's cells, in the group's order, and summarized
+   * (`_computeBasicStats`).
    *
    * @param {Object} options
-   * @param {Array<{name: string, genes: string[]}>} options.geneSets
-   * @param {string[]} [options.pageIds] - The highlight pages scored; or
-   * @param {Array<{id: string, name: string, cellIndices: Uint32Array}>} [options.groups] -
-   *   the groups scored (the categories of a field, "Group by"), each its
-   *   cells ascending: exactly one of `pageIds` and `groups`
-   *   The genes are scored in the mapped matrix's values (Data mapping ›
-   *   Expression values, `DataLayer.runValues`); UCell ranks the genes
-   *   within each cell, which a per-cell scaling and the log leave as they
-   *   are, so it reads the values as stored
-   * @param {'mean'|'median'|'mean_z'|'module'|'ucell'} [options.method='mean']
-   * @param {number} [options.controlSize=50]
-   * @param {number} [options.bins=25]
-   * @param {number} [options.seed=0]
-   * @param {number} [options.maxRank=1500]
-   * @param {import('../../jobs/cancellable-job.js').CancellableJob|null} [options.job]
-   * @returns {Promise<{sets: Array<{name: string, genes: string[], controlGenes: string[], constantGenes: string[], pages: Object[]}>}|null>}
+   * @param {Array<{name: string, genes: string[], controlGenes: string[], constantGenes: string[], scores: ArrayLike<number>}>} options.sets -
+   *   Each set's score of every open cell (a field's values), and what it was scored by
+   * @param {Array<{pageId: string, pageName: string, cellIndices: Uint32Array}>} options.groups - The pages or the
+   *   categories of a field compared, each its cells ascending
+   * @param {AbortSignal|null} [options.signal]
+   * @param {() => boolean} [options.isCurrent]
+   * @returns {Promise<{sets: Array<{name: string, genes: string[], controlGenes: string[], constantGenes: string[],
+   *   pages: Array<{pageId: string, pageName: string, scores: Float32Array, cellIndices: Uint32Array, statistics: Object}>}>}|null>}
    */
-  async computeSignatureScore(options) {
-    const memScope = startMemoryTracking('Signature', 'computeSignatureScore');
-    if (!options || typeof options !== 'object' || Array.isArray(options)) {
-      throw new TypeError('Signature scoring options are required');
+  async signatureOfScores(options) {
+    const { sets, groups, signal = null } = options;
+    const isCurrent = requireCurrentPredicate(options.isCurrent, 'Gene signature');
+    if (!Array.isArray(sets) || sets.length === 0 || sets.some(set => typeof set?.name !== 'string' || !Number.isSafeInteger(set.scores?.length))) {
+      throw new TypeError('Gene signature reads one score a cell of each of its sets');
     }
-    const {
-      geneSets,
-      pageIds = null,
-      groups = null,
-      method = 'mean',
-      controlSize = 50,
-      bins = 25,
-      seed = 0,
-      maxRank = 1500,
-      job = null
-    } = options;
-    const { isCurrent, registerInvalidationCleanup } = resolveRequestOwnership(
-      options,
-      'Signature scoring'
-    );
-    if (
-      !Array.isArray(geneSets) ||
-      geneSets.length === 0 ||
-      geneSets.some(set =>
-        typeof set?.name !== 'string' ||
-        !Array.isArray(set.genes) ||
-        set.genes.length === 0 ||
-        set.genes.some(gene => typeof gene !== 'string' || gene.length === 0) ||
-        new Set(set.genes).size !== set.genes.length)
-    ) {
-      memScope.end({ error: 'No genes' });
-      throw new TypeError('Signature gene sets must each hold distinct gene keys');
+    if (!Array.isArray(groups) || groups.length === 0 || groups.some(group => typeof group?.pageId !== 'string' || typeof group.pageName !== 'string' ||
+      group.pageName.length === 0 || !(group.cellIndices instanceof Uint32Array)) || new Set(groups.map(group => group.pageId)).size !== groups.length) {
+      throw new TypeError('Gene signature groups must each have a distinct id, a name and their cells');
     }
-    if ((pageIds === null) === (groups === null)) {
-      memScope.end({ error: 'Invalid pages' });
-      throw new TypeError('Signature scoring takes its pages or its groups, one of them');
-    }
-    if (groups !== null && (
-      !Array.isArray(groups) || groups.length === 0 ||
-      groups.some(group => typeof group?.id !== 'string' || group.id.length === 0 || typeof group.name !== 'string' ||
-        group.name.length === 0 || !(group.cellIndices instanceof Uint32Array)) ||
-      new Set(groups.map(group => group.id)).size !== groups.length
-    )) {
-      memScope.end({ error: 'Invalid groups' });
-      throw new TypeError('Signature groups must each have a distinct id, a name and their cells');
-    }
-    if (
-      pageIds !== null && (
-        !Array.isArray(pageIds) ||
-        pageIds.length === 0 ||
-        pageIds.some(pageId => typeof pageId !== 'string' || pageId.length === 0) ||
-        new Set(pageIds).size !== pageIds.length
-      )
-    ) {
-      memScope.end({ error: 'Invalid pages' });
-      throw new TypeError('Signature page IDs must be unique non-empty strings');
-    }
-    if (!SIGNATURE_METHODS.includes(method)) {
-      memScope.end({ error: 'Invalid method' });
-      throw new RangeError(`Unsupported signature scoring method: ${String(method)}`);
-    }
-    for (const [label, value, minimum] of [['controlSize', controlSize, 1], ['bins', bins, 2], ['seed', seed, 0], ['maxRank', maxRank, 1]]) {
-      if (!Number.isSafeInteger(value) || value < minimum) {
-        throw new RangeError(`Signature ${label} must be an integer of at least ${minimum}`);
-      }
-    }
-    if (!isCurrent()) {
-      memScope.end({ stale: true });
-      return null;
-    }
-
-    const sets = geneSets.map(set => ({ name: set.name, genes: [...set.genes] }));
-    const ownedPageIds = pageIds === null ? null : [...pageIds];
-    const signal = job?.signal ?? null;
-    const stale = () => {
-      memScope.end({ method, stale: true });
-      return null;
-    };
-
-    try {
-      const pointCount = this.dataLayer.state?.pointCount;
-      // Genes are read for a sample of the open cells (`genes`): each page
-      // is scored on its cells among them, and the result says so.
-      const geneSample = await this.dataLayer.geneCellsOf('mapped');
-      if (!isCurrent()) return stale();
-      const asked = ownedPageIds !== null
-        ? this.dataLayer.getPageCells(ownedPageIds)
-        : groups.map(group => ({ pageId: group.id, pageName: group.name, cellIndices: group.cellIndices }));
-      const pages = asked.map(page => ({ ...page, cellIndices: cellsReadFor(page.cellIndices, geneSample) }));
-      const sampleUse = geneSampleUse(geneSample, asked.map((page, p) => ({ name: page.pageName, used: pages[p].cellIndices.length, of: page.cellIndices.length })));
-      const readCells = geneSample?.cells ?? null;
-      // No page has a cell genes are read for: nothing to score, said as
-      // differential expression says it, never an empty plot.
-      if (geneSample !== null && pages.every(page => page.cellIndices.length === 0)) {
-        throw new RangeError(`The gene signature needs cells with gene values: ${asked
-          .map(page => describeGroupInGeneSample(page.pageName, 0, page.cellIndices.length, geneSample)).join('; ')}`);
-      }
-
-      // The run's values (Data mapping › Expression values): the cells'
-      // library sizes before any gene is read when they are normalized.
-      // UCell's within-cell ranks do not change with them: it reads the
-      // values as stored.
-      const values = method === 'ucell'
-        ? null
-        : await this.dataLayer.runValues('mapped', { readTo: readCells, signal, owner: job?.id ?? null });
-      if (!isCurrent()) return stale();
-      const valuesRecordOfRun = values === null ? null : values.record;
-
-      if (method === 'ucell') {
-        const scored = await this._ucellScores({ sets, pages, maxRank, job, isCurrent, registerInvalidationCleanup, readTo: readCells ?? pointCount });
-        if (scored === null || !isCurrent()) return stale();
-        const out = [];
-        for (const set of scored) {
-          const pagesOut = [];
-          for (const page of set.pages) {
-            const statistics = await this._computeBasicStats(page.scores, signal);
-            if (!isCurrent()) return stale();
-            pagesOut.push({ ...page, statistics });
-          }
-          out.push({ ...set, controlGenes: [], constantGenes: [], pages: pagesOut });
+    const out = [];
+    for (const set of sets) {
+      const pages = [];
+      for (const { pageId, pageName, cellIndices } of groups) {
+        const scores = new Float32Array(cellIndices.length);
+        for (let at = 0; at < cellIndices.length; at++) {
+          const cell = cellIndices[at];
+          if (cell >= set.scores.length) throw new RangeError(`Cell ${cell} of ${pageName} is not an open cell`);
+          scores[at] = set.scores[cell];
         }
-        memScope.end({ sets: out.length, method });
-        return { sets: out, geneSample: sampleUse, values: valuesRecordOfRun };
-      }
-
-      // Module score: every gene's mean over all cells, its bins, each
-      // set's controls.
-      let controlsBySet = sets.map(() => []);
-      if (method === 'module') {
-        const allGenes = this.dataLayer.getAvailableVariables('gene_expression').map(gene => gene.key);
-        const moments = await this._ensureGeneMoments(allGenes, { job, isCurrent, readCells, values });
-        if (moments === null || !isCurrent()) return stale();
-        controlsBySet = sets.map(set => moduleScoreControls({
-          genes: allGenes,
-          means: allGenes.map(gene => momentsMean(moments.get(gene))),
-          setGenes: set.genes,
-          controlSize,
-          bins,
-          seed
-        }));
-      }
-
-      const union = [...new Set([...sets.flatMap(set => set.genes), ...controlsBySet.flat()])];
-      job?.setPlan(`Reads ${formatCountOf(union.length, 'gene')}`);
-      for (const { pageId, pageName } of pages) {
-        if (typeof pageName !== 'string' || pageName.length === 0) {
-          throw new TypeError(`Signature page ${pageId} has no name`);
-        }
-      }
-      const yieldIfSliceSpent = createSlicedYield();
-      const resumeAfterYield = async () => {
-        const pending = yieldIfSliceSpent();
-        if (pending === undefined) return true;
-        await pending;
-        return isCurrent();
-      };
-      // Genes are read a batch at a time within the run's memory, each
-      // visited in order and let go (`visitGeneColumnsHere`), never every
-      // gene of the sets and controls held at once.
-      const visitGenes = (genes, visit) => visitGeneColumnsHere({
-        dataLayer: this.dataLayer,
-        genes,
-        visit,
-        values,
-        owner: job?.id ?? null,
-        signal,
-        isCurrent,
-        registerInvalidationCleanup,
-      });
-
-      // A mean z-score needs each gene's mean and spread over every cell:
-      // kept from any run that read the gene (a marker run fills them), else
-      // one pass over its column here, a gene per slice of the main thread,
-      // and kept for the next run.
-      const zOf = new Map();
-      if (method === 'mean_z') {
-        job?.step('Reading genes');
-        const kept = geneMomentsFor(this.dataLayer.getDatasetGeneration(), momentsMatrixOf(valuesRecordOfRun));
-        const setGenes = [...new Set(sets.flatMap(set => set.genes))];
-        const momentsOfGene = new Map(setGenes.map(gene => [gene, kept.get(gene)]));
-        const completed = await visitGenes(setGenes.filter(gene => momentsOfGene.get(gene) === null), async (gene, column) => {
-          const moments = geneMomentsOf(column, readCells);
-          kept.set(gene, moments);
-          momentsOfGene.set(gene, moments);
-          return resumeAfterYield();
-        });
-        if (!completed) return stale();
-        for (const gene of setGenes) {
-          const moments = momentsOfGene.get(gene);
-          const mean = momentsMean(moments);
-          const sd = momentsStd(moments);
-          zOf.set(gene, Number.isFinite(sd) && sd > 0 ? { scale: 1 / sd, offset: -mean / sd } : null);
-        }
-      }
-
-      job?.step('Scoring cells');
-      const SLICE = 0x10000;
-      // Every page's scores of `genes`: one scorer a page, each gene read
-      // once and added to every page's scorer in the genes' order (so each
-      // page's sums are those of adding its genes one by one). The scorers'
-      // per-cell state is counted in the `analysis` share while it is built.
-      const scorePages = async (genes, scorerMethod, affineOf) => {
-        const scorers = pages.map(({ cellIndices }) => new SignaturePageScorer({ method: scorerMethod, geneCount: genes.length, cellIndices, pointCount }));
-        const stopCounting = registerResidentHolder('analysis', {
-          label: 'signature scores being built',
-          bytes: () => scorers.reduce((sum, scorer) => sum + scorer.heldBytes(), 0),
-          trim: () => null,
-        });
-        try {
-          const completed = await visitGenes(genes, (gene, column) => {
-            const affine = affineOf(gene);
-            for (const scorer of scorers) scorer.addGene(column, affine);
-            return resumeAfterYield();
-          });
-          if (!completed) return null;
-          for (const scorer of scorers) {
-            const size = scorer.scores.length;
-            for (let from = 0; from < size; from += SLICE) {
-              scorer.scoreCells(from, Math.min(size, from + SLICE));
-              if (!(await resumeAfterYield())) return null;
-            }
-          }
-          return scorers.map(scorer => scorer.scores);
-        } finally {
-          stopCounting();
-        }
-      };
-
-      const out = [];
-      for (let s = 0; s < sets.length; s++) {
-        if (!isCurrent()) return stale();
-        const set = sets[s];
-        const controlGenes = controlsBySet[s];
-        let scoredGenes = set.genes;
-        let constantGenes = [];
-        if (method === 'mean_z') {
-          constantGenes = set.genes.filter(gene => zOf.get(gene) === null);
-          scoredGenes = set.genes.filter(gene => zOf.get(gene) !== null);
-        }
-        let scoresOfPages;
-        if (scoredGenes.length === 0) {
-          scoresOfPages = pages.map(({ cellIndices }) => new Float32Array(cellIndices.length).fill(NaN));
-        } else if (method === 'mean_z') {
-          scoresOfPages = await scorePages(scoredGenes, 'mean', gene => zOf.get(gene));
-        } else if (method === 'module') {
-          // The set's per-cell mean less the controls': each mean stored as
-          // float32, as scanpy's are for float32 expression.
-          const unit = () => ({ scale: 1, offset: 0 });
-          const setScores = await scorePages(scoredGenes, 'mean', unit);
-          const controlScores = setScores === null || controlGenes.length === 0 ? null : await scorePages(controlGenes, 'mean', unit);
-          if (setScores === null || (controlGenes.length > 0 && controlScores === null)) return stale();
-          scoresOfPages = setScores.map((own, page) => {
-            const scores = new Float32Array(own.length);
-            for (let p = 0; p < scores.length; p++) {
-              scores[p] = controlScores === null ? own[p] : own[p] - controlScores[page][p];
-            }
-            return scores;
-          });
-        } else {
-          scoresOfPages = await scorePages(scoredGenes, method, () => null);
-        }
-        if (scoresOfPages === null || !isCurrent()) return stale();
-        const pagesOut = [];
-        for (let page = 0; page < pages.length; page++) {
-          const { pageId, pageName, cellIndices } = pages[page];
-          const scores = scoresOfPages[page];
-          const statistics = await this._computeBasicStats(scores, signal);
-          if (!isCurrent()) return stale();
-          pagesOut.push({ pageId, pageName, scores, cellIndices, statistics, genesUsed: scoredGenes.length, method });
-        }
-        out.push({ name: set.name, genes: scoredGenes, controlGenes, constantGenes, pages: pagesOut });
-      }
-
-      memScope.end({ genes: union.length, pages: asked.length, sets: sets.length, method });
-      return { sets: out, geneSample: sampleUse, values: valuesRecordOfRun };
-    } catch (error) {
-      if (!isCurrent()) return stale();
-      memScope.end({ method, error: error.message });
-      throw error;
-    }
-  }
-
-  /**
-   * Every gene's moments over all cells (`shared/gene-moments-cache.js`):
-   * those a marker run already computed, and the rest read once, as one job
-   * step, in the analysis workers.
-   *
-   * @param {string[]} genes
-   * @param {{job?: Object|null, isCurrent: () => boolean, readCells?: number|null, values?: Object|null}} options -
-   *   `readCells`: genes are read for the first open cells only (their moments are over those);
-   *   `values`: the run's (`DataLayer.runValues`), the moments' values
-   * @returns {Promise<Map<string, {mean: number, m2: number, nonZero: number, n: number}>|null>}
-   */
-  async _ensureGeneMoments(genes, { job = null, isCurrent, readCells = null, values = null }) {
-    const cache = geneMomentsFor(this.dataLayer.getDatasetGeneration(), momentsMatrixOf(values === null ? null : values.record));
-    const missing = cache.missing(genes);
-    if (missing.length > 0) {
-      job?.step('Reading every gene once for its mean');
-      job?.items(0, missing.length, 'genes');
-      const computeManager = await this._getComputeManager();
-      const backend = computeManager.selectBackend(OperationType.COMPUTE_GENE_MOMENTS);
-      const poolSize = backend === 'worker' ? computeManager.getStatus().worker.stats.poolSize : 1;
-      const tuner = createRunTunerFor(this.dataLayer, poolSize, missing.length);
-      const signal = job?.signal ?? null;
-      // Computing in the workers, the genes go to them over a gene route.
-      const route = backend === 'worker'
-        ? await GeneRoute.open({ dataLayer: this.dataLayer, pool: computeManager.workerPool(), signal })
-        : null;
-      let done = 0;
-      let completed;
-      try {
-        completed = await withCellScale(computeManager, { scale: runScale(values), backend, signal }, scaleId => runGeneStream({
-          dataLayer: this.dataLayer,
-          genes: missing,
-          tuner,
-          route,
-          values,
-          owner: job?.id ?? null,
-          signal,
-          isCurrent,
-          dispatch: (task, onTiming) => computeManager.execute(
-            OperationType.COMPUTE_GENE_MOMENTS,
-            { ...taskGenes(task, taskTransform(values, scaleId)), readCells },
-            { ...(task.worker === null ? { backend } : { backend, worker: task.worker }), transfer: true, signal, onTiming }
-          ),
-          onResult: (task, { moments }) => {
-            task.genes.forEach((gene, k) => cache.set(gene, momentsAt(moments, k)));
-            done += task.genes.length;
-            job?.items(done, missing.length, 'genes');
-          }
-        }));
-      } finally {
-        if (route !== null) {
-          void route.close().catch(error => console.warn('[GeneMoments] Closing the gene route failed:', error));
-        }
-      }
-      if (!completed) return null;
-    }
-    return new Map(genes.map(gene => [gene, cache.get(gene)]));
-  }
-
-  /**
-   * UCell scores (`operations/ucell.js`) of every set for the pages' cells, from
-   * a pass over every gene: the cells are split into one contiguous range
-   * per analysis worker; each worker keeps its range's set-gene values and
-   * counts (`ucellContextBytesPerCell` a cell), and each task's genes reach
-   * every worker as its range's entries. The genes go from the reader to the
-   * workers over a gene route, split by range there (`data/gene-delivery.js`
-   * `ranges`); only a gene this thread holds alone (a user-defined copy) is
-   * split here.
-   *
-   * The workers' per-cell state is counted in the `analysis` share while it
-   * is held, and takes at most half of what the run may hold (the other half
-   * is its genes in flight): when every cell's state does not fit, the cells
-   * are scored a part at a time, every gene read once a part.
-   *
-   * @returns {Promise<Array<{name: string, genes: string[], pages: Object[]}>|null>}
-   */
-  async _ucellScores({ sets, pages, maxRank, job, isCurrent, registerInvalidationCleanup, readTo = this.dataLayer.state.pointCount }) {
-    const signal = job?.signal ?? null;
-    const owner = job?.id ?? null;
-    // The cells scored: those genes are read for (`genes`: the first
-    // `readTo`), every open cell otherwise; the others' scores are NaN.
-    const openCount = this.dataLayer.state.pointCount;
-    const pointCount = Math.min(openCount, readTo);
-    const allGenes = this.dataLayer.getAvailableVariables('gene_expression').map(gene => gene.key);
-    const union = [...new Set(sets.flatMap(set => set.genes))];
-    const slot = new Map(union.map((gene, index) => [gene, index]));
-    const S = union.length;
-    // Ends the run's reads at once when the request stops being current.
-    const invalidated = new AbortController();
-    registerInvalidationCleanup?.(() => cancel(invalidated, 'superseded', 'The analysis request is no longer current.'));
-    const readSignal = signal === null ? invalidated.signal : AbortSignal.any([signal, invalidated.signal]);
-
-    const release = await acquireUcellLease(signal);
-    const pool = getWorkerPool();
-    let maxW = 0;
-    let route = null;
-    let contextBytes = 0;
-    const stopCounting = registerResidentHolder('analysis', {
-      label: 'UCell contexts',
-      bytes: () => contextBytes,
-      trim: () => null,
-    });
-    try {
-      await pool.init();
-      const poolSize = pool.getStats().poolSize;
-      // The cells a part scores: as many as half the run's budget holds the
-      // workers' state of (every cell when it fits).
-      const bytesPerCell = ucellContextBytesPerCell(S);
-      const partCells = Math.max(1, Math.min(pointCount, Math.floor(analysisRunBudgetBytes() / 2 / bytesPerCell)));
-      const parts = Math.ceil(pointCount / partCells);
-      job?.setPlan(parts === 1
-        ? `Reads all ${formatCountOf(allGenes.length, 'gene')} once`
-        : `Reads all ${formatCountOf(allGenes.length, 'gene')} ${formatCountOf(parts, 'time')}, a part of the cells each time`);
-      route = await GeneRoute.open({ dataLayer: this.dataLayer, pool, signal });
-      const lostWorker = () => new Error('An analysis worker was restarted while UCell scores were computed; run the signature again.');
-      const delivered = route === null ? [] : union.filter(gene => this.dataLayer.isGeneDeliverable(gene));
-      const deliveredSet = new Set(delivered);
-      const here = union.filter(gene => !deliveredSet.has(gene));
-      const setCount = sets.length;
-      const all = sets.map(() => fillUnread(new Float32Array(openCount), { cells: pointCount }));
-      job?.items(0, allGenes.length * parts, 'genes');
-      let done = 0;
-
-      for (let start = 0; start < pointCount; start += partCells) {
-        const end = Math.min(pointCount, start + partCells);
-        const W = Math.min(poolSize, end - start);
-        maxW = Math.max(maxW, W);
-        // One range of the part's cells a worker; a worker past them has none.
-        const bounds = Uint32Array.from({ length: poolSize + 1 }, (_, w) => start + Math.round((Math.min(w, W) * (end - start)) / W));
-
-        // The set genes, each worker its range of them: delivered over the
-        // route, and those only this thread holds read here a batch at a
-        // time, each kept in the part's cells.
-        job?.step(parts === 1 ? 'Reading the set genes' : `Reading the set genes (part ${Math.floor(start / partCells) + 1} of ${parts})`);
-        const setDelivery = delivered.length === 0 ? null : { id: route.nextDeliveryId(), generations: route.generations() };
-        if (setDelivery !== null) {
-          await this.dataLayer.deliverGeneColumns(delivered, {
-            route: route.id, id: setDelivery.id, split: bounds, generations: setDelivery.generations
-          }, { signal: readSignal, owner });
-        }
-        let hereRanges = null;
-        if (here.length > 0) {
-          const hereEntries = [];
-          const read = await visitGeneColumnsHere({
-            dataLayer: this.dataLayer,
-            genes: here,
-            visit: (_gene, column) => { hereEntries.push(entriesInCells(column, start, end)); },
-            // As stored, as every delivered gene is: the ranks are within each cell.
-            values: null,
-            owner,
-            signal,
-            isCurrent,
-            registerInvalidationCleanup,
-          });
-          if (!read) return null;
-          hereRanges = splitColumnsByCellRanges(hereEntries, bounds);
-        }
+        const statistics = await this._computeBasicStats(scores, signal);
         if (!isCurrent()) return null;
-
-        job?.step('Ranking cells');
-        contextBytes = (end - start) * bytesPerCell;
-        const contexts = await Promise.all(Array.from({ length: W }, (_, w) => pool.executeOnWorker(w, 'UCELL_SET_CONTEXT', {
-          cellCount: bounds[w + 1] - bounds[w],
-          setGeneCount: S,
-          geneCount: allGenes.length,
-          sets: sets.map(set => set.genes.map(gene => slot.get(gene))),
-          maxRank,
-          ...(setDelivery === null ? {} : {
-            slots: Uint32Array.from(delivered, gene => slot.get(gene)),
-            delivery: { route: route.id, id: setDelivery.id, generation: setDelivery.generations[w] }
-          }),
-          inline: hereRanges === null ? null : { slots: Uint32Array.from(here, gene => slot.get(gene)), ranges: hereRanges[w] }
-        }, { transfer: true, signal })));
-        // Each worker holds its own range: one restarted cannot go on.
-        if (contexts.some(result => result?.lost === true)) throw lostWorker();
-        if (!isCurrent()) return null;
-
-        // Every gene once: each task's genes reach every worker as its
-        // range's entries, within what the workers' state leaves the run.
-        const partContextBytes = contextBytes;
-        const tuner = createRunTunerFor(this.dataLayer, W, allGenes.length, {
-          budgetBytes: () => Math.max(0, analysisRunBudgetBytes() - partContextBytes)
-        });
-        const completed = await runGeneStream({
-          dataLayer: this.dataLayer,
-          genes: allGenes,
-          tuner,
-          route,
-          split: route === null ? null : bounds,
-          values: null,
-          owner,
-          signal,
-          stop: invalidated.signal,
-          isCurrent,
-          dispatch: async (task, onTiming) => {
-            const split = task.delivery === null ? splitColumnsByCellRanges(task.columns.map(column => entriesInCells(column, start, end)), bounds) : null;
-            const added = await Promise.all(Array.from({ length: W }, (_, w) => pool.executeOnWorker(
-              w,
-              'UCELL_ADD_GENES',
-              split === null
-                ? { delivery: { route: task.delivery.route, id: task.delivery.id, generation: task.delivery.generations[w] } }
-                : { ranges: split[w] },
-              { transfer: true, signal, ...(w === 0 ? { onTiming } : {}) }
-            )));
-            if (added.some(result => result?.lost === true)) throw lostWorker();
-            return added;
-          },
-          onResult: task => {
-            done += task.genes.length;
-            job?.items(done, allGenes.length * parts, 'genes');
-          }
-        });
-        if (!completed) return null;
-
-        const finished = await Promise.all(Array.from({ length: W }, (_, w) =>
-          pool.executeOnWorker(w, 'UCELL_FINISH', {}, { signal })));
-        contextBytes = 0;
-        if (!isCurrent()) return null;
-        for (let w = 0; w < W; w++) {
-          const { scores } = finished[w];
-          const from = bounds[w];
-          for (let c = 0; c < bounds[w + 1] - from; c++) {
-            for (let k = 0; k < setCount; k++) all[k][from + c] = scores[c * setCount + k];
-          }
-        }
+        pages.push({ pageId, pageName, scores, cellIndices, statistics });
       }
-      return sets.map((set, k) => ({
-        name: set.name,
-        genes: set.genes,
-        pages: pages.map(({ pageId, pageName, cellIndices }) => {
-          const scores = new Float32Array(cellIndices.length);
-          for (let p = 0; p < cellIndices.length; p++) scores[p] = all[k][cellIndices[p]];
-          return { pageId, pageName, scores, cellIndices, genesUsed: set.genes.length, method: 'ucell' };
-        })
-      }));
-    } finally {
-      if (route !== null) {
-        void route.close().catch(error => console.warn('[Signature] Closing the gene route failed:', error));
-      }
-      // A run that stopped before UCELL_FINISH (canceled, superseded or
-      // failed) leaves each worker its part's state (`ucellContextBytesPerCell`
-      // a cell): released here, ahead of the next run's context.
-      for (let w = 0; w < maxW; w++) {
-        void pool.executeOnWorker(w, 'UCELL_CLEAR', {}, {})
-          .catch(error => console.warn('[Signature] Releasing a UCell context failed:', error));
-      }
-      contextBytes = 0;
-      stopCounting();
-      release();
+      out.push({ name: set.name, genes: [...set.genes], controlGenes: [...set.controlGenes], constantGenes: [...set.constantGenes], pages });
     }
+    return { sets: out };
   }
 
   /**

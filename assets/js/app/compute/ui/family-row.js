@@ -49,7 +49,15 @@
  *   the plot.
  * - **An option the method needs** (`required`) left unchosen says so on
  *   the line, "Needs a root", and Run is off with the same words, before
- *   any price is asked.
+ *   any price is asked; so does an input a run reads always that Automatic
+ *   finds none of ("Needs a pseudotime", label purity's "Needs a labeling").
+ * - **Drawing on the plot.** While the method chosen declares gestures, the
+ *   row offers its drawing mode (`gestures/draw-mode.js`) under Run: each
+ *   gesture fills in a step from the form as it stands and dispatches it, as
+ *   Run does. It ends with the form's method, and when the row goes.
+ * - **A labeling of samples** (an option whose Automatic is the sample
+ *   field, or one with an explicit none, "One sample") lists the fields
+ *   named like samples first, in `field-roles.js`'s ranked order.
  * - **Nothing here waits for a computation.** Run returns at once; the
  *   queue's events move the line.
  * - **A mount answers only while it stands.** The Analysis panel takes a
@@ -67,7 +75,8 @@
 
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { dispatchFromControl, reportActionFailure, isQuietFailure } from '../../actions/control-dispatch.js';
-import { QC_FAMILY_KEYS, countGeneFamilies } from '../../analysis/shared/gene-sets.js';
+import { BUILT_IN_GENE_SETS, QC_FAMILY_KEYS, countGeneFamilies, geneIdentities, notebookGeneSets } from '../../analysis/shared/gene-sets.js';
+import { describeValue } from '../../analysis/options/option-schema.js';
 import { renderOptionsForm } from '../../analysis/ui/components/render-options-form.js';
 import { createFieldGroups } from '../../analysis/ui/analysis-types/field-groups.js';
 import { createButton, createField, createInfoTip, createSegmented, createSelect, createStatusLine, renderFactList } from '../../ui/components/controls.js';
@@ -79,18 +88,19 @@ import { isCancellation } from '../../../utils/abort.js';
 import { missingCategoryCode } from '../../../data/categorical-storage-contract.js';
 import { positionsOf, positionsUnavailableReason } from '../../dataset/positions-availability.js';
 import { markCell, requestCellPick } from '../../ui/modules/cell-pick.js';
-import { firstColoringCandidates } from '../../utils/field-roles.js';
+import { firstColoringCandidates, sampleFieldRank } from '../../utils/field-roles.js';
 import { debounce } from '../../../utils/debounce.js';
 import { countNoun, formatBytes, formatCompactCount, formatCount, formatCountOf, formatDuration, formatPercent, formatRemaining } from '../../../utils/format-units.js';
-import { upperFirst } from '../../../utils/text-case.js';
+import { lowerFirst, upperFirst } from '../../../utils/text-case.js';
 import {
   automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, automaticPseudotimeKey, geneAxisOfMatrix,
   automaticEmbedding, embeddingCandidates, geneColumnCandidates, graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates,
-  resultCandidates,
+  otherDimensionEmbedding, resultCandidates,
 } from '../candidates.js';
 import { INPUT_KINDS, STATUS_TIP, methodTipKey } from '../methods/define-method.js';
 import { methodOf } from '../methods/index.js';
 import { resultName } from '../results.js';
+import { createDrawMode } from './gestures/draw-mode.js';
 
 /** How long the form rests before its price is asked again: a person typing a number asks once. */
 export const PRICE_AFTER_MS = 150;
@@ -152,7 +162,7 @@ export function queueLine(run) {
   return moving === '' ? steady : `${steady} · ${moving}`;
 }
 
-const about = ms => (ms === null ? 'time not known yet' : `about ${formatDuration(ms)}`);
+const about = (ms, upTo = false) => (ms === null ? 'time not known yet' : `${upTo ? 'up to ' : ''}about ${formatDuration(ms)}`);
 
 /**
  * A price's time on its status line, in words of a known length: in its largest unit, rounded up under a minute
@@ -161,7 +171,7 @@ const about = ms => (ms === null ? 'time not known yet' : `about ${formatDuratio
  * line then leaves out: "time not known yet" beside the longest title does not fit the narrowest sidebar. The exact
  * time, or that it is not known, is behind the (i).
  */
-const lineTime = ms => (ms === null ? null : `about ${formatRemaining(Math.max(ms, 1000), { compact: true }).replace(/^~/, '')}`);
+const lineTime = (ms, upTo = false) => (ms === null ? null : `${upTo ? 'up to ' : ''}about ${formatRemaining(Math.max(ms, 1000), { compact: true }).replace(/^~/, '')}`);
 
 /**
  * The status line of a price: only words whose length is known (a method's
@@ -180,7 +190,8 @@ const lineTime = ms => (ms === null ? null : `about ${formatRemaining(Math.max(m
  * say at the narrowest sidebar.
  *
  * @param {{steps: ReadonlyArray<{method: string, title: string, why: string, reuse: boolean}>, cells: number, ms: number|null,
- *   limit: object|null, fetchBytes?: number, passedOver: ReadonlyArray<{method: string, instead: string[]}>}} price
+ *   limit: object|null, fetchBytes?: number, passedOver: ReadonlyArray<{method: string, instead: string[]}>, upTo?: boolean}} price -
+ *   `upTo`: its time is of the most steps (`price.js`), said "up to"
  * @returns {string}
  */
 export function priceLine(price) {
@@ -194,7 +205,8 @@ export function priceLine(price) {
   // A step made again is counted: "Updates" and a title beside the time do not fit the narrowest sidebar.
   else if (first.length === 1) parts.push(first[0].why === 'out of date' ? 'Updates 1 step first' : `Needs ${first[0].title}`);
   if (first.length === 0) parts.push((price.fetchBytes ?? 0) > 0 ? `Reads ${formatBytes(price.fetchBytes)}` : formatCountOf(price.cells, 'cell'));
-  const time = price.steps.every(step => step.reuse) ? 'computed already' : lineTime(price.ms);
+  // A run whose steps the data decide is priced at its most (`price.upTo`): "up to".
+  const time = price.steps.every(step => step.reuse) ? 'computed already' : lineTime(price.ms, price.upTo === true);
   if (time !== null) parts.push(time);
   return parts.join(' · ');
 }
@@ -310,7 +322,7 @@ export function chosenCellsRows(price, method, record) {
             : `the earliest cell of ${value.category}, in ${value.field}: found when it runs`,
       });
     } else if (entry.kind === 'categories') {
-      rows.push({ label: entry.label, value: value === null ? 'found automatically' : `${value.categories.join(', ')}, in ${value.field}` });
+      rows.push({ label: entry.label, value: value === null ? lowerFirst(describeValue(entry, null)) : `${value.categories.join(', ')}, in ${value.field}` });
     }
   }
   return rows;
@@ -328,7 +340,8 @@ function priceRows(price, data) {
   rows.push({ label: 'Cells', value: formatCountOf(price.cells, 'cell') });
   if (price.steps.some(step => !step.reuse)) {
     rows.push(...readRows(price, data));
-    rows.push({ label: 'Time', value: price.ms !== null && price.estimated ? `${about(price.ms)} (an estimate)` : about(price.ms) });
+    const time = about(price.ms, price.upTo === true);
+    rows.push({ label: 'Time', value: price.ms !== null && price.estimated ? `${time} (an estimate)` : time });
     if (price.peakBytes > 0) rows.push({ label: 'Memory', value: `up to ${formatBytes(price.peakBytes)}` });
     rows.push({ label: 'Runs on', value: formatCountOf(price.workers, 'worker') });
   }
@@ -353,42 +366,87 @@ const withArticle = words => `${/^[aeiou]/i.test(words) ? 'an' : 'a'} ${words}`;
  * The kinds of input never made first that a form's Automatic may find
  * none of, each with its context call (`{reads}`: what Automatic reads, or
  * null) and how one is had instead: a pseudotime needs a root, and which
- * layout an embedding is of is the person's choice.
+ * layout an embedding is of is the person's choice. A labeling is one only
+ * where its input says a run reads one (`none: null`, `define-method.js`:
+ * label purity's); any other reads none as its `none` words say.
  */
 const FOUND_ONLY = Object.freeze({
-  pseudotime: Object.freeze({ choices: 'pseudotimeChoices', instead: 'compute one first (it needs a root), or name a numeric field' }),
-  embedding: Object.freeze({ choices: 'embeddingChoices', instead: 'compute one first (a UMAP), or name an obsm array of 2 or 3 columns' }),
+  pseudotime: Object.freeze({ choices: 'pseudotimeChoices', instead: 'compute one first (it needs a root), or name a numeric field', always: true }),
+  embedding: Object.freeze({ choices: 'embeddingChoices', instead: 'compute one first (a UMAP), or name an obsm array of 2 or 3 columns', always: true }),
+  labeling: Object.freeze({ choices: 'labelingChoices', instead: 'compute clusters first (Leiden), or name a categorical field', always: false }),
 });
 
+/** Whether a form's input is found or named, never made first: Automatic finding none of it needs one named. */
+const foundOnly = input => input.makes === null && Object.hasOwn(FOUND_ONLY, input.kind) && (FOUND_ONLY[input.kind].always || input.none === null);
+
 /**
- * What a form needs before any price is worth asking, as its status line
- * says it and the sentence Run is off with; null when nothing. The first of:
+ * What a form needs before any price is worth asking: the key of the option
+ * a person names it in (`option`), as its status line says it and the
+ * sentence Run is off with; null when nothing. The first of:
  * an option it needs (`required`) that applies and is left unchosen ("Needs
  * a root"); an input never made first (`FOUND_ONLY`: a pseudotime, an
- * embedding) left to Automatic where the data holds none to read ("Needs a
- * pseudotime").
+ * embedding, a labeling a run reads always) left to Automatic where the data
+ * holds none to read ("Needs a pseudotime", "Needs a labeling"; an
+ * embedding left to the other dimension of the layout
+ * another option reads, where the dataset holds that one in one dimension:
+ * "Needs a second layout").
  *
  * @param {{title: string, options: Object, inputs: ReadonlyArray<{kind: string, option: string}>}} method
  * @param {Object} record
  * @param {Object} context - The form's: what its `when` reads, and for each kind of `FOUND_ONLY` its call
- *   (`pseudotimeChoices(entry, record)` → `{reads}`: what Automatic reads, or null)
- * @returns {{line: string, sentence: string}|null}
+ *   (`pseudotimeChoices(entry, record)` → `{reads, of?}`: what Automatic reads, or null; `of`, the layout whose other
+ *   dimension it reads)
+ * @returns {{option: string, line: string, sentence: string}|null}
  */
 export function neededOption(method, record, context) {
   const applies = entry => method.options.isVisible(entry.key, record, context);
-  const entry = method.options.entries.find(each => each.required === true && record[each.key] === null && applies(each));
-  if (entry !== undefined) return { line: `Needs ${withArticle(entry.label.toLowerCase())}`, sentence: `${method.options.refuse(entry.key, null, record)}.` };
-  for (const input of method.inputs.filter(each => Object.hasOwn(FOUND_ONLY, each.kind))) {
+  // An option a person must name, named with nothing yet: none chosen, or a gene list with no gene.
+  const unnamed = each => {
+    const value = record[each.key] ?? null;
+    return value === null || (each.kind === 'gene-sets' && value.genes.length === 0);
+  };
+  const entry = method.options.entries.find(each => each.required === true && unnamed(each) && applies(each));
+  if (entry !== undefined) return { option: entry.key, line: `Needs ${withArticle(entry.label.toLowerCase())}`, sentence: `${method.options.refuse(entry.key, record[entry.key], record)}.` };
+  for (const input of method.inputs.filter(foundOnly)) {
     const option = method.options.entry(input.option);
     const { choices, instead } = FOUND_ONLY[input.kind];
-    if (record[option.key] !== null || !applies(option) || context[choices](option, record).reads !== null) continue;
+    const found = context[choices](option, record);
+    if (record[option.key] !== null || !applies(option) || found.reads !== null) continue;
+    // Left to the other dimension of a layout another option reads (`of`), which the dataset holds in one dimension.
+    if (typeof found.of === 'string') {
+      const none = option.explicitNone === undefined ? '' : `, or choose ${option.explicitNone.label}`;
+      return {
+        option: option.key,
+        line: `Needs ${withArticle(lowerFirst(option.label))}`,
+        sentence: `${upperFirst(method.title)} compares ${found.of} with its layout in the other dimension (of 2 and 3), and this dataset holds none: name a layout in ${option.label}${none}.`,
+      };
+    }
     const words = INPUT_KINDS[input.kind].words;
     return {
+      option: option.key,
       line: `Needs ${withArticle(words)}`,
       sentence: `${upperFirst(method.title)} reads ${withArticle(words)}, and this dataset has none computed or stored: ${instead} in ${option.label}.`,
     };
   }
   return null;
+}
+
+/**
+ * The order a labeling's select lists the data's categorical fields in: the
+ * file's, except for a labeling of samples (an option whose Automatic is the
+ * sample field, or one with an explicit none, "One sample"), which lists the
+ * fields named like samples first, best ranked first (`field-roles.js`
+ * `sampleFieldRank`), then the others in the file's order.
+ *
+ * @template {{key: string}} C
+ * @param {{automatic?: string, explicitNone?: object}} entry - The option
+ * @param {ReadonlyArray<C>} candidates - In the file's order
+ * @returns {C[]}
+ */
+export function labelingOrder(entry, candidates) {
+  if (entry.automatic !== 'sample' && entry.explicitNone === undefined) return [...candidates];
+  const ranked = candidates.map((candidate, order) => ({ candidate, order, rank: sampleFieldRank(candidate.key) ?? Number.POSITIVE_INFINITY }));
+  return ranked.sort((a, b) => a.rank - b.rank || a.order - b.order).map(({ candidate }) => candidate);
 }
 
 /**
@@ -403,12 +461,15 @@ export function neededOption(method, record, context) {
  *   changes what a run would read (the cells shown, the data mapping), and so its price
  * @param {any} options.viewer - The plot: a cell is picked on it, and a form's cell marked
  * @param {() => any} options.getAdapter - The adapter of the dataset shown: the obs names of its cells
+ * @param {() => void} options.refreshView - The page's surfaces of the view in focus drawn again (a drawing tool
+ *   recolors the view as a step's restore does)
  * @returns {{mount: (container: HTMLElement) => void, shown: (inSight: boolean) => void, unmount: () => void,
  *   focusMethod: (methodId: string) => void}}
  */
-export function createFamilyRow({ family, compute, actions, state, computed, getDataLayer, getHistory, viewer, getAdapter }) {
+export function createFamilyRow({ family, compute, actions, state, computed, getDataLayer, getHistory, viewer, getAdapter, refreshView }) {
   if (viewer === null || typeof viewer !== 'object') throw new TypeError('A Compute row needs the viewer: a cell is picked on it.');
   if (typeof getAdapter !== 'function') throw new TypeError('A Compute row reads the obs names through getAdapter().');
+  if (typeof refreshView !== 'function') throw new TypeError('A Compute row draws the view in focus again through refreshView().');
   /** Who marks a cell on the plot for this row's form (`cell-pick.js` `markCell`). */
   const markerKey = `root-form:${family.id}`;
   /** The options as the person left them, by method: kept while the page lives, never recorded. */
@@ -483,6 +544,15 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     }
     /** The input of the method shown that an option names. */
     const inputOf = entry => formOf.inputs.find(input => input.option === entry.key) ?? null;
+    /**
+     * What a run takes where an option's input reads nothing, in the input's own words (`define-method.js` `none`:
+     * the input's, else its kind's), which the run's recipe says too; none found, where a run reads one always (the
+     * line then says it needs one, `neededOption`).
+     */
+    const noneWords = entry => {
+      const input = inputOf(entry);
+      return input === null ? INPUT_KINDS[entry.kind].none : input.none ?? 'none found';
+    };
     /** The categorical field a labeling names by its key (the dataset's key, as `labelingCandidates` lists it). */
     const labelingField = key => labelingCandidates(state).find(candidate => candidate.key === key)?.field ?? null;
     /** The obs names read for the form, by original position, for the cells open when they were read: one read a cell. */
@@ -495,11 +565,13 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       if (adapter === null) throw new Error('No dataset is open: its obs names cannot be read.');
       return adapter;
     };
+    /** What the form's method's matrix left to Automatic reads: the counts first, or the mapped matrix. */
+    const automaticMatrix = () => (formOf.options.keys.includes('matrix') ? formOf.options.entry('matrix').automatic ?? 'counts' : 'counts');
     /** The matrix a record reads: the one it names, else the one Automatic reads. */
-    const matrixOf = record => matrixRead(state, record.matrix ?? null)?.key ?? null;
+    const matrixOf = record => matrixRead(state, record.matrix ?? null, automaticMatrix())?.key ?? null;
     const context = {
       // The matrix a record's `matrix` reads and whether it holds counts, as a run's plan reads it.
-      matrixRead: named => matrixRead(state, named),
+      matrixRead: (named, automatic = automaticMatrix()) => matrixRead(state, named, automatic),
       arrayChoices(entry) {
         if (entry.kind === 'latent') {
           const automatic = automaticLatentKey(state);
@@ -517,8 +589,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           choices: graphCandidates(state).map(({ key, entries }) => ({ value: key, label: entries === null ? key : `${key} · ${formatCompactCount(entries)} ${countNoun(entries, 'entry', 'entries')}` })),
         };
       },
-      matrixChoices() {
-        const automatic = matrixRead(state, null);
+      matrixChoices(entry) {
+        const automatic = matrixRead(state, null, entry.automatic ?? 'counts');
         return {
           automatic: automatic === null ? 'Automatic: none' : `Automatic: ${expressionMatrixName(automatic.key)}${automatic.counts === false ? ' as stored' : ''}`,
           choices: matrixCandidates(state).map(matrix => ({ value: matrix.key, label: `${expressionMatrixName(matrix.key)}${matrix.counts === true ? ' · counts' : ''}`, counts: matrix.counts })),
@@ -527,10 +599,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       labelingChoices(entry) {
         const automatic = automaticLabelingKey(state, entry.automatic);
         return {
-          // A labeling read of no field (none named, none found by its name) takes every cell together, or, where the
-          // input makes one (PAGA's groups: clusters), is computed first: said as what the run does.
-          automatic: automatic !== null ? `Automatic: ${automatic}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${INPUT_KINDS.labeling.none}`,
-          choices: labelingCandidates(state).map(({ key }) => ({ value: key, label: key })),
+          // A labeling read of no field (none named, none found by its name) is computed first where the input makes
+          // one (PAGA's groups: clusters), else is what the input says it takes then (every cell together, no cell
+          // types): said as what the run does.
+          automatic: automatic !== null ? `Automatic: ${automatic}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${noneWords(entry)}`,
+          reads: automatic,
+          choices: labelingOrder(entry, labelingCandidates(state)).map(({ key }) => ({ value: key, label: key })),
         };
       },
       genesChoices(entry, record) {
@@ -539,15 +613,19 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         const at = geneAxisOfMatrix(state, matrix);
         const automatic = automaticGeneColumn(state, computed.value(), at);
         return {
-          automatic: automatic !== null ? `Automatic: ${automatic.key}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${INPUT_KINDS.genes.none}`,
+          automatic: automatic !== null ? `Automatic: ${automatic.key}` : inputOf(entry)?.makes ? 'Automatic: computes one' : `Automatic: ${noneWords(entry)}`,
           choices: geneColumnCandidates(state, computed.value(), at).map(({ key, result }) => ({ value: key, label: key, group: result === null ? null : COMPUTED_GROUP })),
         };
       },
-      embeddingChoices() {
-        const automatic = automaticEmbedding(state);
+      embeddingChoices(entry, record) {
+        // Left to Automatic: the view in focus's, or the other dimension of the layout another option reads (`of`).
+        const of = entry.automatic?.otherDimensionOf;
+        const first = of === undefined ? null : record[of] ?? automaticEmbedding(state)?.key ?? null;
+        const automatic = of === undefined ? automaticEmbedding(state) : first === null ? null : otherDimensionEmbedding(state, first);
         return {
           automatic: `Automatic: ${automatic?.key ?? 'none'}`,
           reads: automatic?.key ?? null,
+          ...(of === undefined ? {} : { of: first }),
           choices: embeddingCandidates(state).map(({ key, width }) => ({ value: key, label: `${key} · ${width}D` })),
         };
       },
@@ -602,6 +680,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         }
         return byAxis.get(key);
       },
+      // A gene list's editor: the genes of the mapped matrix to suggest (a list is matched to the names of the matrix a
+      // run reads when it is planned), what identifies them, a notebook's sets and the sets Cellucid ships.
+      getGenes: () => getDataLayer().getAvailableVariables('gene_expression').map(info => info.key),
+      getGeneIdentities: () => geneIdentities(state.varData),
+      getNotebookSets: () => notebookGeneSets(state),
+      getBuiltInSets: () => BUILT_IN_GENE_SETS,
       cellsChoices: () => ({
         pages: (state.getHighlightPages?.() ?? []).map(page => page.name),
         fields: getDataLayer().getAvailableVariables('categorical_obs').map(info => info.key),
@@ -772,7 +856,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     const actionsRow = document.createElement('div');
     actionsRow.className = 'compute-actions';
     actionsRow.append(run, cancel);
-    root.append(targetRow, targetInfo.popover, formSlot, statusRow, info.popover, actionsRow);
+    // The drawing mode of the method shown, while it declares gestures.
+    const drawSlot = document.createElement('div');
+    drawSlot.className = 'compute-draw-slot';
+    /** @type {ReturnType<typeof createDrawMode>|null} */
+    let drawMode = null;
+    root.append(targetRow, targetInfo.popover, formSlot, statusRow, info.popover, actionsRow, drawSlot);
     container.append(root);
 
     const ownRun = () => compute.queue.state().runs.find(each => each.family === family.id) ?? null;
@@ -912,6 +1001,11 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         },
       });
       formSlot.replaceChildren(form.root);
+      drawMode?.destroy();
+      drawMode = next.gestures.length === 0 ? null : createDrawMode({
+        method: next, draft: () => draftOf(next), viewer, state, actions, compute, computed, refreshView, priceWords: priceLine,
+      });
+      drawSlot.replaceChildren(...(drawMode === null ? [] : [drawMode.root]));
       markFormCell();
       if (methodSelect !== null) methodSelect.value = next.id;
       run.setAttribute('aria-label', `Run ${next.title}`);
@@ -950,6 +1044,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       computed.subscribe(() => {
         refreshContext();
         refreshPrice();
+        drawMode?.refresh();
       }),
     ];
     // Both seats of the target follow every change of it (this one, Data mapping's, a restore, Undo), and the
@@ -982,6 +1077,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       followed = history;
       unfollow = history === null ? () => {} : history.subscribe(() => {
         if (ownRun() === null && lastWord === null) refreshPrice();
+        // A step or a move recolors the views: what the drawing mode reads follows.
+        drawMode?.refresh();
       });
     };
     follow();
@@ -1004,6 +1101,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           refreshPrice();
         } else {
           markFormCell();
+          // A row out of sight draws nothing on the plot.
+          drawMode?.end();
         }
       },
       unmount() {
@@ -1012,8 +1111,9 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         pricing?.abort();
         for (const stop of stops) stop();
         unfollow();
-        // The form's pick ends with it; its cell is no longer marked.
+        // The form's pick ends with it; its cell is no longer marked; its drawing mode ends.
         form?.destroy();
+        drawMode?.destroy();
         markCell({ viewer, state }, markerKey, null);
         fieldGroups.reset();
         // An open tip stands above the page, outside the row.

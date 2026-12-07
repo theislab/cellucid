@@ -174,7 +174,7 @@ export const PCA = defineMethod({
     { text: 'Musco, C. & Musco, C. Randomized block Krylov methods for stronger and faster approximate singular value decomposition. Preprint at arXiv (2015).', doi: '10.48550/arXiv.1504.05477' },
     { text: 'Lause, J., Berens, P. & Kobak, D. Analytic Pearson residuals for normalization of single-cell RNA-seq UMI data. Genome Biol. 22, 258 (2021).', doi: '10.1186/s13059-021-02451-7', when: pearson },
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The components are found by randomized block Krylov iteration, not ARPACK; against scanpy\'s ARPACK the subspace overlaps above 0.9999 and each cell keeps over 99.5% of its 15 nearest neighbours.',
     'Each component\'s sign makes its largest loading positive, as scikit-learn does since 1.5.',
     'The number of components follows the data (one fewer than the cells and than the genes) where scanpy refuses.',

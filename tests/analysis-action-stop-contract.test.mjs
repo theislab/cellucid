@@ -107,6 +107,8 @@ function comparisonModuleOf(panelUi, windows) {
     closeOpenMode() {},
     locateUI: () => null,
     setChangeRecorder() {},
+    setRunRequester() {},
+    setComputedResults() {},
     setOpenDatasetDescriber() {},
   };
 }

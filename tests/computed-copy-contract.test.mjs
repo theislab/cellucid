@@ -30,6 +30,7 @@
  */
 // Its Python checks (`helpers/anndata-copy-python.mjs`) run Python in a child process.
 import './helpers/process-of-its-own.mjs';
+import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -53,6 +54,7 @@ import { specOfRead } from '../assets/js/data/kept/computed-format.js';
 import { createComputedStore } from '../assets/js/data/kept/computed-store.js';
 import { COMPUTED_NOT_MADE } from '../assets/js/data/kept/not-made.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { AnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
 import { ZARR_FORMAT } from '../assets/js/data/anndata/elements.js';
 import { isGroup } from '../assets/js/formats/store.js';
 import { copyToMemory, memorySink, openCopy } from './helpers/anndata-copy.mjs';
@@ -120,7 +122,8 @@ async function page(t, open = () => openReader(goldenTree(), { name: 'golden.zar
  */
 async function save(t, at, { mounted = at.value, analysis = null } = {}) {
   const { session, trackers, tracker, reader, here, cells } = at;
-  await reader.mount(mountRequestsOf(mounted).map(request => ({ ...request, scope: { ...request.scope, cells } })));
+  // Each result on its own scope's cells: the golden's computations' cells, or every cell (a scope of no digest).
+  await reader.mount(mountRequestsOf(mounted).map(request => ({ ...request, scope: { ...request.scope, cells: request.scope.digest === null ? null : cells } })));
   const calls = [];
   const adapter = {
     readCopyTarget: (names, { varModality = null, colors = [], analyses = [], without = null } = {}) => {
@@ -199,6 +202,12 @@ async function copiedElement(root, name, want) {
   const [slot, key] = name.split('/');
   const node = root.get(`${slot}/${key}`);
   const kind = node.attrs['encoding-type'];
+  if (want.categories !== undefined) {
+    // A categorical: its categories as text, each cell's code (-1: no category).
+    assert.equal(kind, 'categorical', name);
+    const [categories, codes] = await Promise.all([node.get('categories').read(), node.get('codes').read()]);
+    return { structure: want.structure, categories: Array.from(categories, String), codes: Array.from(codes, Number) };
+  }
   if (want.encoding !== undefined) {
     const [values, mask] = await Promise.all([node.get('values').read(), node.get('mask').read()]);
     const boolean = kind === 'nullable-boolean';
@@ -296,11 +305,13 @@ test('the copy holds every structure a method writes, on the dataset\'s rows, as
   t.after(() => copy.root.close?.());
   await copy.root.load();
   const { root } = copy;
-  // Every structure of the registry is in the copy (a structure a later method adds must join the golden).
-  const written = new Set(Object.values(elements).map(element => element.structure));
+  // Every structure of the registry is in the golden (a structure a later method adds must join it): what every tip
+  // leaves, and what a later tip replaced or took off the object.
+  const written = new Set([elements, ...Object.values(expected.computed.replaced), ...Object.values(expected.computed.removed)]
+    .flatMap(held => Object.values(held).map(element => element.structure)));
   assert.deepEqual([...written].sort(), Object.keys(STRUCTURES).sort());
   // The clustering: a categorical after the file's columns, relabeled as the session says, no category outside its cells.
-  assert.deepEqual(root.get('obs').attrs['column-order'], ['cell_type', 'leiden', 'leiden_2', 'score', 'cell_type (merged)', 'cellucid_highlight__QC__Doublets']);
+  assert.deepEqual(root.get('obs').attrs['column-order'], [...Object.keys(dataset.obs), 'leiden_2', 'score', 'cell_type (merged)', 'cellucid_highlight__QC__Doublets']);
   const clustering = root.get('obs/leiden_2');
   assert.equal(clustering.attrs['encoding-type'], 'categorical');
   const categories = Array.from(await clustering.get('categories').read());
@@ -325,6 +336,14 @@ test('the copy holds every structure a method writes, on the dataset\'s rows, as
   const cellucid = { ...await readUnsCellucid(root.get('uns/cellucid'), {}), ...await readUnsCellucidRecords(root.get('uns/cellucid'), {}) };
   assert.deepEqual(computedApplied(cellucid), recordOf(at.value));
   requireCellucidFileMetadata(await readUnsCellucid(root.get('uns/cellucid'), {}), 'anndata');
+  // Opened by a launch that names the file's columns, the copy shows beside them every column it wrote: the
+  // computed clustering, the person's fields and highlight; the file's own column the launch leaves out stays out.
+  const launched = new AnnDataFileSource();
+  t.after(() => launched.clear());
+  await launched.loadFile(new File([bytes], 'copy.zarr.zip'), { defaults: { obsKeys: ['cell_type'] } });
+  assert.deepEqual((await launched.getMetadata(launched.datasetId)).obs_fields.map(field => field.key).sort(), [
+    'cell_type', 'leiden_2', 'score', 'cell_type (merged)', 'cellucid_highlight__QC__Doublets',
+  ].sort());
 
   // Opened again, the copy is a dataset whose arrays are its own: the same state mounts nothing of what it
   // holds, and a copy of it writes none of them again.
@@ -428,6 +447,85 @@ test('the copy at the tip of the embeddings holds every element of its results a
   }
   // A density over every cell records no covariate, as scanpy writes `None`.
   assert.equal(copy.root.get('uns/umap_density_params/covariate').attrs['encoding-type'], 'null');
+});
+
+test('the copies at the tips of the clusterings and of the cut hold their results as the shared expected values say: the cut\'s leiden_R in place of the sub-clustering\'s, the dendrogram of the groups it refined left out', async t => {
+  const fresh = row => ({ ...row, status: row.status === 'unchanged' ? 'write' : row.status });
+  const computedRows = rows => rows.filter(row => row.kind === 'computed').map(({ kind, name, status, cells, note }) => ({ kind, name, status, cells, note }));
+  const embeddingsTip = new Set(expected.apply.sequence.find(entry => entry.name === 'embeddings').rows.map(row => row.name));
+  for (const [branch, plan] of [
+    // On a fresh dataset every row of the tip is written; at the cut's, the dendrogram is by groups the cut refined.
+    ['Clustering', computedRows(expected.apply.sequence.find(entry => entry.name === 'clustering').rows).map(fresh)],
+    ['Cut', computedRows(expected.apply.follows.find(entry => entry.name === 'groups refined').rows)],
+  ]) {
+    const at = await page(t, undefined, branch);
+    const { outcome, bytes } = await save(t, at);
+    assert.deepEqual(computedRows(outcome.rows), plan, branch);
+    const copy = await openCopy(bytes);
+    t.after(() => copy.root.close?.());
+    await copy.root.load();
+    // The elements of the branch's own results, each as the result the tip mounts under its key holds it.
+    const own = at.value.results.filter(result => result.elements.every(element => !embeddingsTip.has(`${element.slot}/${element.key}`)));
+    const structures = new Set();
+    for (const result of own) {
+      for (const element of result.elements) {
+        const name = `${element.slot}/${element.key}`;
+        const row = plan.find(each => each.name === name);
+        if (row.status === 'not-applied') {
+          assert.ok(!copy.root.get(element.slot).has(element.key), `${branch}: ${name} is left out`);
+          continue;
+        }
+        const want = expected.computed.replaced[result.id]?.[name] ?? expected.computed.removed[result.id]?.[name] ?? expected.computed.elements[name];
+        assert.deepEqual(await copiedElement(copy.root, name, want), want, `${branch}: ${name}`);
+        structures.add(element.structure);
+      }
+    }
+    assert.deepEqual([...structures].sort(), branch === 'Clustering'
+      ? ['obs.labels', 'obs.numbers', 'uns.hierarchy', 'uns.record'] : ['obs.labels', 'obs.numbers', 'uns.record'], branch);
+  }
+});
+
+test('the copy at the tip of the quality checks holds their results as the shared expected values say: a call left missing where a sample found no threshold, each record, the index cells by name; a result the session carries as its recipe alone is left out and said', async t => {
+  const computedRows = rows => rows.filter(row => row.kind === 'computed').map(({ kind, name, status, cells, note }) => ({ kind, name, status, cells, note }));
+  // On a fresh dataset every row of the tip is written but the dendrogram, which is of the groups the cut refined.
+  const refined = new Map(computedRows(expected.apply.follows.find(entry => entry.name === 'groups refined').rows).map(row => [row.name, row]));
+  const plan = computedRows(expected.apply.sequence.find(entry => entry.name === 'quality').rows)
+    .map(row => (refined.get(row.name)?.status === 'not-applied' ? refined.get(row.name) : { ...row, status: row.status === 'unchanged' ? 'write' : row.status }));
+  const cutTip = new Set(expected.apply.sequence.find(entry => entry.name === 'cut').rows.map(row => row.name));
+  const at = await page(t, undefined, 'Quality');
+  const { outcome, bytes } = await save(t, at);
+  assert.deepEqual(computedRows(outcome.rows), plan);
+  const copy = await openCopy(bytes);
+  t.after(() => copy.root.close?.());
+  await copy.root.load();
+  const own = at.value.results.filter(result => result.elements.every(element => !cutTip.has(`${element.slot}/${element.key}`)));
+  assert.deepEqual(own.map(result => result.method), ['scrublet', 'layout-quality', 'layout-quality', 'label-purity', 'label-propagation', 'label-agreement', 'batch-mixing', 'condition-enrichment']);
+  const structures = new Set();
+  for (const result of own) {
+    const { carried } = expected.computed.results.find(each => each.id === result.id);
+    for (const element of result.elements) {
+      const name = `${element.slot}/${element.key}`;
+      const row = plan.find(each => each.name === name);
+      if (!carried) {
+        // Its values are not in this browser: not written, the row saying how to get them.
+        assert.deepEqual([row.status, row.note, copy.root.get(element.slot).has(element.key)], ['not-applied', expected.computed.recipe_only_notes[element.role], false], name);
+        continue;
+      }
+      assert.equal(row.status, 'write', name);
+      const want = expected.computed.elements[name];
+      assert.deepEqual(await copiedElement(copy.root, name, want), want, name);
+      structures.add(element.structure);
+    }
+  }
+  assert.deepEqual([...structures].sort(), ['obs.flags', 'obs.labels', 'obs.numbers', 'uns.cells', 'uns.record']);
+  assert.deepEqual(own.filter(result => !expected.computed.results.find(each => each.id === result.id).carried).map(result => result.recipe.inputs.find(input => input.role === 'compared')?.key), [null],
+    'the one result carried as its recipe alone is the layout read with no second one');
+  // The sample of six cells found no threshold: its cells have a score and no call, written as a nullable boolean.
+  const scrublet = own.find(result => result.method === 'scrublet');
+  const predicted = expected.computed.elements[`obs/${scrublet.elements.find(element => element.structure === 'obs.flags').key}`];
+  const small = dataset.obs.sample.categories.length - 1;
+  assert.equal(predicted.encoding, 'nullable-boolean');
+  assert.deepEqual(predicted.values.flatMap((value, cell) => (value === null ? [cell] : [])), dataset.obs.sample.codes.flatMap((code, cell) => (code === small ? [cell] : [])));
 });
 
 test('a Marker genes result of the state is written as scanpy keeps it, and a copy of the copy writes it again unchanged', async t => {

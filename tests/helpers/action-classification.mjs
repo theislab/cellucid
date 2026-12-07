@@ -442,6 +442,10 @@ export const VIEWER_METHODS = Object.freeze({
   // chrome, until the form's value is dispatched.
   armCellPick: internal('transient'),
   isCellPickArmed: reads(),
+  // Strokes armed for the drawing mode: chrome, until a tool dispatches the
+  // action a stroke fills in.
+  armStrokes: internal('transient'),
+  isStrokesArmed: reads(),
   setCellMarker: internal('transient'),
   // The PAGA graph each view draws: plans the page derives from a result,
   // its groups field and the views.
@@ -716,9 +720,19 @@ export const MUTATION_OWNERS = Object.freeze([
     why: 'puts the `computed` domain back and lands a computed result: an array that leaves is withdrawn from the data mapping first, and a view that shows an array or a column another one replaced under its key shows it again',
   },
   {
+    module: 'assets/js/app/compute/carried-colors.js',
+    methods: ['setCategoryStates'],
+    why: 'a landed labeling that carries the categories of a field it read shows them in that field\'s colors in every view, inside its computation\'s step, which touches the colors (`landing.js`)',
+  },
+  {
     module: 'assets/js/app/compute/landing.js',
     methods: ['applyDataMapping', 'setViewEmbeddingRef', 'setActiveField'],
     why: 'what a landed computed result does to what is shown, inside its action\'s step: its embedding enabled in the data mapping, its graph or latent space mapped when none is, and, when asked, the view in focus showing or colored by it',
+  },
+  {
+    module: 'assets/js/app/compute/ui/gestures/scrub.js',
+    methods: ['setActiveField'],
+    why: 'the Scrub recolors the view in focus rung by rung while its slider moves, and records the coloring let go by observation, one `color.by` a scrub (the camera\'s pattern)',
   },
   {
     module: 'assets/js/app/ui/modules/connectivity-controls.js',

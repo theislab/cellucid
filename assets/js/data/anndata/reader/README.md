@@ -40,7 +40,7 @@ as something names the scope, `releaseScopes` says the work that named them
 ended, and the reader holds them only while a mounted element is of the
 scope), a latent
 space's rows (`fillObsmRows`) and a neighbor graph
-in rows (`graphShape`, `fillGraph`: its pattern alone where no `data` target is handed, for a step that reads a graph's connected parts; read `directed`, a neighbors result's distances as stored, through `connectivity-edges.js` `directedCsrFromLines`), an obs column's codes or values
+in rows (`graphShape`, `fillGraph`: its pattern alone where no `data` target is handed, for a step that reads a graph's connected parts; read `directed`, a neighbors result's distances as stored, through `connectivity-edges.js` `directedCsrFromLines`), what a computation's reads of the file's `obs`, `obsm` and `obsp` elements fetch, at the bytes its store keeps of them (`storedReadBytes`), an obs column's codes or values
 (`fillObsValues`; with no scope, every cell of the file), a var column's flags
 and how many it marks (`fillVarFlags`, `varFlagCount`), the gene families of a
 gene axis (`fillGeneFamilies`), the cells a modality measured

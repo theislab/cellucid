@@ -36,7 +36,6 @@ export const OperationType = {
   COMPUTE_PAIRWISE_DISTANCES: 'COMPUTE_PAIRWISE_DISTANCES',
   COMPUTE_AGGLOMERATION: 'COMPUTE_AGGLOMERATION',
   COMPUTE_CSV_EXPORT: 'COMPUTE_CSV_EXPORT',
-  COMPUTE_GENE_MOMENTS: 'COMPUTE_GENE_MOMENTS',
   // --- composition and dot plot ---
   COMPOSITION_COUNTS: 'COMPOSITION_COUNTS',
   GROUP_SUMMARY_SET_CONTEXT: 'GROUP_SUMMARY_SET_CONTEXT',
@@ -202,14 +201,6 @@ const Operations = {
     id: OperationType.COMPUTE_CSV_EXPORT,
     name: 'Compute CSV Export',
     description: 'The lines of a range of rows of a per-cell CSV file, as a Blob',
-    workerCapable: true,
-    cpuCapable: true
-  },
-
-  [OperationType.COMPUTE_GENE_MOMENTS]: {
-    id: OperationType.COMPUTE_GENE_MOMENTS,
-    name: 'Compute Gene Moments',
-    description: 'Sum, sum of squares and non-zero count of each of a batch of gene columns over every cell',
     workerCapable: true,
     cpuCapable: true
   },

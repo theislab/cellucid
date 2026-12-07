@@ -71,7 +71,7 @@ import { itemSizeOf, recordDtype, zarrV2Dtype } from '../../../formats/zarr/form
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 import { readUnsCellucid } from '../uns.js';
-import { ELEMENT_SLOTS, slotOnGeneAxis } from '../element-slots.js';
+import { ELEMENT_SLOTS, elementPath, slotOnGeneAxis } from '../element-slots.js';
 import { requireCopyChanges, requireNormalisedDistinct } from './changes.js';
 import { folderKey, portableElementName } from './names.js';
 import { codePoints, packRecords } from './records.js';
@@ -89,6 +89,12 @@ const FRAMES = new Map(Object.values(ELEMENT_SLOTS).filter(slot => slot.form ===
   .map(slot => [slot.path, slot.axis === 'cells' ? 'cell' : 'whole']));
 /** Bytes a string is taken to hold when the first slab of text is sized (`textBytesOf` measures the rest). */
 const STRING_BYTES = 32;
+/**
+ * The attribute a save into a Zarr folder marks each element it wrote with
+ * (`in-place.js`): it names that folder's element, so a copy, which writes
+ * another file, never carries it.
+ */
+export const IN_PLACE_ATTRIBUTE = 'cellucid-in-place';
 
 /** The mean bytes of `values` as stored (UTF-8 and the 4-byte length of each), at least 1. */
 function textBytesOf(values) {
@@ -129,6 +135,7 @@ function textBytesOf(values) {
  *   `raw` (`raw.X`, whose genes are `raw/var`), where a gene-axis output of that matrix goes
  * @property {string|null} [varModality] - The modality whose frame `var` changes (default: the default modality)
  * @property {Record<string, unknown>} [uns] - Root `uns` keys to write (`unsValue`); null removes one
+ * @property {Record<string, Record<string, null>>} [modalityUns] - A MuData modality's `uns` keys to remove (each null)
  * @property {Record<string, unknown>} [cellucid] - `uns['cellucid']` keys to write; null removes one
  */
 
@@ -232,6 +239,147 @@ export async function writeAnnDataCopy(source, sink, { changes = {}, dataset = n
   };
 }
 
+/**
+ * @typedef {Object} PreparedElements - What `prepareAnnDataElements` read and checked, for `writeAnnDataElements`
+ * @property {Object} root
+ * @property {Array<{slot: string, key: string, modality: string|null}>} elements
+ * @property {string[]} paths - Each element's path, in order
+ * @property {Map<string, Object>} given - What a change writes, by the path of its element
+ * @property {Object|null} sourceCellucid - The source's `uns['cellucid']` as plain values
+ * @property {Object|null} cellucid - The `uns['cellucid']` keys the changes write, as checked (the caller writes them)
+ * @property {number} nObs
+ * @property {ReadonlyArray<Object>|null} modalities
+ * @property {string[]} notes
+ */
+
+/**
+ * Elements of the AnnData presented at `source` to be written each at its
+ * path as a copy writes it: read and checked before a byte is written. Each
+ * comes from the presented root (a mounted computed element), or from the
+ * column or `uns` value `changes` give for it. What a save into a Zarr
+ * folder adds to the folder (`in-place.js`), which writes nothing else: no
+ * frame or group above an element is declared (`writeAnnDataElements`).
+ *
+ * `changes` are a copy's (`CopyChanges`, checked the same way:
+ * `changes.js`), less renames and removals: a save that adds renames and
+ * removes nothing. Each of their columns and `uns` values is one of
+ * `elements`; an element no change gives is the presented root's, and is
+ * refused when the root has none.
+ *
+ * @param {Object} source - The store root as the reader presents it (`AnnDataReader.storedRoot`)
+ * @param {{elements: ReadonlyArray<{slot: string, key: string, modality?: string|null}>, changes?: CopyChanges,
+ *   dataset?: {id?: string|null, name?: string|null}|null, readOptions?: Object}} options
+ *   `elements` by slot, key and modality (`element-slots.js` `elementPath`); `dataset` as a copy's
+ * @returns {Promise<PreparedElements>}
+ */
+export async function prepareAnnDataElements(source, { elements, changes = {}, dataset = null, readOptions = {} }) {
+  if (!isGroup(source)) throw new TypeError('Elements are written from a store root group.');
+  // A file of an earlier anndata is presented in the current layout: written into, it would mix two layouts.
+  if (isOlderAnnDataLayout(source)) throw new TypeError('Elements are added only to a store of the current AnnData layout (anndata 0.8 or later).');
+  if (!Array.isArray(elements)) throw new TypeError('The elements to write are a list of {slot, key, modality}.');
+  throwIfAborted(readOptions.signal ?? null);
+  const root = source;
+  await root.load(undefined, readOptions);
+  const nObs = frameRows(root.get('obs'));
+  if (nObs === null) throw new Error('The dataset has no obs to add to.');
+  const modalities = Array.isArray(root.modalities) && isGroup(root.get('mod')) ? root.modalities : null;
+  const unsCellucid = isGroup(root.get('uns')) ? root.get('uns').get('cellucid') : null;
+  const sourceCellucid = isGroup(unsCellucid) ? await readUnsCellucid(unsCellucid, readOptions) : null;
+  const checked = requireCopyChanges(changes, { root, nObs, modalities, sourceCellucid, dataset });
+  const renamed = checked.obs.find(change => change.from !== undefined);
+  if (renamed !== undefined) throw new TypeError(`The obs column '${renamed.from}' is renamed: elements are only added, so nothing is renamed.`);
+  const [removedOf] = Object.keys(checked.modalityUns);
+  if (removedOf !== undefined) throw new TypeError(`An uns key of the modality '${removedOf}' is removed by the changes: elements are only added.`);
+
+  // What each change writes, by the path of the element it is.
+  const varModality = modalities === null ? null : checked.varModality;
+  const varSlot = slotOnGeneAxis('var', checked.varAxis);
+  const given = new Map();
+  const { layout } = await readPriorityLayout(root, nObs, readOptions);
+  const order = layout === null || checked.obs.length === 0 ? null : await layout.order();
+  for (const change of placedColumns(checked.obs, order, nObs)) {
+    given.set(elementPath({ slot: 'obs', key: change.name }), { column: change.column, role: 'cell', rows: nObs });
+  }
+  for (const change of checked.var) {
+    const path = elementPath({ slot: varSlot, key: change.name, modality: varModality });
+    given.set(path, { column: change.column, role: 'whole', rows: frameRows(root.get(path.slice(0, path.lastIndexOf('/')))) ?? 0 });
+  }
+  for (const [key, value] of Object.entries(checked.uns)) {
+    if (value === null) throw new TypeError(`uns['${key}'] is removed by the changes: elements are only added.`);
+    given.set(elementPath({ slot: 'uns', key }), { value });
+  }
+  const named = elements.map(element => ({ slot: element.slot, key: element.key, modality: element.modality ?? null }));
+  const paths = named.map(element => elementPath(element));
+  if (new Set(paths).size !== paths.length) throw new TypeError('An element is named twice among the elements to write.');
+  for (const path of given.keys()) {
+    if (!paths.includes(path)) throw new TypeError(`The changes write ${path}, which is not among the elements to write.`);
+  }
+  for (const path of paths) {
+    if (!given.has(path) && (root.get(path) ?? null) === null) throw new TypeError(`${path} is not an element of the dataset to write.`);
+  }
+  return { root, elements: named, paths, given, sourceCellucid, cellucid: checked.cellucid, nObs, modalities, notes: [...checked.notes] };
+}
+
+/**
+ * Write prepared elements (`prepareAnnDataElements`) through `writer`, each
+ * at its path, as a copy writes it (`copyNode`; a change's column as
+ * `copyFrame` writes one, its `uns` value as `copyUns` does). An `uns`
+ * element the reader cannot read is left out with a note, as a copy leaves
+ * it out; anything else unreadable fails in the reader's words.
+ *
+ * @param {PreparedElements} prepared
+ * @param {import('./ready-writer.js').ReadyElementWriter} writer
+ * @param {{readOptions?: Object, budgetBytes?: number, slabBytes?: number,
+ *   onProgress?: ((progress: {done: number, total: number}) => void)|null}} [options] - As `writeAnnDataCopy`'s
+ * @returns {Promise<{written: Array<{slot: string, key: string, modality: string|null}>, notes: string[]}>}
+ *   `written`: the elements written, in their order; `notes`: what was not written as it is
+ */
+export async function writeAnnDataElements(prepared, writer, { readOptions = {}, budgetBytes = SLAB_BYTES, slabBytes = SLAB_BYTES, onProgress = null } = {}) {
+  const { root, elements, paths, given, nObs, modalities } = prepared;
+  const signal = readOptions.signal ?? null;
+  const context = {
+    writer,
+    readOptions,
+    signal,
+    budgetBytes,
+    slabBytes,
+    notes: [...prepared.notes],
+    done: 0,
+    total: paths.reduce((sum, path) => sum + (given.has(path) ? given.get(path).rows ?? 0 : valuesBelow(root.get(path))), 0),
+    onProgress,
+    levels: null,
+  };
+  const activity = readOptions.activity ?? null;
+  context.progress = count => {
+    context.done = Math.min(context.total, context.done + count);
+    activity?.progress(context.done, context.total);
+    onProgress?.({ done: context.done, total: context.total });
+  };
+  const written = [];
+  for (let index = 0; index < elements.length; index++) {
+    throwIfAborted(signal);
+    const element = elements[index];
+    const path = paths[index];
+    const change = given.get(path);
+    if (change?.column !== undefined) {
+      await writer.column(path, change.column, change.role);
+      context.progress(change.rows);
+    } else if (change !== undefined) {
+      await writer.unsValue(path, change.value);
+    } else {
+      const prefix = element.modality === null ? '' : `mod/${element.modality}`;
+      const group = prefix === '' ? root : root.get(prefix);
+      const nRows = prefix === '' ? nObs : modalities.find(modality => modality.name === element.modality)?.nCells ?? frameRows(group.get('obs'));
+      const anndata = { group, prefix, nRows, isExpression: expressionMatrixOf(group, nRows), prefixCounts: null, countsWritten: false, frameChanges: new Map() };
+      if (!(await copyNode(root.get(path), path, prefix === '' ? path : path.slice(prefix.length + 1), context, anndata))) continue;
+    }
+    written.push(element);
+  }
+  activity?.progress(context.total, context.total);
+  onProgress?.({ done: context.total, total: context.total });
+  return { written, notes: context.notes };
+}
+
 /** Values every array below `node` holds (what a copy reads once), for its progress. */
 function valuesBelow(node, mudataRoot = null) {
   if (isArrayNode(node)) return node.shape.reduce((product, extent) => product * extent, 1);
@@ -282,10 +430,13 @@ function expressionMatrixOf(group, nRows) {
  * stays exact), less an HDF5 attribute of raw bytes (an object reference,
  * as anndata 0.7 pointed a categorical at its categories): an address in
  * the source file, which means nothing in another. Each one left out is
- * noted (`context.notes`).
+ * noted (`context.notes`). The mark of a save into a folder
+ * (`IN_PLACE_ATTRIBUTE`) is left out unsaid: it names that folder's
+ * element, and the writer that marks what it writes adds its own.
  */
 function attributesOf(node, context = null) {
   const attrs = { ...(node?.attrs ?? {}) };
+  delete attrs[IN_PLACE_ATTRIBUTE];
   for (const key of Object.keys(attrs)) {
     if (node.attributeType?.(key)?.dtype?.kind !== 'opaque') continue;
     delete attrs[key];
@@ -770,10 +921,12 @@ async function copyMuData(root, modalities, nObs, context, { obsChanges, changes
   writer.group('mod', { ...attributesOf(mod, context), 'mod-order': names });
   const { varModality } = changes;
   for (let m = 0; m < names.length; m++) {
+    const removed = changes.modalityUns[names[m]] ?? null;
     await copyAnnData(groups[m], `mod/${names[m]}`, context, {
       nRows: modalities[m].nCells,
       varChanges: names[m] === varModality ? changes.var : [],
       varAxis: changes.varAxis,
+      uns: removed === null ? null : { values: removed, cellucid: null },
     });
   }
 }

@@ -24,7 +24,14 @@
  *   relabel adds) and a field made from highlight pages' categories beyond
  *   its pages (`category-state.js` `carriedCategoryState`,
  *   `user-defined-fields.js` `pageFieldPalette`, `overlay-internals.js`);
+ * - a computed labeling's categories beside those it carries of the field it
+ *   refined (`app/compute/carried-colors.js`);
  * - a new highlight page (`highlight-manager.js`).
+ *
+ * A batch of choices, each beside the ones before it (`fillDistinctColors`,
+ * `settleDistinctCategoryColors`), converts each color to OKLab once and
+ * compares each candidate with each taken color once: a refinement landing
+ * at full size gives its new categories within a frame.
  *
  * It does not apply to a file's categories opening in Cellucid's category
  * sequence by their place (`palettes.js` `getCategoryColor`): a category's
@@ -45,12 +52,13 @@ export const MIN_DISTINCT_COLOR_DISTANCE = 0.08;
 const toLinear = channel => (channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4));
 
 /**
- * An sRGB color (channels from 0 to 1) in OKLab.
+ * An sRGB color (channels from 0 to 1) in OKLab: two colors' distance is the
+ * Euclidean distance of theirs.
  *
  * @param {ArrayLike<number>} rgb
  * @returns {[number, number, number]} L, a, b
  */
-function oklabOf(rgb) {
+export function oklabOf(rgb) {
   const r = toLinear(rgb[0]);
   const g = toLinear(rgb[1]);
   const b = toLinear(rgb[2]);
@@ -64,17 +72,8 @@ function oklabOf(rgb) {
   ];
 }
 
-/**
- * How different two sRGB colors (channels from 0 to 1) look: their OKLab
- * distance.
- *
- * @param {ArrayLike<number>} first
- * @param {ArrayLike<number>} second
- * @returns {number}
- */
-export function colorDistance(first, second) {
-  const a = oklabOf(first);
-  const b = oklabOf(second);
+/** The Euclidean distance of two OKLab colors. */
+function labDistance(a, b) {
   // Colour differences are bounded, so the sum of squares neither
   // overflows nor underflows where hypot would rescale.
   const dl = a[0] - b[0];
@@ -83,21 +82,114 @@ export function colorDistance(first, second) {
   return Math.sqrt(dl * dl + da * da + db * db);
 }
 
-function nearest(color, taken) {
+/** The distance from `lab` to the nearest of `labs` (Infinity for none). */
+function nearest(lab, labs) {
   let closest = Infinity;
-  for (const other of taken) closest = Math.min(closest, colorDistance(color, other));
+  for (const other of labs) closest = Math.min(closest, labDistance(lab, other));
   return closest;
 }
 
 /**
- * Whether `color` can be told apart from every color in `taken`.
- *
- * @param {ArrayLike<number>} color
- * @param {Iterable<ArrayLike<number>>} taken
- * @returns {boolean}
+ * The colors in use and a sequence's candidates beside them, for a batch of
+ * choices each beside the ones before it (`distinctColor`). Every color is
+ * converted to OKLab once, and each candidate keeps its distance to the
+ * nearest taken color with how many taken colors that covers: colors are
+ * only ever added, so a candidate's nearest distance only falls, and a later
+ * choice compares it with the colors added since. A batch of n choices
+ * beside t colors thus compares each candidate with each color at most once,
+ * where choosing afresh compared up to n · (designed + 2t) candidates with
+ * every color.
  */
-export function isDistinctColor(color, taken) {
-  return nearest(color, taken) >= MIN_DISTINCT_COLOR_DISTANCE;
+class DistinctChooser {
+  /**
+   * @param {Iterable<ArrayLike<number>>} taken - Colors in use, channels 0 to 1
+   * @param {(index: number) => ArrayLike<number>} sequence
+   * @param {number} designed - How many of `sequence`'s colors are designed
+   */
+  constructor(taken, sequence, designed) {
+    /** @type {Array<[number, number, number]>} */
+    this.labs = Array.from(taken, oklabOf);
+    this.sequence = sequence;
+    this.designed = designed;
+    /** @type {Array<[number, number, number]>} By candidate: its OKLab. */
+    this.candidateLabs = [];
+    /** @type {number[]} By candidate: its distance to the nearest of the first `scanned` taken colors. */
+    this.closest = [];
+    /** @type {number[]} */
+    this.scanned = [];
+  }
+
+  /**
+   * Candidate `index`'s distance to the nearest taken color, or, once that
+   * falls to `floor` or under, the distance found then (the scan resumes
+   * there on a later call).
+   *
+   * @param {number} index
+   * @param {number} [floor]
+   */
+  candidateDistance(index, floor = -Infinity) {
+    const lab = (this.candidateLabs[index] ??= oklabOf(this.sequence(index)));
+    let closest = this.closest[index] ?? Infinity;
+    let scanned = this.scanned[index] ?? 0;
+    for (; scanned < this.labs.length && closest > floor; scanned++) closest = Math.min(closest, labDistance(lab, this.labs[scanned]));
+    this.closest[index] = closest;
+    this.scanned[index] = scanned;
+    return closest;
+  }
+
+  /** A fresh copy of candidate `index`, taken. */
+  take(index) {
+    const color = this.sequence(index);
+    this.labs.push(this.candidateLabs[index]);
+    return /** @type {[number, number, number]} */ ([color[0], color[1], color[2]]);
+  }
+
+  /**
+   * `preferred` when it can be told apart from every taken color, else the
+   * sequence's choice (`distinctColor`); taken.
+   *
+   * @param {ArrayLike<number>|null} preferred
+   * @returns {[number, number, number]}
+   */
+  choose(preferred) {
+    if (preferred !== null) {
+      const lab = oklabOf(preferred);
+      if (nearest(lab, this.labs) >= MIN_DISTINCT_COLOR_DISTANCE) {
+        this.labs.push(lab);
+        return [preferred[0], preferred[1], preferred[2]];
+      }
+    }
+    return this.fromSequence();
+  }
+
+  /**
+   * The sequence's color of `place` when it can be told apart from every
+   * taken color, else the sequence's choice; taken.
+   *
+   * @param {number} place
+   * @returns {[number, number, number]}
+   */
+  chooseAt(place) {
+    return this.candidateDistance(place) >= MIN_DISTINCT_COLOR_DISTANCE ? this.take(place) : this.fromSequence();
+  }
+
+  /** The first candidate told apart from every taken color, else the farthest; taken. */
+  fromSequence() {
+    const count = this.designed + 2 * this.labs.length + 2;
+    let best = 0;
+    let bestDistance = -1;
+    for (let index = 0; index < count; index++) {
+      // A candidate as near as the best so far to some taken color can be
+      // neither told apart nor the farthest: its scan stops there.
+      const distance = this.candidateDistance(index, bestDistance);
+      if (distance >= MIN_DISTINCT_COLOR_DISTANCE) return this.take(index);
+      if (distance > bestDistance) {
+        best = index;
+        bestDistance = distance;
+      }
+    }
+    return this.take(best);
+  }
 }
 
 /**
@@ -108,6 +200,9 @@ export function isDistinctColor(color, taken) {
  * as many of the colors after them as there are taken ones and more; when
  * none of those can be told apart (more colors than the eye separates), the
  * one farthest from the taken colors. A fresh `[r, g, b]` the caller owns.
+ * A batch of choices, each beside the ones before it, is
+ * `fillDistinctColors` or `settleDistinctCategoryColors`, which compare each
+ * color with each candidate once for the whole batch.
  *
  * @param {ReadonlyArray<ArrayLike<number>>} taken - Colors in use, channels 0 to 1
  * @param {ArrayLike<number>|null} preferred
@@ -116,20 +211,22 @@ export function isDistinctColor(color, taken) {
  * @returns {[number, number, number]}
  */
 export function distinctColor(taken, preferred, sequence = getCategoryColor, designed = getCategoryColorSeedCount()) {
-  if (preferred !== null && isDistinctColor(preferred, taken)) return [preferred[0], preferred[1], preferred[2]];
-  const candidates = designed + 2 * taken.length + 2;
-  let best = null;
-  let bestDistance = -1;
-  for (let index = 0; index < candidates; index++) {
-    const candidate = sequence(index);
-    const distance = nearest(candidate, taken);
-    if (distance >= MIN_DISTINCT_COLOR_DISTANCE) return [candidate[0], candidate[1], candidate[2]];
-    if (distance > bestDistance) {
-      best = candidate;
-      bestDistance = distance;
-    }
-  }
-  return [best[0], best[1], best[2]];
+  return new DistinctChooser(taken, sequence, designed).choose(preferred);
+}
+
+/**
+ * Colors for categories in order, some given: each given color stays, and
+ * each missing one (null) takes, in order, its place's color in Cellucid's
+ * category sequence when that can be told apart from every given color and
+ * the ones taken before it, else `distinctColor`'s. A category's color thus
+ * depends only on the given colors and the categories before it.
+ *
+ * @param {ReadonlyArray<[number, number, number]|null>} given - Channels 0 to 1, a category each
+ * @returns {Array<[number, number, number]>}
+ */
+export function fillDistinctColors(given) {
+  const chooser = new DistinctChooser(given.filter(color => color !== null), getCategoryColor, getCategoryColorSeedCount());
+  return given.map((color, place) => (color !== null ? color : chooser.chooseAt(place)));
 }
 
 /**
@@ -146,18 +243,18 @@ export function distinctColor(taken, preferred, sequence = getCategoryColor, des
 export function settleDistinctCategoryColors(colors, settle) {
   const count = colors.length / 3;
   const rgbAt = index => [colors[index * 3] / 255, colors[index * 3 + 1] / 255, colors[index * 3 + 2] / 255];
-  const taken = [];
+  const kept = [];
   const settled = [];
   for (let index = 0; index < count; index++) {
     if (settle(index)) settled.push(index);
-    else taken.push(rgbAt(index));
+    else kept.push(rgbAt(index));
   }
+  const chooser = new DistinctChooser(kept, getCategoryColor, getCategoryColorSeedCount());
   for (const index of settled) {
-    const color = distinctColor(taken, rgbAt(index));
+    const color = chooser.choose(rgbAt(index));
     colors[index * 3] = Math.round(color[0] * 255);
     colors[index * 3 + 1] = Math.round(color[1] * 255);
     colors[index * 3 + 2] = Math.round(color[2] * 255);
-    taken.push(color);
   }
   return colors;
 }

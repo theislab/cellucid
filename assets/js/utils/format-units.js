@@ -181,17 +181,24 @@ export function formatDuration(ms) {
  * `compact`: in its largest unit, for the narrowest places ("~12 min",
  * "~1.3 h"; under a minute as above).
  *
+ * The time is rounded up to the second first and each unit chosen for the
+ * rounded value: 59.5 s is "~1 min" (compact), 59 min 30 s "~1 h", never
+ * "~60 s" or "~60 min".
+ *
  * @param {number} ms
  * @param {{compact?: boolean}} [options]
  * @returns {string}
  */
 export function formatRemaining(ms, { compact = false } = {}) {
   if (ms < 1000) return '<1 s';
-  if (ms < 60_000) return `~${Math.ceil(ms / 1000)} s`;
-  if (!compact) return `~${formatDuration(ms)}`;
-  if (ms < 3_600_000) return `~${Math.round(ms / 60_000)} min`;
-  const hours = ms / 3_600_000;
-  return `~${hours < 10 ? Math.round(hours * 10) / 10 : Math.round(hours)} h`;
+  const seconds = Math.ceil(ms / 1000);
+  if (seconds < 60) return `~${seconds} s`;
+  if (!compact) return `~${formatDuration(seconds * 1000)}`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `~${minutes} min`;
+  // Tenths of an hour below ten hours, whole hours from ten: 9.96 h is "~10 h", not "~10.0 h".
+  const tenths = Math.round(seconds / 360);
+  return `~${tenths < 100 ? tenths / 10 : Math.round(seconds / 3600)} h`;
 }
 
 /**
@@ -436,18 +443,13 @@ export function formatAgo(at, now, locale = undefined) {
   if (at === null || at === undefined) return { short: '', long: 'at a time not kept' };
   const elapsed = Math.max(0, now - at);
   if (elapsed < 45_000) return { short: 'now', long: 'just now' };
-  if (elapsed < HOUR) {
-    const n = Math.max(1, Math.round(elapsed / MINUTE));
-    return { short: `${n} min`, long: `${n} ${countNoun(n, 'minute')} ago` };
-  }
-  if (elapsed < DAY) {
-    const n = Math.round(elapsed / HOUR);
-    return { short: `${n} h`, long: `${n} ${countNoun(n, 'hour')} ago` };
-  }
-  if (elapsed < 7 * DAY) {
-    const n = Math.round(elapsed / DAY);
-    return { short: `${n} d`, long: `${n} ${countNoun(n, 'day')} ago` };
-  }
+  // Each count is rounded first and its unit chosen for the rounded count: 59 min 40 s ago is "1 h", not "60 min".
+  const minutes = Math.max(1, Math.round(elapsed / MINUTE));
+  if (minutes < 60) return { short: `${minutes} min`, long: `${minutes} ${countNoun(minutes, 'minute')} ago` };
+  const hours = Math.round(elapsed / HOUR);
+  if (hours < 24) return { short: `${hours} h`, long: `${hours} ${countNoun(hours, 'hour')} ago` };
+  const days = Math.round(elapsed / DAY);
+  if (days < 7) return { short: `${days} d`, long: `${days} ${countNoun(days, 'day')} ago` };
   const date = new Date(at);
   return {
     short: formatterOf(locale, 'day').format(date),

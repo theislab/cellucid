@@ -11,6 +11,8 @@
  *   selection replaced whole; PCA's refusals;
  * - the keys a run writes: a stored key never replaced, a computed one
  *   replaced or kept as asked; the scope of a modality's matrix;
+ * - a ladder of Leiden resolutions handed over (`helpers/compute-ladder.mjs`;
+ *   shared in the core run);
  * - a latent row that is not finite left out and counted;
  * - stopped while it waits, while it computes, while it lands and while
  *   its pass waits for a block, and failed in a worker, in a read and in the
@@ -39,7 +41,7 @@ import { mcpToolOf, toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
 import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
-import { citesOf, keysAt, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
+import { citesOf, keysAt, referenceName, referenceOf, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
 import { flavorWords } from '../assets/js/app/compute/methods/highly-variable-genes.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
@@ -63,6 +65,7 @@ import {
 import {
   PASS_GENES, countsHeld, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts,
 } from './helpers/compute-counts.mjs';
+import { assertLadderRunsAlone } from './helpers/compute-ladder.mjs';
 import { until } from './helpers/until.mjs';
 
 test('a UMAP reads the graph a run made and starts from the latent space that graph was made from; a file\'s graph names its own', async t => {
@@ -116,6 +119,8 @@ test('a key the file stores is never replaced; a computed key is replaced or kep
   await assert.rejects(page.act('compute.leiden', { graph: 'no_graph' }), error => error instanceof ActionRefused && error.code === 'no-target' && error.missing.name === 'no_graph');
   await assert.rejects(page.act('compute.umap', { min_dist: 5 }), error => error instanceof ActionRefused && error.code === 'bad-params');
 });
+
+test('handed: a ladder of resolutions is one step on one place of the queue that lands a result a resolution, each the bytes, recipe and name of a run of that resolution alone', t => assertLadderRunsAlone(t, false));
 
 test('a scope on a modality\'s matrix is the cells it measured: the reader is told the scope a price names, and a scope of none of them is refused', async t => {
   const n = 600;
@@ -369,9 +374,11 @@ test('the reads and the removal: a result by any element it wrote, what was comp
   await assert.rejects(page.act('compute.result', { result: 'obs/leiden', component: 1 }), /has no loadings/);
   assert.equal(read.elements[0].categories.reduce((sum, category) => sum + category.cells, 0) + (read.elements[0].cells_without_value ?? 0), page.n);
   // The graph it read, made by the run: named by the key it has, left to Automatic in what was asked.
-  assert.equal(read.scanpy, methodOf('leiden').code({ ...methodOf('leiden').options.defaults(), graph: 'connectivities' }));
+  assert.equal(read.reference, 'scanpy');
+  assert.equal(read.reference_line, methodOf('leiden').code({ ...methodOf('leiden').options.defaults(), graph: 'connectivities' }));
   assert.equal(read.summary.clusters, read.elements[0].categories.length);
-  assert.deepEqual(compute.result('obs/leiden').summaryRows.map(row => row.key), methodOf('leiden').summary.map(entry => entry.key));
+  // Of every cell: the numbers that recipe answers (no refinement's).
+  assert.deepEqual(compute.result('obs/leiden').summaryRows.map(row => row.key), methodOf('leiden').summary.filter(entry => entry.when === null || entry.when({})).map(entry => entry.key));
   await assert.rejects(page.act('compute.result', { result: 'obs/none' }), error => error instanceof ActionRefused && error.code === 'no-target');
   // A graph of the groups names the groups it is of, and counts no cells of them: no element of it says a category
   // with cells; its numbers are its connectivity table, the strongest pair first.
@@ -725,15 +732,18 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
   assert.ok(named.has('obsm/X_umap'));
 
   // What each step says is of the recipe that ran: Automatic, asked, is said as what the run took. The step's label,
-  // the scanpy line its details and compute.result answer, and its cite are the recipe's, the cites apart by "; ".
+  // what it stands for and its lines (titled by its name) as its details and compute.result answer them, and its cite
+  // are the recipe's, the cites apart by "; ".
   const snapshot = page.history.snapshot();
   const recorded = (snapshot.trackers.find(each => each.id === snapshot.activeTracker) ?? snapshot.trackers[0]).steps;
   for (const [result, element] of [[selection, 'var/highly_variable'], [pca, 'obsm/X_pca']]) {
     const method = methodOf(result.method);
     const params = resolvedParams(method, result.asked.params, result.recipe.params);
     const read = await page.act('compute.result', { result: element });
-    assert.equal(read.scanpy, method.code(params, inputsRead(result.recipe, id => indexOf(page.computed.value()).byId.get(id))), `${method.id}: its scanpy line is its recipe's`);
-    assert.equal(page.compute.result(element).scanpy, read.scanpy, `${method.id}: the details show the line an agent reads`);
+    assert.equal(read.reference_line, method.code(params, inputsRead(result.recipe, id => indexOf(page.computed.value()).byId.get(id))), `${method.id}: its lines are its recipe's`);
+    assert.equal(read.reference, referenceName(referenceOf(method, params)), `${method.id}: named as what its recipe stands for`);
+    const details = page.compute.result(element);
+    assert.deepEqual([details.reference, details.referenceLine, details.differsFromReference], [read.reference, read.reference_line, read.differs_from_reference], `${method.id}: the details show what an agent reads`);
     assert.deepEqual(read.cite, citesOf(method, params).map(entry => `${entry.text} doi:${entry.doi}`));
     const step = recorded.find(each => each.type === method.action);
     const said = Object.entries(result.recipe.params).filter(([, value]) => value === null || typeof value !== 'object' || Array.isArray(value));
@@ -743,9 +753,11 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
     assert.equal(step.outcome.cite, citesOf(method, params).map(entry => `${entry.text} doi:${entry.doi}`).join('; '));
   }
   assert.equal(selection.recipe.params.flavor, 'deviance', 'Automatic on counts is the deviance');
+  // The deviance stands for scry, PCA for scanpy: each is titled by its own.
+  assert.deepEqual([(await page.act('compute.result', { result: 'var/highly_variable' })).reference, (await page.act('compute.result', { result: 'obsm/X_pca' })).reference], ['scry', 'scanpy']);
   assert.ok(recorded.find(each => each.type === 'compute.highly-variable-genes').label.includes(flavorWords('deviance')));
   const pcaRead = await page.act('compute.result', { result: 'obsm/X_pca' });
-  assert.ok(pcaRead.scanpy.includes(`target_sum=${pca.recipe.params.target_sum}`), pcaRead.scanpy);
+  assert.ok(pcaRead.reference_line.includes(`target_sum=${pca.recipe.params.target_sum}`), pcaRead.reference_line);
   assert.equal(pcaRead.cite.length, 2, 'PCA of log1p values cites its two papers, not Pearson residuals\' paper');
 });
 

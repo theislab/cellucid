@@ -168,7 +168,10 @@ test('a method\'s kernel refuses a recipe by a code, its words are the method\'s
       // Each fact a number of its own, so the sentence's own words lie between them; a phrase is three words or more.
       let next = 7919;
       const facts = new Proxy({}, { get: () => next++ });
-      const phrases = words(facts).split(/\d[\d,.]*/).map(part => part.trim()).filter(part => part.split(/\s+/).length >= 3);
+      // What a run read of each input, as its fills answer it: a labeling's categories each a number too.
+      const categories = new Proxy([], { get: () => next++ });
+      const read = Object.fromEntries(method.inputs.map(input => [input.role, { codes: { categories } }]));
+      const phrases = words(facts, read).split(/\d[\d,.]*/).map(part => part.trim()).filter(part => part.split(/\s+/).length >= 3);
       if (phrases.length === 0) gaps.push(`${method.id}: its refusal '${refusal}' says no words`);
       for (const phrase of phrases) {
         for (const [file, printed] of code) if (printed.includes(phrase)) gaps.push(`${method.id}: its refusal '${refusal}' is said in ${file} ("${phrase}"), which its kept results are stamped with`);

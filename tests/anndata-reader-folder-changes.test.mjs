@@ -1,0 +1,349 @@
+/**
+ * After a save into a Zarr folder of this computer in place
+ * (`data/anndata/write/in-place.js`): the reader takes the folder as the
+ * save left it (`AnnDataReader.adoptFolderChanges`, through the reader
+ * worker's `writeInPlace`), with no reopen.
+ *
+ * - The store takes the files written and the paths removed and reads its
+ *   metadata again (`formats/zarr/open.js` `refresh`): every array none of
+ *   whose files changed is the node it was (what was read and cached of it
+ *   stays); a node of the tree before refuses to read a file that changed.
+ * - The elements written are the file's own: they leave the mount, the
+ *   same values under the same keys; the result whose elements the file
+ *   holds whole has its bytes let go from the computed store.
+ * - The folder's identity is made again, as a later opening of the folder
+ *   makes it, and what is kept of the folder in this browser is filed under
+ *   it: the gene index runs (`transcode/space.js` `refileKept`) and the
+ *   computed results (`kept/computed-store.js` `refile`), which a later
+ *   opening finds.
+ * - A second save, planned against the folder as the reader now has it,
+ *   finds the folder as read; a result is presented in the place of an
+ *   element an earlier save wrote, and a save replaces it there; a removed
+ *   element leaves the dataset; the file's own element keeps its key.
+ */
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
+import { openDatasetStore, refreshFolderStore } from '../assets/js/data/anndata/open.js';
+import { IN_PLACE_ATTRIBUTE, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
+import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { folderFilesAfter } from '../assets/js/formats/zarr/stores/directory.js';
+import { annData, categorical, dataFrame, dense, mapping, sparse, strings, zarrEntries } from './helpers/anndata-store.mjs';
+import { folderFiles, folderHandle, scratchFolder } from './helpers/folder-handle.mjs';
+import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { until } from './helpers/until.mjs';
+
+const N_OBS = 600;
+const N_VARS = 40;
+
+/** A cell-major AnnData: a CSR X (its gene index is kept in this browser), a labeling, a layout. */
+function folderTree() {
+  const indptr = [0];
+  const indices = [];
+  const data = [];
+  for (let cell = 0; cell < N_OBS; cell++) {
+    for (let gene = 0; gene < N_VARS; gene++) {
+      if ((cell * 7 + gene * 3) % 5 === 0) {
+        indices.push(gene);
+        data.push(1 + ((cell + gene) % 9));
+      }
+    }
+    indptr.push(data.length);
+  }
+  const X = sparse({ format: 'csr', indptr: Int32Array.from(indptr), indices: Int32Array.from(indices), data: Float32Array.from(data), shape: [N_OBS, N_VARS] });
+  return annData({
+    X,
+    obs: dataFrame({
+      _index: strings(Array.from({ length: N_OBS }, (_, i) => `c${i}`)),
+      cell_type: categorical(Int8Array.from({ length: N_OBS }, (_, i) => i % 4), ['a', 'b', 'c', 'd']),
+    }, { columnOrder: ['cell_type'] }),
+    var: dataFrame({ _index: strings(Array.from({ length: N_VARS }, (_, g) => `g${g}`)) }),
+    obsm: mapping({ X_umap: dense(Float32Array.from({ length: N_OBS * 2 }, (_, i) => i / 10), [N_OBS, 2]) }),
+    uns: mapping({}),
+  });
+}
+
+/** The tree written as a consolidated Zarr v2 folder, `<scratch>/cells.zarr`, as anndata writes one. */
+function writeFolder(scratch) {
+  const directory = path.join(scratch, 'cells.zarr');
+  const entries = zarrEntries(folderTree());
+  const metadata = {};
+  for (const [key, bytes] of entries) {
+    if (/(^|\/)\.z(group|array|attrs)$/.test(key)) metadata[key] = JSON.parse(new TextDecoder().decode(bytes));
+  }
+  const sorted = Object.fromEntries(Object.keys(metadata).sort().map(key => [key, metadata[key]]));
+  entries.set('.zmetadata', new TextEncoder().encode(JSON.stringify({ metadata: sorted, zarr_consolidated_format: 1 }, null, 4)));
+  for (const [key, bytes] of entries) {
+    const target = path.join(directory, ...key.split('/'));
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, bytes);
+  }
+  return directory;
+}
+
+/** The folder as a page picks it: its files keyed below its own name. */
+function folderSource(directory) {
+  const name = path.basename(directory);
+  return { files: new Map([...folderFiles(directory)].map(([key, file]) => [`${name}/${key}`, file])), rootName: name };
+}
+
+/** A tab's reader worker, called as the page's client calls it; the page holds each kept directory it is told of. */
+function readerWorker(t) {
+  let handle = null;
+  handle = createAnnDataReaderHandler({
+    post: message => {
+      if (message?.event === 'transcoded' && message.state === 'complete') queueMicrotask(() => handle({ storeHeld: message.directory }));
+    },
+  });
+  let next = 1;
+  const call = async (method, ...args) => {
+    const { reply } = await handle({ id: next++, method, args });
+    if (reply.error) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    return reply.result;
+  };
+  t.after(() => call('close').catch(() => {}));
+  return call;
+}
+
+const idOf = digit => digit.repeat(64);
+const recipeOf = method => ({ method, params: {}, inputs: [], scope: { cells: null, n: N_OBS }, seed: 0, keys: {} });
+const leidenCodes = shift => Int32Array.from({ length: N_OBS }, (_, i) => (i + shift) % 3);
+
+/** Keep a result of `elements` in the open dataset's computed store; the elements as a mount names them. */
+async function keepResult(call, id, method, specs) {
+  const claim = await call('computedClaim', id);
+  const elements = [];
+  for (const spec of specs) elements.push(await call('computedPut', claim.write, spec));
+  await call('computedFinish', claim.write, { recipe: recipeOf(method), method, summary: {}, made: { ms: 1 } });
+  return { id, scope: { digest: null, cells: null }, elements: elements.map(({ slot, key, modality, form, about }) => ({ slot, key, modality, form, about })) };
+}
+
+const leidenSpec = shift => ({ slot: 'obs', key: 'leiden', role: 'final', column: { kind: 'categorical', codes: leidenCodes(shift), categories: ['0', '1', '2'], ordered: false } });
+const layoutSpec = { slot: 'obsm', key: 'X_new', role: 'final', array: { values: Float32Array.from({ length: N_OBS * 2 }, (_, i) => i / 3), shape: [N_OBS, 2] } };
+
+/** `uns['cellucid']['computed']` as a copy records results written: each id with its method, recipe and keys. */
+const computedRecord = results => JSON.stringify(results.map(({ id, method, keys }) => ({ id, method, recipe: recipeOf(method), keys })));
+
+
+test('the reader takes what a save into the folder wrote: the file\'s own from then on, no reopen, and what is kept of the folder filed under its new identity', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-changes-'));
+  const call = readerWorker(t);
+  await call('open', { source: folderSource(directory) });
+
+  // A gene read builds X's gene index, kept in this browser under the folder's identity.
+  const gene = await call('getMatrixColumn', 'X', 3);
+  await until(async () => (await call('geneReadPlan', 'X')).built === true, 'the gene index built');
+
+  // Two results: one the save writes, and one it does not (kept in the store all the same).
+  const written = await keepResult(call, idOf('a'), 'leiden', [leidenSpec(0), layoutSpec]);
+  const kept = await keepResult(call, idOf('b'), 'pca', [{ slot: 'obsm', key: 'X_pca', role: 'intermediate', array: { values: new Float32Array(N_OBS * 3).fill(0.5), shape: [N_OBS, 3] } }]);
+  await call('computedRefer', { id: 'tab:folder-changes', kind: 'tab', lock: null }, [written.id, kept.id], []);
+  await call('mount', [written]);
+  const before = await call('getObsField', 'leiden', null, null, 'decide');
+
+  const reply = await call('writeInPlace', folderHandle(directory), {
+    write: [{ slot: 'obs', key: 'leiden', modality: null, id: written.id }, { slot: 'obsm', key: 'X_new', modality: null, id: written.id }],
+    changes: { cellucid: { computed: computedRecord([{ id: written.id, method: 'leiden', keys: ['obs/leiden', 'obsm/X_new'] }]) } },
+  }, null, null);
+
+  // The elements written are the file's own, under the same keys and with the same values; nothing is mounted.
+  assert.deepEqual(reply.mount.results, [], 'the result written whole left the mount');
+  assert.deepEqual(reply.mount.removed, []);
+  assert.equal(reply.mount.obsKeys.filter(key => key === 'leiden').length, 1);
+  const after = await call('getObsField', 'leiden', null, null, 'decide');
+  assert.deepEqual([...after.codes], [...before.codes]);
+  assert.deepEqual(after.categories, before.categories);
+  assert.deepEqual([...(await call('getMatrixColumn', 'X', 3)).column], [...gene.column], 'genes read as before');
+  const metadata = await call('getDatasetMetadata');
+  assert.deepEqual(JSON.parse(metadata.cellucid.computed).map(entry => entry.id), [written.id], 'the file\'s record of results is read again');
+  assert.deepEqual(reply.files instanceof Map ? [...reply.files.keys()].filter(key => key.startsWith('obs/leiden/')).length > 0 : false, true);
+
+  // Its values are the file's: nothing refers to the result's bytes, and they are let go; the other result stays.
+  await until(async () => (await call('computedRecord', written.id)) === null, 'the bytes of the result the file holds whole gone');
+  assert.notEqual(await call('computedRecord', kept.id), null);
+
+  // A second save, planned against the folder as the reader has it now, finds the folder as read.
+  await call('writeInPlace', folderHandle(directory), {
+    write: [{ slot: 'obs', key: 'mine', modality: null, id: 'column-mine' }],
+    changes: { obs: [{ name: 'mine', column: { kind: 'numbers', values: Float32Array.from({ length: N_OBS }, (_, i) => i) } }] },
+  }, null, null);
+
+  // A later opening of the folder (another tab's worker, the files read anew) is filed where the save left what is
+  // kept of the folder: the result not written, and the gene index, are found there.
+  const later = readerWorker(t);
+  await later('open', { source: folderSource(directory) });
+  assert.equal((await later('computedRecord', kept.id))?.id, kept.id, 'the kept result is found under the folder\'s new identity');
+  assert.equal((await later('geneReadPlan', 'X')).built, true, 'the kept gene index is found under the folder\'s new identity');
+  const fileKeys = new Set((await keptCatalog(disk.environment).list()).map(record => record.fileKey));
+  assert.equal(fileKeys.size, 1, 'nothing is left filed under an identity the folder no longer has');
+  const holders = await keptCatalog(disk.environment).holders();
+  assert.ok(holders.length > 0 && holders.every(holder => fileKeys.has(holder.fileKey)), 'the holders of its results moved with them');
+});
+
+test('a key an earlier save into the folder wrote is Cellucid\'s, not the file\'s own, while both its marks name it: a run may take it', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-keys-'));
+  const call = readerWorker(t);
+  await call('open', { source: folderSource(directory) });
+  const own = await call('storedKeys', 'obs');
+  const written = await keepResult(call, idOf('c'), 'leiden', [leidenSpec(1)]);
+  await call('mount', [written]);
+  await call('writeInPlace', folderHandle(directory), {
+    write: [{ slot: 'obs', key: 'leiden', modality: null, id: written.id }, { slot: 'obs', key: 'mine', modality: null, id: 'column-mine' }],
+    changes: {
+      obs: [{ name: 'mine', column: { kind: 'numbers', values: Float32Array.from({ length: N_OBS }, (_, i) => i) } }],
+      cellucid: { computed: computedRecord([{ id: written.id, method: 'leiden', keys: ['obs/leiden'] }]) },
+    },
+  }, null, null);
+  // The folder holds both now, marked: neither is a key the file holds of its own.
+  assert.deepEqual(await call('storedKeys', 'obs'), own);
+  // Another program rewrote `mine` (its attributes anew, the mark gone, and the consolidated metadata with them):
+  // it is the file's own from then on.
+  const attributes = path.join(directory, 'obs', 'mine', '.zattrs');
+  const held = JSON.parse(readFileSync(attributes, 'utf8'));
+  delete held[IN_PLACE_ATTRIBUTE];
+  writeFileSync(attributes, JSON.stringify(held));
+  const consolidated = path.join(directory, '.zmetadata');
+  if (existsSync(consolidated)) {
+    const document = JSON.parse(readFileSync(consolidated, 'utf8'));
+    document.metadata['obs/mine/.zattrs'] = held;
+    writeFileSync(consolidated, JSON.stringify(document));
+  }
+  const later = readerWorker(t);
+  await later('open', { source: folderSource(directory) });
+  assert.deepEqual(await later('storedKeys', 'obs'), [...own, 'mine']);
+});
+
+test('the store reads its metadata again: an array none of whose files changed is the node it was, a node of the tree before refuses a changed file, and the identity is a later opening\'s', async t => {
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-refresh-'));
+  const source = folderSource(directory);
+  const opened = await openDatasetStore({ source }, { decodedChunkCacheBytes: 16 * 1024 * 1024 });
+  t.after(() => opened.root.close());
+  const own = opened.stored.get('obs/cell_type/codes');
+  const write = async (root, save) => writeInPlace(root, folderHandle(directory), save, {
+    read: new Map([...source.files].map(([key, file]) => [key.slice('cells.zarr/'.length), file])), zarrFormat: 2,
+  });
+  const leiden = async shift => {
+    const { openZarr, memoryStore } = await import('../assets/js/formats/zarr/index.js');
+    const { ZarrStoreWriter } = await import('../assets/js/formats/zarr/writer.js');
+    const { ReadyElementWriter } = await import('../assets/js/data/anndata/write/ready-writer.js');
+    const files = new Map();
+    const store = new ZarrStoreWriter({ put: async (key, bytes) => { files.set(key, bytes); } }, { format: 2 });
+    const writer = new ReadyElementWriter(store);
+    writer.group('', {});
+    writer.dict('obs');
+    await writer.column('obs/leiden', { kind: 'categorical', codes: Int8Array.from(leidenCodes(shift)), categories: ['0', '1', '2'], ordered: false }, 'cell');
+    await store.finish();
+    return (await openZarr(memoryStore(files))).get('obs/leiden');
+  };
+  const { mountedRoot } = await import('../assets/js/data/anndata/views/mounted.js');
+  const first = await leiden(0);
+  const result = await write(mountedRoot(opened.root, [{ parent: 'obs', key: 'leiden', make: () => first }]), {
+    write: [{ slot: 'obs', key: 'leiden', modality: null, id: 'first' }],
+  });
+  const { opened: now, files } = await refreshFolderStore(opened, source.files, { files: result.files, removed: result.gone });
+  assert.equal(now.stored.get('obs/cell_type/codes'), own, 'an array none of whose files changed is the node it was');
+  assert.equal(now.stored.get('obs/leiden/codes').attrs?.[IN_PLACE_ATTRIBUTE] ?? now.stored.get('obs/leiden').attrs[IN_PLACE_ATTRIBUTE], 'first');
+  assert.deepEqual([...await now.stored.get('obs/leiden/codes').read()], [...leidenCodes(0)]);
+  // The identity a later opening of the folder makes, from its files as they are.
+  const later = folderSource(directory);
+  const fresh = await openDatasetStore({ source: later }, { decodedChunkCacheBytes: 0 });
+  t.after(() => fresh.root.close());
+  assert.deepEqual(now.identity, fresh.identity);
+  assert.notDeepEqual(now.identity, opened.identity);
+  assert.deepEqual(new Set(files.keys()), new Set(folderSource(directory).files.keys()));
+  assert.deepEqual(folderFilesAfter(source.files, { files: result.files, removed: result.gone }).size, files.size);
+
+  // A replacing save: the node of the tree before refuses the file that another took the place of.
+  const old = now.stored.get('obs/leiden/codes');
+  const oldCategories = now.stored.get('obs/leiden/categories');
+  // A part of its chunk, read: the decoded chunk is kept for the next read of it.
+  assert.deepEqual([...await old.read([[0, 10]])], [...leidenCodes(0).subarray(0, 10)]);
+  const second = await leiden(1);
+  const { groupWith } = await import('../assets/js/data/anndata/views/view-nodes.js');
+  const presented = groupWith(now.root, new Map(), { within: new Map([['obs', () => groupWith(now.root.get('obs'), new Map(), { within: new Map([['leiden', () => second]]) })]]) });
+  const replaced = await writeInPlace(presented, folderHandle(directory), {
+    write: [{ slot: 'obs', key: 'leiden', modality: null, id: 'second' }],
+    replace: [{ slot: 'obs', key: 'leiden', modality: null, id: 'first' }],
+  }, { read: new Map([...files].map(([key, file]) => [key.slice('cells.zarr/'.length), file])), zarrFormat: 2 });
+  const { opened: then } = await refreshFolderStore(now, files, { files: replaced.files, removed: replaced.gone });
+  // Nothing decoded of the file another took the place of is read for the new one.
+  assert.deepEqual([...await then.stored.get('obs/leiden/codes').read([[0, 10]])], [...leidenCodes(1).subarray(0, 10)]);
+  assert.deepEqual([...await then.stored.get('obs/leiden/codes').read()], [...leidenCodes(1)]);
+  assert.equal(then.stored.get('obs/cell_type/codes'), own);
+  await assert.rejects(oldCategories.read(), /changed in the folder after it was read/);
+  // So does a node of a tree as it was opened, before any refresh (the later opening's, of the first save's files).
+  const opening = fresh.stored.get('obs/leiden/categories');
+  const { opened: freshNow } = await refreshFolderStore(fresh, later.files, { files: replaced.files, removed: replaced.gone });
+  await assert.rejects(opening.read(), /changed in the folder after it was read/);
+  assert.deepEqual([...await freshNow.stored.get('obs/leiden/codes').read()], [...leidenCodes(1)]);
+});
+
+// Every cell open, and a subsample (its rows read through the store's whole decoded chunks, `views/cell-subset.js`).
+for (const [opening, cellSubset] of [['every cell open', null], ['a subsample open', { mode: 'subsample', method: 'blocks', k: 300, seed: 3, blockSize: 40 }]]) {
+  test(`${opening}: a result is presented in the place of an element an earlier save wrote, and a save replaces it there; a removed element leaves the dataset; the file's own keeps its key`, async t => {
+    const disk = opfsOnDisk();
+    t.after(disk.cleanup);
+    t.after(disk.installAsGlobal());
+    const directory = writeFolder(scratchFolder(t, 'cellucid-folder-replace-'));
+    const call = readerWorker(t);
+    const opened = await call('open', { source: folderSource(directory), cellSubset });
+    // Each open cell's original position (a subsample's open order): the values of a column at the first 50 open cells.
+    const order = opened.cellSubset?.openOrder ?? null;
+    // Labels, not codes: a subsample codes a column by the categories its open cells hold.
+    const firstRows = codes => Array.from({ length: 50 }, (_, i) => String(codes[order === null ? i : order[i]]));
+    const labelsOf = field => [...field.codes].map(code => field.categories[code]);
+    const rows = async (of = call) => labelsOf(await of('getObsField', 'leiden', [0, 50], null, 'decide'));
+    const first = await keepResult(call, idOf('c'), 'leiden', [leidenSpec(0), layoutSpec]);
+    await call('mount', [first]);
+    await call('writeInPlace', folderHandle(directory), {
+      write: [{ slot: 'obs', key: 'leiden', modality: null, id: first.id }, { slot: 'obsm', key: 'X_new', modality: null, id: first.id }],
+      changes: { cellucid: { computed: computedRecord([{ id: first.id, method: 'leiden', keys: ['obs/leiden', 'obsm/X_new'] }]) } },
+    }, null, null);
+    // Read from the file now: what is decoded of it is kept for the next read.
+    assert.deepEqual(await rows(), firstRows(leidenCodes(0)));
+
+    // The file's own element keeps its key; one an earlier save wrote has a result presented in its place.
+    const own = await keepResult(call, idOf('d'), 'labels', [{ slot: 'obs', key: 'cell_type', role: 'final', column: { kind: 'categorical', codes: leidenCodes(2), categories: ['0', '1', '2'], ordered: false } }]);
+    await assert.rejects(call('mount', [own]), /part of the dataset as stored/);
+    const second = await keepResult(call, idOf('e'), 'leiden', [leidenSpec(1)]);
+    const mounted = await call('mount', [second]);
+    assert.deepEqual(mounted.obsKeys.filter(key => key === 'leiden'), ['leiden'], 'presented in its place: one key, in its place in the list');
+    assert.deepEqual(await rows(), firstRows(leidenCodes(1)));
+    // The key was the folder's element and is the result's now: another array under a key the dataset had, which
+    // the page reads again, not a key that joined. Let go, the folder's element is under it again: not a key that left.
+    const leiden = [{ slot: 'obs', key: 'leiden', modality: null }];
+    assert.deepEqual({ added: mounted.added, removed: mounted.removed, replaced: mounted.replaced }, { added: [], removed: [], replaced: leiden });
+    const back = await call('mount', []);
+    assert.deepEqual({ added: back.added, removed: back.removed, replaced: back.replaced }, { added: [], removed: [], replaced: leiden });
+    assert.deepEqual(back.obsKeys.filter(key => key === 'leiden'), ['leiden'], 'the folder\'s element is listed again');
+    assert.deepEqual(await rows(), firstRows(leidenCodes(0)));
+    await call('mount', [second]);
+    assert.deepEqual(await rows(), firstRows(leidenCodes(1)));
+
+    // The save replaces it there, and removes the layout the state no longer names.
+    const reply = await call('writeInPlace', folderHandle(directory), {
+      write: [{ slot: 'obs', key: 'leiden', modality: null, id: second.id }],
+      replace: [{ slot: 'obs', key: 'leiden', modality: null, id: first.id }],
+      remove: [{ slot: 'obsm', key: 'X_new', modality: null, id: first.id }],
+      changes: { cellucid: { computed: computedRecord([{ id: second.id, method: 'leiden', keys: ['obs/leiden'] }]) } },
+    }, null, null);
+    assert.deepEqual(reply.mount.results, []);
+    assert.deepEqual(reply.mount.removed, [{ slot: 'obsm', key: 'X_new', modality: null }]);
+    // Read from the file again: nothing decoded of what was there before is taken for it.
+    assert.deepEqual(await rows(), firstRows(leidenCodes(1)));
+    const probes = await call('probeMapping', { counts: false });
+    assert.ok(!JSON.stringify(probes).includes('X_new'), 'the removed layout is no longer offered');
+    const later = readerWorker(t);
+    await later('open', { source: folderSource(directory), cellSubset });
+    assert.deepEqual(await rows(later), firstRows(leidenCodes(1)), 'a later opening reads what was saved');
+  });
+}

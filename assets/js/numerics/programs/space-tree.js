@@ -10,14 +10,21 @@
  * convolution's. Its part of the run's shape is integers named
  * `tree…`, its buffers `tree…`:
  *
- * - `treePhases({ positions, masses })` reads the positions from the state
+ * - `treePhases({ positions, masses })` reads the positions from the
  *   buffer a call names by its place in `positions` (a layout's two
- *   snapshots, in turn) and the masses from `masses`, both by row;
+ *   snapshots, in turn) and the masses from `masses`, both by row; with
+ *   `masses` null every point weighs 1;
  * - the plan delegates `const tree = yield* buildTree(S, which)` and passes
  *   `tree.root` and `tree.placed` to a call of its own;
  * - that call's units run `barnesHutSums` over ranges of the order's
  *   positions (`walkUnitsOf`, `walkFirst`), writing sums in the order; a
  *   row's are at `treePlace[row]`, −1 where the row has no place.
+ *
+ * A program that searches the tree for each point's nearest
+ * (`layout-neighbors.js`) spreads the boxes' calls too (`treeBoxPhases`,
+ * `treeBoxBuffers`, `treeBoxWork`, `TREE_BOX_RATES`) and delegates
+ * `yield* boxTree(S, tree)` after the build: each node's box, which
+ * `../space-tree.js` `nearestInTree` bounds it by.
  *
  * Every buffer is made once, for the rows, and every build overwrites it.
  * What an iteration makes is its calls' arguments.
@@ -42,7 +49,8 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { sortRangeCarried } from '../../utils/radix-order.js';
 import { defineProgram } from '../program.js';
 import {
-  LINKS, NONE, TREE_BOX, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, mortonCode, nodeStride, nodesOfRange, rowPlaced, sumTopNodes, treeBox,
+  LINKS, NONE, TREE_BOX, TREE_LEAF_POINTS, TREE_LEVELS, barnesHutSums, boxNodes, boxStride, boxTopNodes, mortonCode, nodeStride, nodesOfRange, rowPlaced,
+  sumTopNodes, treeBox,
 } from '../space-tree.js';
 
 /** Ranges of rows, of the codes sorted apart, and of the order: units enough that a gang's workers end together. */
@@ -163,9 +171,9 @@ function cutCells(parts, units, out) {
 
 /**
  * The tree's calls (the module overview), reading a snapshot by its place in
- * `positions` and the masses, both by row.
+ * `positions` and the masses, both by row: 1 each where `masses` is null.
  *
- * @param {{positions: readonly string[], masses: string}} from
+ * @param {{positions: readonly string[], masses: string|null}} from
  */
 export function treePhases({ positions, masses }) {
   return {
@@ -279,7 +287,7 @@ export function treePhases({ positions, masses }) {
         const { treeDim: dim } = c.S;
         const { treeCode, treeOrder, treeSorted, treePoints, treeMasses, treeSpareKeys, treeSpareOrder } = c.v;
         const at = c.v[positions[a[0]]];
-        const mass = c.v[masses];
+        const mass = masses === null ? null : c.v[masses];
         // Integers, as `../space-tree.js` `nodesOfRange` makes its counts.
         const from = a[u + 1] | 0;
         const to = a[u + 2] | 0;
@@ -290,7 +298,7 @@ export function treePhases({ positions, masses }) {
         sortRangeCarried(treeSorted, treeOrder, from, to, treeSpareKeys, spare, treeSpareOrder, spare + to - from);
         for (let p = from; p < to; p++) {
           const i = treeOrder[p];
-          treeMasses[p] = mass[i];
+          treeMasses[p] = mass === null ? 1 : mass[i];
           for (let axis = 0; axis < dim; axis++) treePoints[p * dim + axis] = at[i * dim + axis];
         }
       },
@@ -378,8 +386,9 @@ export function treePhases({ positions, masses }) {
  *
  * @param {Record<string, number>} S
  * @param {number} which - The snapshot's place in `treePhases`' `positions`
- * @returns {Generator<Array<string|number>, {placed: number, root: number, nodes: number}, Float64Array>} The points
- *   in the tree, its root (`barnesHutSums`'; `NONE` for a tree of none) and its nodes behind the front
+ * @returns {Generator<Array<string|number>, {placed: number, root: number, nodes: number, begins: number[]}, Float64Array>}
+ *   The points in the tree, its root (`barnesHutSums`'; `NONE` for a tree of none), its nodes behind the front, and
+ *   where each range's nodes behind the front begin (`TREE_RANGES + 1` numbers, the last past them all)
  */
 export function* buildTree(S, which) {
   const extent = yield ['treeExtent', which];
@@ -404,16 +413,89 @@ export function* buildTree(S, which) {
   const counts = yield ['treeCount', placed];
   const first = counts[TREE_RANGES];
   const front = frontSlots(S);
-  const write = ['treeNodes', placed, ...box, front];
-  let end = front;
-  for (let range = 0; range < TREE_RANGES; range++) {
-    end += counts[range];
-    write.push(end);
-  }
-  yield write;
+  const nodesBegin = [front];
+  for (let range = 0; range < TREE_RANGES; range++) nodesBegin.push(nodesBegin[range] + counts[range]);
+  yield ['treeNodes', placed, ...box, ...nodesBegin];
   yield ['treeTop', ...box];
-  return { placed, root: placed === 0 ? NONE : first < 0 ? -1 - first : front + first, nodes: end - front };
+  return { placed, root: placed === 0 ? NONE : first < 0 ? -1 - first : front + first, nodes: nodesBegin[TREE_RANGES] - front, begins: nodesBegin };
 }
+
+/**
+ * The buffer of each node's box (`../space-tree.js` `boxStride`), for a
+ * program that searches its tree.
+ *
+ * @param {Record<string, number>} S
+ */
+export const treeBoxBuffers = S => ({
+  treeBoxes: { type: 'f64', length: S.treeSlots * boxStride(S.treeDim), role: 'state' },
+});
+
+/** The calls that make each node's box once its tree is built (`boxTree`). */
+export function treeBoxPhases() {
+  return {
+    // The boxes of a range's nodes behind the front: a is where each range's nodes begin.
+    treeBoxes: {
+      units: () => TREE_RANGES,
+      scratch: [],
+      sends: (S, bytes) => bytes.treeBoxes,
+      writes(S, a, u, P, into) {
+        if (a[u] < a[u + 1]) into.write('treeBoxes', a[u] * boxStride(S.treeDim), a[u + 1] * boxStride(S.treeDim));
+      },
+      run(c, u, a) {
+        boxNodes(c.v.treeLinks, c.v.treePoints, c.S.treeDim, c.v.treeBoxes, a[u], a[u + 1]);
+      },
+    },
+
+    // The boxes of the nodes at the front.
+    treeTopBoxes: {
+      units: () => 1,
+      scratch: [],
+      sends: S => frontSlots(S) * boxStride(S.treeDim) * 8,
+      writes: (S, a, u, P, into) => into.write('treeBoxes', 0, frontSlots(S) * boxStride(S.treeDim)),
+      run(c) {
+        boxTopNodes(c.v.treeLinks, c.v.treeBoxes, frontSlots(c.S), c.S.treeDim);
+      },
+    },
+  };
+}
+
+/**
+ * The calls that make each node's box of a tree `buildTree` made, for a
+ * program's plan to delegate to.
+ *
+ * @param {Record<string, number>} S
+ * @param {{begins: number[]}} tree
+ * @returns {Generator<Array<string|number>, void, Float64Array>}
+ */
+export function* boxTree(S, tree) {
+  yield ['treeBoxes', ...tree.begins];
+  yield ['treeTopBoxes'];
+}
+
+/**
+ * What making the boxes of `builds` trees costs: the rows (a node is a
+ * point's at most twice over), and the front.
+ *
+ * @param {Record<string, number>} S
+ * @param {number} builds
+ * @returns {Array<{phase: string, count: number, calls: number}>}
+ */
+export const treeBoxWork = (S, builds) => [
+  { phase: 'treeBoxes', count: builds * S.treeRows, calls: builds },
+  { phase: 'treeTopBoxes', count: builds * frontSlots(S), calls: builds },
+];
+
+/**
+ * One worker's nanoseconds for one count of each of the boxes' calls
+ * (`treeBoxWork`), for a price before this machine has run them: the mean of
+ * Suo's 2D and 3D layouts in one thread, and on handed-over buffers half as
+ * much again, as a gang's search took there (developer doc 40, the space
+ * tree's nearest).
+ */
+export const TREE_BOX_RATES = Object.freeze({
+  shared: Object.freeze({ treeBoxes: 18, treeTopBoxes: 94 }),
+  handed: Object.freeze({ treeBoxes: 27, treeTopBoxes: 94 }),
+});
 
 /**
  * What `builds` trees cost, in the counts their rates are of: the rows, but

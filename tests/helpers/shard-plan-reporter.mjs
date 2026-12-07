@@ -16,6 +16,9 @@
  * another version is refused: its sharding must be checked again
  * (the contract compares this plan with a real `--shard` listing as well).
  *
+ * It plans each shard count `CELLUCID_SHARD_PLAN_TOTALS` names (counts
+ * separated by commas), so one listing answers for several matrices.
+ *
  * Output: JSON written to the file named by `CELLUCID_SHARD_PLAN_OUTPUT`:
  * `{ version, plans: { "<project> <k>/<n>": report } }`, each report shaped
  * as Playwright's JSON reporter's for that shard where
@@ -162,9 +165,9 @@ function fileSuites(tests, projectName) {
 export default class ShardPlanReporter {
   constructor() {
     this.output = process.env.CELLUCID_SHARD_PLAN_OUTPUT;
-    this.total = Number(process.env.CELLUCID_SHARD_PLAN_TOTAL);
+    this.totals = String(process.env.CELLUCID_SHARD_PLAN_TOTALS ?? '').split(',').map(Number);
     if (typeof this.output !== 'string' || this.output === '') throw new Error('CELLUCID_SHARD_PLAN_OUTPUT names the plan file.');
-    if (!Number.isSafeInteger(this.total) || this.total < 1) throw new Error('CELLUCID_SHARD_PLAN_TOTAL is the shard count.');
+    if (!this.totals.every(total => Number.isSafeInteger(total) && total >= 1)) throw new Error('CELLUCID_SHARD_PLAN_TOTALS is the shard counts, separated by commas.');
     if (installedVersion !== PINNED_PLAYWRIGHT_VERSION) {
       throw new Error(`The shard plan replicates Playwright ${PINNED_PLAYWRIGHT_VERSION}'s sharding; ${installedVersion} is installed: check createTestGroups and filterForShard again.`);
     }
@@ -187,14 +190,16 @@ export default class ShardPlanReporter {
     const plans = {};
     for (const projectSuite of this.suite.suites) {
       const project = projectSuite.project();
-      const groups = createTestGroups(projectSuite, this.total);
-      for (let current = 1; current <= this.total; current += 1) {
-        const tests = [...filterForShard({ current, total: this.total }, groups)].flatMap(group => group.tests);
-        plans[`${project.name} ${current}/${this.total}`] = {
-          errors: this.errors ?? [],
-          config: { projects: [{ name: project.name, testDir: project.testDir }] },
-          suites: fileSuites(tests, project.name),
-        };
+      for (const total of this.totals) {
+        const groups = createTestGroups(projectSuite, total);
+        for (let current = 1; current <= total; current += 1) {
+          const tests = [...filterForShard({ current, total }, groups)].flatMap(group => group.tests);
+          plans[`${project.name} ${current}/${total}`] = {
+            errors: this.errors ?? [],
+            config: { projects: [{ name: project.name, testDir: project.testDir }] },
+            suites: fileSuites(tests, project.name),
+          };
+        }
       }
     }
     writeFileSync(this.output, JSON.stringify({ version: installedVersion, plans }));

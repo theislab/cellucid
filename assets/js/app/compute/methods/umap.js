@@ -124,7 +124,7 @@ export const UMAP = defineMethod({
     { text: 'McInnes, L., Healy, J. & Melville, J. UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction. Preprint at arXiv (2018).', doi: '10.48550/arXiv.1802.03426' },
     ...START_CITES,
   ],
-  differsFromScanpy: [
+  differsFromReference: [
     'The layout starts from the principal components of the latent space the graph was made from unless another start is asked, not from a spectral layout of the graph (scanpy\'s default, init_pos="spectral").',
     'A spectral start lays each connected part of the graph out on its own and places it where the latent\'s principal components put its cells, at their size (along an axis the latent has no component for, about its centre and as deep as the part\'s widest axis); umap-learn places the parts by a spectral layout of their centres. Its eigenvectors are computed by Cellucid\'s own block solver with a fixed number of products, not by ARPACK, and no noise is added to them.',
     'A PAGA start in 3 dimensions lays the groups out in 3 dimensions from PAGA\'s connectivities (scanpy\'s PAGA start is 2-dimensional), and one from a PAGA that was never laid out lays its groups out first, where scanpy needs sc.pl.paga to have laid them out; the draws that spread a group\'s cells are Cellucid\'s, and a cell of no group starts at the middle of the groups.',

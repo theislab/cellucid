@@ -1,10 +1,11 @@
-# `data/anndata/write/`: writing AnnData, and a copy of the open dataset
+# `data/anndata/write/`: writing AnnData, a copy of the open dataset, and a save into its folder
 
 The web app's AnnData writers: the element layer its Zarr writers share
-(the transcoders' kept stores and the copy; the highlighted cells' `.h5ad`
-export, `app/exports/cell-exports.js`, builds its HDF5 tree itself), and the copy
+(the transcoders' kept stores, the copy, the save into a folder; the highlighted cells' `.h5ad`
+export, `app/exports/cell-exports.js`, builds its HDF5 tree itself), the copy
 of an open dataset as a **Cellucid-ready AnnData `.zarr.zip`**, with
-changes written in. The page reaches the copy through the State panel's "Save AnnData
+changes written in, and a **save into the Zarr folder** the dataset was opened
+from, which adds to it in place (`in-place.js`). The page reaches the copy through the State panel's "Save AnnData
 with this state…" (the action `history.anndata.save`, `app/history/anndata-copy-save.js`,
 which plans the changes from the state shown with `app/history/exports/anndata-copy.js`);
 its way in is `BaseAnnDataAdapter.writeAnnDataCopy`.
@@ -15,22 +16,23 @@ at its own level:
 | Layer | Module | Owns |
 | --- | --- | --- |
 | Container | `formats/zip/writer.js` | A stored ZIP written as a stream (ZIP64 exactly where a field overflows, deterministic bytes). Also the figure export's batch archive. |
-| Array | `formats/zarr/format-v2.js` (shared with the transcoders), `formats/zarr/writer.js`, `formats/zarr/encode-task.js` | Zarr v2: the documents' JSON, dtypes (record arrays), the `.zarray` document and `vlen-utf8` bytes (`format-v2.js`); codecs (byte shuffle, zlib level 6 by fflate), float16 bits, the streamed store with chunks by rows or by blocks of columns, encoded in order with any number in flight (`writer.js`, outside the transcoders' guards). |
+| Array | `formats/zarr/format-v2.js` (shared with the transcoders), `formats/zarr/format-v3.js`, `formats/zarr/writer.js`, `formats/zarr/encode-task.js` | Zarr v2 and v3: the documents' JSON, dtypes (record arrays), each format's array document, `vlen-utf8` bytes; codecs (byte shuffle and zlib level 6 in v2, Blosc or gzip in v3, by fflate), float16 bits, the streamed store (`ZarrStoreWriter`, the format a parameter) with chunks by rows or by blocks of columns, encoded in order with any number in flight (`writer.js`, outside the transcoders' guards). |
 | AnnData | this folder | The elements (`element-writer.js`), the Cellucid-ready layout (`layout.js`), the streamed `.zarr.zip` writer (`ready-writer.js`), the copy (`copy.js`, `gene-major.js`), and the copy's way to the page (`acknowledged-sink.js`) and to every core (`pool-encoder.js`). |
 
 | Module | Owns |
 | --- | --- |
 | `element-writer.js` | `AnnDataElementWriter`: dataframes and their column kinds, `uns` values (with a record array, `records`: `encoding-type: rec-array`, text fixed-width `<U<n>`, and a data frame of numbers, from `uns` values `{$records}` and `{$frame}`), sparse matrices, scalars, with anndata's encodings; each array with its **role** (how it is read). Subclasses decide where arrays go: `transcode/zarr-writer.js` (a kept store, uncompressed regions of the transcode space; the computed store writes a result with it, `../../kept/computed-store.js`) and `ready-writer.js`. An array of a column is a typed array in hand or, for a writer that keeps regions of a space, `{region, dtype}`. |
 | `layout.js` | The specification's §3 table: chunk shape by role (`gene-entries` 2^14, `cell` 2^16, `cell-rows`, `whole` 2^18, `gene-strips`, `columns`), codecs by kind (no shuffle for expression values, text, one-byte values), `roleOf` a source array by its path. |
-| `ready-writer.js` | `CellucidReadyWriter`: the element layer over a streamed Zarr v2 store at the top of a stored ZIP; `stream(path, …)` for arrays copied from a source. |
-| `copy.js` | `writeAnnDataCopy(root, sink, {changes, …})`: every element of the presented store copied (every cell, rows in stored order), every expression matrix gene-major, every data frame (`obs`, `var`, `raw/var`: the column slots of `element-slots.js`) as a frame with its changes, MuData written as a Cellucid-ready MuData, the changes written in place. |
+| `ready-writer.js` | `ReadyElementWriter`: the element layer over any Zarr store writer (`formats/zarr/writer.js` `ZarrStoreWriter`, either format, any sink), each array laid out by its role; `stream(path, …)` for arrays copied from a source. `CellucidReadyWriter`: it over a streamed Zarr v2 store at the top of a stored ZIP. |
+| `copy.js` | `writeAnnDataCopy(root, sink, {changes, …})`: every element of the presented store copied (every cell, rows in stored order), every expression matrix gene-major, every data frame (`obs`, `var`, `raw/var`: the column slots of `element-slots.js`) as a frame with its changes, MuData written as a Cellucid-ready MuData, the changes written in place. `prepareAnnDataElements` and `writeAnnDataElements`: named elements alone, each as the copy writes it (a save into a folder's). `IN_PLACE_ATTRIBUTE`, the mark a copy never carries into another file. |
+| `in-place.js` | `writeInPlace(root, folder, save, …)`: a save into a Zarr folder of this computer through its directory handle, in the folder's own format and consolidation: new elements under their final names, each marked twice (`IN_PLACE_ATTRIBUTE` on it, `uns['cellucid']['in_place']`); an element replaced or removed only where both marks name it; the stages hide, write, show (the consolidated metadata the commit) and records, each in the journal `.cellucid-in-place.json`, which the next save finishes where the folder is as the save left it (else refused, nothing written); the folder checked as the reader read it, every path a save makes absent from the disk; one save a folder across tabs (`navigator.locks`). |
 | `gene-major.js` | A `csr_matrix` written as `csc_matrix` in passes within a memory budget (count, values, rows), with the priority order's prefix counts; a 10x column window read through its real matrix. |
 | `acknowledged-sink.js` | The reader worker's sink: bytes posted to the page in batches, each answered once written, a window of them in flight. |
 | `pool-encoder.js` | Chunks deflated on the decode workers (`runOnDecodeWorker`), put in order. |
 | `changes.js` | One pass checking a copy's changes before a byte is written: names, columns, `uns` values and the record array and data frame leaves, checked whole (`requireUnsValue`: a field named twice, a length that is not `rows`, an index named twice, a column name no file can hold), the merged `uns['cellucid']` (`requireCellucidFileMetadata`), the open dataset's id and name where the file names none; it packs a record array with `records.js`. |
 | `records.js` | A record array as a Zarr v2 store holds it: its structured dtype from its fields (`recordFieldsDtype`: `<U<n>` text of its longest value) and its records packed (`packRecords`, the one packing loop, the copy's too), allocated through the memory model; what a copy's `uns` record arrays are written from. |
 | `names.js` | The specification's portable element-name rule (cellucid-python `require_element_key`), and `portableElementName`: the name a writer gives a name it did not choose (the copy's columns and elements, a converted store's columns, the `.h5ad` export's), said in its notes, a computed key's suffix kept whole after it; `portableNames`, names of the data side by side, each one a store holds once (one that is already one keeps it: a computed key made of a field's name or a lineage, `app/compute/methods/define-method.js` `keysAt`), and `portableColumnNames`, a computed frame's columns so (Palantir's fates, a gene trends grid); and the names rule of a computed element (`computedKeyRefusal`: no reserved name, no frame index; `folderKey`: two names are one folder when they differ only in letter case or Unicode form). |
-| `copy-target.js` | What a copy is planned against (`readCopyTarget`): the stored obs columns (a MuData's global obs, the placed `<modality>:<key>` ones apart), the values of the columns the plan reads over every cell by original position, in the form `column()` writes them, the root `uns` keys, the keys of every element slot by modality (`elements[slot][modality]`: what a computed element would be written over, and a frame's columns, `var` or `raw.var`, which a gene set's column is checked against), the colors of the columns the plan asks (`uns['<column>_colors']` when text, else null), `uns['cellucid']`, and the root `uns` records the plan compares (`analyses`: an earlier copy's `rank_genes_groups`, read as a copy writes it). |
+| `copy-target.js` | What a copy is planned against (`readCopyTarget`): the stored obs columns (a MuData's global obs, the placed `<modality>:<key>` ones apart), the values of the columns the plan reads over every cell by original position, in the form `column()` writes them, the root `uns` keys, the keys of every element slot by modality (`elements[slot][modality]`: what a computed element would be written over, and a frame's columns, `var` or `raw.var`, which a gene set's column is checked against), the colors of the columns the plan asks (`uns['<column>_colors']` when text, else null), `uns['cellucid']`, and the root `uns` records the plan compares (`analyses`: an earlier copy's `rank_genes_groups`, read as a copy writes it); `inPlace`: each `uns['cellucid']['in_place']` entry with its element and the element's own mark, for a save into the folder. |
 
 ## Entry points
 
@@ -43,6 +45,11 @@ at its own level:
   far it is shows as its read activity (kind `cells`, "a copy of the
   dataset", of the job `owner`), the one channel the page shows reads by.
 - Worker or Node: `writeAnnDataCopy(root, sink, options)` (`copy.js`).
+- A save into the folder: `BaseAnnDataAdapter.writeInPlace(folder, save, {signal, owner, without})`
+  → `AnnDataReaderClient.writeInPlace` → the reader worker's `writeInPlace`
+  (the files the reader read, the folder's Zarr format) → `writeInPlace(root, folder, save, options)`
+  (`in-place.js`). `save` is `{write, replace, remove, changes}`: each element `{slot, key, modality, id}`,
+  `changes` a copy's less renames and removals, never `uns['cellucid']['in_place']` (the save keeps it).
 
 `changes` (`copy.js` `CopyChanges`): `obs` columns (one value per cell **by
 original position**, placed at each cell's file row through the verified
@@ -54,7 +61,9 @@ renames or replaces `obs['cellucid_original_position']`, refused with
 `varModality` in a MuData), `uns`
 keys (a value may hold a record array, `{$records: {rows, fields}}`, or a data
 frame of numbers, `{$frame: {index, columns}}`: a Marker genes result as scanpy
-keeps it), `uns['cellucid']` keys (checked against `CELLUCID_UNS_KEYS`, which
+keeps it; null removes a key), a MuData modality's `uns` keys removed
+(`modalityUns`, each null: an element of the modality the plan takes off),
+`uns['cellucid']` keys (checked against `CELLUCID_UNS_KEYS`, which
 holds `computed` and `analyses`; `priority` is the source's and is refused).
 Column kinds are `element-writer.js` `column()`'s.
 
@@ -99,8 +108,47 @@ copy.
   again on their next opening. `formats/zarr/writer.js` and the ZIP writer
   are a copy's alone, and in no fingerprint.
 
+## A save into a folder (`in-place.js`)
+
+- **Never the folder's own.** The only files rewritten are the consolidated
+  metadata, a frame's attributes (`column-order`) and Cellucid's records in
+  `uns['cellucid']`; an element is replaced or removed only when its
+  attribute and the `in_place` record name it with the id the save expects
+  (another writer rewriting it takes the attribute away). A path the save
+  makes must be absent from the disk (a group the folder holds without
+  listing it is its own; one made since it was read, by another tab's save,
+  makes the folder changed); every document it rewrites must be as the
+  reader read it (size and time). Each is refused before a byte is written.
+- **Whole or absent.** No directory moves in a browser, so nothing is
+  staged: every file rewritten, and every new document, is written beside
+  its name and moved there (a document appears whole); chunks before
+  documents, a node's documents after those of what it holds; the
+  consolidated metadata, keys in path order, last (the commit: a reader of
+  it, anndata as the app, sees nothing new before it, every new element
+  whole after it). Records come after the commit, each rewritten whole. A
+  folder without consolidated metadata shows each node as its documents
+  land.
+- **The journal** records each stage before it starts, and the documents of
+  what the save adds before the first is written; the next save finishes
+  one cut short (stopped before the commit, undone; after it, its records
+  written) only where the folder is as the save could have left it (each
+  frame's `column-order`, each record's bytes, each document the save
+  wrote; nothing but the save's below a path it removes), else refuses
+  and writes nothing, the journal left; a save that fails or is cancelled
+  finishes itself at once where it can.
+
 ## Tests
 
+`tests/anndata-in-place-contract.test.mjs` (a save on anndata's Zarr v2 and v3
+folders, consolidated or not, a frame with no columns, a Cellucid-ready store
+and a MuData: the bytes kept, the copy's files, the marks, a second save's
+replacements and removal, the refusals (two tabs on a folder without consolidated
+metadata, a group the folder holds but does not list), a cancel; a crash at every
+operation in turn on every folder kind, the folder's own files kept byte for byte, and
+the next save finishing it, or refusing a folder another program changed since), `tests/anndata-in-place-cross-language.test.mjs`
+(anndata, zarr-python, scanpy, mudata and cellucid-r read every folder left, whole
+and cut short), `tests/helpers/folder-handle.mjs` (a folder behind a handle that
+behaves as Chromium's, with a crash at any operation).
 `tests/anndata-copy-contract.test.mjs` (the ZIP writer and ZIP64, the Zarr
 writer, the layout, every file of the AnnData, MuData, Loom and 10x corpora
 copied and compared element by element, transposition in passes, prefix

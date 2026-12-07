@@ -3,7 +3,7 @@
  *
  * Matrix operations of the Genes panel heatmap: transforms, transposition and
  * reordering. Clustering distances are computed in the analysis workers
- * (operations/hierarchical-clustering.js).
+ * (numerics/hierarchy.js).
  *
  * Features:
  * - Row-wise z-score normalization

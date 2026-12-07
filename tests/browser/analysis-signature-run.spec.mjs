@@ -2,13 +2,23 @@
  * Gene signature, end to end: typing and pasting genes never runs (Run
  * does); a pasted list split on newlines and commas; a gene the dataset
  * lacks shown as "not found" and left out; two sets scored together; the
- * module score (scanpy score_genes) and UCell.
+ * module score (scanpy score_genes) and UCell. On Pancreas, the scores are
+ * Compute's: Run scores each set as a computed field named after it (a
+ * step of its own, grouped with the run), the analysis compares those
+ * fields at each group's cells in its five flavours, the field colors the
+ * cells, a set scored again with the same options computes nothing, scored
+ * otherwise replaces its field, and Undo brings the earlier one back. An
+ * agent's run is asked about with the price of the scores it takes first.
  */
+
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { openPancreas } from './helpers/pancreas-sample.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
+import { skipWithoutSample } from './helpers/datasets-host.mjs';
 
 const DATASET = 'analysis-signature';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-signature/');
@@ -213,6 +223,30 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
     expect(raw.sets[0].meanA).toBeGreaterThan(raw.sets[0].meanB);
     expect(errors).toEqual([]);
   });
+
+  await test.step('an agent\'s run is asked about with the price of each set\'s score it computes first; declined, nothing runs', async () => {
+    await page.evaluate(() => {
+      const ui = window._comparisonModule.getUI('signature');
+      ui._setOptions({ ...ui._options, method: 'mean', geneSets: [{ name: 'A again', genes: ['G0', 'G1'] }, { name: 'C genes', genes: ['G4', 'G5'] }] });
+    });
+    const asked = await page.evaluate(async () => {
+      const actions = window._cellucidActions;
+      const steps = () => window._cellucidHistories.current().active.steps.size;
+      const before = steps();
+      let question = null;
+      // The person declines: what the run would have cost is what they were asked about.
+      actions.setConfirmer(request => { question = { type: request.definition.type, estimate: request.estimate }; return false; });
+      const refused = await actions.dispatch('analysis.run', { analysis: 'signature' }, { origin: 'agent', agent: 'Claude', turn: 'priced' }).then(() => null, error => error.code);
+      return { question, refused, added: steps() - before };
+    });
+    expect(asked.refused).toBe('declined');
+    expect(asked.added).toBe(0);
+    expect(asked.question.type).toBe('analysis.run');
+    // One gene score a set, each by the method's own price (its cells and time), added into the run's.
+    expect(asked.question.estimate.what.match(/Compute gene score \(/g)).toHaveLength(2);
+    expect(asked.question.estimate.what).toContain(`${CELLS} cells`);
+    expect(Number.isFinite(asked.question.estimate.ms)).toBe(true);
+  });
 });
 
 test.describe('on a phone', () => {
@@ -251,4 +285,101 @@ test.describe('on a phone', () => {
     expect((await lastRaw(page)).sets[0].genes).toEqual(['G0', 'G1']);
     expect(errors).toEqual([]);
   });
+});
+
+/** Pancreas's cells, its clusters and a set of its endocrine genes, one of them not a gene of it. */
+const PANCREAS_CELLS = 3696;
+const ENDOCRINE = { name: 'Endocrine', genes: ['Ins2', 'Gcg', 'Sst', 'Ppy', 'Ghrl', 'Pyy', 'Chga', 'Iapp', 'Pcsk2', 'Neurog3', 'NOTAGENE'] };
+const FLAVOURS = ['mean', 'median', 'mean_z', 'module', 'ucell'];
+
+const act = (page, type, params = {}) => page.evaluate(async ([t, p]) => {
+  const { outcome, step } = await window._cellucidActions.dispatch(t, p);
+  return { outcome, step: step === null ? null : step.id };
+}, [type, params]);
+
+/** The computed results mounted now that score `field`, each its id and its flavour. */
+const scoresUnder = (page, field) => page.evaluate(key => window._cellucidComputed.value().results
+  .filter(result => result.method === 'score-genes' && result.elements.some(element => element.slot === 'obs' && element.key === key))
+  .map(result => ({ id: result.id, flavor: result.recipe.params.flavor })), field);
+
+/** What the shown result compared: each group's scores, and the field's values at its cells. */
+const compared = page => page.evaluate(async () => {
+  const ui = window._comparisonModule.getUI('signature');
+  const [set] = ui._lastResult.raw.sets;
+  const { values } = await window._comparisonModule.dataLayer.ensureObsFieldLoaded(set.field);
+  return {
+    field: set.field,
+    genes: set.genes,
+    unmatched: set.unmatched,
+    groups: set.pages.map(group => group.pageName),
+    sameAsField: set.pages.every(group => Array.from(group.cellIndices).every((cell, at) => Object.is(group.scores[at], values[cell]))),
+    drawn: ui._lastResult.data.length,
+  };
+});
+
+test('on Pancreas, every flavour scores its set as a computed field the analysis compares; scored again it is kept or replaced, and Undo brings it back', async ({ page }) => {
+  skipWithoutSample(test, 'pancreas');
+  test.setTimeout(240_000);
+  const errors = observeProductErrors(page);
+  const opened = await openPancreas(page, 'signature-scores', PANCREAS_CELLS);
+  try {
+    await page.evaluate(() => { document.getElementById('page-analysis-section').open = true; });
+    const header = page.locator('#analysis-header-signature');
+    await header.scrollIntoViewIfNeeded();
+    await header.click();
+    const panel = page.locator('#analysis-panel-signature');
+    await expect(panel).toBeVisible();
+
+    const ids = {};
+    for (const method of FLAVOURS) {
+      await test.step(`${method}: Run scores the set as a field, compared at each cluster's cells`, async () => {
+        await page.evaluate(options => window._comparisonModule.openAnalysis('signature', { options }), { geneSets: [ENDOCRINE], groupBy: 'clusters', method });
+        await run(panel);
+        await whenActionsDone(page);
+        const result = await compared(page);
+        expect(result.field).toBe('Endocrine');
+        expect(result.unmatched).toEqual(['NOTAGENE']);
+        expect(result.groups).toHaveLength(8);
+        expect(result.drawn).toBe(8);
+        expect(result.sameAsField, 'the plot draws the field\'s values at each group\'s cells').toBe(true);
+        // One score under the set's name: this flavour's, the earlier one replaced.
+        const scores = await scoresUnder(page, 'Endocrine');
+        expect(scores.map(score => score.flavor)).toEqual([method]);
+        ids[method] = scores[0].id;
+        await expect(resultLine(panel)).toHaveText('10 genes · 1 set');
+      });
+    }
+
+    let again = 0;
+    await test.step('Run again with the same options computes nothing: the field is the one it made', async () => {
+      const count = () => page.evaluate(() => window._cellucidHistories.current().active.steps.size);
+      const before = await count();
+      const { outcome } = await act(page, 'analysis.run', { analysis: 'signature' });
+      await whenActionsDone(page);
+      expect(outcome.rows).toBe(8);
+      expect(await scoresUnder(page, 'Endocrine')).toEqual([{ id: ids.ucell, flavor: 'ucell' }]);
+      // No gene score step: the set's score was there.
+      const labels = await page.evaluate(from => [...window._cellucidHistories.current().active.steps.values()].slice(from).map(step => step.label), before);
+      expect(labels.every(label => !/^Scored/.test(label)), labels.join(' | ')).toBe(true);
+      again = (await count()) - before;
+    });
+
+    await test.step('Undo of the runs and of the score that replaced the module score brings the module score back', async () => {
+      // The run just made (when it was a step), the UCell run, and the UCell score it required.
+      for (let undo = 0; undo < again + 2; undo++) expect((await act(page, 'history.undo')).outcome.moved).toBe(true);
+      await whenActionsDone(page);
+      expect(await scoresUnder(page, 'Endocrine')).toEqual([{ id: ids.module, flavor: 'module' }]);
+      // The analysis shows the module score's result again, its plot from the field.
+      await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('signature')._lastResult?.raw.method ?? null)).toBe('module');
+      expect((await compared(page)).sameAsField).toBe(true);
+    });
+
+    await test.step('the field is one of the cells\' fields: it colors them', async () => {
+      await act(page, 'color.by', { field: { source: 'obs', key: 'Endocrine' } });
+      expect(await page.evaluate(() => window._cellucidState.getActiveField()?.key)).toBe('Endocrine');
+    });
+    expect(errors).toEqual([]);
+  } finally {
+    await opened.close();
+  }
 });

@@ -47,6 +47,7 @@ import {
   ZarrFormatError,
   ZarrUnsupportedError,
   directoryStore,
+  folderFilesAfter,
   httpStore,
   openZarr,
   zipStore,
@@ -335,6 +336,10 @@ export function explainFormatError(error, format) {
  *   A store folder on a web host: its version as opened (its consolidated
  *   metadata's validator) and whether it is still that version; absent or
  *   null for every other layout
+ * @property {Object|null} [stored] - A Zarr folder of this computer: its
+ *   Zarr root as opened, before any layout view presents it, whose
+ *   `refresh` takes the files a save into it changed (`refreshFolderStore`);
+ *   absent or null for every other layout
  * @property {DecodedBudget} decodedBudget - The byte budget every cache of
  *   the store's decoded chunks shares (`formats/io/decoded-budget.js`): the
  *   store's own and the reader's kept across a growth (`AnnDataReader.open`)
@@ -780,8 +785,41 @@ export async function openDatasetStore({ source, expect = null, fromLink = false
     const folder = typeof store.unchanged === 'function'
       ? Object.freeze({ url: store.url, version: store.version(), unchanged: options => store.unchanged(options) })
       : null;
-    return { root: opened.root, format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: root.zarrFormat ?? null, name, link, identity, folder, decodedBudget };
+    return {
+      root: opened.root, format: opened.format, layout, readerFormat: opened.readerFormat, zarrVersion: root.zarrFormat ?? null, name, link, identity, folder, decodedBudget,
+      stored: layout === 'folder' && source.files instanceof Map ? root : null,
+    };
   } catch (error) {
     throw explainFormatError(error, format);
   }
+}
+
+/**
+ * A Zarr folder of this computer after a save into it changed some of its
+ * files (`write/in-place.js`): its store takes the files written and the
+ * paths removed and reads its metadata again (`openZarr`'s `refresh`: an
+ * array none of whose files changed stays the node it was), and is
+ * presented again as at opening (`presentStore`). Answers the opening as it
+ * is now, its identity made again from its files (`folderIdentity`: every
+ * file's name, size and time, so a save makes another identity), and the
+ * folder's files as they are now.
+ *
+ * @param {OpenedStore} opened - The folder's opening (`openDatasetStore`), its `stored` its Zarr root
+ * @param {Map<string, File>} files - The folder's files as that opening had them (`source.files`)
+ * @param {{files: Map<string, File>, removed: string[]}} changes - What the save wrote and removed, keyed below the
+ *   store root
+ * @param {{signal?: AbortSignal|null, activity?: Object|null}} [options]
+ * @returns {Promise<{opened: OpenedStore, files: Map<string, File>}>}
+ */
+export async function refreshFolderStore(opened, files, changes, { signal = null, activity = null } = {}) {
+  if (opened?.layout !== 'folder' || typeof opened.stored?.refresh !== 'function' || !(files instanceof Map)) {
+    throw new TypeError('Only a Zarr folder opened from this computer changes in place.');
+  }
+  const stored = await opened.stored.refresh(changes, { signal, activity });
+  const presented = await presentStore(stored, { container: 'zarr', layout: 'folder', name: opened.name, signal, activity, fromLink: false });
+  if (presented.format !== opened.format) {
+    throw new Error(`${opened.name} reads as ${inputFormat(presented.format).label} after the save, not ${inputFormat(opened.format).label}: open it again.`);
+  }
+  const after = folderFilesAfter(files, changes);
+  return { opened: { ...opened, root: presented.root, stored, identity: folderIdentity(after) }, files: after };
 }

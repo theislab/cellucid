@@ -6,13 +6,11 @@
 import { parentPort } from 'node:worker_threads';
 
 import { deliverToMember, runMember } from '../../assets/js/numerics/engine/member.js';
-import { programOf } from './program-of.mjs';
-import { loadPrograms } from '../../assets/js/numerics/programs/index.js';
+import { programLoader } from './program-of.mjs';
 import { toWire } from '../../assets/js/utils/error-wire.js';
 import { TOYS } from './toy-programs.mjs';
 
-const programs = [...await loadPrograms(), ...TOYS];
-const load = async id => programOf(programs, id);
+const load = programLoader(TOYS);
 
 parentPort.on('message', async ({ id, start, pass }) => {
   if (pass !== undefined) {

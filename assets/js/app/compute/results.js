@@ -16,7 +16,8 @@
  * - `values-changed`: other code made it again and its values are not the
  *   ones the state names (an element's digest differs).
  * - `out-of-date`: an input its step recorded changed since (the history's
- *   staleness, joined by the step's outcome `result`), with the history's
+ *   staleness, joined by the results the step's outcome names,
+ *   `resultsMadeBy`: a ladder's step by every rung), with the history's
  *   sentences as the reasons.
  * - `input-changed`: a result it was computed from, directly or through
  *   another, is in one of the last two states.
@@ -32,7 +33,7 @@
 import { ActionRefused } from '../actions/dispatcher.js';
 import { listNames, quoteName } from '../actions/targets/names.js';
 import { staleReasons } from '../history/provenance.js';
-import { dependantsOf, elementKey, indexOf, pageKey } from './computed-value.js';
+import { dependantsOf, elementKey, indexOf, pageKey, resultsMadeBy } from './computed-value.js';
 import { resultMethodOf } from './methods/index.js';
 import { STRUCTURES, namingElement } from './structures.js';
 
@@ -63,8 +64,7 @@ export function createResultReads({ computed, getHistory }) {
     const out = new Map();
     if (history === null || typeof history.stale !== 'function') return out;
     for (const entry of history.stale(null, { withheld })) {
-      const id = entry.step?.outcome?.result;
-      if (typeof id === 'string') out.set(id, staleReasons(entry));
+      for (const id of resultsMadeBy(entry.step?.outcome)) out.set(id, staleReasons(entry));
     }
     return out;
   }

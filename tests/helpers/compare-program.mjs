@@ -39,7 +39,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { STREAM_SLOTS, runInline } from '../../assets/js/numerics/engine/inline.js';
-import { isOutputStream, unitsOf, workOf } from '../../assets/js/numerics/program.js';
+import { isOutputStream, rateOn, unitsOf, workOf } from '../../assets/js/numerics/program.js';
 import { wideMemoryAvailable } from '../../assets/js/utils/large-arrays.js';
 import { makeStream } from '../../assets/js/numerics/rng.js';
 import { runOnGang } from './node-gang.mjs';
@@ -235,7 +235,7 @@ export function assertPlanStatesWork(program, { kernels, sweep = false } = {}) {
         if (!units) continue;
         const stated = workOf(program, S, params).map(entry => entry.phase);
         assert.ok(stated.includes(name), `${program.id}, ${example.name}: its plan calls '${name}', which its work (${stated.join(', ')}) does not state: no price counts it`);
-        for (const transport of ['shared', 'handed']) assert.ok(program.rates[transport][name] > 0, `${program.id}: '${name}' has no rate ${transport}`);
+        for (const transport of ['shared', 'handed']) assert.ok(rateOn(program.rates[transport][name] ?? 0, 1) > 0, `${program.id}: '${name}' has no rate ${transport}`);
       }
       if (called.length === 0) continue;
       const { S, params } = called[0];

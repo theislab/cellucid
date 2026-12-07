@@ -47,6 +47,23 @@
  * each other. With `θ = 0` the sum is the direct one, term by term in the
  * tree's order.
  *
+ * **A node's box** (`boxStride(dim)` values in `boxes`: the least value of
+ * each axis over its points, then the greatest) is what a search of the
+ * nearest points bounds a node by. It is made of the points' own values,
+ * not of the node's cell, whose faces are where the codes' rounding put
+ * them: so the squared distance to a box, by the same arithmetic as a
+ * point's, is never more than any of its points' (subtraction and the sums
+ * of squares round monotonely), and a node is passed by only where none of
+ * its points could be nearer.
+ *
+ * **The nearest** of a point (`nearestInTree`) are its `k` nearest other
+ * points by squared distance, an equal distance to the smaller row: one
+ * answer whatever the walk's order. The walk first offers the points about
+ * it in the order (`NEAREST_WINDOW` × `k` on each side, near in space by
+ * the codes), then walks every node down or past, passing a node whose box
+ * lies further than the `k`-th nearest so far; one at that distance is
+ * looked into, since a point there of a smaller row would come before it.
+ *
  * Arithmetic is `+ − × ÷`, comparisons and integers, every sum in one
  * order, and nothing here makes an array, so a unit of a program runs it.
  *
@@ -442,5 +459,184 @@ export function barnesHutSums(nodes, links, rootNode, points, masses, dim, theta
     sums[p * dim + 1] = sy;
     if (three) sums[p * dim + 2] = sz;
   }
+  return work;
+}
+
+/** The values of a node's box: its least value on each axis, then its greatest. */
+export const boxStride = dim => 2 * dim;
+
+/** A leaf's box: its points' least and greatest value on each axis. */
+function boxLeaf(boxes, id, dim, points, start, end) {
+  const box = id * boxStride(dim);
+  for (let axis = 0; axis < dim; axis++) {
+    let least = points[start * dim + axis];
+    let greatest = least;
+    for (let p = start + 1; p < end; p++) {
+      const value = points[p * dim + axis];
+      if (value < least) least = value;
+      if (value > greatest) greatest = value;
+    }
+    boxes[box + axis] = least;
+    boxes[box + dim + axis] = greatest;
+  }
+}
+
+/** An inner node's box: its children's, joined. */
+function boxChildren(boxes, links, id, dim) {
+  const box = id * boxStride(dim);
+  const past = links[id * LINKS + SKIP];
+  const first = links[id * LINKS + DOWN] * boxStride(dim);
+  for (let axis = 0; axis < 2 * dim; axis++) boxes[box + axis] = boxes[first + axis];
+  for (let child = links[links[id * LINKS + DOWN] * LINKS + SKIP]; child !== past; child = links[child * LINKS + SKIP]) {
+    const at = child * boxStride(dim);
+    for (let axis = 0; axis < dim; axis++) {
+      if (boxes[at + axis] < boxes[box + axis]) boxes[box + axis] = boxes[at + axis];
+      if (boxes[at + dim + axis] > boxes[box + dim + axis]) boxes[box + dim + axis] = boxes[at + dim + axis];
+    }
+  }
+}
+
+/**
+ * The boxes of nodes `[firstNode, endNode)`, the nodes a range of the order
+ * has behind the front (`nodesOfRange`'s), from the last back: children lie
+ * after their parent, so each finds its children's boxes made.
+ *
+ * @param {Int32Array} links
+ * @param {ArrayLike<number>} points - The placed points, in order
+ * @param {number} dim
+ * @param {Float64Array} boxes - `boxStride(dim)` values a node
+ * @param {number} firstNode
+ * @param {number} endNode
+ */
+export function boxNodes(links, points, dim, boxes, firstNode, endNode) {
+  const first = firstNode | 0;
+  for (let id = (endNode | 0) - 1; id >= first; id--) {
+    if (links[id * LINKS + DOWN] === NONE) boxLeaf(boxes, id, dim, points, links[id * LINKS + START], links[id * LINKS + END]);
+    else boxChildren(boxes, links, id, dim);
+  }
+}
+
+/**
+ * The boxes of the nodes at the front (`slots` of them; an empty slot's end
+ * is 0), from the last back, each from its children, as `sumTopNodes` sums
+ * them.
+ *
+ * @param {Int32Array} links
+ * @param {Float64Array} boxes
+ * @param {number} slots
+ * @param {number} dim
+ */
+export function boxTopNodes(links, boxes, slots, dim) {
+  for (let id = slots - 1; id >= 0; id--) if (links[id * LINKS + END] > 0) boxChildren(boxes, links, id, dim);
+}
+
+/** The points of the order on each side of a point that a search offers first, as many times `k` (measured: developer doc 40). */
+const NEAREST_WINDOW = 1;
+
+/**
+ * Offers the point of row `row` at squared distance `d` to a list of the
+ * nearest so far (`held` of `k`, nearest first, an equal distance by the
+ * smaller row). Answers how many it holds then.
+ */
+function offer(near, at, distance, held, k, row, d) {
+  if (held === k && (d > distance[k - 1] || (d === distance[k - 1] && row > near[at + k - 1]))) return held;
+  let s = held < k ? held : k - 1;
+  while (s > 0 && (distance[s - 1] > d || (distance[s - 1] === d && near[at + s - 1] > row))) {
+    distance[s] = distance[s - 1];
+    near[at + s] = near[at + s - 1];
+    s--;
+  }
+  distance[s] = d;
+  near[at + s] = row;
+  return held < k ? held + 1 : k;
+}
+
+/**
+ * The `k` nearest other points of the point at position `position` of the
+ * order (the module overview): their rows, nearest first, written to
+ * `near[nearAt…nearAt + k)`, −1 past the points there are; their squared
+ * distances to `distance[0…k)`. Answers the walk's work: the nodes it
+ * looked at and the points it measured.
+ *
+ * @param {Int32Array} links
+ * @param {Float64Array} boxes - Each node's (`boxNodes`, `boxTopNodes`)
+ * @param {number} rootNode
+ * @param {ArrayLike<number>} points - The placed points, in order
+ * @param {ArrayLike<number>} rows - The row of each position of the order
+ * @param {number} dim
+ * @param {number} count - `k`
+ * @param {number} position
+ * @param {number} placedCount - The points in the tree
+ * @param {Int32Array} near
+ * @param {number} nearAt
+ * @param {Float64Array} distance - `k` values
+ * @returns {number}
+ */
+export function nearestInTree(links, boxes, rootNode, points, rows, dim, count, position, placedCount, near, nearAt, distance) {
+  // Integers, as `nodesOfRange` makes its counts.
+  const k = count | 0;
+  const p = position | 0;
+  const placed = placedCount | 0;
+  const at = nearAt | 0;
+  const three = dim === 3;
+  const x = points[p * dim];
+  const y = points[p * dim + 1];
+  const z = three ? points[p * dim + 2] : 0;
+  let held = 0;
+  // The points about it in the order first, so the walk passes most nodes from its start.
+  const reach = NEAREST_WINDOW * k;
+  const windowStart = p > reach ? p - reach : 0;
+  const windowEnd = placed - p - 1 > reach ? p + reach + 1 : placed;
+  for (let q = windowStart; q < windowEnd; q++) {
+    if (q === p) continue;
+    const ex = points[q * dim] - x;
+    const ey = points[q * dim + 1] - y;
+    const ez = three ? points[q * dim + 2] - z : 0;
+    held = offer(near, at, distance, held, k, rows[q], ex * ex + ey * ey + ez * ez);
+  }
+  let work = windowEnd - windowStart;
+  // A node's places written as numbers, as `barnesHutSums` reads them: links 0 skip, 1 down, 2 start, 3 end.
+  const stride = 2 * dim;
+  let id = rootNode | 0;
+  while (id !== -1) {
+    work++;
+    const link = id * 4;
+    const box = id * stride;
+    if (held === k) {
+      const gx = x < boxes[box] ? boxes[box] - x : x > boxes[box + dim] ? x - boxes[box + dim] : 0;
+      const gy = y < boxes[box + 1] ? boxes[box + 1] - y : y > boxes[box + dim + 1] ? y - boxes[box + dim + 1] : 0;
+      const gz = three ? (z < boxes[box + 2] ? boxes[box + 2] - z : z > boxes[box + 5] ? z - boxes[box + 5] : 0) : 0;
+      if (gx * gx + gy * gy + gz * gz > distance[k - 1]) {
+        id = links[link];
+        continue;
+      }
+    }
+    const down = links[link + 1];
+    if (down !== -1) {
+      id = down;
+      continue;
+    }
+    id = links[link];
+    const start = links[link + 2];
+    const end = links[link + 3];
+    // Points at one place lie in ascending row (equal codes): once one is refused, every later one is.
+    let together = true;
+    for (let axis = 0; axis < dim; axis++) if (boxes[box + axis] !== boxes[box + dim + axis]) together = false;
+    for (let q = start; q < end; q++) {
+      if (q >= windowStart && q < windowEnd) {
+        q = windowEnd - 1;
+        continue;
+      }
+      work++;
+      const ex = points[q * dim] - x;
+      const ey = points[q * dim + 1] - y;
+      const ez = three ? points[q * dim + 2] - z : 0;
+      const d = ex * ex + ey * ey + ez * ez;
+      const row = rows[q];
+      if (together && held === k && (d > distance[k - 1] || (d === distance[k - 1] && row > near[at + k - 1]))) break;
+      held = offer(near, at, distance, held, k, row, d);
+    }
+  }
+  for (let s = held; s < k; s++) near[at + s] = NONE;
   return work;
 }

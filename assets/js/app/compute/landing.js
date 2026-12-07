@@ -7,7 +7,9 @@
  *   it; nothing shown changes), is the default of its dimension when the
  *   mapping has none, and with `show` is what the view in focus shows;
  * - a **color** element (a labeling, a score) with `show` colors the view
- *   in focus;
+ *   in focus; a labeling that carries the categories of a field it read (a
+ *   refinement's) shows each of them in the color that field showed it in,
+ *   in every view (`carried-colors.js`);
  * - a **graph** is the data mapping's neighbor graph when it names none,
  *   or with `show`; never one made for one method's own use (a name a
  *   method sets for its own input, `methods/index.js` `isOwnResult`: t-SNE's
@@ -88,6 +90,7 @@ import { UndrawableContinuousPayloadError } from '../../data/continuous-payload-
 import { obsmIndexOf, obsmWidth } from '../../data/data-mapping-candidates.js';
 import { compareEmbeddingRefs, defaultColumns, dimensionSlot } from '../../data/data-mapping.js';
 import { viewNameOf } from '../actions/targets/views.js';
+import { carryCategoryColors, shownCategoryColors } from './carried-colors.js';
 import { onMappedGenes } from './computed-data.js';
 import { elementKey } from './computed-value.js';
 import { presentedRef } from '../../data/anndata/element-slots.js';
@@ -249,6 +252,26 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
     return enabled === mapping.embeddings.enabled && defaults === mapping.embeddings.defaults ? mapping : { ...mapping, embeddings: { enabled, defaults } };
   }
 
+  /**
+   * Each labeling of a result that carries the categories of a field it read
+   * shown in that field's colors (`carried-colors.js`); a result whose input
+   * read no field (Leiden of every cell) carries none.
+   */
+  async function carryColors(result, shownBefore, signal) {
+    const method = METHODS.find(each => each.id === result.method);
+    for (const output of method?.outputs.filter(each => each.carries !== null) ?? []) {
+      const from = result.recipe.inputs.find(input => input.role === output.carries);
+      if (typeof from?.key !== 'string') continue;
+      const field = presentedRef({ slot: 'obs', key: from.key, modality: from.modality ?? null }).key;
+      const shown = shownBefore.get(field) ?? shownCategoryColors(state, field);
+      // The output's own key, or each instance's of a family of labelings (`<role>.<value>`).
+      const keys = Object.entries(result.recipe.keys).filter(([role]) => role === output.role || role.startsWith(`${output.role}.`)).map(([, key]) => key);
+      for (const element of result.elements.filter(each => each.slot === 'obs' && keys.includes(each.key))) {
+        await carryCategoryColors(state, presentedRef(element).key, shown, { signal });
+      }
+    }
+  }
+
   /** The obs field of a computed column among the fields shown, or -1. */
   const fieldIndexOf = key => state.getFields().findIndex(field => (field._originalKey || field.key) === key && field._isUserDefined !== true && field._isDeleted !== true);
 
@@ -306,12 +329,18 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
      * `shown` says whether it was shown as asked; false where a Show later
      * can still show it (its row's buttons, the run's notification).
      *
+     * A labeling that carries the categories of a field it read (its
+     * method's output `carries`) first gives them, in each view, the colors
+     * that field showed them in (`carried-colors.js`): read before the mount
+     * where it replaced that field (`shownBefore`), else now.
+     *
      * @param {import('./computed-value.js').MountedResult} result
-     * @param {{show?: boolean, signal?: AbortSignal|null, heavy?: Function|null}} [options]
+     * @param {{show?: boolean, signal?: AbortSignal|null, heavy?: Function|null,
+     *   shownBefore?: Map<string, import('./carried-colors.js').ShownColors>}} [options]
      * @returns {Promise<{notes: string[], shown: boolean}>} Why an element asked to be shown is not, and whether it was
      *   shown as asked
      */
-    async lands(result, { show = false, signal = null, heavy = null } = {}) {
+    async lands(result, { show = false, signal = null, heavy = null, shownBefore = new Map() } = {}) {
       /** @type {string[]} */
       const notes = [];
       const mapping = state.getDataMapping();
@@ -319,6 +348,8 @@ export function createLanding({ state, viewer, statusOf, getHistory, catalog, ov
         if (show) notes.push('No dataset is shown now, so it is not shown.');
         return { notes, shown: false };
       }
+      // Its values are read to give it its colors: only where they are here (a landing never computes).
+      if (statusOf(result.id)?.made === true) await carryColors(result, shownBefore, signal);
       const shows = show && statusOf(result.id)?.made === true;
       if (show && !shows) notes.push('Its values are not in this browser, so it is not shown: Show on its row makes them here and shows it.');
       const shownOf = new Set(shownElements(result.elements));

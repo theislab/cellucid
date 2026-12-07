@@ -208,7 +208,10 @@ export function coalesceToFrame(fn) {
  * `onInput` runs at most once per frame while the thumb moves (see
  * {@link coalesceToFrame}); `onCommit` runs once when the user lets go. The
  * readout is an `<output for>` updated in the same frame, so it never lags
- * behind or runs ahead of what the slider drives.
+ * behind or runs ahead of what the slider drives. `flush()` runs the move no
+ * frame has run yet now: an owner that ends a drag on an event of its own
+ * (the window's `pointerup`, which comes before the slider's `change`) calls
+ * it first, so the end sees the thumb's last position.
  *
  * @param {object} options
  * @param {string} options.label
@@ -220,7 +223,7 @@ export function coalesceToFrame(fn) {
  * @param {(value: number) => void} [options.onInput]
  * @param {(value: number) => void} [options.onCommit]
  * @param {string} [options.id]
- * @returns {{ root: HTMLDivElement, input: HTMLInputElement, readout: HTMLOutputElement, setValue: (value: number) => void }}
+ * @returns {{ root: HTMLDivElement, input: HTMLInputElement, readout: HTMLOutputElement, setValue: (value: number) => void, flush: () => void }}
  */
 export function createSliderField({
   label,
@@ -294,7 +297,8 @@ export function createSliderField({
       input.value = String(next);
       frame.cancel();
       paint();
-    }
+    },
+    flush: () => frame.flush()
   };
 }
 

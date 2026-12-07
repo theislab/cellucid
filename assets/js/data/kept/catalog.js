@@ -264,6 +264,70 @@ export function createKeptCatalog(database, { lasting = false, environment = nul
       });
     },
 
+    /** The record kept under `key` (`keptKey`), or null. @returns {Promise<KeptRecord|null>} */
+    byKey(key) {
+      return read(['kept'], async tx => /** @type {KeptRecord|null} */ (await tx.get('kept', key) ?? null));
+    },
+
+    /**
+     * File kept things of one version of a file under another version
+     * (a folder of this computer a save wrote into: its identity is every
+     * file's name, size and time, `transcode/space.js` `refileKept`): in one
+     * transaction each record of `records` (by its path, the record it is
+     * now) leaves the key it was under for the one it makes, its path with
+     * it, its bytes where they are. With `results`, the computed results of
+     * the file follow too: their entries, the scopes they name, and every
+     * holder of them (`kept/computed-store.js` `refile`). Resolves to how
+     * many records were filed anew (a path no record is at any more is
+     * passed over).
+     *
+     * @param {{address: string|null, fileKey: string}} from
+     * @param {{address: string|null, fileKey: string}} to
+     * @param {Map<string, KeptRecord>} records
+     * @param {{results?: boolean}} [options]
+     * @returns {Promise<number>}
+     */
+    async refile(from, to, records, { results = false } = {}) {
+      for (const record of records.values()) {
+        requireRecord(record);
+        if (record.fileKey !== to.fileKey || (record.address ?? null) !== (to.address ?? null)) throw new TypeError('A kept thing is filed anew under the file it is filed to.');
+      }
+      const stores = results ? ['paths', 'kept', 'entries', 'scopes', 'refs'] : ['paths', 'kept'];
+      const moved = await write(stores, async tx => {
+        const found = [];
+        for (const [path, record] of records) {
+          const key = /** @type {IDBValidKey|undefined} */ (await tx.get('paths', path));
+          if (key !== undefined) found.push({ path, key, record });
+        }
+        const of = async store => {
+          const keys = /** @type {Array<[string, string]>} */ (await tx.getAllKeys(store, { prefix: [from.fileKey] }));
+          const values = await tx.getAll(store, { prefix: [from.fileKey] });
+          return keys.map((key, i) => ({ key, value: values[i] }));
+        };
+        const entries = results ? await of('entries') : [];
+        const scopes = results ? await of('scopes') : [];
+        const holders = results ? (await holdersIn(tx)).filter(holder => holder.fileKey === from.fileKey) : [];
+        for (const { path, key, record } of found) {
+          tx.delete('kept', key);
+          const now = keptKey(record);
+          tx.put('kept', now, record);
+          tx.put('paths', path, now);
+        }
+        const move = (store, moving) => {
+          for (const { key, value } of moving) {
+            tx.delete(store, key);
+            tx.put(store, [to.fileKey, key[1]], value);
+          }
+        };
+        move('entries', entries);
+        move('scopes', scopes);
+        for (const { id, ...holder } of holders) tx.put('refs', id, { ...holder, fileKey: to.fileKey, address: to.address ?? null });
+        return found.length;
+      });
+      if (moved > 0) announce();
+      return moved;
+    },
+
     /**
      * Say what is about to be written at `path`, before a byte of it is:
      * `lock` is the lock the writer holds while it writes (its path's, by

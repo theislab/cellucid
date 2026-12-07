@@ -69,6 +69,17 @@ export const DATA_CHOICES = Object.freeze({
 /** The choice of a select that leaves it to the data; what it resolves to is said in its label. */
 const AUTOMATIC_CHOICE = 'auto';
 
+/**
+ * The value of the `<option>` of an explicit none (`false`,
+ * `option-schema.js` `explicitNone`): no key holds a NUL character (an
+ * HDF5 or Zarr name is a path segment, and no file system's holds one), so
+ * it names no field a select also lists.
+ */
+const EXPLICIT_NONE_CHOICE = '\u0000none';
+
+/** The first option of a select a person must choose from (`required`), shown until one is chosen. */
+const CHOOSE_LABEL = 'Choose…';
+
 /** How the form holds its record: a draft (`option-schema.js` `validate`'s `draft`). */
 const DRAFT = Object.freeze({ draft: true });
 
@@ -166,8 +177,9 @@ function labelBlock(entry, control) {
  *   choices, `when`, `check`, a choice's `unusable` and data-dependent
  *   defaults. For `groups` options: `groupsFor(entry, record)` →
  *   `[{id, name, count, color}]` and `minCellsFor(entry, record)`; for
- *   `gene-sets`: `getGenes()` and `getMarkerSets()` and
- *   `getNotebookSets()`; for `variable`: `createVariableControl(entry,
+ *   `gene-sets`: `getGenes()` and `getMarkerSets()`,
+ *   `getNotebookSets()` and `getBuiltInSets()` (one set of an option of one,
+ *   `single`); for `variable`: `createVariableControl(entry,
  *   value, onChange)` → `{root, set, destroy?}`; for `cells`:
  *   `cellsChoices()` → `{pages: [name], fields: [key]}` and
  *   `categoriesOf(field)` → `[{id, name, count, color}]`; for `categories`
@@ -351,6 +363,51 @@ export function renderOptionsForm({
         const block = createField({ label: entry.label, control: input, tip: entry.tip });
         return { block, set: v => { write(v); markInvalid(null); }, markInvalid, focus: () => input.focus() };
       }
+      case 'numbers': {
+        // A list typed in one box, the numbers apart by commas, semicolons or spaces and each written with a point (the
+        // comma separates); a list that may be nothing is nothing while its box is empty. A preset fills it with one press.
+        const nullable = entry.nullable === true;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'obs-select analysis-numbers-input';
+        input.name = key;
+        input.spellcheck = false;
+        input.autocomplete = 'off';
+        input.inputMode = 'decimal';
+        if (nullable && typeof entry.defaultText === 'string') input.placeholder = entry.defaultText;
+        const write = value => { input.value = value === null ? '' : value.map(String).join(', '); };
+        write(record[key]);
+        const markInvalid = reason => {
+          if (reason === null) {
+            input.removeAttribute('aria-invalid');
+            input.removeAttribute('title');
+          } else {
+            input.setAttribute('aria-invalid', 'true');
+            input.title = reason;
+          }
+        };
+        input.addEventListener('change', () => {
+          const words = input.value.split(/[\s,;]+/).filter(word => word !== '');
+          // A word that is no number is kept as NaN, so the option's own rule refuses it and says why.
+          commit(key, nullable && words.length === 0 ? null : words.map(word => (/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(word) ? Number(word) : NaN)));
+        }, { signal: abort.signal });
+        const block = createField({ label: entry.label, control: input, tip: entry.tip });
+        if (entry.preset !== undefined) {
+          const preset = document.createElement('button');
+          preset.type = 'button';
+          preset.className = buttonClassName('quiet', 'analysis-numbers-preset');
+          preset.textContent = entry.preset.label;
+          preset.setAttribute('aria-label', `${entry.label}: ${entry.preset.label} (${describeValue(entry, entry.preset.value)})`);
+          preset.addEventListener('click', () => {
+            write(entry.preset.value);
+            markInvalid(null);
+            commit(key, [...entry.preset.value]);
+          }, { signal: abort.signal });
+          // On the label's row, after its (i): the label names the list, the button one list it can be.
+          /** @type {HTMLElement} */ (block.querySelector('.field-label-row')).append(preset);
+        }
+        return { block, set: v => { write(v); markInvalid(null); }, markInvalid, focus: () => input.focus() };
+      }
       case 'boolean': {
         const toggle = createSwitch({ label: entry.label, checked: record[key], onChange: next => commit(key, next) });
         const info = createInfoTip({ tip: entry.tip, label: `About ${entry.label.toLowerCase()}` });
@@ -392,25 +449,33 @@ export function renderOptionsForm({
       case 'genes':
       case 'result': {
         // What the data holds, stored and computed alike; the first choice leaves it to the data and says what that
-        // reads now. A value the data does not offer (a column removed since) is listed as held and marked missing.
+        // reads now, or, on an option a person must name (`required`), asks for one. An explicit none (a labeling's, an
+        // embedding's) is a choice of its own after it. A value the data does not offer (a column removed since) is
+        // listed as held and marked missing.
         const call = DATA_CHOICES[entry.kind];
+        const none = entry.explicitNone ?? null;
+        const optionValue = value => (value === null ? '' : value === false && none !== null ? EXPLICIT_NONE_CHOICE : String(value));
+        const recordValue = text => (text === '' ? null : text === EXPLICIT_NONE_CHOICE && none !== null ? false : text);
         const select = createSelect({ name: key, options: [{ value: '', label: '—' }] });
         const refreshChoices = () => {
           if (typeof currentContext[call] !== 'function') throw new TypeError(`Option "${key}" needs context.${call}`);
           const { automatic, choices } = currentContext[call](entry, record);
-          const held = record[key] !== null && !choices.some(choice => choice.value === record[key]);
+          const value = record[key];
+          const held = value !== null && !(value === false && none !== null) && !choices.some(choice => choice.value === value);
           markMissingChoice(select, held);
+          const firstOption = optionElement('', entry.required === true ? CHOOSE_LABEL : automatic);
+          firstOption.disabled = entry.required === true;
           setOptions(select, choiceChildren(
-            [optionElement('', automatic)],
+            [firstOption, ...(none === null ? [] : [optionElement(EXPLICIT_NONE_CHOICE, none.label)])],
             choices,
-            held ? [optionElement(record[key], missingChoiceLabel(describeValue(entry, record[key])))] : [],
+            held ? [optionElement(optionValue(value), missingChoiceLabel(describeValue(entry, value)))] : [],
           ));
-          select.value = record[key] ?? '';
+          select.value = optionValue(value);
         };
-        select.addEventListener('change', () => commit(key, select.value === '' ? null : select.value), { signal: abort.signal });
+        select.addEventListener('change', () => commit(key, recordValue(select.value)), { signal: abort.signal });
         const block = createField({ label: entry.label, control: select, tip: entry.tip, className: 'field-select' });
         refreshChoices();
-        return { block, set: v => { select.value = v ?? ''; }, refreshChoices, focus: () => select.focus() };
+        return { block, set: v => { select.value = optionValue(v); }, refreshChoices, focus: () => select.focus() };
       }
       case 'cells': {
         // One select says which cells; "Categories of…" opens the field and its categories under it.
@@ -477,14 +542,17 @@ export function renderOptionsForm({
         return { block, set: () => refreshChoices(), refreshChoices, focus: () => which.focus(), destroy: () => categories.destroy() };
       }
       case 'categories': {
-        // Found by the method, or some categories of a field: one select, and "Categories of…" opens the field and
-        // its categories under it, none checked until a person checks one (a fate is named, never assumed).
+        // None named (found by the method, or every cell, as the option says), or some categories of a field: one
+        // select, and "Categories of…" opens the field and its categories under it, none checked until a person checks
+        // one (a fate is named, never assumed).
         for (const call of ['labelingChoices', 'labelingCategories', 'defaultCategoricalField']) {
           if (typeof currentContext[call] !== 'function') throw new TypeError(`Option "${key}" needs context.${call}`);
         }
         const FOUND = 'found';
         const CATEGORIES = 'categories';
-        const which = createSelect({ name: key, options: [{ value: FOUND, label: 'Found automatically' }, { value: CATEGORIES, label: 'Categories of…' }] });
+        // Categories a person must name offer no choice of none: "Choose…" stands until some are.
+        const which = createSelect({ name: key, options: [{ value: FOUND, label: entry.required === true ? CHOOSE_LABEL : describeValue(entry, null) }, { value: CATEGORIES, label: 'Categories of…' }] });
+        which.options[0].disabled = entry.required === true;
         const fieldsOffered = () => currentContext.labelingChoices(entry, record).choices.map(choice => choice.value);
         const categories = createCategoriesPicker({
           label: entry.label,
@@ -609,17 +677,21 @@ export function renderOptionsForm({
       }
       case 'gene-sets': {
         if (typeof currentContext.getGenes !== 'function') throw new TypeError(`Option "${key}" needs context.getGenes`);
+        // One set left to Automatic is drawn as the set it reads then; edited, it is a set of its own.
+        const shown = value => (value === null && entry.automatic !== undefined ? structuredClone(entry.automatic) : value);
         const editor = createGeneSetEditor({
-          value: record[key],
+          value: shown(record[key]),
           getGenes: () => currentContext.getGenes(),
           getIdentities: typeof currentContext.getGeneIdentities === 'function' ? () => currentContext.getGeneIdentities() : null,
           getMarkerSets: typeof currentContext.getMarkerSets === 'function' ? () => currentContext.getMarkerSets() : null,
           getNotebookSets: typeof currentContext.getNotebookSets === 'function' ? () => currentContext.getNotebookSets() : null,
+          getBuiltInSets: typeof currentContext.getBuiltInSets === 'function' ? () => currentContext.getBuiltInSets() : null,
+          single: entry.single === true,
           onChange: next => commit(key, next),
         });
         return {
           block: labelBlock(entry, editor.root),
-          set: v => editor.setValue(v),
+          set: v => editor.setValue(shown(v)),
           refreshChoices: () => editor.refresh(),
           destroy: () => editor.destroy(),
         };

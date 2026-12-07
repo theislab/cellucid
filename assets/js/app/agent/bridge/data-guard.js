@@ -39,8 +39,9 @@
  * `createShapeTracker`) are refused as the groups of a value summary
  * (`SHAPED_INPUTS`): a field summarized by such a field, an analysis
  * computed on such a page or grouped by such a field, a computation on such
- * a page or on categories of such a field. Groups of the dataset's
- * categories and groups the person made stay summarizable.
+ * a page or on categories of such a field, a computed result's columns
+ * tabled by such a field. Groups of the dataset's categories and groups the
+ * person made stay summarizable.
  *
  * What it does not do: a summary of a very small group the person or the
  * data defines (a narrow range, a filter, a rare category) can still reveal
@@ -219,9 +220,9 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
     ...(Object.hasOwn(method.recorded, TARGET_SUM) ? { paths: Object.freeze([COMPUTED_TARGET]) } : {}),
     words: withheld => (Array.isArray(withheld.notes) ? { notes: method.notes(withheld) } : {}),
   })]).filter(([, rule]) => rule.keys.length > 0 || rule.paths !== undefined)),
-  // A result's numbers read back, and the tables of its diagnostics (QC's medians, deviations and thresholds by
-  // group), its notes said again by its method; its recipe and its scanpy line are said for the reader
-  // (`SAID_FOR_THE_READER`).
+  // A result's numbers read back, the tables of its diagnostics (QC's medians, deviations and thresholds by group) and
+  // of its columns by a field's groups (`by`: a score's median and quartiles by cell type), its notes said again by its
+  // method; its recipe and the lines of its reference are said for the reader (`SAID_FOR_THE_READER`).
   'compute.result': Object.freeze({
     keys: Object.freeze(cellValueKeys(METHODS)),
     columns: SINGLE_CELL_COLUMN,
@@ -237,9 +238,9 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
  * null a number or whole words in a result, never a number inside a
  * sentence:
  *
- * - `compute.list` and `compute.result`: a result's recipe and its scanpy
- *   line without a median target's sum, and the steps its stale reasons
- *   quote as the guard lets them out (`stepAsSent`);
+ * - `compute.list` and `compute.result`: a result's recipe and the lines of
+ *   its reference without a median target's sum, and the steps its stale
+ *   reasons quote as the guard lets them out (`stepAsSent`);
  * - `field.summary` and the analyses' reads (a result, the list, an
  *   analysis's settings with what its result was computed on and why it is
  *   stale): the expression values the genes are read in, a median target
@@ -370,7 +371,8 @@ const cellsPage = params => (typeof params.cells === 'string' && params.cells.st
  * kind says whether it does, `INPUT_KINDS` `groups`: a labeling, a root's
  * field, terminal states' field): one named, before it runs; a labeling
  * left to Automatic, once it ran, as its outcome says it resolved
- * (`labelings`).
+ * (`labelings`). A computed result read back with `by` summarizes its
+ * columns over that field's groups.
  */
 export const SHAPED_INPUTS = Object.freeze({
   ...Object.fromEntries(METHODS.map(method => [method.action, Object.freeze({
@@ -382,6 +384,7 @@ export const SHAPED_INPUTS = Object.freeze({
     pages: cellsPage,
   })])),
   'field.summary': Object.freeze({ fields: params => [params.by?.key, params.within?.field?.key].filter(key => key !== undefined) }),
+  'compute.result': Object.freeze({ fields: params => (params.by === undefined ? [] : [params.by]) }),
   'vector-field.summary': Object.freeze({ fields: params => [params.by?.key] }),
   'analysis.result': Object.freeze({
     inputs: params => [{ type: `analysis.${params.analysis}.get`, params: params.in === undefined ? {} : { in: params.in } }],

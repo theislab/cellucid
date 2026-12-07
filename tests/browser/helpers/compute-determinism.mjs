@@ -22,17 +22,18 @@
  * their bundle on a deployed site: both are run.
  *
  * A test is one program, or one method's kernel, in one configuration
- * (`CONFIGURATIONS`: shared memory or handed-over buffers, the workers from
+ * (`compute-determinism-parts.mjs` `CONFIGURATIONS`: shared memory or handed-over buffers, the workers from
  * their sources or from their bundle), and holds one worker and the pool to
  * one result: each run starts its own gang of workers, so a test's time is
  * its examples' and does not grow as programs, methods or configurations
- * join the lists, which make the tests. A spec file is one section in one
- * configuration (`determinismTests`,
- * `compute-determinism-<programs|methods>-<configuration>.spec.mjs`)
- * and the analyses (`analysesTest`): the bounded CI runner holds a file's
- * tests in one browser process (`scripts/run-browser-shard-bounded.mjs`), so
- * a file's count is the programs', or the methods', and grows by one a
- * program or method, never by the configurations.
+ * join the lists, which make the tests. A spec file is one part of a section
+ * in one configuration (`determinismTests`,
+ * `compute-determinism-<programs|methods>-<configuration>-<k>-of-<n>.spec.mjs`),
+ * and one file is the analyses (`analysesTest`): the bounded CI runner holds
+ * a file's tests in one browser process, at most so many
+ * (`scripts/run-browser-shard-bounded.mjs`), so a section is split into as
+ * many parts as that bound requires, and the count of files follows the list
+ * (`compute-determinism-parts.mjs`).
  *
  * Each test writes its result to `test-results-determinism/`, a file a test
  * (`<engine>.runs.<program>@<configuration>.json`,
@@ -48,24 +49,16 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { METHODS } from '../../../assets/js/app/compute/methods/index.js';
-import { loadPrograms } from '../../../assets/js/numerics/programs/index.js';
 import { DETERMINISM_RECORDS_DIR, determinismFileName } from '../../../scripts/compare-determinism.mjs';
-import { examplesOf } from '../../helpers/kernel-examples.mjs';
+import { partOfSpec } from './compute-determinism-parts.mjs';
 import { serveIsolated } from './isolation.mjs';
-import { APP_ORIGIN, DEPLOYED_APP_ORIGIN } from './origins.mjs';
+import { APP_ORIGIN } from './origins.mjs';
 import { expect } from './test.mjs';
 
 const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
 /** Ten cores: a pool of eight workers. */
 const DEVICE = Object.freeze({ device: { hardwareConcurrency: 10 } });
-
-/** The programs' ids, in the list's order: a test each. */
-const PROGRAM_IDS = (await loadPrograms()).map(program => program.id);
-
-/** The ids of the methods whose kernels give examples, in `METHODS`' order: a test each. */
-const METHOD_IDS = [...new Set(examplesOf(METHODS).map(([method]) => method.id))];
 
 /**
  * In the page: every example of the program `id`, on one worker and on the pool's, each output as its SHA-256, and
@@ -146,14 +139,6 @@ async function recordFile(testInfo, section, part = null) {
   return { write: runs => writeFile(file, `${JSON.stringify(runs, null, 1)}\n`) };
 }
 
-/** Where the page is served, each a spec file of every program and one of every method: its transport and where its workers start from. */
-const CONFIGURATIONS = Object.freeze([
-  { name: 'shared-sources', title: 'shared memory, workers from their sources', transport: 'shared', isolated: true, origin: APP_ORIGIN },
-  { name: 'handed-sources', title: 'handed-over buffers, workers from their sources', transport: 'handed', isolated: false, origin: APP_ORIGIN },
-  { name: 'shared-bundle', title: 'shared memory, workers from their bundle', transport: 'shared', isolated: true, origin: DEPLOYED_APP_ORIGIN },
-  { name: 'handed-bundle', title: 'handed-over buffers, workers from their bundle', transport: 'handed', isolated: false, origin: DEPLOYED_APP_ORIGIN },
-]);
-
 /** Run `inPage(id)` on one worker and on the pool's, served as `configuration` says: one result for both, which it answers. */
 async function oneResult(context, page, configuration, inPage, id) {
   const errors = [];
@@ -177,25 +162,23 @@ async function oneResult(context, page, configuration, inPage, id) {
   return single.map(resultOf);
 }
 
-/** By section, what makes its tests: the ids, what runs in the page, and the title. */
-const SECTIONS = Object.freeze({
-  runs: { ids: PROGRAM_IDS, inPage: programRuns, title: 'each kernel program gives one result on one worker and on eight' },
-  methods: { ids: METHOD_IDS, inPage: methodRuns, title: 'each method\'s kernel, every example run whole, gives one result on one worker and on eight' },
+/** By section of the record, what runs in the page and the title. */
+const SECTION_RUNS = Object.freeze({
+  runs: { inPage: programRuns, title: 'each kernel program gives one result on one worker and on eight' },
+  methods: { inPage: methodRuns, title: 'each method\'s kernel, every example run whole, gives one result on one worker and on eight' },
 });
 
 /**
  * The tests of a spec file, declared with its `test` (`./test.mjs`, which retires the page's application): a test
- * each program (`section` 'runs') or method's kernel (`methods`) served as the configuration named
- * `configurationName` says, each writing its part of the engine's record.
+ * each program or method's kernel of the part its name says (`compute-determinism-parts.mjs` `partOfSpec`), served
+ * as its configuration says, each writing its part of the engine's record.
  *
  * @param {import('@playwright/test').TestType<any, any>} test
- * @param {'runs'|'methods'} section
- * @param {string} configurationName - Of `CONFIGURATIONS`
+ * @param {string} specUrl - The spec file's `import.meta.url`
  */
-export function determinismTests(test, section, configurationName) {
-  const { ids, inPage, title } = SECTIONS[section];
-  const configuration = CONFIGURATIONS.find(each => each.name === configurationName);
-  if (configuration === undefined) throw new RangeError(`No configuration is named '${configurationName}'.`);
+export function determinismTests(test, specUrl) {
+  const { section, configuration, ids } = partOfSpec(specUrl);
+  const { inPage, title } = SECTION_RUNS[section];
   test.describe(`${title}, ${configuration.title}`, () => {
     test.use(DEVICE);
     for (const id of ids) {

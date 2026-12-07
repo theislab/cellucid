@@ -15,6 +15,11 @@
  * web host's are (`batchedRanges`): a file read costs a fixed open whatever
  * its length.
  *
+ * A file is read through the `File` the folder gave, which reads as it was
+ * when given: a file written since is read through the `File` its writer
+ * gives (`update`: what a save into the folder wrote and removed,
+ * `data/anndata/write/in-place.js`), never by listing the folder again.
+ *
  * @module formats/zarr/stores/directory
  */
 
@@ -31,6 +36,36 @@ import { LOCAL_POLICY } from '../../io/byte-source.js';
  * scheduling choice (measured: 21_decisions_decoders_and_codecs.md).
  */
 const LOCAL_CONCURRENCY = 16;
+
+/**
+ * Apply to `files` (keyed by path, each below `prefix`) what changed in the
+ * folder: first `removed`, each path removed (a file, or a folder with
+ * every file below it), then `files`, each written or rewritten as it is
+ * now; both keyed below the store root.
+ */
+function applyFolderChanges(files, { files: written = new Map(), removed = [] }, prefix) {
+  for (const path of removed) {
+    const gone = prefix + normalizeKey(path);
+    for (const key of [...files.keys()]) if (key === gone || key.startsWith(`${gone}/`)) files.delete(key);
+  }
+  for (const [key, file] of written) files.set(prefix + normalizeKey(key), file);
+}
+
+/**
+ * The files of a picked folder (`Map` from path to `File`, as a folder
+ * source holds them) after a save into the store it holds changed some
+ * (`update`'s changes, keyed below the store root): a new map, the files
+ * given left as they are.
+ *
+ * @param {Map<string, Blob>} files
+ * @param {{files?: Map<string, Blob>, removed?: Iterable<string>}} changes
+ * @returns {Map<string, Blob>}
+ */
+export function folderFilesAfter(files, changes) {
+  const after = new Map(files);
+  applyFolderChanges(after, changes, storeRootPrefix([...files.keys()].map(normalizeKey)) ?? '');
+  return after;
+}
 
 /**
  * @param {Map<string, Blob>|Iterable<File>} files
@@ -112,6 +147,19 @@ export function directoryStore(files, {
     maxBytes: () => maxReadBytes,
   });
 
+  /**
+   * Take what changed in the folder since it was given: `removed`, each path
+   * removed (a file, or a folder with every file below it), then `files`,
+   * each file written or rewritten as it is now; both by key below the
+   * store root.
+   *
+   * @param {{files?: Map<string, Blob>, removed?: Iterable<string>}} changes
+   */
+  function update(changes) {
+    applyFolderChanges(map, changes, '');
+    byForm = null;
+  }
+
   return Object.freeze({
     name: storeName,
     get,
@@ -130,5 +178,6 @@ export function directoryStore(files, {
     storedSize: key => fileOf(key)?.size ?? 0,
     list: () => [...map.keys()],
     stats: () => ({ ...stats }),
+    update,
   });
 }

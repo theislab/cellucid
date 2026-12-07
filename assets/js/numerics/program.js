@@ -340,10 +340,39 @@ export class FoldTile {
  * inside the calls of another phase (`by`), with its count (a reader of a
  * stream that makes the values it reads where another run has a phase make
  * them once, `workWithinOf`), which makes no call of its own; or an
- * exchange of an owned buffer with how many times the plan makes it.
+ * exchange of an owned buffer with how many times the plan makes it. A
+ * phase whose calls the data decide (steps until a change falls under a
+ * tolerance) says so (`atMost: true`): its work is the most a run does, a
+ * price of it says "up to", and a run is measured at the work it did
+ * (`Program.work`'s `done`).
  *
- * @typedef {{phase: string, count: number, calls: number}|{phase: string, count: number, by: string}|{exchange: 'gather', buffer: string, count: number}} StatedWork
+ * @typedef {{phase: string, count: number, calls: number, atMost?: boolean}|{phase: string, count: number, by: string}|{exchange: 'gather', buffer: string, count: number}} StatedWork
  */
+
+/**
+ * A phase's stated rate (`Program.rates`): the nanoseconds one worker takes
+ * for one count of its work. A number: as one of a gang of every worker the
+ * pool runs (the gang's time a count times the workers the phase ran on,
+ * its units at most the gang's), the same on any gang. `{alone, perOther}`:
+ * for a phase whose units may run on fewer workers than the pool has, each
+ * worker's rate slowed by the others running beside it (they share the
+ * memory's bandwidth): `alone` on one worker, and `perOther` more for each
+ * other worker the phase runs on (`rateOn`).
+ *
+ * @typedef {number|Readonly<{alone: number, perOther: number}>} StatedRate
+ */
+
+/**
+ * The nanoseconds a count of a phase's work takes one of `workers` workers
+ * running it at once, by its stated rate (`StatedRate`).
+ *
+ * @param {StatedRate} rate
+ * @param {number} workers
+ * @returns {number}
+ */
+export function rateOn(rate, workers) {
+  return typeof rate === 'number' ? rate : rate.alone + rate.perOther * (workers - 1);
+}
 
 /**
  * @typedef {Object} Program
@@ -360,14 +389,14 @@ export class FoldTile {
  *   that (`engine/share.js`); `output`: the run writes it, an output stream (`isOutputStream`), whose
  *   `extent` says its rows, a row's elements and their type
  * @property {((transport: 'shared'|'handed', poolSize: number, S: Object) => number)} [workers]
- * @property {(S: Object, params: Object) => Array<StatedWork>} work -
+ * @property {(S: Object, params: Object, done?: Record<string, number>) => Array<StatedWork>} work -
  *   By phase, its count of what the run's calls of it cost and how many calls it makes at most; the work of a phase
  *   its plan does inside another phase's calls (`workWithinOf`); and each exchange of owned state the plan makes,
- *   with how many times (`exchangesOf`)
- * @property {Readonly<Record<'shared'|'handed', Readonly<Record<string, number>>>>} rates - By transport, then by
- *   phase: the nanoseconds one worker takes for one count of `work` as one of a gang of every worker the pool runs
- *   (the gang's time a count times the workers the phase ran on, its units at most the gang's), beside the engine's
- *   parts a run and a call, where none was measured on this machine yet
+ *   with how many times (`exchangesOf`). Handed a run's summary (`done`), the work that run did, where the data
+ *   decide it (`atMost`); without, the most
+ * @property {Readonly<Record<'shared'|'handed', Readonly<Record<string, StatedRate>>>>} rates - By transport, then by
+ *   phase: the nanoseconds one worker takes for one count of `work` (`StatedRate`), beside the engine's parts a run
+ *   and a call, where none was measured on this machine yet
  * @property {Readonly<Record<string, number>>} warmup - By phase, the nanoseconds a run of it takes beside its calls
  *   and its count, once a run: its code coming up to speed on the workers of a fresh gang (each chain starts its
  *   workers anew), beside the engine's part a run; none for a phase it does not name
@@ -554,11 +583,16 @@ export function defineProgram(definition) {
   for (const transport of TRANSPORTS) {
     for (const [name, ns] of Object.entries(stated[transport])) {
       if (!Object.hasOwn(phases, name)) refuse(id, `rates names '${name}', which is not one of its phases.`);
-      if (typeof ns !== 'number' || !(ns > 0) || !Number.isFinite(ns)) refuse(id, `rates: '${name}' takes ${String(ns)} on ${transport}, not a number of nanoseconds above 0.`);
+      const positive = value => typeof value === 'number' && value > 0 && Number.isFinite(value);
+      const byGang = isRecord(ns) && Object.keys(ns).length === 2 && positive(ns.alone) && (ns.perOther === 0 || positive(ns.perOther));
+      if (!positive(ns) && !byGang) {
+        refuse(id, `rates: '${name}' takes ${JSON.stringify(ns)} on ${transport}, not a number of nanoseconds above 0, nor {alone, perOther} (above 0, and 0 or more).`);
+      }
       if (TRANSPORTS.some(other => !Object.hasOwn(stated[other], name))) refuse(id, `rates states '${name}' for ${transport} and not for the other transport.`);
     }
   }
-  const rates = Object.freeze({ shared: Object.freeze({ ...stated.shared }), handed: Object.freeze({ ...stated.handed }) });
+  const frozen = rates => Object.freeze(Object.fromEntries(Object.entries(rates).map(([name, ns]) => [name, typeof ns === 'number' ? ns : Object.freeze({ ...ns })])));
+  const rates = Object.freeze({ shared: frozen(stated.shared), handed: frozen(stated.handed) });
   const warmup = definition.warmup ?? {};
   if (!isRecord(warmup)) refuse(id, 'warmup says, by phase, the nanoseconds a run of it takes for its code to come up to speed.');
   for (const [name, ns] of Object.entries(warmup)) {
@@ -1471,8 +1505,8 @@ export function outputLengths(program, specs, lengths) {
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
  */
-function statedWork(program, S, params) {
-  const work = program.work(S, params);
+function statedWork(program, S, params, done) {
+  const work = program.work(S, params, done);
   if (!Array.isArray(work)) refuse(program.id, 'work must answer a list of { phase, count, calls }, { phase, count, by } and { exchange, buffer, count }.');
   /** @type {Array<{phase: string, count: number, calls: number}>} */
   const phases = [];
@@ -1484,9 +1518,11 @@ function statedWork(program, S, params) {
   let specs = null;
   /** @type {(name: unknown) => name is string} */
   const isPhase = name => typeof name === 'string' && Object.hasOwn(program.phases, name);
+  // Whether a phase of it has work the data decide.
+  let decided = false;
   for (const stated of work) {
     if (!isRecord(stated)) refuse(program.id, `work holds ${String(stated)}, not a { phase, count, calls }, a { phase, count, by } or an { exchange, buffer, count }.`);
-    const { phase, by, exchange, buffer, count, calls } = /** @type {{phase?: unknown, by?: unknown, exchange?: unknown, buffer?: unknown, count?: unknown, calls?: unknown}} */ (stated);
+    const { phase, by, exchange, buffer, count, calls, atMost } = /** @type {{phase?: unknown, by?: unknown, exchange?: unknown, buffer?: unknown, count?: unknown, calls?: unknown, atMost?: unknown}} */ (stated);
     const name = exchange === undefined ? phase : exchange;
     if (typeof count !== 'number' || !(count >= 0)) refuse(program.id, `work: the count of '${String(name)}' is ${String(count)}, not a number of 0 or more.`);
     if (exchange === undefined) {
@@ -1494,12 +1530,14 @@ function statedWork(program, S, params) {
       if (by === undefined) {
         // A price counts each call of a phase beside its count: a phase says how many times its plan calls it at most.
         if (!isCount(calls)) refuse(program.id, `work: the calls of '${phase}' are ${String(calls)}, not a whole number of 0 or more (how many times the plan calls it at most).`);
+        if (atMost !== undefined && atMost !== true) refuse(program.id, `work: '${phase}' says its work is the most a run does with atMost: true, or says nothing of it.`);
         phases.push({ phase, count, calls: /** @type {number} */ (calls) });
+        if (atMost === true && count + /** @type {number} */ (calls) > 0) decided = true;
         continue;
       }
       // Work done inside the calls of another phase is that phase's time: it is priced at the workers that phase runs on.
       if (!isPhase(by) || by === phase) refuse(program.id, `work: '${phase}' is done by '${String(by)}', which is not another of its phases.`);
-      if (calls !== undefined) refuse(program.id, `work: '${phase}' is done inside the calls of '${by}', so it makes no calls of its own.`);
+      if (calls !== undefined || atMost !== undefined) refuse(program.id, `work: '${phase}' is done inside the calls of '${by}', so it makes no calls of its own and says nothing of them (calls, atMost).`);
       within.push({ phase, count, by });
       continue;
     }
@@ -1508,7 +1546,7 @@ function statedWork(program, S, params) {
     if (typeof buffer !== 'string' || (specs[buffer]?.owned ?? null) === null) refuse(program.id, `work: ${String(exchange)} names '${String(buffer)}', which is no owned state buffer.`);
     exchanges.push({ exchange, buffer, count });
   }
-  return { phases, within, exchanges };
+  return { phases, within, exchanges, decided };
 }
 
 /**
@@ -1519,10 +1557,25 @@ function statedWork(program, S, params) {
  * @param {Readonly<Program>} program
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
+ * @param {Record<string, number>} [done] - A run's summary: the work it did, where the data decide it
  * @returns {Array<{phase: string, count: number, calls: number}>}
  */
-export function workOf(program, S, params) {
-  return statedWork(program, S, params).phases;
+export function workOf(program, S, params, done) {
+  return statedWork(program, S, params, done).phases;
+}
+
+/**
+ * Whether the work a run states is the most it does, some of it the data
+ * decide (`StatedWork`'s `atMost`): its price is then of the most, said as
+ * "up to".
+ *
+ * @param {Readonly<Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Object} params
+ * @returns {boolean}
+ */
+export function workAtMost(program, S, params) {
+  return statedWork(program, S, params).decided;
 }
 
 /**
@@ -1538,10 +1591,11 @@ export function workOf(program, S, params) {
  * @param {Readonly<Program>} program
  * @param {Readonly<Record<string, number>>} S
  * @param {Object} params
+ * @param {Record<string, number>} [done] - A run's summary: the work it did, where the data decide it
  * @returns {Array<{phase: string, count: number, by: string}>}
  */
-export function workWithinOf(program, S, params) {
-  return statedWork(program, S, params).within;
+export function workWithinOf(program, S, params, done) {
+  return statedWork(program, S, params, done).within;
 }
 
 /**

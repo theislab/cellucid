@@ -15,6 +15,14 @@
  * - A ladder's clusters at a resolution are that resolution's clusters
  *   alone; a subset's are its induced subgraph's; a vertex with no edge is
  *   in no cluster; a vertex's own weight counts in the quality.
+ * - The subset of a refinement (`codes-subset`): the rows of the categories
+ *   chosen, ascending, with the codes as they were read.
+ * - The search of the plot's Cut and Separate (`leiden-search.js`): each rung
+ *   is Leiden at that resolution alone, judged as a person would judge it
+ *   (each side's majority label and its share); the answer is the lowest
+ *   rung that splits the sides cleanly, then the lowest of a second ladder
+ *   inside its bracket; a split under the share does not count, sides that
+ *   never split answer none, a vertex with no edge is a label of its own.
  *
  * References: `fixtures/numerics/graph-reference.json`
  * (`scripts/generate-numerics-fixtures.py`).
@@ -25,7 +33,9 @@ import test from 'node:test';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
+import { CODES_SUBSET } from '../assets/js/numerics/programs/codes-subset.js';
 import { LEIDEN } from '../assets/js/numerics/programs/leiden.js';
+import { LEIDEN_SEARCH, refineRungs } from '../assets/js/numerics/programs/leiden-search.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
@@ -221,4 +231,155 @@ test('a share of the cells never costs more than a larger share, nor a subset mo
   const whole = costOf(LEIDEN, params, { indptr: cells + 1, indices: cells * 28, data: cells * 28, selfWeight: 0, subset: 0 });
   const part = costOf(LEIDEN, { ...params, subset: true }, { indptr: cells + 1, indices: cells * 28, data: cells * 28, selfWeight: 0, subset: 20000 });
   assert.ok(part.work < whole.work && part.bytes <= whole.bytes);
+});
+
+test('the subset of a refinement is the rows of the categories chosen, ascending, the codes beside it as they were read', () => {
+  for (const example of CODES_SUBSET.examples) {
+    const { codes } = example.inputs(makeStream(0));
+    const { outputs, summary } = runInline(CODES_SUBSET, { params: example.params, inputs: { codes } });
+    const rows = Array.from(codes.keys()).filter(row => example.params.chosen.includes(codes[row]));
+    assert.deepEqual(Array.from(outputs.subset), rows, example.name);
+    assert.deepEqual(outputs.parent, codes, `${example.name}: the codes as read`);
+    assert.deepEqual(summary, { cells: rows.length });
+  }
+  // The leiden step of a refinement reads that subset: the clusters of the subgraph it induces.
+  const graph = exampleGraph(makeStream(3), { n: 120, groups: 3, degree: 5 });
+  const codes = Int32Array.from({ length: 120 }, (_, row) => row % 3);
+  const { outputs } = runInline(CODES_SUBSET, { params: { chosen: [0, 2], cells: 80 }, inputs: { codes } });
+  assert.deepEqual(clustersOf(graph, [1], { subset: outputs.subset }).labels[0], clustersOf(inducedGraph({ indptr: graph.indptr, indices: graph.indices, data: graph.data }, outputs.subset), [1]).labels[0]);
+});
+
+/** A search on `graph` (`leiden-search`), its sides lists of vertices; its answer and each rung tested. */
+function searchOf(graph, { ladder, refine = 0, share = 0.6, left, right, subset = null, seed = 0 }) {
+  const { summary } = runInline(LEIDEN_SEARCH, {
+    params: { ladder, refine, share, iterations: 2, randomness: 0.01, seed, subset: subset !== null },
+    inputs: { ...graph, selfWeight: NONE.selfWeight, subset: subset ?? NONE.subset, left: Int32Array.from(left), right: Int32Array.from(right) },
+  });
+  const rungs = Array.from({ length: summary.tested }, (_, i) => ({
+    resolution: summary[`resolution${i}`], clusters: summary[`clusters${i}`], left: summary[`left${i}`], right: summary[`right${i}`], clean: summary[`clean${i}`],
+  }));
+  return { found: Number.isNaN(summary.found) ? null : summary.found, rungs };
+}
+
+/** A side judged by hand: its majority label among `labels` at its positions (−1 counted, ties to the smaller), and its share. */
+function majority(labels, positions) {
+  const counts = new Map();
+  for (const p of positions) counts.set(labels[p], (counts.get(labels[p]) ?? 0) + 1);
+  const [label, most] = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
+  return { label, share: most / positions.length };
+}
+
+/** The second ladder's rungs inside `(lo, hi)`. */
+const rungsInside = (lo, hi, count) => {
+  const into = new Float64Array(count);
+  refineRungs(lo, hi, count, into);
+  return [...into];
+};
+
+/** Each rung of a search judged by hand from Leiden's labels at that resolution alone. */
+function judgedByHand(graph, rungs, { left, right, subset = null, share = 0.6, seed = 0 }) {
+  const at = vertex => (subset === null ? vertex : subset.indexOf(vertex));
+  return rungs.map(({ resolution }) => {
+    const { labels, summary } = clustersOf(graph, [resolution], { subset, seed });
+    const l = majority(labels[0], left.map(at));
+    const r = majority(labels[0], right.map(at));
+    return { resolution, clusters: summary.clusters0, left: l.share, right: r.share, clean: l.label !== r.label && l.share >= share && r.share >= share ? 1 : 0 };
+  });
+}
+
+const range = (from, to) => Array.from({ length: to - from }, (_, at) => from + at);
+
+test('a search is Leiden at each rung judged by its sides: the lowest clean rung, then the lowest of a second ladder inside its bracket', () => {
+  // Six cliques of six in a chain; the four first are clustered, the sides the first and the fourth clique.
+  const graph = cliques(6, 6, false);
+  const subset = Int32Array.from(range(0, 24));
+  const sides = { left: range(0, 6), right: range(18, 24), subset };
+  const ladder = [0.005, 0.01, 0.5, 2];
+  const { found, rungs } = searchOf(graph, { ladder, refine: 5, ...sides });
+  assert.deepEqual(rungs, judgedByHand(graph, rungs, sides), 'every rung is the run of its resolution alone, judged');
+  const top = rungs.findIndex(rung => rung.clean === 1);
+  assert.ok(top > 0, 'the chain is one cluster at the lowest rungs and splits further up');
+  assert.deepEqual(rungs.slice(0, ladder.length).map(rung => rung.resolution), ladder);
+  // The second ladder: its rungs inside the bracket from the rung below the lowest clean one, and its lowest clean one found.
+  const inside = rungs.slice(ladder.length);
+  assert.deepEqual(inside.map(rung => rung.resolution), rungsInside(ladder[top - 1], ladder[top], 5));
+  const lowest = inside.find(rung => rung.clean === 1);
+  assert.equal(found, lowest === undefined ? ladder[top] : lowest.resolution);
+  assert.ok(found > ladder[top - 1] && found <= ladder[top]);
+  // The lowest rung of the first ladder splitting already: that one, and no second ladder.
+  const early = searchOf(graph, { ladder: [0.5, 2], refine: 5, ...sides });
+  assert.equal(early.found, 0.5);
+  assert.equal(early.rungs.length, 2);
+});
+
+test('a split whose majority holds less than the share of its side does not count; at a lower share it does', () => {
+  const graph = cliques(6, 6, false);
+  const subset = Int32Array.from(range(0, 36));
+  // The left side two vertices of each of the first two cliques and one of the last: its majority holds 2 in 5.
+  const sides = { left: [0, 1, 6, 7, 30], right: range(30, 36), subset };
+  const ladder = [0.01, 0.5, 2];
+  const strict = searchOf(graph, { ladder, refine: 3, ...sides });
+  assert.equal(strict.found, null);
+  assert.ok(strict.rungs.some(rung => rung.left === 0.4 && rung.right === 1), 'the sides split at some rung, under the share');
+  assert.deepEqual(strict.rungs, judgedByHand(graph, strict.rungs, sides));
+  const loose = searchOf(graph, { ladder, refine: 3, share: 0.4, ...sides });
+  assert.notEqual(loose.found, null);
+  assert.deepEqual(loose.rungs, judgedByHand(graph, loose.rungs, { ...sides, share: 0.4 }));
+});
+
+test('sides that never split cleanly answer none; sides of one vertex each are judged as any', () => {
+  // One clique: one cluster, until a resolution so high that every vertex is alone, and each side scatters.
+  const graph = cliques(2, 8, false);
+  const clique = Int32Array.from(range(0, 8));
+  const never = searchOf(graph, { ladder: [0.1, 1, 3], refine: 4, left: [0, 1, 2], right: [5, 6, 7], subset: clique });
+  assert.equal(never.found, null);
+  assert.deepEqual(never.rungs.map(rung => [rung.clusters, rung.left, rung.right, rung.clean]), [[1, 1, 1, 0], [1, 1, 1, 0], [8, 1 / 3, 1 / 3, 0]]);
+  const both = Int32Array.from(range(0, 16));
+  const single = searchOf(graph, { ladder: [0.001, 1], refine: 2, left: [0], right: [15], subset: both });
+  assert.deepEqual(single.rungs, judgedByHand(graph, single.rungs, { left: [0], right: [15], subset: both }));
+  assert.ok(single.rungs.every(rung => rung.left === 1 && rung.right === 1));
+  assert.notEqual(single.found, null);
+});
+
+test('a vertex with no edge in what is clustered is a label of its own, and every vertex is clustered where no subset is', () => {
+  const graph = cliques(6, 6, false);
+  // The first clique, and the middle vertex of each of the last three: none of those has an edge inside the subset.
+  const subset = Int32Array.from([...range(0, 6), 20, 26, 32]);
+  const { found, rungs } = searchOf(graph, { ladder: [0.01, 1], refine: 2, left: [20, 26, 32], right: range(0, 6), subset });
+  assert.equal(found, 0.01, 'the vertices with no edge are one label, the clique another, from the lowest rung');
+  assert.deepEqual(rungs, judgedByHand(graph, rungs, { left: [20, 26, 32], right: range(0, 6), subset }));
+  // Separate: every vertex, the first and the last clique.
+  const separate = searchOf(graph, { ladder: [0.005, 1, 2], left: range(0, 6), right: range(30, 36) });
+  assert.deepEqual(separate.rungs, judgedByHand(graph, separate.rungs, { left: range(0, 6), right: range(30, 36) }));
+  assert.equal(separate.found, separate.rungs.find(rung => rung.clean === 1)?.resolution ?? null);
+});
+
+test('a second ladder\'s rungs lie apart inside their bracket, at the fewest digits that keep them so', () => {
+  const ladder = [0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5];
+  for (let at = 1; at < ladder.length; at++) {
+    const [lo, hi] = [ladder[at - 1], ladder[at]];
+    const rungs = rungsInside(lo, hi, 8);
+    assert.equal(rungs.length, 8);
+    rungs.forEach((rung, k) => {
+      assert.ok(rung > lo && rung < hi && (k === 0 || rung > rungs[k - 1]), `${rung} in (${lo}, ${hi})`);
+      // Rounded, each stays within a ninth of the bracket of its even place.
+      assert.ok(Math.abs(rung - (lo + ((hi - lo) * (k + 1)) / 9)) < (hi - lo) / 9 / 2, `${rung} near its place in (${lo}, ${hi})`);
+    });
+  }
+  assert.deepEqual(rungsInside(0.1, 0.2, 8), [0.11, 0.12, 0.13, 0.14, 0.16, 0.17, 0.18, 0.19]);
+  assert.deepEqual(rungsInside(1, 1.5, 8), [1.06, 1.11, 1.17, 1.22, 1.28, 1.33, 1.39, 1.44]);
+});
+
+test('a search with a side of no vertex, a vertex not clustered, a ladder that does not rise or a share out of (0, 1] is refused', () => {
+  const graph = cliques(2, 4, false);
+  const subset = Int32Array.from(range(0, 4));
+  const search = (params, left, right) => () => runInline(LEIDEN_SEARCH, {
+    params: { ladder: [0.5, 1], refine: 0, share: 0.6, iterations: 2, randomness: 0.01, seed: 0, subset: true, ...params },
+    inputs: { ...graph, selfWeight: NONE.selfWeight, subset, left: Int32Array.from(left), right: Int32Array.from(right) },
+  });
+  assert.throws(search({}, [], [1]), /each side holds one vertex or more/);
+  assert.throws(search({}, [0], [6]), /the vertex 6, which is not among those clustered/);
+  assert.throws(search({ ladder: [1, 0.5] }, [0], [1]), /rising numbers above 0/);
+  assert.throws(search({ share: 0 }, [0], [1]), /share is 0/);
+  assert.throws(search({ share: 1.2 }, [0], [1]), /share is 1.2/);
 });

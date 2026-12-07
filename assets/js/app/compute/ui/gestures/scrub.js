@@ -1,0 +1,324 @@
+/**
+ * @fileoverview Scrub: a slider over a ladder computed already recolors the
+ * view in focus rung by rung; letting go records one `color.by`, of the rung
+ * chosen.
+ *
+ * - **The ladder** (`mountedLadder`): the mounted results of the method
+ *   that differ only in the value its sweep sets (`computed-value.js`
+ *   `siblingsOf`), not restricted to some categories, of the rung the view
+ *   is colored by when it is one, else of the newest ladder mounted. With
+ *   none, one button computes the ladder the method's sweep offers
+ *   (`gestureOptions` `ladder`), priced on the line; the slider appears when
+ *   it lands. Scrub draws nothing on the plot: no stroke is armed.
+ * - **Before the slider is on**, every rung's codes are read, so a move
+ *   never waits on a read.
+ * - **A move** recolors the view by the rung with the coloring's own setter
+ *   (the state's, as a step's restore and a landing color a view), at most
+ *   once an animation frame, the latest move winning; nothing is recorded
+ *   while the slider moves. **Letting go** (the pointer released, the slider
+ *   left, `SCRUB_SETTLE_MS` after a key, a move of the history, or another
+ *   action on the coloring starting) records one step,
+ *   `recordObserved('color.by', …)`, from the coloring before the scrub to
+ *   the rung let go: the camera's pattern, one step a scrub however many
+ *   rungs it passed. It is observed at the let-go and recorded once the
+ *   view shows the rung, so the history's idle covers it from the let-go.
+ *   A release first runs the move no frame has run yet (the slider's
+ *   `flush`): a drag released before a frame is drawn ends on its last
+ *   position. A key's move is observed at the key, with its let-go as the
+ *   work it set off; a newer key's move takes over (the older records
+ *   nothing), so keys resting are one step and the history's idle covers
+ *   it from the first key.
+ * - **Reduced motion** (read at each move): the readout follows every move,
+ *   and the view is recolored once, when the scrub is let go.
+ *
+ * @module app/compute/ui/gestures/scrub
+ */
+
+import { createButton, createSliderField } from '../../../ui/components/controls.js';
+import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
+import { debounce } from '../../../../utils/debounce.js';
+import { setControlAvailability } from '../../../utils/control-availability.js';
+import { isCancellation } from '../../../../utils/abort.js';
+import { presentedRef } from '../../../../data/anndata/element-slots.js';
+import { siblingsOf } from '../../computed-value.js';
+import { COMPUTE_LADDER, NEXT, SCRUB_LABEL, rungWords } from './words.js';
+
+/** Why the slider is off while the ladder's rungs are read. */
+const READING = 'Reading the ladder\'s resolutions first, so the slider recolors without waiting';
+
+/** How long after a key moves the slider it is let go: the camera's settle after a key. */
+const SCRUB_SETTLE_MS = 120;
+
+/**
+ * @typedef {object} Rung
+ * @property {number} value - The value the sweep sets (its resolution)
+ * @property {string} key - Its labeling's obs key, as the page shows it
+ * @property {number|null} clusters
+ * @property {string} id - The result's id
+ */
+
+/**
+ * The ladder the gestures read in a view, ascending: of the rung the view
+ * is colored by (`coloredKey`) when it is one, else of the newest result of
+ * a ladder mounted; null where none holds two rungs.
+ *
+ * @param {ReadonlyArray<import('../../computed-value.js').MountedResult>} results - The computed value's, in the order they joined
+ * @param {{id: string}} method
+ * @param {{each: string|null, restrict: string|null}} options - `define-method.js` `gestureOptions`
+ * @param {string|null} coloredKey - The obs key the view is colored by
+ * @returns {Rung[]|null}
+ */
+export function mountedLadder(results, method, options, coloredKey) {
+  if (options.each === null) return null;
+  const labelsOf = result => result.elements.find(element => element.structure === 'obs.labels') ?? null;
+  const rungOf = result => {
+    const params = result.recipe?.params ?? {};
+    const labels = labelsOf(result);
+    if (result.method !== method.id || labels === null || typeof params[options.each] !== 'number') return null;
+    if (options.restrict !== null && (params[options.restrict] ?? null) !== null) return null;
+    return { value: params[options.each], key: presentedRef(labels).key, clusters: Number.isSafeInteger(result.summary?.clusters) ? result.summary.clusters : null, id: result.id };
+  };
+  const ladderOf = result => {
+    const rungs = siblingsOf(results, result, options.each).map(rungOf).filter(rung => rung !== null);
+    return rungs.length >= 2 ? rungs : null;
+  };
+  const colored = coloredKey === null ? undefined : results.find(result => rungOf(result)?.key === coloredKey);
+  if (colored !== undefined) return ladderOf(colored);
+  for (let at = results.length - 1; at >= 0; at--) {
+    if (rungOf(results[at]) === null) continue;
+    const ladder = ladderOf(results[at]);
+    if (ladder !== null) return ladder;
+  }
+  return null;
+}
+
+/**
+ * The Scrub's controls in the drawing mode: the slider over the ladder, or
+ * the button that computes one.
+ *
+ * @param {object} ctx - The drawing mode's (`draw-mode.js`)
+ * @returns {{root: HTMLElement, refresh: () => void, letGo: () => Promise<void>, destroy: () => void}}
+ */
+export function createScrub(ctx) {
+  const { state, actions } = ctx;
+  const root = document.createElement('div');
+  root.className = 'compute-draw-scrub';
+  const compute = createButton({ label: COMPUTE_LADDER, variant: 'secondary', className: 'compute-draw-ladder' });
+  /** @type {Rung[]} */
+  let rungs = [];
+  /** The ladder the slider is drawn for, by its rungs' ids. */
+  let drawnFor = '';
+  /** The rungs' codes read: the slider is on. */
+  let ready = false;
+  let reading = null;
+  let slider = null;
+  /** A scrub under way: moved since it was last let go. */
+  let scrubbing = false;
+  let dragging = false;
+  /** The rung asked for last. */
+  let wanted = -1;
+  /**
+   * The step of the key moves not let go yet: observed at the last key, at its rung, with the let-go as its work
+   * (`keyed`); null with none.
+   * @type {{at: number, letGo: (shown: Promise<boolean>|boolean) => void, recorded: Promise<void>}|null}
+   */
+  let keyStep = null;
+  /** The recolors in turn, one at a time: settled once the view shows `wanted`. @type {Promise<void>} */
+  let recoloring = Promise.resolve();
+  const abort = new AbortController();
+
+  const { fieldIndexOf } = ctx;
+
+  /** Whether the view in focus is colored by `key` now (read from the view: a step or a restore may have colored it). */
+  const isShown = key => key !== undefined && ctx.coloredKey(state.getActiveViewId()) === key;
+
+  /** Color the view in focus by rung `at`, as a step's restore does: nothing recorded. */
+  async function show(at) {
+    const index = fieldIndexOf(rungs[at].key);
+    if (index < 0) return;
+    const field = state.getFields()[index];
+    await state.ensureFieldLoaded(index, { silent: true, signal: abort.signal });
+    if (field.kind === 'category') await state.prepareCategoryFieldActivation(field, { signal: abort.signal });
+    if (abort.signal.aborted) return;
+    state.setActiveField(index);
+    ctx.refreshView();
+  }
+
+  /** Have the view show rung `at`: after the recolor under way, which a newer ask makes the last. */
+  function recolor(at) {
+    wanted = at;
+    recoloring = recoloring.then(async () => {
+      if (wanted < 0 || isShown(rungs[wanted]?.key)) return;
+      await show(wanted);
+    }).catch(error => {
+      if (!isCancellation(error)) ctx.fail(error);
+    });
+    return recoloring;
+  }
+
+  /**
+   * Observe the step of a scrub: one `color.by`, of rung `at`, with `after` as the work it set off
+   * (`recordObserved`'s `after`), so from now on the history's idle, a move and an action on the coloring wait for
+   * the step; `after` resolving `false` records nothing.
+   */
+  function observe(at, after) {
+    const { key } = rungs[at];
+    return actions.recordObserved('color.by', { field: { source: 'obs', key } }, {}, { field: key, source: 'obs', kind: 'category' }, { person: true, after })
+      .then(() => {}, error => ctx.fail(error));
+  }
+
+  /**
+   * The step of a scrub, of the rung let go, recorded once the view shows it: observed here, at the let-go (or at the
+   * key, `keyed`), with the recolor as its work; a recolor that ends without the rung shown (a newer move took over,
+   * the mode closed) records nothing.
+   */
+  function letGo() {
+    settle.cancel();
+    if (!scrubbing) return Promise.resolve();
+    scrubbing = false;
+    const at = Number(slider.input.value);
+    const { key } = rungs[at];
+    const shown = recolor(at).then(() => !abort.signal.aborted && isShown(key));
+    // The keys' step is this one while the slider stands at its rung; a drag after the keys moved it on, and the
+    // let-go's own step takes over.
+    const step = keyStep;
+    keyStep = null;
+    if (step !== null && step.at === at) {
+      step.letGo(shown);
+      return step.recorded;
+    }
+    step?.letGo(false);
+    return observe(at, shown);
+  }
+
+  /** A key's move: its step observed now, let go once the keys rest; the one a newer key took over records nothing. */
+  function keyed(at) {
+    keyStep?.letGo(false);
+    /** @type {(shown: Promise<boolean>|boolean) => void} */
+    let letGoWith = () => {};
+    const after = new Promise(resolve => { letGoWith = resolve; });
+    keyStep = { at, letGo: letGoWith, recorded: observe(at, after) };
+    settle();
+  }
+
+  function moved(at) {
+    if (!ready) return;
+    scrubbing = true;
+    if (!prefersReducedMotion()) void recolor(at);
+    if (!dragging) keyed(at);
+  }
+
+  /** A key's move is let go once the keys rest. */
+  const settle = debounce(() => { void letGo(); }, SCRUB_SETTLE_MS);
+
+  function drawSlider() {
+    const colored = ctx.coloredKey(state.getActiveViewId());
+    const start = Math.max(0, rungs.findIndex(rung => rung.key === colored));
+    slider = createSliderField({
+      label: SCRUB_LABEL,
+      min: 0,
+      max: rungs.length - 1,
+      step: 1,
+      value: start,
+      format: at => {
+        const rung = rungs[Math.round(at)];
+        const words = rung === undefined ? '' : rungWords(rung.value, rung.clusters);
+        slider?.input.setAttribute('aria-valuetext', words);
+        return words;
+      },
+      onInput: at => moved(Math.round(at)),
+    });
+    slider.root.classList.add('compute-draw-slider');
+    slider.input.setAttribute('aria-valuetext', rungWords(rungs[start].value, rungs[start].clusters));
+    setControlAvailability(slider.input, ready ? null : READING);
+    slider.input.addEventListener('pointerdown', () => { dragging = true; }, { signal: abort.signal });
+    slider.input.addEventListener('blur', () => { void letGo(); }, { signal: abort.signal });
+    root.replaceChildren(slider.root);
+  }
+
+  /** Read every rung's codes, then turn the slider on. */
+  function readRungs() {
+    reading?.abort();
+    const asked = new AbortController();
+    reading = asked;
+    ready = false;
+    ctx.say({ line: `Reading ${rungs.length} resolutions`, detail: 'Each resolution of the ladder is read once, so the slider recolors without waiting.', tone: 'info' });
+    const keys = rungs.map(rung => rung.key);
+    (async () => {
+      for (const key of keys) {
+        const index = fieldIndexOf(key);
+        if (index >= 0) await state.ensureFieldLoaded(index, { silent: true, signal: asked.signal });
+      }
+    })().then(() => {
+      if (asked.signal.aborted || reading !== asked) return;
+      ready = true;
+      if (slider !== null) setControlAvailability(slider.input, null);
+      ctx.say(NEXT.scrub);
+    }, error => {
+      if (!isCancellation(error) && !asked.signal.aborted) ctx.fail(error);
+    });
+  }
+
+  compute.addEventListener('click', () => { ctx.computeLadder(); }, { signal: abort.signal });
+  // A drag is let go where the pointer is released, on the slider or not (a press that moved nothing lets go nothing).
+  // The release comes before the slider's `change`, and a drag's input and release can all land before a frame: the
+  // move no frame has run yet runs first, while `dragging` still says it is the drag's, so the let-go sees the last
+  // one. Only the release runs it: WebKit blurs a focused slider at the press, after the press's own move, and that
+  // blur's let-go must not take the drag's first move for its end.
+  const released = () => {
+    if (!dragging) return;
+    slider.flush();
+    dragging = false;
+    void letGo();
+  };
+  globalThis.window.addEventListener('pointerup', released, { signal: abort.signal });
+  globalThis.window.addEventListener('pointercancel', released, { signal: abort.signal });
+  // A move of the history lets the scrub go first, so Undo undoes it (the camera's settler).
+  const removeSettler = actions.addSettler(() => letGo());
+  // So does another action on the coloring, started while the scrub is under way.
+  const unsubscribe = actions.subscribe(event => {
+    if (!scrubbing || event.kind !== 'start' || event.meta.internal || event.meta.rewrite !== null) return;
+    if (actions.catalog.get(event.type).touches.includes('active-field')) void letGo();
+  });
+
+  return {
+    root,
+    /** Draw the slider over the view's ladder, or the button that computes one. */
+    refresh() {
+      if (scrubbing) return;
+      const ladder = mountedLadder(ctx.results(), ctx.method, ctx.options, ctx.coloredKey(state.getActiveViewId()));
+      if (ladder === null) {
+        reading?.abort();
+        rungs = [];
+        drawnFor = '';
+        slider = null;
+        root.replaceChildren(compute);
+        ctx.sayLadderPrice();
+        return;
+      }
+      const ids = ladder.map(rung => rung.id).join(' ');
+      rungs = ladder;
+      if (ids !== drawnFor) {
+        drawnFor = ids;
+        drawSlider();
+        readRungs();
+        return;
+      }
+      // The same ladder: the slider follows the coloring a step or a restore set.
+      const colored = rungs.findIndex(rung => rung.key === ctx.coloredKey(state.getActiveViewId()));
+      if (colored >= 0 && slider !== null) slider.setValue(colored);
+      if (ready) ctx.say(NEXT.scrub);
+    },
+    letGo,
+    destroy() {
+      abort.abort();
+      reading?.abort();
+      settle.cancel();
+      keyStep?.letGo(false);
+      keyStep = null;
+      removeSettler();
+      unsubscribe();
+      root.remove();
+    },
+  };
+}

@@ -41,6 +41,8 @@ function page({ result = true, stale = [], tables = {} } = {}) {
     closeOpenMode() {},
     locateUI: () => null,
     setChangeRecorder() {},
+    setRunRequester() {},
+    setComputedResults() {},
     setOpenDatasetDescriber() {},
   };
   const actions = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });

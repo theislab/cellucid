@@ -32,8 +32,7 @@ import {
   computeCentroidsForDimension
 } from './user-defined-fields/centroids.js';
 import { isCategoricalCodes } from '../../data/categorical-storage-contract.js';
-import { getCategoryColor } from '../../data/palettes.js';
-import { distinctColor } from '../../data/distinct-colors.js';
+import { fillDistinctColors } from '../../data/distinct-colors.js';
 import { isHexColor, rgb01OfHex } from '../../utils/hex-color.js';
 
 /**
@@ -55,30 +54,11 @@ export function pageFieldPalette(pageColors, categoryCount) {
   if (!Array.isArray(pageColors) || !Number.isSafeInteger(categoryCount) || categoryCount < pageColors.length) {
     throw new TypeError('A page field palette takes each page\'s color and at least as many categories as pages.');
   }
-  const palette = pageColors.map((color, index) => {
+  const pages = pageColors.map((color, index) => {
     if (!isHexColor(color)) throw new TypeError(`Highlight page ${index + 1}'s color must be a #rrggbb color.`);
     return rgb01OfHex(color);
   });
-  for (let index = pageColors.length; index < categoryCount; index++) {
-    palette.push(distinctColor(palette, getCategoryColor(index)));
-  }
-  return palette;
-}
-
-/**
- * One category's color in `pageFieldPalette`: the page's for a page's
- * category, else the one the palette gives its place beside the pages and
- * the categories before it.
- *
- * @param {ReadonlyArray<string>} pageColors
- * @param {number} index - The category's place in the field
- * @returns {[number, number, number]}
- */
-export function pageFieldColor(pageColors, index) {
-  if (!Number.isSafeInteger(index) || index < 0) {
-    throw new TypeError('A page field color is of a category\'s place, a non-negative integer.');
-  }
-  return pageFieldPalette(pageColors, Math.max(index + 1, pageColors.length))[index];
+  return fillDistinctColors([...pages, ...Array(categoryCount - pages.length).fill(null)]);
 }
 
 function requireNonEmptyTrimmedString(value, context) {

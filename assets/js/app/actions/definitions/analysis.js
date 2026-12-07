@@ -107,10 +107,25 @@ function inputsTaken(declared, mode, settings) {
  * it offers.
  */
 const OPENING_INPUTS = Object.freeze(['active-field', 'field-overlays', 'mapping', 'highlights']);
+/** What opening an analysis reads (`analysis.open`): its opening settings, and Quick's and Detailed's first result. */
+const OPENING_READS = Object.freeze([...RESULT_INPUTS, 'active-field']);
 
 const where = (params, quote = PLAIN_QUOTE) => (params.in === 'panel' || params.in === undefined ? '' : ` in window ${quote.bare(params.in)}`);
 const whereCode = params => (params.in === 'panel' || params.in === undefined ? '' : `, in_=${params.in}`);
 const titleOf = name => ANALYSIS_MODES.find(mode => mode.name === name)?.title ?? name;
+
+/**
+ * The parameter of an option whose values `keyed` describes (a key, or
+ * null), with its explicit none where it declares one (`option-schema.js`
+ * `explicitNone`): `false`, the one value besides a key and null.
+ *
+ * @param {{explicitNone?: object}} entry
+ * @param {object} keyed
+ * @param {string|undefined} description
+ */
+function withExplicitNone(entry, keyed, description) {
+  return entry.explicitNone === undefined ? { ...keyed, description } : { description, oneOf: [{ type: 'boolean', const: false }, keyed] };
+}
 
 /**
  * The action parameter schema of one option (`option-schema.js` entry). Its
@@ -147,6 +162,27 @@ const ONE_CELL = Object.freeze({ type: ['integer', 'null'], minimum: 0, default:
  */
 const SCOPE_CATEGORY = Object.freeze({ type: 'string', minLength: 1, examples: CATEGORY_LABEL.examples });
 
+/** One gene set, by its name and its genes' names. */
+export const GENE_SET = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['name', 'genes'],
+  properties: {
+    name: { type: 'string', minLength: 1 },
+    genes: { type: 'array', items: { type: 'string', minLength: 1 } },
+  },
+});
+
+/** One cell of a category of a field (`cell`), by the field's key and the category's label, the cell by its original position. */
+export const CELL_OF_CATEGORY = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['field', 'category'],
+  properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: ONE_CELL },
+});
+
+/** Some categories of a field (`categories`), by the field's key and the categories' labels. */
+export const CATEGORIES_OF_FIELD = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['field', 'categories'],
+  properties: { field: OBS_FIELD_KEY, categories: { type: 'array', minItems: 1, uniqueItems: true, items: CATEGORY_LABEL } },
+});
+
 /** One option's schema, with `description` as its words (undefined: none). */
 function optionParamShape(entry, description) {
   switch (entry.kind) {
@@ -172,6 +208,14 @@ function optionParamShape(entry, description) {
       if (entry.max !== undefined) schema.maximum = entry.max;
       return schema;
     }
+    // Distinct numbers, at least one: several values of one thing (Leiden's resolutions of a ladder), each bounded as a number.
+    case 'numbers': {
+      const items = { type: entry.integer === true ? 'integer' : 'number' };
+      if (entry.min !== undefined) items.minimum = entry.min;
+      if (entry.above !== undefined) items.exclusiveMinimum = entry.above;
+      if (entry.max !== undefined) items.maximum = entry.max;
+      return { type: entry.nullable === true ? ['array', 'null'] : 'array', minItems: 1, uniqueItems: true, items, description };
+    }
     case 'boolean':
       return { type: 'boolean', description };
     case 'text':
@@ -192,25 +236,21 @@ function optionParamShape(entry, description) {
       };
     // The field names an obs array and its category is a label beside it: a replay maps both (`param-names.js`).
     case 'cell':
-      return {
-        type: ['object', 'null'], additionalProperties: false, required: ['field', 'category'], description,
-        properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: ONE_CELL },
-      };
+      return { ...CELL_OF_CATEGORY, type: ['object', 'null'], description };
     case 'categories':
-      return {
-        type: ['object', 'null'], additionalProperties: false, required: ['field', 'categories'], description,
-        properties: { field: OBS_FIELD_KEY, categories: { type: 'array', minItems: 1, uniqueItems: true, items: CATEGORY_LABEL } },
-      };
+      return { ...CATEGORIES_OF_FIELD, type: ['object', 'null'], description };
     case 'latent':
-    case 'embedding':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm', description };
+    case 'embedding':
+      return withExplicitNone(entry, { type: ['string', 'null'], minLength: 1, 'x-array': 'obsm' }, description);
     case 'graph':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obsp', description };
     // A matrix is no array a step remaps: a replay elsewhere keeps its name, and the matrix check refuses one that is not there.
     case 'expression':
       return { type: ['string', 'null'], pattern: MATRIX_PATTERN, description };
-    // A pseudotime is a field of the cells like a labeling: a replay elsewhere follows a computed one's key.
     case 'labeling':
+      return withExplicitNone(entry, { type: ['string', 'null'], minLength: 1, 'x-array': 'obs' }, description);
+    // A pseudotime is a field of the cells like a labeling: a replay elsewhere follows a computed one's key.
     case 'pseudotime':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obs', description };
     // `var`: a column of the gene axis the step reads (`param-names.js` `geneAxisSlot`).
@@ -232,17 +272,10 @@ function optionParamShape(entry, description) {
           },
         ],
       };
+    // A set of genes is matched by name to the genes of the matrix read: no array a replay remaps.
     case 'gene-sets':
-      return {
-        type: 'array', description,
-        items: {
-          type: 'object', additionalProperties: false, required: ['name', 'genes'],
-          properties: {
-            name: { type: 'string', minLength: 1 },
-            genes: { type: 'array', items: { type: 'string', minLength: 1 } },
-          },
-        },
-      };
+      if (entry.single === true) return { ...GENE_SET, type: ['object', 'null'], description };
+      return { type: 'array', description, items: GENE_SET };
     case 'variable':
       return {
         description: `${description}: a field (continuous_obs, categorical_obs) or a gene (gene_expression) by key, or null`,
@@ -456,6 +489,7 @@ const RESULT_STATE = Object.freeze({
  */
 function optionValueWords(entry, value, quote) {
   if (entry.kind === 'gene-sets') {
+    if (entry.single === true) return value === null ? 'none' : `${quote.bare(value.name)} (${formatCountOf(value.genes.length, 'gene')})`;
     if (value.length === 0) return 'none';
     // A set by name and size, a few; more (the markers of every group sent on) by their count.
     if (value.length > 3) return `${formatCountOf(value.length, 'gene set')} (${formatCountOf(value.reduce((sum, set) => sum + set.genes.length, 0), 'gene')})`;
@@ -514,8 +548,10 @@ function optionsWords(schema, options, quote = PLAIN_QUOTE) {
  * - 2: Pair samples across groups (differential) and
  *   conditions (composition); Group by, Groups to score and Cells
  *   (signature).
+ * - 3: the Method's choices are Compute's gene score's flavours, in its
+ *   order (signature).
  */
-const SET_VERSIONS = Object.freeze({ differential: 2, signature: 2, composition: 2 });
+const SET_VERSIONS = Object.freeze({ differential: 2, signature: 3, composition: 2 });
 
 function setVersioning(name) {
   const version = SET_VERSIONS[name] ?? 1;
@@ -712,9 +748,10 @@ export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.open',
     // 2: the rows of Compute (a family of methods, the list of what was computed) can be opened too. 3: the
-    // Prepare row, once it has a method. 4: the Trajectory row, once it has a method.
-    version: 4,
-    upgrade: { 1: params => params, 2: params => params, 3: params => params },
+    // Prepare row, once it has a method. 4: the Trajectory row, once it has a method. 5: the Scores row, once it has a
+    // method. 6: the Quality row, once it has a method. 7: the Conditions row, once it has a method.
+    version: 7,
+    upgrade: { 1: params => params, 2: params => params, 3: params => params, 4: params => params, 5: params => params, 6: params => params },
     title: 'Open an analysis',
     summary: `Show an analysis or a row of Compute in the ${PANEL} panel, or open an analysis in a new floating window with the panel's settings.`,
     group: 'Analysis',
@@ -726,10 +763,11 @@ export const analysisActions = Object.freeze([
       },
     },
     touches: ['analysis', 'layout'],
-    // Its opening settings, and Quick's and Detailed's first result.
-    reads: [...RESULT_INPUTS, 'active-field'],
-    // Opened, an analysis with options computes nothing, and one that follows its settings never takes the visible cells.
-    reading: () => inputsTaken([...RESULT_INPUTS, 'active-field'], undefined, null),
+    reads: OPENING_READS,
+    // A row of Compute (a family's form, the list of what was computed) shows what is there and computes nothing, so
+    // its opening takes no input. Opened, an analysis with options computes nothing, and one that follows its settings
+    // never takes the visible cells.
+    reading: params => (ROWS.find(row => row.name === params.analysis)?.kind === 'analysis' ? inputsTaken(OPENING_READS, undefined, null) : []),
     // Opened in the panel or copied into a window, an analysis that follows its settings computes on them.
     names: (params, before) => arraysFollowed(params.analysis, 'panel', before),
     effect: 'state',
@@ -858,17 +896,19 @@ export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.run',
     title: 'Run an analysis',
-    summary: `Run an analysis with its options and pages, and wait for its result. The ${PANEL} panel shows one analysis at a time: run in it, an analysis is shown first when another is (its section and the sidebar must be open).`,
+    summary: `Run an analysis with its options and pages, and wait for its result. The ${PANEL} panel shows one analysis at a time: run in it, an analysis is shown first when another is (its section and the sidebar must be open). Gene signature first scores each of its sets as a computed field named after the set (a compute.score-genes step each, kept when the set was scored so already, replaced when it was scored otherwise), then compares those fields.`,
     group: 'Analysis',
     params: {
       type: 'object', additionalProperties: false, required: ['analysis'],
       properties: { analysis: RUNNABLE_ANALYSIS, in: WHERE },
     },
     touches: ['analysis'],
-    reads: RESULT_INPUTS,
+    // An analysis that runs on Compute's results (`computes`) reads them too: the scores it compares.
+    reads: [...RESULT_INPUTS, 'computed'],
     reading: (params, before) => {
       const mode = ANALYSIS_MODES.find(each => each.name === params.analysis);
-      return inputsTaken(RESULT_INPUTS, mode, mode === undefined ? undefined : heldAt(before('analysis'), mode, params.in)?.settings);
+      const taken = inputsTaken(RESULT_INPUTS, mode, mode === undefined ? undefined : heldAt(before('analysis'), mode, params.in)?.settings);
+      return mode?.computes === undefined ? taken : [...taken, 'computed'];
     },
     names: arraysRunOn,
     rerun: true,

@@ -33,6 +33,10 @@
  *
  * - **A ladder.** Each resolution is a unit of its own: a ladder runs one
  *   resolution a worker.
+ * - **The clustering is shared** (`clusteringShapeOf`, `clusteringBuffers`,
+ *   `leidenPhases`) with a program that clusters at resolutions of its own
+ *   choosing (`leiden-search.js`): each unit at the resolution that program
+ *   gives it, the same labels a run of `leiden` at it alone makes.
  * - **A subset** (`params.subset`, the input `subset`: vertices, ascending).
  *   The clusters are of the subgraph the subset induces; the output has one
  *   label a vertex of the subset, in its order.
@@ -57,8 +61,11 @@ import { AGAIN, defineProgram } from '../program.js';
 import { below, draw, fmix32, key3, unit } from '../rng.js';
 import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
 
-/** Numbers a resolution's last unit keeps for the plan: clusters, quality, vertices with no edge. */
-const STATS = 3;
+/** The numbers `finish` keeps of each resolution in `stats`, in this order: clusters, quality, vertices with no edge. */
+export const CLUSTERING_STATS = 3;
+
+/** `iterate`'s stated rate (`../program.js` `StatedRate`): a worker alone, and what each other worker of a ladder beside it adds. */
+const ITERATE_NS = Object.freeze({ alone: 210, perOther: 21 });
 
 /**
  * Where an iteration (`iterate`) stands between its steps, in its scratch
@@ -89,8 +96,8 @@ const REFINE = 1;
 const LEVEL_UP = 2;
 
 /** @returns {never} */
-function refuse(words) {
-  throw new RangeError(`Program 'leiden': ${words}`);
+function refuse(id, words) {
+  throw new RangeError(`Program '${id}': ${words}`);
 }
 
 const BITS = new DataView(new ArrayBuffer(8));
@@ -388,40 +395,51 @@ function totalStrengthOf(c, count) {
   return total;
 }
 
-export const LEIDEN = defineProgram({
-  id: 'leiden',
-  wasm: false,
+/**
+ * The shape of a clustering at `units` resolutions, a unit each: the
+ * clustering's own parameters (`iterations`, `randomness`, `seed`,
+ * `subset`) and the graph's, the vertex weights' and the subset's lengths
+ * checked, for program `id` (`leiden`, `leiden-search`).
+ *
+ * @param {string} id
+ * @param {{iterations: number, randomness: number, seed: number, subset: boolean}} params
+ * @param {Record<string, number>} lengths
+ * @param {number} units
+ */
+export function clusteringShapeOf(id, params, lengths, units) {
+  const { iterations, randomness, seed, subset } = params;
+  if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(id, `iterations is ${String(iterations)}, not a whole number of 1 or more.`);
+  if (!(randomness > 0) || !Number.isFinite(randomness)) refuse(id, `randomness is ${String(randomness)}, not a number above 0.`);
+  if (!Number.isSafeInteger(seed) || seed < 0) refuse(id, `seed is ${String(seed)}, not a whole number of 0 or more.`);
+  if (typeof subset !== 'boolean') refuse(id, 'subset says whether the clusters are of a subset of the vertices: true or false.');
+  const { n, entriesMost } = graphShapeOf(id, lengths);
+  if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse(id, `selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
+  if (!subset && lengths.subset !== 0) refuse(id, `subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')}, and the parameters say every vertex is clustered.`);
+  if (lengths.subset > n) refuse(id, `subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')} of a graph of ${n}.`);
+  return {
+    n, entriesMost, iterations,
+    resolutions: units,
+    restricted: subset ? 1 : 0,
+    self: lengths.selfWeight === 0 ? 0 : 1,
+    m: subset ? lengths.subset : n,
+  };
+}
 
-  shape(params, lengths) {
-    const { resolutions, iterations, randomness, seed, subset } = params;
-    if (!Array.isArray(resolutions) || resolutions.length === 0 || !resolutions.every(value => value > 0 && Number.isFinite(value))) {
-      refuse('resolutions is a list of one or more numbers above 0.');
-    }
-    if (!Number.isSafeInteger(iterations) || iterations < 1) refuse(`iterations is ${String(iterations)}, not a whole number of 1 or more.`);
-    if (!(randomness > 0) || !Number.isFinite(randomness)) refuse(`randomness is ${String(randomness)}, not a number above 0.`);
-    if (!Number.isSafeInteger(seed) || seed < 0) refuse(`seed is ${String(seed)}, not a whole number of 0 or more.`);
-    if (typeof subset !== 'boolean') refuse('subset says whether the clusters are of a subset of the vertices: true or false.');
-    const { n, entriesMost } = graphShapeOf('leiden', lengths);
-    if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse(`selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
-    if (!subset && lengths.subset !== 0) refuse(`subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')}, and the parameters say every vertex is clustered.`);
-    if (lengths.subset > n) refuse(`subset holds ${formatCountOf(lengths.subset, 'vertex', 'vertices')} of a graph of ${n}.`);
-    return {
-      n, entriesMost, iterations,
-      resolutions: resolutions.length,
-      restricted: subset ? 1 : 0,
-      self: lengths.selfWeight === 0 ? 0 : 1,
-      m: subset ? lengths.subset : n,
-    };
-  },
-
-  buffers: S => ({
+/**
+ * The buffers of a clustering of shape `S` (`clusteringShapeOf`): the
+ * graph, the vertex weights and the subset; each resolution's clusters
+ * (`membership`) and numbers (`stats`); and one worker's working memory.
+ *
+ * @param {{n: number, entriesMost: number} & Record<string, number>} S
+ */
+export function clusteringBuffers(S) {
+  return {
     ...graphBuffers(S),
     selfWeight: { type: 'f32', length: S.self * S.n, role: 'input' },
     subset: { type: 'i32', length: S.restricted * S.m, role: 'input' },
-    // Each resolution's clusters of the scope's vertices, between iterations; in the end their labels.
+    // Each resolution's clusters of the scope's vertices, between iterations; in the end their labels (`finish`).
     membership: { type: 'i32', length: S.resolutions * S.m, role: 'state' },
-    stats: { type: 'f64', length: S.resolutions * STATS, role: 'state' },
-    labels: { type: 'i32', length: S.resolutions * S.m, role: 'output', over: 'membership' },
+    stats: { type: 'f64', length: S.resolutions * CLUSTERING_STATS, role: 'state' },
 
     // One worker's working memory, for whichever resolution it runs. By vertex of the graph or of a level:
     cluster: { type: 'i32', length: S.n, role: 'scratch' },
@@ -454,9 +472,21 @@ export const LEIDEN = defineProgram({
     netWeight: { type: 'f64', length: S.entriesMost, role: 'scratch' },
     // Where an iteration stands between its steps (`PROGRESS`).
     progress: { type: 'f64', length: PROGRESS, role: 'scratch' },
-  }),
+  };
+}
 
-  phases: {
+/**
+ * The phases of a clustering, each unit at the resolution `resolutionOf(c,
+ * u)` gives it (a unit given none above 0 does nothing in that call):
+ * `iterate` (`a`: the iteration) and `finish` (each resolution's clusters
+ * named by falling size, and its numbers in `stats`: clusters, quality,
+ * vertices with no edge). The program clustering at several resolutions
+ * yields `iterate` once an iteration, then `finish`.
+ *
+ * @param {(c: import('../program.js').UnitContext, u: number) => number} resolutionOf
+ */
+export function leidenPhases(resolutionOf) {
+  return {
     // One iteration of one resolution: `a` is the iteration.
     iterate: {
       units: S => S.resolutions,
@@ -465,11 +495,12 @@ export const LEIDEN = defineProgram({
       writes: (S, a, u, P, into) => into.write('membership', u * S.m, (u + 1) * S.m),
       // A stage of a level a step: its moves, its refinement, the next level (`PROGRESS` holds the rest between steps).
       run(c, u, a) {
+        const resolution = resolutionOf(c, u);
+        if (!(resolution > 0)) return undefined;
         const iteration = a[0];
         const { n, m, restricted } = c.S;
         const s = c.v;
         const { indptr, indices, data, subset, membership, cluster, active, queue, spare, refined, top, carry, strength, netIndex, netWeight, progress } = s;
-        const resolution = c.params.resolutions[u];
         const base = u * m;
         if (c.step === 0) {
           const clustered = scopeOf(c, membership, base);
@@ -576,9 +607,11 @@ export const LEIDEN = defineProgram({
       sends: (S, b) => b.membership + b.stats,
       writes: (S, a, u, P, into) => {
         into.write('membership', u * S.m, (u + 1) * S.m);
-        into.write('stats', u * STATS, (u + 1) * STATS);
+        into.write('stats', u * CLUSTERING_STATS, (u + 1) * CLUSTERING_STATS);
       },
       run(c, u) {
+        const resolution = resolutionOf(c, u);
+        if (!(resolution > 0)) return;
         const { m, restricted, self } = c.S;
         const { indptr, indices, data, selfWeight, subset, membership, stats, cluster, strength, groupSize, spare: first, groupWeight } = c.v;
         const { neighbour: atSize, top: label } = c.v;
@@ -628,11 +661,33 @@ export const LEIDEN = defineProgram({
         }
         let byChance = 0;
         for (let id = 0; id < clusters; id++) byChance += groupWeight[id] * groupWeight[id];
-        stats[u * STATS] = clusters;
-        stats[u * STATS + 1] = total > 0 ? (inside - (c.params.resolutions[u] * byChance) / total) / total : 0;
-        stats[u * STATS + 2] = m - count;
+        stats[u * CLUSTERING_STATS] = clusters;
+        stats[u * CLUSTERING_STATS + 1] = total > 0 ? (inside - (resolution * byChance) / total) / total : 0;
+        stats[u * CLUSTERING_STATS + 2] = m - count;
       },
     },
+  };
+}
+
+export const LEIDEN = defineProgram({
+  id: 'leiden',
+  wasm: false,
+
+  shape(params, lengths) {
+    const { resolutions } = params;
+    if (!Array.isArray(resolutions) || resolutions.length === 0 || !resolutions.every(value => value > 0 && Number.isFinite(value))) {
+      refuse('leiden', 'resolutions is a list of one or more numbers above 0.');
+    }
+    return clusteringShapeOf('leiden', params, lengths, resolutions.length);
+  },
+
+  buffers: S => ({
+    ...clusteringBuffers(S),
+    labels: { type: 'i32', length: S.resolutions * S.m, role: 'output', over: 'membership' },
+  }),
+
+  phases: {
+    ...leidenPhases((c, u) => c.params.resolutions[u]),
 
     // One unit: resolution `a`'s numbers, for the plan.
     report: {
@@ -640,9 +695,9 @@ export const LEIDEN = defineProgram({
       scratch: [],
       sends: () => 0,
       writes: () => {},
-      partial: STATS,
+      partial: CLUSTERING_STATS,
       run(c, u, a) {
-        for (let i = 0; i < STATS; i++) c.part[i] = c.v.stats[a[0] * STATS + i];
+        for (let i = 0; i < CLUSTERING_STATS; i++) c.part[i] = c.v.stats[a[0] * CLUSTERING_STATS + i];
       },
     },
   },
@@ -676,16 +731,18 @@ export const LEIDEN = defineProgram({
     ];
   },
 
-  // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
-  // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
-  // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
-  // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the
+  // program: the geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes,
+  // measured in Chromium, so the first price of either is off by the same factor at most; a phase only one of them
+  // reaches, its own (developer doc 40). The first run's own rates take their place.
+  // A ladder's resolutions run at once, one a worker, and each walks its graph through memory the others walk too:
+  // `iterate` is stated alone and slowed by each other worker beside it, by what a ladder of Suo took a rung against
+  // one resolution alone in the same page (developer doc 40).
   // A resolution runs on one worker, so the transport changes nothing of it: `report`, under the handed-over
   // worker's clock step on the PBMC, is stated as on shared memory.
   rates: {
-    shared: { iterate: 210, finish: 11, report: 0.7 },
-    handed: { iterate: 210, finish: 11, report: 0.7 },
+    shared: { iterate: ITERATE_NS, finish: 11, report: 0.7 },
+    handed: { iterate: ITERATE_NS, finish: 11, report: 0.7 },
   },
 
   examples: [

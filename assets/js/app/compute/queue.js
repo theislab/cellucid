@@ -3,11 +3,13 @@
  * wait in the order they joined.
  *
  * A **run** is what one request computes: a method's action with the
- * actions it needs first (Leiden clusters with neighbors), or a result made
- * again because its values were asked for and are not in this browser. The
- * steps of one run share its place in the queue (a **ticket**), so they are
- * never interleaved with another run and the engine keeps one chain of
- * programs warm for them (`run.js` holds it on the ticket).
+ * actions it needs first (Leiden clusters with neighbors), a result made
+ * again because its values were asked for and are not in this browser, or
+ * a search (`search.js`: what a plot gesture asks before it dispatches a
+ * step, which records, stores and lands nothing). The steps of one run
+ * share its place in the queue (a **ticket**), so they are never
+ * interleaved with another run and the engine keeps one chain of programs
+ * warm for them (`run.js` holds it on the ticket).
  *
  * The queue computes nothing and knows no method: it says whose turn it is,
  * carries Cancel to the run it names, and tells what is running and
@@ -125,7 +127,8 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
     if (next.running) return;
     next.running = true;
     next.job = makeJob({
-      title: `Computing ${next.method.title}`,
+      // A search computes nothing to keep: its title says what it finds (`finding …`).
+      title: next.kind === 'search' ? upperFirst(next.method.title) : `Computing ${next.method.title}`,
       plan: next.price?.words ?? null,
       // Whoever asked for the run is told why it failed (its action's refusal): the job adds no notice of its own.
       failureNotice: false,
@@ -146,7 +149,9 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
     ticket.ended = outcome;
     ticket.removeAbort();
     if (ticket.job !== null) {
-      if (outcome === 'done') {
+      if (outcome === 'done' && ticket.kind === 'search') {
+        ticket.job.succeed();
+      } else if (outcome === 'done') {
         const offered = ticket.job.succeed(`${upperFirst(ticket.method.title)} computed`, ticket.offer === null ? {} : { action: ticket.offer });
         // What it offers is about the dataset shown: the next one opened withdraws it.
         if (offered !== null) getOpeningProgress().untilNextOpening(offered);
@@ -168,8 +173,9 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
      *
      * @param {Object} run
      * @param {unknown} run.key - What the steps of one run share (an action chain's record), or null for a run of one step
-     * @param {'action'|'make'} run.kind
-     * @param {{id: string, title: string, family: string}} run.method - The method asked for
+     * @param {'action'|'make'|'search'} run.kind
+     * @param {{id: string, title: string, family: string}} run.method - The method asked for (a search's title: what it
+     *   finds, `finding …`)
      * @param {string} run.origin
      * @param {RunStep[]} run.steps
      * @param {object|null} run.price

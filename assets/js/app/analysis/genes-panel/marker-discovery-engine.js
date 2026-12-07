@@ -183,9 +183,6 @@ export class MarkerDiscoveryEngine {
    *   genes read here come in them, and delivered genes are put in them by
    *   the workers (normalized by the cells' factors, which each worker
    *   holds for the run); null: as stored; the matrix's now when omitted
-   * @param {(gene: string, moments: {mean: number, m2: number, nonZero: number, n: number}) => void} [options.onGeneMoments] -
-   *   Each gene's moments over every cell, which the same pass computes
-   *   (`shared/gene-moments-cache.js`)
    * @returns {Promise<Object>} The full statistics (`MarkerStatistics` without groups)
    */
   async discoverMarkers(options) {
@@ -209,7 +206,6 @@ export class MarkerDiscoveryEngine {
       readOwner = null,
       matrix = 'mapped',
       values: asked = undefined,
-      onGeneMoments = null
     } = options;
 
     if (!TEST_METHODS.includes(method)) {
@@ -343,7 +339,7 @@ export class MarkerDiscoveryEngine {
               : pool.executeOnWorker(task.worker, 'MARKERS_COMPUTE_GENES', payload, execution);
           },
           onResult: (task, packed) => {
-            ingestMarkerBatch(task, groupCount, tested, packed, lanes, onGeneMoments !== null && scope === null ? onGeneMoments : null);
+            ingestMarkerBatch(task, groupCount, tested, packed, lanes);
             completed += task.indices.length;
             job?.items(completed, geneCount, 'genes');
           }
@@ -430,11 +426,10 @@ const MARKER_BATCH_LANES = Object.freeze([
 /**
  * Check one task's packed worker result (`MARKERS_COMPUTE_GENES`: gene `k`'s
  * value for group `g` at `k * groupCount + g`) and store each gene's
- * statistics in every group's lanes; hand each gene's moments over every
- * cell to `onGeneMoments`, when given.
+ * statistics in every group's lanes.
  * @private
  */
-function ingestMarkerBatch(task, groupCount, tested, packed, lanes, onGeneMoments) {
+function ingestMarkerBatch(task, groupCount, tested, packed, lanes) {
   const genes = task.indices.length;
   if (packed === null || typeof packed !== 'object' || Array.isArray(packed) ||
       packed.genes !== genes || packed.groupCount !== groupCount) {
@@ -447,10 +442,7 @@ function ingestMarkerBatch(task, groupCount, tested, packed, lanes, onGeneMoment
       throw new TypeError(`Marker worker ${name} must be a ${ArrayType.name} with one value per gene and group`);
     }
   }
-  if (!(packed.moments instanceof Float64Array) || packed.moments.length !== genes * 4) {
-    throw new TypeError('Marker worker moments must be a Float64Array of four values per gene');
-  }
-  const { pValues, scores, auroc, log2FoldChange, meanInGroup, percentInGroup, percentOutGroup, moments } = packed;
+  const { pValues, scores, auroc, log2FoldChange, meanInGroup, percentInGroup, percentOutGroup } = packed;
   for (let k = 0; k < genes; k++) {
     const geneIndex = task.indices[k];
     const base = k * groupCount;
@@ -473,14 +465,6 @@ function ingestMarkerBatch(task, groupCount, tested, packed, lanes, onGeneMoment
       lanes.meanInGroupByGroup[g][geneIndex] = meanInGroup[base + g];
       lanes.pctInByGroup[g][geneIndex] = percentInGroup[base + g];
       lanes.pctRefByGroup[g][geneIndex] = percentOutGroup[base + g];
-    }
-    if (onGeneMoments !== null) {
-      onGeneMoments(task.genes[k], {
-        mean: moments[k * 4],
-        m2: moments[k * 4 + 1],
-        nonZero: moments[k * 4 + 2],
-        n: moments[k * 4 + 3]
-      });
     }
   }
 }

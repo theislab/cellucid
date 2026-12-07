@@ -103,12 +103,48 @@ function createDataLayer({ genes = GENES, column = { categories: CATEGORIES }, p
       }
       return [];
     },
-    // A result is never a reason to read a column: reading one that is not made yet would have it computed.
+    // A result is never a reason to read a column whose values are not here: reading one that is not made yet
+    // would have it computed. Gene signature's score fields are read when they are (`SCORES`).
     async ensureObsFieldLoaded(key) {
-      throw new Error(`The column "${key}" was read`);
+      const field = SCORES.fields.get(key);
+      if (field === undefined || !SCORES.made.has(field.result)) throw new Error(`The column "${key}" was read`);
+      return { kind: 'continuous', values: field.values };
     },
   };
 }
+
+/**
+ * Gene signature's score fields as the computed data holds them
+ * (`ComparisonModule.computedResults`): each field's result and values over
+ * the open cells, the results mounted, and which are made in this browser.
+ */
+const SCORES = {
+  fields: new Map([
+    ['T cells', { result: 'r-pages', values: Float32Array.of(0.5, NaN, 1.25, -0, 3, 2, 0, 1) }],
+    ['T cells by type', { result: 'r-types', values: Float32Array.of(0.5, 2, 1.25, 0, 3) }],
+  ]),
+  made: new Set(['r-pages', 'r-types']),
+  /** Who hears the computed data's mounts; `changed()` tells them. */
+  listeners: new Set(),
+  changed() {
+    for (const listener of SCORES.listeners) listener();
+  },
+  link: {
+    value: () => ({
+      results: [...SCORES.fields].map(([key, { result }]) => ({
+        id: result, method: 'score-genes', asked: null, recipe: null, summary: null,
+        elements: [{ slot: 'obs', key, modality: null, role: 'final', structure: 'obs.numbers', digest: '', about: {} }],
+      })),
+      inputs: {},
+    }),
+    statusOf: id => ({ made: SCORES.made.has(id) }),
+    subscribe(listener) {
+      SCORES.listeners.add(listener);
+      return () => SCORES.listeners.delete(listener);
+    },
+    read: () => { throw new Error('a restore reads no record'); },
+  },
+};
 
 /** A UI whose render path is recorded instead of drawn. */
 /**
@@ -125,7 +161,7 @@ async function shown(ui, result) {
 }
 
 function createUI(UI, dataLayer = createDataLayer()) {
-  const ui = new UI({ comparisonModule: {}, dataLayer, multiVariableAnalysis: {} });
+  const ui = new UI({ comparisonModule: { computedResults: () => SCORES.link }, dataLayer, multiVariableAnalysis: {} });
   ui.shown = [];
   ui._showResult = async result => {
     ui.shown.push(result);
@@ -184,20 +220,34 @@ function deFull() {
   };
 }
 
-/** What a signature run keeps (`GeneSignatureUI` `result.raw`). */
+/** A group's statistics as the run summarized it (`MultiVariableAnalysis.signatureOfScores`). */
+const statisticsOf = (count, mean) => ({ count, mean, median: mean, min: mean - 1, max: mean + 1, std: 0.5 });
+
+/**
+ * What a signature run keeps (`GeneSignatureUI` `result.raw`): each set's
+ * field and result, its genes and statistics a group, and the scores it read
+ * of the field at the groups' cells (`SCORES`).
+ */
 function signatureRaw() {
   return {
     method: 'mean',
     groupBy: null,
+    groups: [
+      { pageId: 'page-a', pageName: 'PAGE-A', cellIndices: Uint32Array.of(0, 1, 2, 3, 4) },
+      { pageId: 'page-b', pageName: 'PAGE-B', cellIndices: Uint32Array.of(5, 6, 7) },
+    ],
     counts: true,
-    values: { normalize: true, log1p: false, totals: 'the sum of its 5 genes of X', target: { rule: 'median', sum: 2471.5, cells: 40_000 } },
+    values: { normalize: true, log1p: false, totals: 'the sum of every gene of the matrix', target: { rule: 'median', sum: 2471.5, cells: 40_000 } },
     unscored: [{ name: 'Empty', unmatched: ['NOPE'] }],
     sets: [{
       name: 'T cells',
+      field: 'T cells',
+      result: 'r-pages',
       genes: ['CD3E', 'NKG7'],
       controlGenes: [],
       constantGenes: [],
       unmatched: ['CD3X'],
+      statistics: [statisticsOf(4, 1.1875), statisticsOf(3, 1)],
       pages: [
         { pageId: 'page-a', pageName: 'PAGE-A', scores: Float32Array.of(0.5, NaN, 1.25, -0, 3), cellIndices: Uint32Array.of(0, 1, 2, 3, 4) },
         { pageId: 'page-b', pageName: 'PAGE-B', scores: Float32Array.of(2, 0, 1), cellIndices: Uint32Array.of(5, 6, 7) },
@@ -275,6 +325,9 @@ function markersRun() {
     groupBy: 'cell_type', matrix: 'mapped', matrixLabel: 'Mapped (X)', counts: false, values: null, method: 'wilcox', pConvention: 'exact', correction: 'bh',
     foldChange: { mode: 'stored', base: null }, minCellsPerSide: 10, geneCount: 5, groupCount: 3, testedCount: 2,
     skippedGroups: [{ name: 'NK cell', cells: 4 }], pooledGroups: [], lowNGroups: [], cached: false, durationMs: 2, tuning: null,
+    // The field's grouping, which its dendrogram is matched to, and each group's category.
+    grouping: { field: 'cell_type', columns: [{ key: 'cell_type', modality: null }], categories: ['Monocyte', 'NK cell', 'T cell'] },
+    groupCategories: [0, 2, 1],
   };
   return { stats, metadata };
 }
@@ -476,26 +529,58 @@ for (const { name, UI, show, pages } of RESULTS_ON_PAGES) {
   });
 }
 
-test('a signature scored on the cells genes were read for restores with them, and says so', async () => {
-  // Genes read for the first 6 of 8 open cells: page-b (cells 5-7) was scored on cell 5 alone.
-  const raw = signatureRaw();
-  raw.geneSample = { cells: 6, of: 8, groups: [{ name: 'PAGE-A', used: 5, of: 5 }, { name: 'PAGE-B', used: 1, of: 3 }] };
-  raw.sets[0].pages[1] = { pageId: 'page-b', pageName: 'PAGE-B', scores: Float32Array.of(2), cellIndices: Uint32Array.of(5) };
+test('a signature whose scores were removed, scored again or are not in this browser is kept unshown, said, and given back as it was', async () => {
   const source = createUI(GeneSignatureUI);
-  await shown(source, await source._buildResult(raw, source._requireOptions()));
-  assert.deepEqual(source._lastResult.geneSample, raw.geneSample, 'the result names its gene sample');
+  await shown(source, await source._buildResult(signatureRaw(), source._requireOptions()));
+  const saved = await throughSession(source.exportResult());
+  // What it saves holds no score: the fields hold them.
+  assert.ok(decodeAnalysisResult(saved.payload).sets.every(set => set.pages === undefined));
+  const holds = async (reason, change) => {
+    const undo = change();
+    try {
+      const target = createUI(GeneSignatureUI);
+      await target.importResult(saved);
+      assert.equal(target._lastResult, null, `${reason}: nothing is drawn`);
+      assert.deepEqual(target.shown, []);
+      assert.match(target._resultStale, reason === 'not computed here' ? /not computed in this browser/ : /removed or scored again/);
+      assert.deepStrictEqual(target.exportResult(), saved, `${reason}: the result given back as it was`);
+    } finally {
+      undo();
+    }
+  };
+  await holds('scored again', () => {
+    SCORES.fields.get('T cells').result = 'r-again';
+    return () => { SCORES.fields.get('T cells').result = 'r-pages'; };
+  });
+  await holds('removed', () => {
+    const field = SCORES.fields.get('T cells');
+    SCORES.fields.delete('T cells');
+    return () => SCORES.fields.set('T cells', field);
+  });
+  await holds('not computed here', () => {
+    SCORES.made.delete('r-pages');
+    return () => SCORES.made.add('r-pages');
+  });
+  // Held while its score was scored again (a move of the history lands on the analysis first), then shown once the
+  // computed data holds its score again: as restored, and giving back the same value.
+  const field = SCORES.fields.get('T cells');
+  field.result = 'r-again';
   const target = createUI(GeneSignatureUI);
-  await target.importResult(await throughSession(source.exportResult()));
-  assert.deepStrictEqual(target._lastResult.raw, raw);
-  assert.deepEqual(target._lastResult.geneSample, raw.geneSample);
-  // A payload is not trusted: scores for cells beyond those genes were read for are refused, naming the page.
+  await target.importResult(saved);
+  assert.equal(target._lastResult, null);
+  field.result = 'r-pages';
+  SCORES.changed();
+  await target.whenSettled();
+  assert.deepStrictEqual(target._lastResult.raw, signatureRaw());
+  assert.deepStrictEqual(target.exportResult(), saved);
+  // A payload is not trusted: a group whose cells are not ascending is refused, naming it.
   const wrong = signatureRaw();
-  wrong.geneSample = raw.geneSample;
+  wrong.groups[1].cellIndices = Uint32Array.of(7, 5, 6);
   const refused = createUI(GeneSignatureUI);
   await shown(refused, await refused._buildResult(wrong, refused._requireOptions()));
   await assert.rejects(
     createUI(GeneSignatureUI).importResult(await throughSession(refused.exportResult())),
-    error => error instanceof RangeError && error.message.includes('PAGE-B'),
+    error => error instanceof TypeError && error.message.includes('PAGE-B'),
   );
 });
 
@@ -504,12 +589,19 @@ function signatureByField() {
   return {
     ...signatureRaw(),
     groupBy: 'cell_type',
+    groups: [
+      { pageId: 'category:T cell', pageName: 'T cell', cellIndices: Uint32Array.of(0, 2, 4) },
+      { pageId: 'category:Monocyte', pageName: 'Monocyte', cellIndices: Uint32Array.of(1, 3) },
+    ],
     sets: [{
       name: 'T cells',
+      field: 'T cells by type',
+      result: 'r-types',
       genes: ['CD3E', 'NKG7'],
       controlGenes: [],
       constantGenes: [],
       unmatched: [],
+      statistics: [statisticsOf(3, 1.5833), statisticsOf(2, 1)],
       pages: [
         { pageId: 'category:T cell', pageName: 'T cell', scores: Float32Array.of(0.5, 1.25, 3), cellIndices: Uint32Array.of(0, 2, 4) },
         { pageId: 'category:Monocyte', pageName: 'Monocyte', scores: Float32Array.of(2, 0), cellIndices: Uint32Array.of(1, 3) },
@@ -536,7 +628,10 @@ function dotplotResult() {
       sum: Float64Array.from({ length: cells }, (_, i) => i * 1.5), expressing: Uint32Array.from({ length: cells }, (_, i) => i),
       sumExpressing: Float64Array.from({ length: cells }, (_, i) => i * 1.5), measured: Uint32Array.from({ length: cells }, () => 12),
       unmatched: [],
+      grouping: { field: 'cell_type', columns: [{ key: 'cell_type', modality: null }], categories: ['B cell', 'Monocyte', 'T cell'] },
+      groupCategories: [2, 0, 1],
     },
+    dendrogram: null,
   };
 }
 
@@ -975,7 +1070,7 @@ const RESULT_PARTS = [
     name: 'signature', UI: GeneSignatureUI,
     show: async (ui, move) => {
       const raw = signatureRaw();
-      if (move) raw.sets[0].pages[0].scores[0] += 1;
+      if (move) raw.sets[0].statistics[0].mean += 1;
       await shown(ui, await ui._buildResult(raw, ui._requireOptions()));
     },
     display: { plotType: 'boxplot' },

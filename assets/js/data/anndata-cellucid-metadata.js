@@ -15,12 +15,13 @@
  * | `source` | `{name, url}`: where the data comes from (`url` optional) |
  * | `defaults` | the launch defaults the dataset opens with (`requireAnnDataLaunchDefaults`) |
  * | `outlierQuantiles` | `{latentKey, minPoints, fields}`: every categorical obs field's outlier quantiles in that latent space, one float32 array per field (`data/latent-outliers.js`) |
- * | `history_applied` | the record of each saved history the Python or R package applied to the data (`apply_cellucid_session_to_anndata`, `cellucid_apply_session()`): JSON text; never read |
+ * | `history_applied` | the record of each saved history the Python or R package applied to the data (`apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), and of each copy and save into the folder: JSON text; read when a launch names the file's columns, for the columns each wrote (`writtenObsKeys`) |
  * | `gene_sets` | the gene sets a package pulled from the viewer or wrote from an applied history, by name; never read |
- * | `pulled` | what each column a package's pull wrote came from, by column; never read |
- * | `computed` | the computed results a copy of the dataset or a package's apply wrote into it (Save AnnData with this state, `apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), each `{id, method, recipe, keys}`: JSON text; read at opening as which results the file holds and under which keys (a state that names one of them finds it in the file, `app/compute/computed-data.js`), and when a copy is planned; one this viewer cannot read is not used, never refused |
+ * | `pulled` | what each column a package's pull wrote came from, by column; read when a launch names the file's columns, for those columns (`writtenObsKeys`) |
+ * | `computed` | the computed results a copy of the dataset or a package's apply wrote into it (Save AnnData with this state, `apply_cellucid_session_to_anndata`, `cellucid_apply_session()`), each `{id, method, recipe, keys}`: JSON text; read at opening as which results the file holds and under which keys (a state that names one of them finds it in the file, `app/compute/computed-data.js`), and when a copy is planned; its obs keys are shown beside the columns a launch names (`writtenObsKeys`); one this viewer cannot read is not used, never refused |
  * | `analyses` | the analysis results a copy of the dataset or a package's apply wrote into it as scanpy keeps them (a Marker genes result as `uns['rank_genes_groups']`, the next `rank_genes_groups_2`, …), each `{kind, key, provenance}` with the cells it was computed on: JSON text; read when a copy is planned (a key it lists is Cellucid's, written again unchanged or, asked to, replaced); never read at opening |
  * | `totalCounts` | `{field, over}`: the obs field holding each cell's total count (its library size), `over` `'all genes'` (the writer's caller's column, before any gene was selected), `'source panel'` (the writer's caller's column, over every gene of the source's gene panel: more than the file stores, not the whole transcriptome) or `'stored genes'` (the sum of X's rows as written); a MuData's maps each modality to its own record, `field` named as the viewer shows it (`rna:total_counts`) |
+ * | `in_place` | the elements saves into this Zarr folder wrote and it still holds (`anndata/write/in-place.js`), each `{key, id}` (`slot/key`, a modality's `<modality>:slot/key`; the id its element's `cellucid-in-place` attribute names too): JSON text; what a save into the folder may replace or remove, nothing else (a record this viewer cannot read names nothing); its obs columns are shown beside the columns a launch names (`writtenObsKeys`) |
  * | `priority` | `{seed, specVersion, nObs, levels}`: the file stores its cells in priority order (`anndata/priority-layout.js`): the subsampling specification's `uniform` rank under `seed`, `specVersion` that specification's version, `nObs` the cell count it was written with, `levels` the ascending prefix sizes `varm['cellucid_prefix_counts']` counts at |
  *
  * Every key is optional, and a file without `uns['cellucid']` opens exactly as
@@ -43,6 +44,7 @@
 
 import { DataSourceErrorCode, explainedFailure } from './data-source.js';
 import { isObjectRecord, requireObjectKeys } from '../utils/exact-record.js';
+import { ELEMENT_SLOTS, presentedRef } from './anndata/element-slots.js';
 
 /** The one schema this viewer reads. */
 export const CELLUCID_UNS_SCHEMA = 1;
@@ -50,7 +52,7 @@ export const CELLUCID_UNS_SCHEMA = 1;
 /** The keys `uns['cellucid']` may hold (a copy's changes are checked against them, `anndata/write/copy.js`). */
 export const CELLUCID_UNS_KEYS = Object.freeze([
   'schema', 'id', 'name', 'description', 'citation', 'source', 'defaults', 'outlierQuantiles', 'totalCounts', 'priority',
-  'history_applied', 'gene_sets', 'pulled', 'computed', 'analyses',
+  'history_applied', 'gene_sets', 'pulled', 'computed', 'analyses', 'in_place',
 ]);
 const TOTAL_COUNTS_KEYS = Object.freeze(['field', 'over']);
 /**
@@ -386,17 +388,95 @@ export function requireCellucidFileMetadata(value, sourceType) {
  * @returns {ReadonlyArray<{id: string, keys: ReadonlyArray<string>}>}
  */
 function storedComputedOf(value) {
-  const text = single(value);
-  let entries = null;
-  if (typeof text === 'string') {
-    try {
-      entries = JSON.parse(text);
-    } catch {
-      // Not JSON: no record this viewer reads.
-    }
-  }
-  if (!Array.isArray(entries)) return Object.freeze([]);
-  return Object.freeze(entries
+  return Object.freeze(recordEntries(value)
     .filter(entry => isObjectRecord(entry) && typeof entry.id === 'string' && Array.isArray(entry.keys) && entry.keys.every(key => typeof key === 'string'))
     .map(entry => Object.freeze({ id: entry.id, keys: Object.freeze([...entry.keys]) })));
+}
+
+/**
+ * The entries of a record Cellucid keeps in `uns['cellucid']` as the JSON
+ * text of a list (`history_applied`, `computed`, `in_place`), stored as
+ * that text or a one-element list of it. A package keeps these records on
+ * the object a person works with, so one that is no such list (not text,
+ * not JSON, not a list) has no entries: never a reason to refuse the file.
+ *
+ * @param {unknown} value
+ * @returns {unknown[]}
+ */
+export function recordEntries(value) {
+  const text = single(value);
+  if (typeof text !== 'string') return [];
+  let entries;
+  try {
+    entries = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  return Array.isArray(entries) ? entries : [];
+}
+
+/**
+ * The element a name in Cellucid's records stands for, the other way from
+ * how they write one (`computed`'s keys and `in_place`'s,
+ * `app/compute/computed-value.js` `elementKey`, `anndata/write/in-place.js`
+ * `inPlaceKey`): `slot/key`, a modality's `<modality>:slot/key`. A `:` after
+ * the first `/` is the key's own (an obs column `obs/rna:depth` of the
+ * global obs). Null for a name that is no element of a slot of
+ * `anndata/element-slots.js` `ELEMENT_SLOTS`.
+ *
+ * @param {string} name
+ * @returns {{slot: string, key: string, modality: string|null}|null}
+ */
+export function elementOfKey(name) {
+  const slash = name.indexOf('/');
+  const colon = name.indexOf(':');
+  const modality = colon >= 0 && colon < slash ? name.slice(0, colon) : null;
+  const rest = modality === null ? name : name.slice(colon + 1);
+  const at = rest.indexOf('/');
+  const slot = rest.slice(0, at);
+  if (at < 0 || at === rest.length - 1 || !Object.hasOwn(ELEMENT_SLOTS, slot)) return null;
+  return { slot, key: rest.slice(at + 1), modality };
+}
+
+/**
+ * The obs columns Cellucid wrote into a dataset, as the cells present them
+ * (a modality's `<modality>:<key>`, `anndata/element-slots.js`
+ * `presentedRef`), each once, in the records' order: what `uns['cellucid']`
+ * says a copy, an apply, a pull or a save into the folder wrote. A launch
+ * that names the file's columns (`defaults.obsKeys`) shows these beside them
+ * (`base-anndata-adapter.js` `_shownObsKeys`): they are the person's work,
+ * not columns of the file the launch chose among.
+ *
+ * - `history_applied`: each apply's `columns` (the person's fields and
+ *   highlights it wrote, in the global obs);
+ * - `computed`: each result's keys of `obs` (`slot/key`, a modality's
+ *   `<modality>:obs/key`);
+ * - `in_place`: each element of `obs` a save into the folder wrote;
+ * - `pulled`: the columns a package's pull wrote, by name.
+ *
+ * A record this viewer cannot read names nothing (`recordEntries`).
+ *
+ * @param {Object|null} record - `uns['cellucid']` as plain values, with the
+ *   records opening leaves unread (`anndata/uns.js` `readUnsCellucidRecords`)
+ * @returns {string[]}
+ */
+export function writtenObsKeys(record) {
+  if (!isObjectRecord(record)) return [];
+  const written = new Set();
+  const add = key => { if (typeof key === 'string' && key.length > 0) written.add(key); };
+  for (const entry of recordEntries(record.history_applied)) {
+    if (isObjectRecord(entry) && Array.isArray(entry.columns)) entry.columns.forEach(add);
+  }
+  const addObs = name => {
+    const element = typeof name === 'string' ? elementOfKey(name) : null;
+    if (element?.slot === 'obs') add(presentedRef(element).key);
+  };
+  for (const entry of recordEntries(record.computed)) {
+    if (isObjectRecord(entry) && Array.isArray(entry.keys)) entry.keys.forEach(addObs);
+  }
+  for (const entry of recordEntries(record.in_place)) {
+    if (isObjectRecord(entry)) addObs(entry.key);
+  }
+  if (isObjectRecord(record.pulled)) Object.keys(record.pulled).forEach(add);
+  return [...written];
 }

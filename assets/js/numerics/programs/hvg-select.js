@@ -22,6 +22,13 @@
  *   the batches that place a gene among the genes asked, of its places.
  * - **sum** (deviance): the batches' deviances summed.
  *
+ * **Each batch its own** (`combine: 'each'`, seurat and cell_ranger): no
+ * batches combined; each batch selects by its own statistics, over the genes
+ * in at least `minCells` of its cells (scanpy's `filter_genes` then its
+ * single-batch rule, as Scrublet selects a sample's genes), and the
+ * selection is the union of the batches', with each gene's place among each
+ * batch's genes (`member`) and each batch's count (`selectedOf`).
+ *
  * A batch of fewer than two cells is left out: a variance needs two cells.
  * A gene's statistic (its row's `statistic`) is the batches' it is computed
  * from, so with no batch used it is no number, for every flavour. The genes
@@ -42,12 +49,16 @@
  *
  * Params: `flavor`, `batches` (B), `batched` (whether a batch key was
  * given), `nTop` (0: cut-offs), `minCells`, `nBins`, `minMean`, `maxMean`,
- * `minDisp`, `maxDisp` (null: none). Inputs: `moments`, `global`,
- * `batchStat`, `cells` (`hvg-pass.js`'s outputs). Outputs, one a gene, each
- * of length 0 where the flavour writes none (`SELECT_COLUMNS` names each by
- * the method's role): `highlyVariable` (u8), `means`, `dispersions`,
- * `variances`, `variancesNorm`, `residualVariances`, `deviance` (f64),
- * `dispersionsNorm`, `rank` (f32), `nbatches` (i32), `intersection` (u8).
+ * `minDisp`, `maxDisp` (null: none), `combine` (`'each'`, or left out for
+ * the flavour's rule). Inputs: `moments`, `global`, `batchStat`, `cells`
+ * (`hvg-pass.js`'s outputs). Outputs, one a gene, each of length 0 where
+ * the flavour writes none (`SELECT_COLUMNS` names each by the method's
+ * role): `highlyVariable` (u8), `means`, `dispersions`, `variances`,
+ * `variancesNorm`, `residualVariances`, `deviance` (f64), `dispersionsNorm`,
+ * `rank` (f32), `nbatches` (i32), `intersection` (u8); `positions` (i32,
+ * the selected genes ascending); with `each`, `member` (i32, a selected gene
+ * and a batch, gene-major: its place among the batch's genes, −1 where the
+ * batch does not select it) and `selectedOf` (i32, each batch's genes).
  *
  * @module numerics/programs/hvg-select
  */
@@ -155,11 +166,12 @@ function momentsBatch(c, b) {
   const { binOfGene, binEdges: edges, binSize: sizes, binCentre: avg, binSpread: dev, binTotal } = v;
   const cellRanger = rowOf(S).dispersion === 'cell_ranger';
   const base = b * S.G;
-  // A batch of a batch key reads the genes it has counts of; the others keep 0 (scanpy's unexpressed genes).
+  // A batch of a batch key reads the genes it has counts of; the others keep 0 (scanpy's unexpressed genes). A batch of
+  // its own selection reads those in enough of its cells (scanpy's `filter_genes` before its single-batch rule).
   let count = 0;
   for (let gene = 0; gene < S.G; gene++) {
     const at = (gene * S.slots + b) * MOMENT_WIDTH;
-    if (S.batched === 1 && !(moments[at + 2] > 0)) continue;
+    if (S.each === 1 ? !(moments[at + 2] >= S.minCells) : S.batched === 1 && !(moments[at + 2] > 0)) continue;
     let mean = moments[at];
     if (mean === 0) mean = LEAST_MEAN;
     let disp = moments[at + 1] / mean;
@@ -348,8 +360,11 @@ export const HVG_SELECT = defineProgram({
     // The most edges a batch's bins of the means have.
     const bins = moments === 0 ? 0 : row.dispersion === 'cell_ranger' ? RANGER_EDGES : params.nBins + 1;
     const batched = params.batched === true ? 1 : 0;
+    if (params.combine !== undefined && params.combine !== 'each') refuse(`combine is 'each', or left out for ${flavor}'s own rule, not ${String(params.combine)}.`);
+    const each = params.combine === 'each' ? 1 : 0;
+    if (each === 1 && moments === 0) refuse(`each batch selects its own genes by its dispersions (seurat, cell_ranger), not by ${flavor}'s ${row.combine}.`);
     return {
-      G, B: batches, slots, nTop, minCells, flavor: HVG_FLAVOR_IDS.indexOf(flavor), moments, ranked: row.combine === 'ranks' ? 1 : 0, batched, bins,
+      G, B: batches, slots, nTop, minCells, flavor: HVG_FLAVOR_IDS.indexOf(flavor), moments, ranked: row.combine === 'ranks' ? 1 : 0, batched, bins, each,
       intersects: statisticsWritten(flavor, batched === 1).includes('intersection') ? 1 : 0,
     };
   },
@@ -395,8 +410,15 @@ export const HVG_SELECT = defineProgram({
       fullMedian: perGene(S.ranked === 1, 'f64'),
       chosen: { type: 'u8', length: S.G, role: 'scratch' },
       ...outputs,
-      // The selected genes' positions, ascending: what a later step of the run computes over.
-      positions: { type: 'i32', length: S.nTop > 0 ? Math.min(S.nTop, S.G) : S.G, role: 'output' },
+      // The selected genes' positions, ascending: what a later step of the run computes over. Each batch's own selection
+      // of a number of genes may together hold more.
+      positions: { type: 'i32', length: S.nTop > 0 && S.each === 0 ? Math.min(S.nTop, S.G) : S.G, role: 'output' },
+      ...(S.each === 1
+        ? {
+          member: { type: 'i32', length: S.G * S.B, role: 'output' },
+          selectedOf: { type: 'i32', length: S.B, role: 'output' },
+        }
+        : {}),
     };
   },
   phases: {
@@ -464,6 +486,31 @@ export const HVG_SELECT = defineProgram({
               nbatches[gene] = selected;
               intersection[gene] = selected === usedCount && usedCount > 0 ? 1 : 0;
             }
+          }
+          if (S.each === 1) {
+            const { member, selectedOf } = v;
+            selectedOf.fill(0);
+            let candidates = 0;
+            let union = 0;
+            for (let gene = 0; gene < G; gene++) {
+              let considered = 0;
+              let selected = 0;
+              for (let i = 0; i < usedCount; i++) {
+                const at = (gene * S.slots + used[i]) * MOMENT_WIDTH;
+                if (v.moments[at + 2] >= S.minCells) considered = 1;
+                selected += batchHv[used[i] * G + gene];
+              }
+              candidates += considered;
+              if (selected === 0) continue;
+              chosen[gene] = 1;
+              // Its place among each batch's genes: the batches' selections ascending, as the union is.
+              for (let b = 0; b < S.B; b++) member[union * S.B + b] = cells[b] >= 2 && batchHv[b * G + gene] === 1 ? selectedOf[b]++ : -1;
+              union++;
+            }
+            c.part[0] = candidates;
+            c.part[1] = union;
+            settle(chosen, highlyVariable, v.positions);
+            return;
           }
           if (S.nTop === 0) {
             let candidates = 0;
@@ -557,7 +604,8 @@ export const HVG_SELECT = defineProgram({
   *plan(S) {
     const [merged] = S.moments === 0 && S.ranked === 0 ? [0] : yield ['batch'];
     const [candidates, selected, tied, batches, leftOut, noBatch] = yield ['combine'];
-    return { summary: { genes: S.G, candidates, selected, asked: S.nTop, tied, merged, batches, leftOut, noBatch }, lengths: { positions: selected } };
+    const lengths = S.each === 1 ? { positions: selected, member: selected * S.B } : { positions: selected };
+    return { summary: { genes: S.G, candidates, selected, asked: S.nTop, tied, merged, batches, leftOut, noBatch }, lengths };
   },
   work: S => [{ phase: 'batch', count: S.B * S.G, calls: S.moments === 0 && S.ranked === 0 ? 0 : 1 }, { phase: 'combine', count: S.G * (S.B + 1), calls: 1 }],
 
@@ -575,6 +623,11 @@ export const HVG_SELECT = defineProgram({
       name: 'seurat in one batch, a gene of no count, a selection of 5',
       params: { flavor: 'seurat', batches: 1, batched: false, nTop: 5, minCells: 0, nBins: 4 },
       inputs: rng => passOutputs(rng, { genes: 30, batches: 1, flavor: 'seurat' }),
+    },
+    {
+      name: 'seurat, each of three batches its own selection by cut-offs over its genes in enough cells, one batch of a single cell',
+      params: { flavor: 'seurat', batches: 3, batched: true, nTop: 0, minCells: 3, nBins: 6, minMean: 0.0125, maxMean: 3, minDisp: 0.5, maxDisp: null, combine: 'each' },
+      inputs: rng => passOutputs(rng, { genes: 36, batches: 3, flavor: 'seurat', single: 1 }),
     },
     {
       name: 'cell_ranger in two batches by cut-offs',

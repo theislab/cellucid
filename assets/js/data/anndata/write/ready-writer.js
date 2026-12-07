@@ -1,45 +1,48 @@
 /**
- * A Cellucid-ready AnnData written as a `.zarr.zip`, streamed: the element
- * layer (`element-writer.js`) over a Zarr v2 store (`formats/zarr/writer.js`)
- * at the top of a stored ZIP archive (`formats/zip/writer.js`), every array
- * chunked and compressed as the specification lays it out for the browser
- * (`layout.js`).
+ * The Cellucid-ready layout written into a Zarr store: the element layer
+ * (`element-writer.js`) over a store writer (`formats/zarr/writer.js`
+ * `ZarrStoreWriter`), every array chunked and compressed as the
+ * specification lays it out for the browser (`layout.js`).
  *
- * Zarr format 2, as `prepare()` and `cellucid_prepare()` write by default:
- * every anndata release since 0.8 and zarr-python 2 and 3 read it, and the
- * web app reads it as fast as format 3 (specification §3, "Zarr v3").
- *
- * In the archive, each array's chunks follow one another in grid order as
- * they are written, then the metadata documents, the consolidated metadata
- * the very last entry: a reader opens the store with its one read of the
- * archive's end (specification §3, "Where things sit in the file").
+ * - `ReadyElementWriter`: over any store writer, whatever its sink and Zarr
+ *   format: a `.zarr.zip`'s (below) or a folder's (`in-place.js`, writing
+ *   into a Zarr folder of this computer in the folder's own format).
+ * - `CellucidReadyWriter`: a Cellucid-ready AnnData written as a
+ *   `.zarr.zip`, streamed, in Zarr format 2, as `prepare()` and
+ *   `cellucid_prepare()` write by default: every anndata release since 0.8
+ *   and zarr-python 2 and 3 read it, and the web app reads it as fast as
+ *   format 3 (specification §3, "Zarr v3"). In the archive, each array's
+ *   chunks follow one another in grid order as they are written, then the
+ *   metadata documents, the consolidated metadata the very last entry: a
+ *   reader opens the store with its one read of the archive's end
+ *   (specification §3, "Where things sit in the file").
  *
  * Two ways in: values in hand (`array`, `strings`, and every element method
  * of the base class: what is written from the page's state), and arrays
- * streamed from a source (`stream`: `ZarrV2ArrayWriter.appendRows` or
+ * streamed from a source (`stream`: `ZarrArrayWriter.appendRows` or
  * `writeColumnBlock`, `copy.js`). Memory: the chunk being filled of each
- * array being written, the chunks being encoded (`inFlight`, each put in its
- * turn), and what the caller hands in.
+ * array being written, the chunks being encoded (the store's `inFlight`,
+ * each put in its turn), and what the caller hands in.
  *
  * @module data/anndata/write/ready-writer
  */
 
 import { AnnDataElementWriter, encodingAttributes as encoding } from './element-writer.js';
 import { chunkShapeOf, codecsOf } from './layout.js';
-import { ZarrV2StoreWriter, zarrZipSink } from '../../../formats/zarr/writer.js';
+import { ZarrStoreWriter, zarrZipSink } from '../../../formats/zarr/writer.js';
 import { zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
 import { createZipWriter } from '../../../formats/zip/writer.js';
 
-export class CellucidReadyWriter extends AnnDataElementWriter {
-  /**
-   * @param {import('../../../formats/zip/writer.js').ZipSink} sink - Where the archive's bytes go, in order
-   * @param {{encode?: Function, inFlight?: number}} [options] - How chunks are encoded, and how many
-   *   at once (`ZarrV2StoreWriter`; `pool-encoder.js` encodes them on the decode workers)
-   */
-  constructor(sink, { encode = undefined, inFlight = 1 } = {}) {
+/**
+ * The element layer over a Zarr store writer, each array laid out by its
+ * role (`layout.js`). The store is the caller's: it finishes it.
+ */
+export class ReadyElementWriter extends AnnDataElementWriter {
+  /** @param {ZarrStoreWriter} store */
+  constructor(store) {
     super();
-    this.zip = createZipWriter(sink);
-    this.store = new ZarrV2StoreWriter(zarrZipSink(this.zip), { encode, inFlight });
+    if (!(store instanceof ZarrStoreWriter)) throw new TypeError('A Cellucid-ready element writer writes into a Zarr store writer.');
+    this.store = store;
   }
 
   /** Whether a group or an array is written at `path`. */
@@ -59,7 +62,7 @@ export class CellucidReadyWriter extends AnnDataElementWriter {
    * @param {string} path
    * @param {{shape: number[], dtype: string, role?: string, expression?: boolean, attrs?: Object, maxRows?: number}} array
    *   `maxRows`: `layout.js` `chunkShapeOf`'s
-   * @returns {import('../../../formats/zarr/writer.js').ZarrV2ArrayWriter}
+   * @returns {import('../../../formats/zarr/writer.js').ZarrArrayWriter}
    */
   stream(path, { shape, dtype, role = 'whole', expression = false, attrs = {}, maxRows = Infinity }) {
     return this.store.array(path, { shape, dtype, attrs, chunks: chunkShapeOf(role, shape, { maxRows }), ...codecsOf(dtype, { expression }) });
@@ -97,6 +100,23 @@ export class CellucidReadyWriter extends AnnDataElementWriter {
       await writer.end();
     }
   }
+}
+
+/**
+ * A Cellucid-ready AnnData streamed as a `.zarr.zip`: the element layer over
+ * a Zarr v2 store at the top of a stored ZIP archive.
+ */
+export class CellucidReadyWriter extends ReadyElementWriter {
+  /**
+   * @param {import('../../../formats/zip/writer.js').ZipSink} sink - Where the archive's bytes go, in order
+   * @param {{encode?: Function, inFlight?: number}} [options] - How chunks are encoded, and how many
+   *   at once (`ZarrStoreWriter`; `pool-encoder.js` encodes them on the decode workers)
+   */
+  constructor(sink, { encode = undefined, inFlight = 1 } = {}) {
+    const zip = createZipWriter(sink);
+    super(new ZarrStoreWriter(zarrZipSink(zip), { format: 2, encode, inFlight }));
+    this.zip = zip;
+  }
 
   /**
    * Finish the store (its metadata, the consolidated metadata last) and the
@@ -116,7 +136,7 @@ export class CellucidReadyWriter extends AnnDataElementWriter {
  * chunk, an array chunked by rows as rows, one chunked by columns too as one
  * block per band of rows.
  *
- * @param {import('../../../formats/zarr/writer.js').ZarrV2ArrayWriter} writer
+ * @param {import('../../../formats/zarr/writer.js').ZarrArrayWriter} writer
  * @param {ArrayBufferView} values
  * @param {number[]} shape
  */

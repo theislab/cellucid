@@ -40,11 +40,13 @@ export function focusComputeMethod(methodId) {
  * @param {any} options.state
  * @param {{dispatch: Function}} options.actions
  * @param {() => (any|null)} options.getHistory
+ * @param {() => void} options.refreshView - The page's surfaces of the view in focus drawn again: a row's drawing
+ *   tool recolors the view as a step's restore does
  * @returns {() => void} Takes the rows' renderers away
  */
-export function installComputeRows({ comparisonModule, compute, computed, state, actions, getHistory, viewer, getAdapter }) {
+export function installComputeRows({ comparisonModule, compute, computed, state, actions, getHistory, viewer, getAdapter, refreshView }) {
   const removers = familiesWithMethods().map(family => {
-    const row = createFamilyRow({ family, compute, actions, state, computed, getDataLayer: () => comparisonModule.dataLayer, getHistory, viewer, getAdapter });
+    const row = createFamilyRow({ family, compute, actions, state, computed, getDataLayer: () => comparisonModule.dataLayer, getHistory, viewer, getAdapter, refreshView });
     familyRows.set(family.id, { family, row });
     const unregister = comparisonModule.registerRowRenderer(family.id, row);
     return () => {

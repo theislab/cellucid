@@ -127,6 +127,10 @@ export class ComparisonModule {
     // Floating windows created via "Copy" on analysis sub-accordions
     this._analysisWindowManager = null;
 
+    // What runs an analysis on Compute's results and what it reads of them (`analysis/actions.js`).
+    this._runRequester = null;
+    this._computedResults = null;
+
     // Current analysis mode (set during init)
     this._analysisMode = null;
 
@@ -858,6 +862,41 @@ export class ComparisonModule {
     this._changeRecorder?.(ui, kind, detail, options);
   }
 
+  /**
+   * Who runs an analysis a person runs when it runs on Compute's results
+   * (`(ui) => Promise`: `analysis.run` dispatched for it, `analysis/actions.js`),
+   * or null.
+   */
+  setRunRequester(requester) {
+    this._runRequester = requester;
+  }
+
+  /**
+   * A person's Run of an analysis that runs on Compute's results: its
+   * `analysis.run`, which computes them first (`analysis-modes.js`
+   * `computes`). Resolves when it ends; what fails is said where it was
+   * dispatched.
+   * @param {object} ui
+   * @returns {Promise<unknown>}
+   */
+  requestRun(ui) {
+    if (typeof this._runRequester !== 'function') throw new Error('The analyses cannot run actions on this page yet');
+    return this._runRequester(ui);
+  }
+
+  /**
+   * What an analysis reads of the computed data (`analysis/actions.js`):
+   * `{value(), statusOf(id), subscribe(listener), read(result, element, {signal}), readUns(path, {modality, signal})}`, or null.
+   */
+  setComputedResults(link) {
+    this._computedResults = link;
+  }
+
+  /** The computed data as an analysis reads it (`setComputedResults`); null before it is given. */
+  computedResults() {
+    return this._computedResults ?? null;
+  }
+
   /** The row open in the panel (an analysis's mode id, or the id of a row a renderer draws), or null. */
   getOpenMode() {
     return this._getOpenMode();
@@ -1109,15 +1148,6 @@ export class ComparisonModule {
    */
   async differentialExpression(options) {
     return this.multiVariableAnalysis.differentialExpression(options);
-  }
-
-  /**
-   * Compute gene signature score
-   * @param {Object} options - { genes, pageIds, method }
-   * @returns {Promise<Object[]>}
-   */
-  async computeSignatureScore(options) {
-    return this.multiVariableAnalysis.computeSignatureScore(options);
   }
 
   /**

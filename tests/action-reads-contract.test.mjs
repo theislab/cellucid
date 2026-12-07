@@ -166,7 +166,11 @@ test('a result input is what a result is computed from; a name it only resolves 
   assert.deepEqual(contextOf('color.by'), ['field-overlays', 'mapping', 'views']);
   assert.deepEqual(resultOf('color.by'), []);
   assert.deepEqual(resultOf('highlight.category'), [...VISIBLE_CELLS_READS], 'the cells the view shows decide the highlight');
-  assert.deepEqual(resultOf('analysis.run').sort(), [...VISIBLE_CELLS_READS, 'highlights'].sort());
+  // An analysis that runs on Compute's results (Gene signature's scores) reads them: another score makes its step stale.
+  assert.deepEqual(resultOf('analysis.run').sort(), [...VISIBLE_CELLS_READS, 'highlights', 'computed'].sort());
+  const run = catalog.get('analysis.run');
+  assert.ok(run.reading({ analysis: 'signature', in: 'panel' }, () => null).includes('computed'));
+  assert.ok(!run.reading({ analysis: 'markers', in: 'panel' }, () => null).includes('computed'));
   assert.deepEqual(resultOf('field.create-from-pages').sort(), ['cells', 'highlights']);
   assert.deepEqual(resultOf('view.keep'), ['history']);
   assert.deepEqual(contextOf('history.step.revert'), ['history']);

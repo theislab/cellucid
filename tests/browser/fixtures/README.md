@@ -64,6 +64,13 @@ generator, so a second run writes the same bytes.
 `compute-first-class.h5ad` is the full fixture with `uns['scvi']`, the record
 scanpy writes beside a neighbor graph: a file that stores a twin of every
 structure a Compute method writes (`tests/browser/compute-first-class.spec.mjs`).
+`compute-quality-first-class.h5ad` is the fixture of the quality checks and
+graph tools' first-class rows (`tests/browser/compute-first-class-quality.spec.mjs`):
+400 cells of four planted types in four samples with their conditions, and
+stored twins of doublets, layout quality, label purity, propagation,
+agreement, LISI and condition enrichment
+(`python scripts/generate-quality-fixtures.py`, in the compute-references
+environment).
 `data-mapping-full.expected.json` is what the browser must read from the full
 fixture -- each neighbor graph's edges or its refusal, every gene list's names
 and values, the outlier quantiles of every latent space and categorical field,
@@ -126,6 +133,19 @@ trajectory's planted path of 400 cells in their own order, with its counts,
 `X_umap` by `cell_type` (`umap_density_cell_type` with its record). It is
 regenerated with the trajectory's fixtures (`palantir-ref`: `sc.tl.draw_graph` needs
 `fa2_modified`).
+
+`compute-clustering-first-class.h5ad` is the first-class matrix's fixture of the
+clusterings and scores (`scripts/generate-clustering-fixtures.py`): 400 cells of four
+planted types (`obs['cell_type']`: B, T, NK, Mono) and two batches, int32 counts of 60
+genes (each type's markers and the first ten genes of each of Tirosh et al.'s
+cell-cycle lists, raised in planted cycling cells), `X_pca`, `X_umap` and scanpy's
+neighbors of `X_pca`, and scanpy's own twin of what Compute's Leiden, gene scores, cell
+cycle and dendrogram write: `sc.tl.leiden` restricted to the T cells at 0.5 (`leiden_R`) and
+at resolution 0.5 (`leiden_r0.5`), `sc.tl.score_genes` of the T markers (`T markers`),
+`sc.tl.score_genes_cell_cycle` (`S_score`, `G2M_score`, `phase`) and `sc.tl.dendrogram`
+of `cell_type` in `X_pca` (`dendrogram_cell_type`). Regenerate with
+`python scripts/generate-clustering-fixtures.py` (or with `--check`) in `palantir-ref`
+(scanpy's Leiden needs igraph).
 
 `outliers-stored.h5ad` and `outliers-stored.zarr.zip` are written by
 `cellucid.prepare(latent_key="X_scVI")` itself, so they hold the outlier

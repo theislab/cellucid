@@ -8,7 +8,9 @@
  * through the plot panel (`analysis/ui/components/plot-panel.js`) like any
  * analysis plot. The table is the diagnostic's numbers in rows: what its
  * CSV writes and what `compute.result` answers (`tables`), one
- * implementation for both.
+ * implementation for both. A result's column of the cells by the groups of
+ * any field (`compute.result`'s `by`, `tableBy`) is a table by the same
+ * rules as the by-group diagnostic's.
  *
  * - **Nothing is computed.** A result whose values are not in this
  *   browser answers null and reads nothing; a remade result answers the
@@ -17,7 +19,9 @@
  *   reaches an element, an input, a gene axis or a summary number only by
  *   the role or key its declaration names (`reads`; its points by `axes`;
  *   with `ranked`, the selection and the statistics its recipe ranks genes
- *   by, `method.ranked`; with `dependants`, the results computed from it; a
+ *   by, `method.ranked`; with `dependants`, the results computed from it;
+ *   with `siblings`, the rungs of the ladder it stands in, its own summary's
+ *   declared numbers of each: `computed-value.js` `siblingsOf`; a
  *   family written once a value of a list, by its role, each instance its
  *   recipe writes: `instances`),
  *   and any other is refused, so a declaration that falls behind its
@@ -43,11 +47,15 @@ import { toCSVCell } from '../analysis/operations/csv-export.js';
 import { getComputeManager } from '../analysis/operations/compute-manager.js';
 import { OperationType } from '../analysis/operations/operations.js';
 import { flavorRow } from '../../numerics/programs/hvg-flavors.js';
+import { dendrogramNodes, mergesOf } from '../../numerics/hierarchy.js';
 import { quantileLinear } from '../../numerics/order-stats.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { THRESHOLD_ROLES } from './kernels/qc-flags.js';
+import { sampleKeysOf } from './kernels/scrublet.js';
+import { siblingsOf } from './computed-value.js';
 import { outputsOf } from './methods/define-method.js';
 import { resultMethodOf } from './methods/index.js';
+import { STRUCTURES } from './structures.js';
 
 /** The bins of a diagnostic's histogram: enough to show a distribution's shape at the preview's width. */
 const HISTOGRAM_BINS = 50;
@@ -85,7 +93,8 @@ const EVERY_CELL = 'every cell';
 
 /**
  * @typedef {{id: string, title: string, plot: string, when: Function|null,
- *   reads: {summary: ReadonlyArray<string>, elements: ReadonlyArray<string>, inputs: ReadonlyArray<string>, ranked: boolean, dependants: boolean},
+ *   reads: {summary: ReadonlyArray<string>, elements: ReadonlyArray<string>, inputs: ReadonlyArray<string>, ranked: boolean, dependants: boolean,
+ *   siblings: string|null},
  *   axes: {x: string|null, y: string, color: string|null, log: ReadonlyArray<'x'|'y'>}|null}} DiagnosticEntry
  *   - One of a method's `diagnostics` (`define-method.js`)
  */
@@ -101,6 +110,8 @@ const EVERY_CELL = 'every cell';
  * @property {(family: string) => Array<{role: string, value: string}>} instances - The instances the recipe writes of
  *   a family over a list the diagnostic declares (`each: {list}`: one a lineage), each with its role and its value
  * @property {() => ReadonlyArray<any>} dependants - The mounted results computed from this one
+ * @property {() => ReadonlyArray<any>} siblings - The rungs of the ladder this one stands in (it among them), by the
+ *   value its method's sweep sets, ascending
  * @property {Record<string, string>} choice
  * @property {Object} method
  * @property {AbortSignal|null} signal
@@ -259,17 +270,28 @@ async function fieldGroups(result, diagnostic, use) {
     const notes = groups === null ? [] : [`The groups' field ${field} is no longer in the dataset: every cell is drawn together.`];
     return { names: [EVERY_CELL], slotOf: () => 0, root: null, none: null, notes };
   }
-  const names = [...groups.categories.map(String), NO_GROUP];
-  const none = names.length - 1;
-  const { codes } = groups;
-  return { names, slotOf: cell => (codes[cell] < 0 ? none : codes[cell]), root: root === null ? null : String(root.category), none, notes: [] };
+  return { ...groupsOfCodes(groups), root: root === null ? null : String(root.category), notes: [] };
 }
 
 /**
- * The groups of `fieldGroups` that hold a cell, in the order a by-group
- * diagnostic draws them: the root's first, then by `key` (a group with no
- * value of it after those with one), the cells in no category last; ties in
- * the field's order.
+ * The groups of a field's codes (`{codes, categories}`, a code below zero
+ * in no category): one a category, in the field's order, then `(no
+ * group)`, whose index is `none`.
+ *
+ * @param {{codes: ArrayLike<number>, categories: ReadonlyArray<unknown>}} field
+ * @returns {{names: string[], slotOf: (cell: number) => number, none: number}}
+ */
+function groupsOfCodes({ codes, categories }) {
+  const names = [...categories.map(String), NO_GROUP];
+  const none = names.length - 1;
+  return { names, slotOf: cell => (codes[cell] < 0 ? none : codes[cell]), none };
+}
+
+/**
+ * The groups of `fieldGroups` (or `groupsOfCodes`, with no root) that hold
+ * a cell, in the order a by-group table gives them: the root's first, then
+ * by `key` (a group with no value of it after those with one), the cells in
+ * no category last; ties in the field's order.
  */
 function groupOrder(groups, cells, key) {
   const held = [];
@@ -311,6 +333,18 @@ function meanOf(values) {
 
 /** A number as a table holds it: null where it is none. */
 const tableNumber = value => (Number.isFinite(value) ? Number(value) : null);
+
+/** The columns of a table of numbers by group: each group's cells, mean, quartiles and cells with no value. */
+const GROUPED_NUMBERS = Object.freeze(['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_value']);
+
+/** The quartiles of each group's values (`valuesByGroup`), each group's selected on an analysis worker. */
+const quartilesByGroup = (grouped, signal) => Promise.all(grouped.values.map(values => quantilesOf(Float64Array.from(values), QUARTILES, signal)));
+
+/** A group's row of a table of numbers by group (`GROUPED_NUMBERS`), from `valuesByGroup` and `quartilesByGroup`. */
+function groupedNumbersRow(groups, grouped, quartiles, slot) {
+  const [q25, median, q75] = quartiles[slot].map(tableNumber);
+  return [groups.names[slot], grouped.cells[slot], tableNumber(meanOf(grouped.values[slot])), median, q25, q75, grouped.cells[slot] - grouped.values[slot].length];
+}
 
 /** The entries of a CSR matrix, row by row: `visit(row, column, value)`. */
 function eachEntry(sparse, visit) {
@@ -673,15 +707,9 @@ async function byGroup(result, diagnostic, use) {
   const byColumn = columns.map(column => valuesByGroup(column.values, groupCount, groups.slotOf));
   const main = byColumn[0];
   const shown = byColumn[columns.indexOf(drawn)];
-  const quartiles = await Promise.all(main.values.map(values => quantilesOf(Float64Array.from(values), QUARTILES, use.signal)));
+  const quartiles = await quartilesByGroup(main, use.signal);
   const order = groupOrder(groups, main.cells, slot => quartiles[slot][1]);
-  const rows = order.map(slot => {
-    const [q25, median, q75] = quartiles[slot].map(tableNumber);
-    return [
-      groups.names[slot], main.cells[slot], tableNumber(meanOf(main.values[slot])), median, q25, q75, main.cells[slot] - main.values[slot].length,
-      ...byColumn.slice(1).map(other => tableNumber(meanOf(other.values[slot]))),
-    ];
-  });
+  const rows = order.map(slot => [...groupedNumbersRow(groups, main, quartiles, slot), ...byColumn.slice(1).map(other => tableNumber(meanOf(other.values[slot])))]);
   const emphasis = groups.root !== null && order.some(slot => groups.names[slot] === groups.root) ? [groups.root] : [];
   return {
     plot: {
@@ -692,11 +720,55 @@ async function byGroup(result, diagnostic, use) {
       valueLabel: drawn.key,
     },
     table: {
-      columns: ['group', 'cells', 'mean', 'median', 'q25', 'q75', 'without_value', ...columns.slice(1).map(column => `${column.key}_mean`)],
+      columns: [...GROUPED_NUMBERS, ...columns.slice(1).map(column => `${column.key}_mean`)],
       rows,
     },
     picks: columns.length === 1 ? [] : [{ key: 'values', label: 'Values', options: columns.map(column => ({ value: column.key, label: column.key })), value: drawn.key }],
     notes: groups.notes,
+  };
+}
+
+/**
+ * A column of a result's cells by the categories of another field (what
+ * `compute.result` answers with `by`: a score by cell type, the phase by
+ * sample), the cells in no category of the field last, as `(no group)`. A
+ * column of numbers gives each group's cells, mean, quartiles and cells
+ * with no value, as the by-group diagnostic's table does, the groups by
+ * falling mean; a labeling, the cells each group holds of each of its
+ * categories (a column `<key>_<category>` each, then the cells in none of
+ * them), the groups by falling cells. Reads nothing: the caller hands both
+ * at the result's cells.
+ *
+ * @param {{key: string, read: ElementRead}|{key: string, codes: ArrayLike<number>, categories: ReadonlyArray<unknown>}} column -
+ *   A column of numbers as the store hands it, or a labeling's codes (below zero where a cell is in no category) and
+ *   its categories
+ * @param {{codes: ArrayLike<number>, categories: ReadonlyArray<unknown>}} by - The field's codes at the same cells
+ * @param {AbortSignal|null} [signal] - Stops the selection of the quartiles
+ * @returns {Promise<{columns: string[], rows: Array<Array<string|number|null>>}>}
+ */
+export async function tableBy(column, by, signal = null) {
+  const groups = { ...groupsOfCodes(by), root: null };
+  const groupCount = groups.names.length;
+  if ('read' in column) {
+    const grouped = valuesByGroup(columnValues(column.read), groupCount, groups.slotOf);
+    const [quartiles, means] = [await quartilesByGroup(grouped, signal), grouped.values.map(meanOf)];
+    const order = groupOrder(groups, grouped.cells, slot => -means[slot]);
+    return { columns: [...GROUPED_NUMBERS], rows: order.map(slot => groupedNumbersRow(groups, grouped, quartiles, slot)) };
+  }
+  // A row a group: its cells of each category of the labeling, then its cells in none.
+  const width = column.categories.length + 1;
+  const cells = new Float64Array(groupCount);
+  const crossed = new Float64Array(groupCount * width);
+  for (let cell = 0; cell < column.codes.length; cell++) {
+    const slot = groups.slotOf(cell);
+    const code = column.codes[cell];
+    cells[slot] += 1;
+    crossed[slot * width + (code < 0 ? width - 1 : code)] += 1;
+  }
+  const order = groupOrder(groups, cells, slot => -cells[slot]);
+  return {
+    columns: ['group', 'cells', ...column.categories.map(category => `${column.key}_${String(category)}`), 'without_value'],
+    rows: order.map(slot => [groups.names[slot], cells[slot], ...crossed.subarray(slot * width, (slot + 1) * width)]),
   };
 }
 
@@ -901,6 +973,231 @@ async function trends(result, diagnostic, use) {
   };
 }
 
+/**
+ * A ladder's numbers by its value (Leiden's clusters and modularity by
+ * resolution): one bar a rung mounted of the ladder this result stands in
+ * (`siblings`: the same method, cells, graph and seed at another value),
+ * the number drawn chosen above the plot (the first declared by default),
+ * this result's own bar marked. The table is each rung with the key it is
+ * named by and every number declared.
+ */
+async function ladder(result, diagnostic, use) {
+  const each = /** @type {string} */ (diagnostic.reads.siblings);
+  const keys = diagnostic.reads.summary;
+  const rungs = use.siblings();
+  const labelOf = key => use.method.summary.find(entry => entry.key === key).label;
+  const drawn = keys.includes(use.choice.number) ? use.choice.number : keys[0];
+  const categories = rungs.map(rung => String(rung.recipe.params[each]));
+  const heights = rungs.map(rung => Number(rung.summary?.[drawn] ?? NaN));
+  const own = rungs.findIndex(rung => rung.id === result.id);
+  // A rung by the key it is named by: its first output that lands (Leiden's clusters).
+  const naming = use.method.outputs.find(output => STRUCTURES[output.structure].lands !== null) ?? use.method.outputs[0];
+  return {
+    plot: {
+      plotType: 'barplot',
+      pageData: [{ pageName: use.method.options.entry(each).label, categories, heights, heightsLabel: labelOf(drawn), variableInfo: { name: labelOf(drawn) } }],
+      options: { sortBy: 'none', showLegend: false, markers: own < 0 ? [] : [{ category: categories[own], label: 'this one' }] },
+    },
+    table: {
+      columns: [each, 'key', ...keys],
+      rows: rungs.map(rung => [rung.recipe.params[each], keyOf(rung, naming.role), ...keys.map(key => tableNumber(Number(rung.summary?.[key] ?? NaN)))]),
+    },
+    picks: keys.length === 1 ? [] : [{ key: 'number', label: 'Number', options: keys.map(key => ({ value: key, label: labelOf(key) })), value: drawn }],
+    notes: rungs.length > 1 ? [] : [`Only this ${use.method.options.entry(each).label.toLowerCase()} is computed of this ladder: compute several at once to compare them.`],
+  };
+}
+
+/**
+ * A dendrogram of a labeling's groups (`uns.hierarchy`): the groups'
+ * correlations as a heatmap, both axes in the tree's leaf order with the tree
+ * drawn along each (the heatmap's own dendrograms, from the record's
+ * linkage). The table is the leaves in order: each group, its cells as the
+ * labeling holds them now, and the height at which it first joins another
+ * branch.
+ */
+async function dendrogram(result, diagnostic, use) {
+  const { method } = use;
+  const [read, groups] = await Promise.all([
+    use.element(roleOfStructure(diagnostic, method, 'uns.hierarchy')),
+    use.input(inputOfKind(diagnostic, method, 'labeling')),
+  ]);
+  const record = revive(read.value);
+  const names = read.labeling.categories.map(String);
+  const count = names.length;
+  const { left, right, height } = mergesOf(record.linkage, count);
+  const leaves = Array.from(record.categories_idx_ordered, Number);
+  // The height at which each group first joins a branch: the merge that holds it as a leaf.
+  const joined = new Float64Array(count);
+  for (let s = 0; s < count - 1; s++) {
+    if (left[s] < count) joined[left[s]] = height[s];
+    if (right[s] < count) joined[right[s]] = height[s];
+  }
+  // The heatmap's matrix in leaf order: its rows (`genes`, the x axis) and its columns (`groupNames`, the y axis).
+  const drawn = leaves.map(group => names[group]);
+  const values = new Float32Array(count * count);
+  for (let x = 0; x < count; x++) for (let y = 0; y < count; y++) values[x * count + y] = record.correlation_matrix[leaves[x] * count + leaves[y]];
+  // The tree by the leaves' places in the drawn matrix.
+  const place = new Int32Array(count);
+  leaves.forEach((group, at) => { place[group] = at; });
+  const placed = nodes => Int32Array.from(nodes, node => (node < count ? place[node] : node));
+  const root = dendrogramNodes(placed(left), placed(right), height, count);
+  const order = Array.from({ length: count }, (_, at) => at);
+  // Each group's cells as the field holds them now, by category name (a category renamed or gone since counts none).
+  const counted = groups !== null && groups.gone !== true;
+  const cells = new Float64Array(count);
+  if (counted) {
+    const slotByName = new Map(names.map((name, slot) => [name, slot]));
+    const slotOfCode = groups.categories.map(name => slotByName.get(String(name)) ?? -1);
+    for (const code of groups.codes) if (code >= 0 && code < slotOfCode.length && slotOfCode[code] >= 0) cells[slotOfCode[code]]++;
+  }
+  return {
+    plot: {
+      plotType: 'gene-heatmap',
+      pageData: {
+        matrix: { values, genes: drawn, groupNames: drawn, nRows: count, nCols: count, transform: 'none' },
+        clustering: { rowDendrogram: root, rowOrder: order, colDendrogram: root, colOrder: order },
+        valueLabel: 'correlation',
+      },
+      options: { colorscale: 'RdBu', reverseColorscale: true, rangeMode: 'fixed', zmin: -1, zmax: 1, showRowDendrogram: true, showColDendrogram: true },
+      valueLabel: 'correlation',
+    },
+    table: {
+      columns: ['rank', 'group', 'cells', 'joined_at'],
+      rows: leaves.map((group, at) => [at + 1, names[group], counted ? cells[group] : null, joined[group]]),
+    },
+    picks: [],
+    notes: groups?.gone === true
+      ? [`The groups' field ${result.recipe.inputs.find(each => each.role === inputOfKind(diagnostic, method, 'labeling'))?.key ?? ''} is no longer in the dataset: their cells are not counted.`]
+      : [],
+  };
+}
+
+/** A share of a count, as a table holds it: null where the count it is of is 0. */
+const shareOf = (part, whole) => (whole > 0 ? part / whole : null);
+
+/**
+ * Doublets by sample: the observed and simulated scores of one sample, the
+ * sample chosen above it (the one with the most cells called first),
+ * overlaid on log counts with its threshold drawn, as scanpy's
+ * `pl.scrublet_score_distribution` draws a sample. The table is a row a
+ * sample of the field as it reads now (each sample's own record by the key
+ * the run wrote it under, `sampleKeysOf`): its cells, those scored, its
+ * simulated doublets, its neighbors, its threshold, the cells called, and
+ * Scrublet's rates (detected, the share of the simulated doublets above the
+ * threshold, and their ratio). The notes name the samples left out and
+ * those with no threshold.
+ */
+async function scoreDistribution(result, diagnostic, use) {
+  const { method } = use;
+  const [scoreRead, calledRead, recordRead, samples] = await Promise.all([
+    use.element(roleOfStructure(diagnostic, method, 'obs.numbers')),
+    use.element(roleOfStructure(diagnostic, method, 'obs.flags')),
+    use.element(roleOfStructure(diagnostic, method, 'uns.record')),
+    use.input(inputOfKind(diagnostic, method, 'labeling')),
+  ]);
+  const record = revive(recordRead.value);
+  const scores = columnValues(scoreRead);
+  const called = columnValues(calledRead);
+  const batched = record.batches !== undefined;
+  const notes = [];
+  // Each row a sample: its name, its record, and which cells are its own (null: not known now).
+  let rows;
+  if (!batched) {
+    rows = [{ name: EVERY_CELL, entry: record, of: () => true }];
+  } else if (samples === null || samples?.gone === true) {
+    notes.push(`The sample field ${String(record.batched_by)} is no longer in the dataset: each sample's cells are not counted.`);
+    rows = Object.entries(record.batches).map(([name, entry]) => ({ name, entry, of: null }));
+  } else {
+    const keys = sampleKeysOf(samples.categories);
+    rows = samples.categories.map((name, code) => ({ name: String(name), entry: record.batches[keys[code]] ?? null, of: cell => samples.codes[cell] === code }));
+  }
+  const counted = rows.map(row => {
+    let cells = 0;
+    let scored = 0;
+    let calls = 0;
+    if (row.of !== null) {
+      for (let cell = 0; cell < scores.length; cell++) {
+        if (!row.of(cell)) continue;
+        cells++;
+        if (Number.isFinite(scores[cell])) scored++;
+        if (called[cell] === 1) calls++;
+      }
+    }
+    const simulated = row.entry === null ? null : row.entry.doublet_scores_sim;
+    const threshold = row.entry?.threshold ?? null;
+    let above = 0;
+    if (simulated !== null && threshold !== null) for (const value of simulated) if (value > threshold) above++;
+    const detected = threshold === null ? null : shareOf(calls, scored);
+    const detectable = threshold === null || simulated === null ? null : shareOf(above, simulated.length);
+    return { ...row, cells: row.of === null ? null : cells, scored: row.of === null ? null : scored, calls: row.of === null || threshold === null ? null : calls, simulated, threshold, detected, detectable };
+  }).filter(row => row.of === null || row.cells > 0);
+  const leftOut = counted.filter(row => row.entry === null && row.cells > 0).map(row => row.name);
+  const unthresholded = counted.filter(row => row.entry !== null && row.threshold === null).map(row => row.name);
+  if (leftOut.length > 0) notes.push(`Left out, with too few cells or genes to score: ${leftOut.join(', ')}.`);
+  if (unthresholded.length > 0) notes.push(`No threshold found, so no cell called: ${unthresholded.join(', ')}.`);
+  const drawable = counted.filter(row => row.entry !== null);
+  const byCalls = [...drawable].sort((a, b) => (b.calls ?? -1) - (a.calls ?? -1));
+  const shown = drawable.find(row => row.name === use.choice.sample) ?? byCalls[0] ?? null;
+  const label = keyOf(result, roleOfStructure(diagnostic, method, 'obs.numbers'));
+  const own = shown === null || shown.of === null ? null : finiteOf(scores, shown.of);
+  return {
+    plot: {
+      plotType: 'histogram',
+      pageData: shown === null ? [] : [
+        ...(own === null ? [] : [{ pageName: 'Observed', values: own, variableInfo: { name: label } }]),
+        { pageName: 'Simulated doublets', values: Float64Array.from(shown.simulated), variableInfo: { name: label } },
+      ],
+      options: { nbins: HISTOGRAM_BINS, logY: true, barmode: 'overlay', referenceLines: shown?.threshold === null || shown === null ? [] : [{ x: shown.threshold, label: 'threshold' }] },
+      valueLabel: label,
+    },
+    table: {
+      columns: ['sample', 'cells', 'scored', 'simulated', 'neighbors', 'threshold', 'called', 'detected_rate', 'detectable_fraction', 'overall_rate'],
+      rows: counted.map(row => [
+        row.name, row.cells, row.scored, row.simulated?.length ?? null, row.entry?.parameters?.n_neighbors ?? null, row.threshold === null ? null : tableNumber(row.threshold),
+        row.calls, row.detected, row.detectable, row.detected === null || row.detectable === null ? null : shareOf(row.detected, row.detectable),
+      ]),
+    },
+    picks: drawable.length < 2 ? [] : [{
+      key: 'sample', label: 'Sample',
+      options: byCalls.map(row => ({ value: row.name, label: row.calls === null ? row.name : `${row.name} · ${formatCountOf(row.calls, 'cell')} called` })),
+      value: shown.name,
+    }],
+    notes,
+  };
+}
+
+/** The significance a neighbourhood is marked by where its recipe says none: Milo's spatial FDR of 0.1. */
+const NEIGHBORHOODS_ALPHA = 0.1;
+
+/**
+ * Neighbourhoods tested across samples (condition enrichment): the log fold
+ * change of each, those under the recipe's spatial FDR drawn apart from the
+ * others (Milo's neighbourhoods by change and significance), from the
+ * result's record. The table is every neighbourhood tested, by rising
+ * spatial FDR: its place, its cells, its log fold change, its p and its
+ * spatial FDR.
+ */
+async function neighborhoods(result, diagnostic, use) {
+  const record = revive((await use.element(roleOfStructure(diagnostic, use.method, 'uns.record'))).value);
+  const alpha = record.params?.alpha ?? NEIGHBORHOODS_ALPHA;
+  const { logFC, PValue, SpatialFDR, size } = record;
+  const tested = [];
+  for (let h = 0; h < logFC.length; h++) if (Number.isFinite(logFC[h]) && Number.isFinite(PValue[h])) tested.push(h);
+  const pageOf = (name, significant) => ({
+    pageName: name, values: Float64Array.from(tested.filter(h => (SpatialFDR[h] < alpha) === significant), h => logFC[h]), variableInfo: { name: 'logFC' },
+  });
+  const pageData = [pageOf(`Spatial FDR under ${alpha}`, true), pageOf('Not significant', false)].filter(page => page.values.length > 0);
+  const rows = [...tested].sort((a, b) => SpatialFDR[a] - SpatialFDR[b] || a - b)
+    .map(h => [h + 1, Number(size[h]), tableNumber(logFC[h]), tableNumber(PValue[h]), tableNumber(SpatialFDR[h])]);
+  const untested = logFC.length - tested.length;
+  return {
+    plot: { plotType: 'histogram', pageData, options: { nbins: HISTOGRAM_BINS, barmode: 'overlay', referenceLines: [{ x: 0, label: 'no change' }] }, valueLabel: 'logFC' },
+    table: { columns: ['neighborhood', 'cells', 'logFC', 'p_value', 'spatial_fdr'], rows },
+    picks: [],
+    notes: untested > 0 ? [`${formatCountOf(untested, 'neighborhood')} held no cell of the samples tested and ${untested === 1 ? 'is' : 'are'} not drawn.`] : [],
+  };
+}
+
 /** Each diagnostic's builder, by its id: a diagnostic a method declares that is not here fails the drift test. */
 export const DIAGNOSTIC_BUILDERS = Object.freeze({
   distributions,
@@ -918,6 +1215,10 @@ export const DIAGNOSTIC_BUILDERS = Object.freeze({
   connectivity,
   fates: fatesByGroup,
   trends,
+  ladder,
+  dendrogram,
+  'score-distribution': scoreDistribution,
+  neighborhoods,
 });
 
 /**
@@ -958,6 +1259,12 @@ function declaredReads(result, diagnostic, { read, readInput, geneNames, results
     dependants: () => {
       if (!diagnostic.reads.dependants) throw new RangeError(`The diagnostic '${diagnostic.id}' of ${result.method} reads the results computed from it, which it does not declare.`);
       return results.filter(other => other.recipe?.inputs?.some(input => input.from?.result === result.id));
+    },
+    siblings: () => {
+      if (diagnostic.reads.siblings === null) throw new RangeError(`The diagnostic '${diagnostic.id}' of ${result.method} reads the rungs of its ladder, which it does not declare.`);
+      // The result itself is mounted where its details are drawn; one drawn from its record alone stands alone.
+      const rungs = siblingsOf(results, result, diagnostic.reads.siblings);
+      return rungs.some(rung => rung.id === result.id) ? rungs : [result];
     },
     choice, method, signal,
   };

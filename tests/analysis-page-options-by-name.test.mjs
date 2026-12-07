@@ -45,6 +45,8 @@ function panel() {
     closeOpenMode() {},
     locateUI: () => ({ modeId: 'differential', where: 'panel' }),
     setChangeRecorder(fn) { recorder = fn; },
+    setRunRequester() {},
+    setComputedResults() {},
     setOpenDatasetDescriber() {},
   };
   const dispatcher = createActionDispatcher({ catalog: createActionCatalog(ACTION_DEFINITIONS) });

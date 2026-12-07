@@ -2,13 +2,14 @@
  * The scale spec's measurement of a Compute run (`browser/helpers/compute-run-measure.mjs`), run against a page
  * stand-in whose clock, frames, queue and memory model the test drives: the memory model is never read inside a
  * frame the measurement times, it is read at each change of what it counts (a part held for an instant is counted),
- * and the run's frames are watched until they are ended.
+ * the run's frames are watched until they are ended, and the main-thread frames an engine says (the Long Animation
+ * Frames API) are each counted under what the run was doing when the frame started.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { endFrames, measureRun } from './browser/helpers/compute-run-measure.mjs';
+import { endFrames, installFrameWatch, measureRun } from './browser/helpers/compute-run-measure.mjs';
 
 const FRAME_MS = 16;
 
@@ -17,7 +18,7 @@ const FRAME_MS = 16;
  * page's controls (`frameAt`, `emit`, `setComputeBytes`, which the memory model announces as its pages' does);
  * `readMs`: what one read of its memory model takes.
  */
-function standInPage(script, { readMs = 0 } = {}) {
+function standInPage(script, { readMs = 0, longFrames = false } = {}) {
   let now = 0;
   let inFrame = false;
   let frameCallbacks = [];
@@ -27,6 +28,8 @@ function standInPage(script, { readMs = 0 } = {}) {
   const memoryListeners = new Set();
   let computeBytes = 0;
   const reads = { all: 0, inFrame: 0 };
+  /** The engine's main-thread frames observer, where it has one: what it has not delivered yet. */
+  const observers = new Set();
 
   /** Run every timer due by `time`, in order, then set the clock to it. */
   const advanceTo = time => {
@@ -56,13 +59,42 @@ function standInPage(script, { readMs = 0 } = {}) {
     emit(kind, step, steps) {
       for (const listener of listeners) listener({ kind, run: { step, steps } });
     },
+    /** A main-thread frame of `ms` from `at` that held the page, delivered to its observers later, as an engine does. */
+    longFrame(at, ms, script) {
+      for (const observer of observers) observer.pending.push({ startTime: at, duration: ms, blockingDuration: ms - 50, scripts: [{ duration: ms - 5, sourceFunctionName: script, sourceURL: 'https://host/assets/js/app.js' }] });
+    },
+    /** Deliver what the observers hold, as the engine does after the frame. */
+    deliver() {
+      for (const observer of observers) {
+        const entries = observer.pending.splice(0);
+        if (entries.length > 0) observer.callback({ getEntries: () => entries });
+      }
+    },
     setComputeBytes(bytes) {
       computeBytes = bytes;
       for (const listener of memoryListeners) listener('working set');
     },
     advanceTo,
   };
+  class PerformanceObserver {
+    static supportedEntryTypes = longFrames ? ['long-animation-frame'] : ['mark'];
+    constructor(callback) {
+      this.callback = callback;
+      this.pending = [];
+    }
+    observe({ type }) {
+      assert.equal(type, 'long-animation-frame');
+      observers.add(this);
+    }
+    takeRecords() {
+      return this.pending.splice(0);
+    }
+    disconnect() {
+      observers.delete(this);
+    }
+  }
   const scope = {
+    PerformanceObserver,
     performance: { now: () => now },
     requestAnimationFrame(callback) {
       frameCallbacks.push(callback);
@@ -92,7 +124,17 @@ function standInPage(script, { readMs = 0 } = {}) {
           return () => listeners.delete(listener);
         },
       },
-      priceRun: async () => ({ ms: 90, peakBytes: 4_000, workers: 8, transport: 'handed', estimated: false, words: 'priced', steps: [] }),
+      priceRun: async () => ({ ms: 90, peakBytes: 4_000, workers: 8, transport: 'handed', estimated: false, upTo: false, words: 'priced', steps: [] }),
+      search: {
+        price: async (type, params, asked) => ({ ms: 40, peakBytes: 2_000, workers: 8, transport: 'handed', estimated: true, upTo: false, words: `searched ${asked.ladder.length}`, steps: [] }),
+        async search(type, params, asked) {
+          for (const task of script) {
+            await Promise.resolve();
+            task(controls);
+          }
+          return { found: asked.ladder[1], rungs: [] };
+        },
+      },
     },
     _cellucidActions: {
       async dispatch() {
@@ -104,7 +146,8 @@ function standInPage(script, { readMs = 0 } = {}) {
       },
     },
   };
-  return { scope, reads, timers, listeners, memoryListeners, page: controls };
+  installFrameWatch(null, scope);
+  return { scope, reads, timers, listeners, memoryListeners, observers, page: controls };
 }
 
 const running = state => [{ method: 'qc-flags', state }];
@@ -149,6 +192,8 @@ test('the memory model is read only outside the frames the measurement times, wh
   assert.deepEqual(frames, {
     longestFrameMs: FRAME_MS + 40, longestFrameWhile: 'after the run',
     frames: { 'before the run': FRAME_MS, 'qc-flags': FRAME_MS, 'after the run': FRAME_MS + 40 },
+    // This engine does not say its main-thread frames.
+    longFrames: null,
   });
   // Ended, the frames are no longer watched, and another run's may be.
   page.frameAt(10 * FRAME_MS + 40);
@@ -188,4 +233,43 @@ test('a part held for an instant between two of the queue\'s events is counted, 
   const measured = await measureRun({ type: 'compute.qc-flags', params: {} }, scope);
   assert.equal(measured.countedBytes, 10_000);
   assert.equal(measured.sampledMs, 0.25, 'what one read of the memory model cost the page is said');
+});
+
+test('each main-thread frame the engine says is counted under what the run was doing when it started, the last ones taken at the end', async () => {
+  const { scope, observers, page } = standInPage([
+    page => page.frameAt(FRAME_MS),
+    page => {
+      page.advanceTo(20);
+      page.emit('started', 0, running('running'));
+    },
+    // A frame of the step, said by the engine only after the run has moved on.
+    page => page.longFrame(30, 120, 'step'),
+    page => {
+      page.advanceTo(100);
+      page.emit('ended', null, running('done'));
+    },
+    page => page.deliver(),
+  ], { longFrames: true });
+  await measureRun({ type: 'compute.qc-flags', params: {} }, scope);
+  // One the engine has not delivered when the watch ends, of the landing's drawing.
+  page.longFrame(110, 70, 'draw');
+  page.frameAt(120);
+  const { longFrames } = endFrames(null, scope);
+  assert.deepEqual(longFrames, [
+    { doing: 'qc-flags', ms: 120, blockingMs: 70, script: '115 ms step app.js' },
+    { doing: 'after the run', ms: 70, blockingMs: 20, script: '65 ms draw app.js' },
+  ]);
+  assert.equal(observers.size, 0, 'the engine\'s frames are no longer observed');
+});
+
+test('a gesture\'s search is priced and computed as the gesture asks for it, its answer the outcome', async () => {
+  const { scope } = standInPage(shortRun);
+  let dispatched = false;
+  scope._cellucidActions.dispatch = async () => { dispatched = true; return { outcome: {} }; };
+  const measured = await measureRun({ type: 'compute.leiden', params: {}, search: { ladder: [0.1, 0.2], refine: 0, share: 0.6, sides: { left: [0], right: [1] } } }, scope);
+  endFrames(null, scope);
+  assert.equal(dispatched, false, 'a search records no step');
+  assert.deepEqual(measured.outcome, { found: 0.2, rungs: [] });
+  assert.deepEqual([measured.price.ms, measured.price.words], [40, 'searched 2']);
+  assert.deepEqual(measured.steps, [{ method: 'qc-flags', reused: false, ms: 70 }]);
 });
