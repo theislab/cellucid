@@ -19,7 +19,9 @@
  * export's own drawing, the read `view.picture`), the person chooses the
  * steps that get one (the bookmarks and the last step of each group by
  * default); each is shown in turn (`history.jump`), drawn, and the history
- * returns to the step it showed. Pictures are a setting of this browser
+ * returns to the step it showed. Each is carried as every picture that
+ * leaves the page is (`pictures` gives it so: `agent/chat/figure-image.js`
+ * `encodeFigure`, a JPEG on the colour it stood on). Pictures are a setting of this browser
  * (`history-settings.js` `reportPictures`), switched in the report's dialog.
  *
  * @module ui/modules/state/share
@@ -36,6 +38,7 @@ import { formatCountOf } from '../../../../utils/format-units.js';
 import { quoteName } from '../../../actions/targets/names.js';
 import { throwIfAborted } from '../../../../utils/abort.js';
 import { copyText } from '../../../utils/clipboard.js';
+import { base64OfBytes } from '../../../../utils/byte-text.js';
 
 /** The release version the page names (`<meta name="cellucid-version">`). */
 function pageVersion(ownerDocument) {
@@ -50,8 +53,9 @@ function pageVersion(ownerDocument) {
  * @param {(type: string, params: object) => Promise<{text: string}>} options.read - a history read
  * @param {(stepId: string, how?: {signal?: AbortSignal|null}) => Promise<unknown>} options.jump - `history.jump`
  * @param {() => object} options.datasetFacts - `dataset-facts.js`
- * @param {(() => Promise<{png: string}>)|null} options.pictures - Draw the selected view as a PNG
- *   (base64, the read `view.picture`), or null when this page cannot
+ * @param {(() => Promise<{bytes: Uint8Array, mimeType: string}>)|null} options.pictures - Draw the selected
+ *   view (the read `view.picture`) as a carried picture (`agent/chat/figure-image.js` `encodeFigure`), or null
+ *   when this page cannot
  * @param {{dialog: HTMLDialogElement, picturesToggle: HTMLInputElement, steps: HTMLElement,
  *   openButton: HTMLButtonElement}|null} options.reportDom
  * @param {(task: () => Promise<unknown>, what: string) => Promise<unknown>} options.run
@@ -109,8 +113,8 @@ export function createHistorySharing({
         throwIfAborted(signal);
         await jump(step.id, { signal });
         throwIfAborted(signal);
-        const { png } = await pictures();
-        out.set(step.id, { src: `data:image/png;base64,${png}`, alt: `The view after “${step.label}”` });
+        const { bytes, mimeType } = await pictures();
+        out.set(step.id, { src: `data:${mimeType};base64,${base64OfBytes(bytes)}`, alt: `The view after “${step.label}”` });
       }
     } finally {
       if (view()?.id === tracker.id && view().headId !== returnTo) await jump(returnTo);

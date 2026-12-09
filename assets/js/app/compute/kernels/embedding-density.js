@@ -67,8 +67,8 @@ const TYPICAL_SPREAD = 5;
  */
 const SIZING_CELL_NS = Object.freeze({ '2D': 120, '2D by group': 205, '3D': 195, '3D by group': 410 });
 
-/** The groups a run is computed in: the categories of the labeling it reads (`shape.labeling`), else one. */
-const groupsOf = (grouped, shape) => (grouped ? Math.max(1, shape.labeling?.categories ?? 1) : 1);
+/** The groups a run is computed in: the categories of the labeling it reads (`shape.labelings.groups`), else one. */
+const groupsOf = (grouped, shape) => (grouped ? Math.max(1, shape.labelings.groups?.categories ?? 1) : 1);
 
 /** The embedding a plan reads (`shape.embeddings`, by its input's role), checked. */
 function embeddingOf(shape) {
@@ -127,7 +127,7 @@ export const EMBEDDING_DENSITY_KERNEL = Object.freeze({
   sizedBy: Object.freeze({
     roles: Object.freeze(['embedding', 'groups']),
     /**
-     * @param {{cells: number, embeddings: {embedding: {dims: number}}, labeling?: {categories: number}|null}} shape
+     * @param {{cells: number, embeddings: {embedding: {dims: number}}, labelings: {groups: {categories: number}|null}}} shape
      * @param {{embedding: Float32Array, groups: Int32Array|null}} read - In the scope's order
      * @returns {Generator<undefined, {frames: number[]}, void>}
      */
@@ -141,18 +141,18 @@ export const EMBEDDING_DENSITY_KERNEL = Object.freeze({
      * its time is measured in (the sizings of one dimension, by group or
      * not), and its time a cell before one is measured.
      *
-     * @param {{embeddings: {embedding: {dims: number}}, labeling?: Object|null}} shape
+     * @param {{embeddings: {embedding: {dims: number}}, labelings: {groups: Object|null}}} shape
      * @returns {{series: string, cellNs: number}}
      */
     measured(shape) {
-      const series = `${embeddingOf(shape).dims}D${shape.labeling === null || shape.labeling === undefined ? '' : ' by group'}`;
+      const series = `${embeddingOf(shape).dims}D${shape.labelings.groups === null ? '' : ' by group'}`;
       return { series, cellNs: SIZING_CELL_NS[series] };
     },
   }),
 
   /**
    * @param {Object} params - The method's options
-   * @param {{cells: number, embeddings: {embedding: {key: string, dims: number}}, labeling?: {key: string, categories: number|null}|null}} shape
+   * @param {{cells: number, embeddings: {embedding: {key: string, dims: number}}, labelings: {groups: {key: string, categories: number|null}|null}}} shape
    * @returns {{params: Object, seed: null, columns: {}}}
    */
   resolve(params, shape) {
@@ -169,7 +169,7 @@ export const EMBEDDING_DENSITY_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, sized?: {frames: number[]}|null, labeling?: {categories: number}|null}} shape
+   * @param {{cells: number, sized?: {frames: number[]}|null, labelings: {groups: {categories: number}|null}}} shape
    */
   chain(resolved, shape) {
     return {
@@ -240,7 +240,7 @@ function exampleRun(rng, { n, d, groups }) {
     codes[2] = groups - 1;
   }
   const labeling = groups === null ? null : { key: 'clusters', categories: groups };
-  const shape = { cells: n, embeddings: { embedding: { key: d === 2 ? 'X_umap' : 'X_umap_3d', dims: d } }, labeling };
+  const shape = { cells: n, embeddings: { embedding: { key: d === 2 ? 'X_umap' : 'X_umap_3d', dims: d } }, labelings: { groups: labeling } };
   shape.sized = finished(EMBEDDING_DENSITY_KERNEL.sizedBy.sizes(shape, { embedding, groups: groups === null ? null : codes }));
   const categories = groups === null ? [] : Array.from({ length: groups }, (_, group) => `c${group}`);
   return {

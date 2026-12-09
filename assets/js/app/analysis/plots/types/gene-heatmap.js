@@ -5,7 +5,6 @@
  * Shows groups (rows) vs genes (columns) for better sidebar readability.
  *
  * Features:
- * - GPU-accelerated rendering (heatmapgl)
  * - Cell hover with detailed stats
  * - Color scale customization
  * - Value annotations
@@ -38,7 +37,7 @@
  * @module plots/types/gene-heatmap
  */
 
-import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
+import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly } from '../plot-factory.js';
 import { getPlotTheme } from '../../shared/plot-theme.js';
 import { setOwnDataProperty } from '../../../../utils/exact-record.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
@@ -527,11 +526,62 @@ function followRowWindow(figure, definition, data, options, layoutEngine) {
   });
 }
 
+/**
+ * The range of a tree's axis that puts its leaves (0 … `count` - 1, the
+ * drawn order) at the places of the heatmap's category axis: category k
+ * stands at k, its cell from k - 1/2 to k + 1/2.
+ *
+ * @param {number} count
+ * @returns {[number, number]}
+ */
+function treePlaces(count) {
+  return [-0.5, count - 0.5];
+}
+
+/** The tree axes and the heatmap axes they are drawn along. */
+const TREE_AXES = Object.freeze([['xaxis2', 'xaxis'], ['yaxis3', 'yaxis']]);
+/** Each drawn heatmap's listener that keeps its trees on its axes. @type {WeakMap<HTMLElement, Function>} */
+const treeFollowers = new WeakMap();
+
+/**
+ * Keep a drawn heatmap's trees on its axes: the heatmap zoomed or reset (a
+ * drag, the zoom buttons), each tree's axis is set to the places its
+ * heatmap axis shows. Plotly matches only axes of one type, and a tree's
+ * axis is of numbers, the heatmap's of categories. Listened to anew at each
+ * draw: a draw that starts the plot again (`Plotly.purge`) lets its
+ * listeners go.
+ *
+ * @param {HTMLElement & {on?: Function, removeListener?: Function, _fullLayout?: Object}} figure - The Plotly graph div
+ */
+function followTrees(figure) {
+  const before = treeFollowers.get(figure);
+  if (before !== undefined) figure.removeListener?.('plotly_relayout', before);
+  const follow = () => {
+    const layout = figure._fullLayout;
+    const moves = {};
+    for (const [tree, along] of TREE_AXES) {
+      const range = layout?.[along]?.range;
+      const at = layout?.[tree]?.range;
+      if (!Array.isArray(range) || !Array.isArray(at)) continue;
+      if (at[0] !== range[0] || at[1] !== range[1]) moves[`${tree}.range`] = [range[0], range[1]];
+    }
+    // Setting a tree's axis is a relayout of its own, which finds the trees in place.
+    if (Object.keys(moves).length === 0) return;
+    createMinimalPlotly().then(Plotly => Plotly.relayout(figure, moves)).catch(error => {
+      console.error('[gene-heatmap] The trees could not follow the heatmap\'s zoom:', error);
+    });
+  };
+  treeFollowers.set(figure, follow);
+  figure.on?.('plotly_relayout', follow);
+}
+
 const geneHeatmapDefinition = {
   id: 'gene-heatmap',
   name: 'Gene heatmap',
   description: 'Expression heatmap for marker genes',
   supportedTypes: ['expression_matrix'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a cell of the matrix is a gene's mean in a group.
+  marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: false,
 
@@ -769,9 +819,8 @@ const geneHeatmapDefinition = {
 
     const traces = [];
 
-    // NOTE: We intentionally use the standard `heatmap` trace.
-    // In some environments Plotly's `heatmapgl` can render blank (especially when
-    // toggling "Show values"), so prioritize correctness over GPU acceleration.
+    // Plotly's SVG heatmap: its WebGL one (`heatmapgl`) draws no category
+    // axis and smooths the cells into one another.
     const traceType = 'heatmap';
 
     const trace = {
@@ -1006,8 +1055,11 @@ const geneHeatmapDefinition = {
     // Column dendrogram is drawn to the RIGHT of the heatmap (aligned to y).
     const rightFrac = showColDendrogram ? dendroFrac : 0;
 
+    // Genes and groups by their names, numbers or not (Leiden's "0", "1", …): Plotly makes an axis whose names are
+    // all numbers a linear one, and the matrix, given in its own order, would be drawn at those numbers.
     layout.xaxis = {
       title: '',
+      type: 'category',
       tickangle: tickAngle,
       automargin: true,
       tickfont: {
@@ -1023,6 +1075,7 @@ const geneHeatmapDefinition = {
 
     layout.yaxis = {
       title: '',
+      type: 'category',
       automargin: true,
       tickfont: {
         family: theme.fontFamily,
@@ -1034,15 +1087,20 @@ const geneHeatmapDefinition = {
       domain: [0, 1 - topFrac]
     };
 
+    // A tree's leaves stand at the places of the heatmap axis it is drawn along (`treePlaces`), and follow its zoom
+    // (`followTrees`): only the heatmap's own axes zoom.
     if (showRowDendrogram) {
       layout.xaxis2 = {
         domain: [0, 1 - rightFrac],
+        range: treePlaces(nGenes),
+        fixedrange: true,
         showticklabels: false,
         showgrid: false,
         zeroline: false
       };
       layout.yaxis2 = {
         domain: [1 - topFrac, 1],
+        fixedrange: true,
         showticklabels: false,
         showgrid: false,
         zeroline: false
@@ -1052,16 +1110,19 @@ const geneHeatmapDefinition = {
     if (showColDendrogram) {
       layout.xaxis3 = {
         domain: [1 - rightFrac, 1],
+        fixedrange: true,
         showticklabels: false,
         showgrid: false,
         zeroline: false
       };
       layout.yaxis3 = {
         domain: [0, 1 - topFrac],
+        // The groups' axis runs down (reversed), and so does its tree's.
+        range: treePlaces(nGroups).reverse(),
+        fixedrange: true,
         showticklabels: false,
         showgrid: false,
-        zeroline: false,
-        autorange: 'reversed'
+        zeroline: false
       };
     }
 
@@ -1108,6 +1169,7 @@ const geneHeatmapDefinition = {
       layoutEngine
     });
     if (options.scrollRows === true) followRowWindow(figure, this, data, options, layoutEngine);
+    else followTrees(figure);
     return figure;
   },
 
@@ -1124,6 +1186,7 @@ const geneHeatmapDefinition = {
       layoutEngine
     });
     if (options.scrollRows === true) followRowWindow(figure, this, data, options, layoutEngine);
+    else followTrees(figure);
     return updated;
   },
 

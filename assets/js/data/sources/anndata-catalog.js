@@ -326,10 +326,10 @@ const CONTENT_NAMING_PROVIDERS = new Set(['gh', 'hf']);
  * An entry's source as its provider opens it (`providers/github.js`,
  * `providers/huggingface.js`), or null when its address belongs to no
  * provider that names content. A file: `{file}` (or the copy downloaded
- * whole, for a host that serves no part); a folder: `{url, name, version,
- * key}`.
+ * whole, for a host that serves no part, its bytes counted in Transfers
+ * under `transferKeyOf(url)`); a folder: `{url, name, version, key}`.
  */
-async function providerSourceOf(entry, signal) {
+async function providerSourceOf(entry, signal, opening, transferKeyOf) {
   let resolved;
   try {
     resolved = getProviderRegistry().resolve(entry.url);
@@ -351,7 +351,19 @@ async function providerSourceOf(entry, signal) {
   const described = opened?.file ?? null;
   if (described?.resource == null) return null;
   if (described.transport !== 'download') return { file: described.resource };
-  return { file: await wholeFileOf(described.resource, { format: entry.form.format, signal }) };
+  return { file: await wholeFileOf(described.resource, { format: entry.form.format, signal, opening, transferKey: transferKeyOf(described.resource.url) }) };
+}
+
+/** The Transfers entry an opening of a catalog entry reads into (`transfer-log.js`), but its label. */
+function transferOf(entry) {
+  return Object.freeze({
+    key: entry.url,
+    why: entry.form.layout === 'folder'
+      ? 'reading on demand: only the chunks each view needs'
+      : 'reading on demand: only what each view needs',
+    mode: 'in-place',
+    total: null,
+  });
 }
 
 /** The provider citation an opening of a catalog entry offers its file (`catalogAttribution`). */
@@ -416,24 +428,57 @@ export class AnnDataCatalog {
   }
 
   /**
-   * The source the reader opens for one entry: the remote file (described,
-   * with its size and version, by the opening or listing that asks for it)
-   * or the store folder. The listing and an opening under way at once
-   * may both wait for one description: each stops waiting with its own
-   * signal, and the description stops only when none waits any more (a
-   * listing abandoned because another sample failed leaves an opening's
-   * description running). A file on a host that serves only whole files is
-   * downloaded by an opening, never by a listing (`listing`), which reads
-   * only what an earlier opening kept of it.
-   * @private
+   * What the reader opens for one dataset of the catalog
+   * (`AnnDataReaderClient.open`), as every opening of it uses it: the
+   * page's (`open`) and a reference's (`app/compute/reference.js`). Its
+   * `source` is the remote file (described, with its size and version, by
+   * the opening or listing that asks for it) or the store folder. The
+   * listing and an opening under way at once may both wait for one
+   * description: each stops waiting with its own signal, and the
+   * description stops only when none waits any more (a listing abandoned
+   * because another sample failed leaves an opening's description running).
+   * A file on a host that serves only whole files is downloaded by an
+   * opening, never by a listing (`listing`), which reads only what an
+   * earlier opening kept of it.
+   *
+   * @param {string} datasetId
+   * @param {{signal?: AbortSignal|null, listing?: boolean,
+   *   opening?: {step?: (text: string) => void, notice?: (text: string|null) => void}|null,
+   *   counting?: import('../anndata-reader-client.js').TransferCounting|null}} [options] -
+   *   `opening`: where a whole download says its steps (`whole-download.js`; the opening under way by default);
+   *   `counting`: a reader's Transfers entry of its own, begun before anything is downloaded whole
+   * @returns {Promise<import('../anndata-reader-client.js').ReaderSource>}
    */
-  async _readerSource(entry, signal, { listing = false } = {}) {
+  async readerSourceOf(datasetId, { signal = null, listing = false, opening = null, counting = null } = {}) {
+    const entry = this._entry(datasetId);
+    const transfer = transferOf(entry);
+    // The catalog's name, else its file's, stands in for a name the file does not state.
+    const title = entry.title ?? nameOfPath(entry.path);
+    counting?.begin(transfer, title);
+    const transferKeyOf = counting === null ? url => url : counting.keyOf;
+    const source = await this._sourceOf(entry, signal, { listing, opening, transferKeyOf });
+    return Object.freeze({
+      source,
+      expect: entry.form,
+      // A catalog is on a web host: a refusal's advice is what can be done from a link.
+      fromLink: true,
+      datasetId: entry.id,
+      defaultDatasetId: null,
+      title,
+      attribution: Object.freeze({ name: this._sourceName, url: entry.url, filename: entry.name, ...attributionOf(entry) }),
+      transfer,
+      resources: Object.freeze(source.file === undefined ? [] : [source.file]),
+    });
+  }
+
+  /** The reader's `source` of one entry (`readerSourceOf`). @private */
+  async _sourceOf(entry, signal, { listing, opening, transferKeyOf }) {
     // An opening of an entry its provider names by content (a catalog on
     // GitHub or Hugging Face) asks the provider, as a link to it does: the
     // same identity whichever way the dataset is reached, and a version
     // that names its content (else nothing of it would be kept across
     // visits). A listing never asks a provider (one request each).
-    const routed = listing ? null : await providerSourceOf(entry, signal);
+    const routed = listing ? null : await providerSourceOf(entry, signal, opening, transferKeyOf);
     if (routed !== null) return routed;
     if (entry.form.layout === 'folder') return { url: entry.url, name: entry.name };
     let described = this._resources.get(entry.id);
@@ -459,7 +504,7 @@ export class AnnDataCatalog {
     // A host that serves no part of the file. The listing reads only what
     // an earlier opening kept of it, never the whole file; an opening
     // downloads it whole, once (`whole-download.js`), saying so up front.
-    if (!listing) return { file: await wholeFileOf(resource, { format: entry.form.format, signal }) };
+    if (!listing) return { file: await wholeFileOf(resource, { format: entry.form.format, signal, opening, transferKey: transferKeyOf(resource.url) }) };
     const kept = await keptCopyOf(resource, { format: entry.form.format });
     if (kept !== null) return { file: kept };
     throw explainedFailure(
@@ -524,7 +569,7 @@ export class AnnDataCatalog {
           try {
             const listed = await this._listedFromOpen(entry);
             if (listed !== null) return listed;
-            const source = await this._readerSource(entry, entrySignal, { listing: true });
+            const { source } = await this.readerSourceOf(entry.id, { signal: entrySignal, listing: true });
             const described = await client.describe(source, { signal: entrySignal, expect: entry.form });
             const file = requireCellucidFileMetadata(described.cellucid, ANNDATA_SOURCE_TYPE);
             this._requireAgreeingId(entry, file.id);
@@ -651,32 +696,25 @@ export class AnnDataCatalog {
 
   /** @private */
   async _open(entry, signal) {
-    const transfer = getTransferLog().begin({
-      key: entry.url,
-      label: nameOfPath(entry.path),
-      why: entry.form.layout === 'folder'
-        ? 'reading on demand: only the chunks each view needs'
-        : 'reading on demand: only what each view needs',
-    });
+    const transfer = getTransferLog().begin({ ...transferOf(entry), label: nameOfPath(entry.path) });
     const source = createAnnDataFileSource();
     try {
       try {
-        const readerSource = await this._readerSource(entry, signal);
+        const read = await this.readerSourceOf(entry.id, { signal });
         const options = {
           signal,
-          datasetId: entry.id,
-          // The catalog's name, else its file's, stands in for a name the file does not state.
-          name: entry.title ?? nameOfPath(entry.path),
+          datasetId: read.datasetId,
+          name: read.title,
           preferFileName: true,
           description: '',
-          source: { name: this._sourceName, url: entry.url, filename: entry.name, ...attributionOf(entry) },
-          expect: entry.form,
+          source: read.attribution,
+          expect: read.expect,
         };
         if (entry.form.layout === 'folder') {
-          await source.loadRemoteFolder(readerSource, options);
+          await source.loadRemoteFolder(read.source, options);
         } else {
-          await source.loadFile(readerSource.file, options);
-          await afterWholeFileOpened([readerSource.file], source.describeStorage()?.conversion ?? null);
+          await source.loadFile(read.source.file, options);
+          await afterWholeFileOpened(read.resources, source.describeStorage()?.conversion ?? null);
         }
       } catch (error) {
         throw this._namedOpenFailure(entry, error);

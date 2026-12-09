@@ -1,13 +1,17 @@
 /**
  * The label programs on their own (`numerics/programs/label-purity.js`,
- * `label-spreading.js`, `label-agreement.js`) and the assignment they match
+ * `label-spreading.js`, `label-agreement.js`, `label-vote.js`) and the assignment they match
  * categories with (`numerics/linalg/assignment.js`): exact small cases
  * worked by hand; scipy's sparse purity bit for bit, scikit-learn's
  * `LabelSpreading` within 1e-12 relative and to the step it stops at, its
  * adjusted Rand index and its normalised mutual information bit for bit
  * (tables of up to millions of cells), numpy's
  * summation order bit for bit, scipy's `linear_sum_assignment` totals and a
- * search of every assignment (`scripts/generate-labels-reference.py`);
+ * search of every assignment (`scripts/generate-labels-reference.py`); the
+ * reference neighbours' vote by hand (uniform as scanpy's `mode`, and
+ * weighed by membership: ties to the smaller code, neighbours of no
+ * category, a cell with no vote) and against the vote written out here on
+ * planted lists;
  * blocks of classes, units reversed, gangs and both transports giving one
  * result. The methods that run these on real data are validated in
  * `compute-validation-label-purity`, `-label-propagation` and
@@ -22,8 +26,12 @@ import { assignmentWorkLength, largestAssignment } from '../assets/js/numerics/l
 import { LABEL_AGREEMENT, MATCHINGS, adjustedRandIndex, pairwiseSum } from '../assets/js/numerics/programs/label-agreement.js';
 import { LABEL_PURITY, PURITY_TALLY } from '../assets/js/numerics/programs/label-purity.js';
 import { LABEL_SPREADING, SNAPSHOTS_BYTES_MOST } from '../assets/js/numerics/programs/label-spreading.js';
+import { LABEL_VOTE, VOTE_WEIGHINGS } from '../assets/js/numerics/programs/label-vote.js';
+import { exampleQueryLists } from '../assets/js/numerics/programs/query-weights.js';
+import { makeStream } from '../assets/js/numerics/rng.js';
 import { assertSameRun } from './helpers/compare-program.mjs';
 import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
+import { assertCostsRise, costOf } from './helpers/numerics-fixtures.mjs';
 
 const REFERENCE = JSON.parse(readFileSync(new URL('./fixtures/numerics/labels-reference.json', import.meta.url), 'utf8'));
 
@@ -363,6 +371,116 @@ test('agreement is scikit-learn\'s: the adjusted Rand index and the normalised m
       let agree = 0;
       for (let i = 0; i < labels.length; i++) agree += outputs.agree[i];
       assert.equal(agree, summary.matchedCells, `${what}: the cells flagged`);
+    }
+  }
+});
+
+const NO_WEIGHT = new Float32Array(0);
+
+const vote = (knnIndices, codes, { k, classes, weigh = 'uniform', weights = NO_WEIGHT }) => runInline(LABEL_VOTE, {
+  params: { k, classes, weigh },
+  inputs: { knnIndices: Int32Array.from(knnIndices), codes: Int32Array.from(codes), weights: Float32Array.from(weights) },
+  guard: true,
+});
+
+test('the vote by hand: the most votes, ties to the smaller code, neighbours of no category, a cell with no vote', () => {
+  // Reference cells' codes: 0 1 1 2 -1 0 2.
+  const codes = [0, 1, 1, 2, -1, 0, 2];
+  const lists = [
+    1, 2, 0, 3, // 1, 1, 0, 2: category 1 by 2 of 4
+    0, 1, 5, 2, // 0, 1, 0, 1: 0 and 1 tie, 0 the smaller
+    3, 6, 1, 2, // 2, 2, 1, 1: 1 and 2 tie, 1 the smaller, wherever it stands in the row
+    4, 4, 0, -1, // none, none, 0: the vote cast is 1 of 1 (a row cut short)
+    4, 4, 4, 4, // no neighbour of a category
+    -1, -1, -1, -1, // no neighbour
+  ];
+  const { outputs, summary } = vote(lists, codes, { k: 4, classes: 4 });
+  assert.deepEqual(Array.from(outputs.code), [1, 0, 1, 0, -1, -1]);
+  const shares = [0.5, 0.5, 0.5, 1, NaN, NaN];
+  shares.forEach((share, i) => assert.ok(Object.is(outputs.confidence[i], Math.fround(share)), `cell ${i}: ${outputs.confidence[i]}`));
+  assert.deepEqual(summary, { cells: 6, voted: 4, unvoted: 2, tied: 2 });
+});
+
+test('the vote weighed by membership: the largest weight, ties to the smaller code, a vote of no weight is none', () => {
+  const codes = [0, 1, 1, 2];
+  const lists = [0, 1, 2, 0, 1, 3, 3, 0, 1, 0, 1, 2];
+  // Row 0: 0 holds 0.9, 1 holds 0.4 + 0.3: 0 wins by weight where 1 wins by count. Row 1: 0.25 each to 0, 1 and 2, all
+  // tied. Row 2: no weight.
+  const weights = [0.9, 0.4, 0.3, 0.25, 0.25, 0.25, 0, 0, 0, 0.5, 0.25, 0.25];
+  const weighed = vote(lists, codes, { k: 3, classes: 3, weigh: 'membership', weights });
+  assert.deepEqual(Array.from(weighed.outputs.code), [0, 0, -1, 0]);
+  const [w0, w1, w2] = [Math.fround(0.9), Math.fround(0.4), Math.fround(0.3)];
+  assert.equal(weighed.outputs.confidence[0], Math.fround(w0 / (w0 + w1 + w2)));
+  assert.equal(weighed.outputs.confidence[1], Math.fround(1 / 3));
+  assert.ok(Number.isNaN(weighed.outputs.confidence[2]));
+  // Row 3: 0 holds 0.5, 1 holds 0.25 + 0.25: an exact tie, to the smaller code, at half the weight.
+  assert.equal(weighed.outputs.confidence[3], 0.5);
+  assert.deepEqual(weighed.summary, { cells: 4, voted: 3, unvoted: 1, tied: 2 });
+  // The same rows voted uniformly: rows 0 and 3 go to category 1 by count, and a vote of no weight still counts.
+  const uniform = vote(lists, codes, { k: 3, classes: 3 });
+  assert.deepEqual(Array.from(uniform.outputs.code), [1, 0, 0, 1]);
+});
+
+/**
+ * The vote written out here: each row's counts (or weights) by code in a
+ * map, the winner the largest, then the smaller code (pandas' `mode()[0]`
+ * of a categorical, as scanpy's `_knn_classify` takes it), its share of
+ * what was cast.
+ */
+function voteOf(knnIndices, codes, k, weights = null) {
+  const out = [];
+  for (let row = 0; row < knnIndices.length; row += k) {
+    const held = new Map();
+    let cast = 0;
+    for (let e = row; e < row + k && knnIndices[e] >= 0; e++) {
+      const code = codes[knnIndices[e]];
+      if (code < 0) continue;
+      const value = weights === null ? 1 : weights[e];
+      held.set(code, (held.get(code) ?? 0) + value);
+      cast += value;
+    }
+    const ranked = [...held].sort(([a, x], [b, y]) => y - x || a - b);
+    out.push(ranked.length === 0 || !(cast > 0) ? [-1, NaN] : [ranked[0][0], Math.fround(ranked[0][1] / cast)]);
+  }
+  return out;
+}
+
+test('the vote is the vote written out, uniform and weighed, on planted lists of several widths', () => {
+  const rng = makeStream(11);
+  for (const [k, classes, references, queries] of [[1, 3, 40, 60], [5, 4, 300, 500], [15, 69, 3000, 2000], [30, 2, 500, 300]]) {
+    const { knnIndices } = exampleQueryLists(rng, { references, queries, d: 4, k, copies: 5, fewer: 8, empty: 3 });
+    const codes = Int32Array.from({ length: references }, (_, j) => (j % 9 === 0 ? -1 : rng.below(classes)));
+    const weights = Float32Array.from(knnIndices, (j, e) => (j < 0 ? 0 : Math.fround((k - (e % k)) / k)));
+    for (const weigh of VOTE_WEIGHINGS) {
+      const what = `k ${k}, ${classes} categories, ${weigh}`;
+      const weighed = weigh === 'membership';
+      const { outputs } = vote(knnIndices, codes, { k, classes, weigh, weights: weighed ? weights : NO_WEIGHT });
+      voteOf(knnIndices, codes, k, weighed ? weights : null).forEach(([code, share], q) => {
+        assert.equal(outputs.code[q], code, `${what}: cell ${q}'s category`);
+        assert.ok(Object.is(outputs.confidence[q], share), `${what}: cell ${q}'s share is ${outputs.confidence[q]}, not ${share}`);
+      });
+    }
+  }
+});
+
+test('the vote refuses what is no labeling of the reference, and weights its weighing does not read', () => {
+  assert.throws(() => vote([0, 5], [0, 1], { k: 2, classes: 2 }), /name a cell past the labeling's 2 reference cells/);
+  assert.throws(() => vote([0, 1], [0, 3], { k: 2, classes: 2 }), /past the labeling's 2 categories/);
+  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weights: [1, 1] }), /a uniform vote reads no weight/);
+  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weigh: 'membership' }), /reads a weight an entry/);
+  assert.throws(() => vote([0, 1], [0, 1], { k: 2, classes: 2, weigh: 'distance' }), /weigh is distance/);
+  assert.throws(() => vote([0, 1, 2], [0, 1, 1], { k: 2, classes: 2 }), /not rows of 2/);
+});
+
+test('the vote: a share of the query cells or of the reference never costs more than a larger share', () => {
+  // Reference mapping at Suo's split: 280,848 query cells of 15 reference neighbours among 281,099 reference cells.
+  for (const weigh of VOTE_WEIGHINGS) {
+    const lengths = (queries, references) => ({ knnIndices: queries * 15, codes: references, weights: weigh === 'membership' ? queries * 15 : 0 });
+    const params = { k: 15, classes: 69, weigh };
+    assertCostsRise([0.1, 0.25, 0.5, 1].map(share => costOf(LABEL_VOTE, params, lengths(Math.round(280_848 * share), 281_099))), `label-vote ${weigh}, a share of the query`);
+    const ofReference = [0.1, 0.25, 0.5, 1].map(share => costOf(LABEL_VOTE, params, lengths(280_848, Math.round(281_099 * share))));
+    for (let at = 1; at < ofReference.length; at++) {
+      assert.ok(ofReference[at].work >= ofReference[at - 1].work && ofReference[at].bytes > ofReference[at - 1].bytes, `label-vote ${weigh}, a share of the reference`);
     }
   }
 });

@@ -47,12 +47,13 @@ import { createHistory } from '../assets/js/app/history/history.js';
 import { mapParams, mappingWithArrays, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { readHandoff } from '../assets/js/numerics/engine/handoff.js';
 import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
+import { labelingsRead } from '../scripts/generate-compute-reference.mjs';
 import { LEIDEN as LEIDEN_PROGRAM } from '../assets/js/numerics/programs/leiden.js';
 import { LEIDEN_SEARCH } from '../assets/js/numerics/programs/leiden-search.js';
 import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 import { RESERVED_ELEMENT_NAMES } from '../assets/js/data/anndata/reserved-names.js';
 import { computedKeyRefusal, folderKey } from '../assets/js/data/anndata/write/names.js';
-import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { computedTotalsOf } from '../assets/js/app/compute/computed-data.js';
 import { layoutOfferOf } from '../assets/js/app/compute/no-embedding.js';
 
@@ -172,7 +173,7 @@ test('the option kinds of a computation: the values each takes, how each reads, 
     ['X holds counts', datasetOf([['X', true]])],
   ];
   const shapeOf = holdsCounts => ({
-    cells: 50, width: 20, entriesMost: 2000, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, labeling: null, genesSelected: 30,
+    cells: 50, width: 20, entriesMost: 2000, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, genesSelected: 30,
     expression: { genes: 30, selected: 30, entries: 500, orientation: 'cells', holdsCounts, varAxis: 'var' },
   });
   let ruledOut = 0;
@@ -191,7 +192,7 @@ test('the option kinds of a computation: the values each takes, how each reads, 
             const form = method.options.refuse(entry.key, value, record, { matrixRead: (named, said) => matrixRead(dataset, named, said) });
             let run = null;
             try {
-              method.kernel.resolve(record, shapeOf(read.counts));
+              method.kernel.resolve(record, { ...shapeOf(read.counts), labelings: labelingsRead(method, record, null) });
             } catch (error) {
               if (!(error instanceof RangeError)) throw error;
               run = error.message;
@@ -267,7 +268,7 @@ test('a method is declared whole or refused by name, and the structures it may w
   assert.equal(method.action, 'compute.example');
   assert.deepEqual(method.options.keys, ['graph', 'cells', 'key_added', 'if_exists', 'show']);
   assert.deepEqual(method.outputs, [{ role: 'labels', slot: 'obs', structure: 'obs.labels', final: true, when: null, writtenWhen: null, each: null, cellTotals: false, lineages: null, carries: null }]);
-  assert.deepEqual(method.inputs, [{ role: 'graph', kind: 'graph', slot: 'obsp', option: 'graph', from: null, makes: null, of: null, reads: null, orAll: false, distances: false, none: null }]);
+  assert.deepEqual(method.inputs, [{ role: 'graph', kind: 'graph', slot: 'obsp', option: 'graph', from: null, makes: null, of: null, reads: null, orAll: false, distances: false, none: null, source: 'open' }]);
   // An input that may read nothing says so in its own words, or its kind's; one of a kind that always reads something cannot.
   const refine = { key: 'restrict_to', kind: 'categories', label: 'Restrict to', default: null, scanpy: 'restrict_to', defaultText: 'Every cell', means: 'Some categories.', help: 'The categories refined.' };
   const refining = { ...spec, options: [...spec.options, refine], inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'every cell' }] };
@@ -416,6 +417,31 @@ test('a method\'s action carries its version and the upgrader of each earlier on
   assert.throws(() => elementsOf(holds, { ...ran, filled: {} }), /by the categories of the labeling its input 'groups' read, and the run read none/);
 });
 
+test('a method that reads a reference names it by the reference options and its inputs of it by source; its action asks before an unseen link and a download; one declared otherwise is refused by name', () => {
+  const spec = EXAMPLE_REFERENCE_SPEC;
+  const method = defineMethod(spec);
+  assert.deepEqual(method.inputs.map(input => [input.role, input.source]), [['matrix', 'open'], ['reference_matrix', 'reference'], ['labels', 'reference']]);
+  const action = methodAction(method);
+  assert.equal(action.opensLinks, true);
+  assert.equal(action.confirm, 'large-download');
+  assert.equal(action.confirmAt, 'handler');
+  // A method of the dataset open alone fetches nothing its parameters name.
+  for (const each of METHODS) assert.equal(getActionCatalog().get(each.action).opensLinks === true, each.options.entries.some(entry => entry.kind === 'dataset'), each.id);
+  // The reference by its name; its kind is looked up where dataset.open looks one up.
+  const params = action.params.properties;
+  assert.deepEqual(params.reference.type, ['string', 'null']);
+  assert.deepEqual(params.reference_kind.enum, getActionCatalog().get('dataset.open').params.properties.kind.enum);
+  assert.equal(params.reference_labels['x-array'], undefined, 'an array of the reference is no array of the dataset a replay maps');
+  const refused = (change, words) => assert.throws(() => defineMethod({ ...spec, ...change }), words);
+  const input = (role, part) => ({ inputs: spec.inputs.map(each => (each.role === role ? { ...each, ...part } : each)) });
+  refused(input('matrix', { source: 'open' }), /input 'matrix' is read of the reference \(source: 'reference'\), or says nothing of it/);
+  refused({ inputs: [...spec.inputs, { role: 'cells_of', kind: 'categories', option: 'cells_of', source: 'reference' }] }, /input 'cells_of' is read of the reference, which is read for a expression, latent/);
+  refused(input('labels', { source: undefined }), /input 'labels' is read of the dataset open, and its option 'reference_labels' chooses among the arrays of the reference/);
+  refused({ options: spec.options.filter(option => option.key !== 'reference_cells') }, /named by the options of REFERENCE_OPTIONS \(reference, reference_kind, reference_cells, reference_modality\)/);
+  refused({ options: spec.options.filter(option => option.kind !== 'dataset'), inputs: spec.inputs.filter(each => each.source === undefined) }, /its option 'reference_labels' chooses among the arrays of the reference \(source\), and it reads none/);
+  refused(input('reference_matrix', { source: undefined }), /input 'reference_matrix' is named by an option of the method \(option\), or follows another input \(from\): one of the two/);
+});
+
 test('a method\'s vocabulary: inputs of every kind, outputs by its options, a set of fixed keys, lists, plots and what it stands for', () => {
   const method = defineMethod(EXAMPLE_SPEC);
   const defaults = method.options.defaults();
@@ -515,8 +541,10 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   const setKeys = keys => ({ name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, ...keys } } });
   refused(setKeys({ pct: 'pct' }), /name.keys gives its output 'pct' a function of the value it is written for/);
   refused(setKeys({ trend: 'trend' }), /name.keys gives its output 'trend' a function of the value it is written for/);
-  refused(setKeys({ sizes: { from: 'sizes' } }), /name.keys gives its output 'sizes' its key, or \{from: params => key\}/);
-  refused(setKeys({ sizes: { from: () => 'x', more: 1 } }), /its key, or \{from: params => key\}/);
+  refused(setKeys({ sizes: { from: 'sizes' } }), /name.keys gives its output 'sizes' its key, \{from: params => key\}, or \{follows: role, ending\}/);
+  // A key that follows another's follows an output written with it, which follows none.
+  refused(setKeys({ sizes: { follows: 'absent', ending: '_x' } }), /name.keys gives its output 'sizes' its key/);
+  refused(setKeys({ sizes: { from: () => 'x', more: 1 } }), /its key, \{from: params => key\}, or \{follows: role, ending\}/);
   refused(setKeys({ embedding: 'same', extra: 'same', more: 'x' }), /names 'more', which is no output of it/);
   refused(setKeys({ pct: () => 'one' }), /'pct.20' and 'pct.50' are both written as obs\['one'\]/);
   // Each value of a list gets a key of its own: two planted values must give two keys.
@@ -970,7 +998,7 @@ test('a run\'s chain: a method that needs another reads its arrays where they li
 
 test('a second part made from what the first made: each step at the params made of the first part\'s reads, the page\'s arrays at their length, never more than laid out', () => {
   const scrublet = methodOf('scrublet');
-  const shape = { cells: 40, labeling: { key: 'sample', categories: 2 }, expression: { genes: 30, holdsCounts: true }, sized: { scope: 40, cells: [25, 15] } };
+  const shape = { cells: 40, labelings: { samples: { key: 'sample', categories: 2 } }, expression: { genes: 30, holdsCounts: true }, sized: { scope: 40, cells: [25, 15] } };
   const resolved = scrublet.kernel.resolve({ ...scrublet.options.defaults(), batch_key: 'sample' }, shape);
   const { steps, methods: [own] } = runChain([{ method: scrublet, resolved, shape, passes: { matrix: { cut: { integers: {}, plan: {} }, rows: 40, permuted: false, genes: null } } }]);
   assert.equal(own.part, 4);

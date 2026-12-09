@@ -1069,3 +1069,110 @@ textarea.obs-select.agent-chat-input {
   top: 0;
   right: 0;
 }
+
+/* A figure in a reply (`chat/figure-card.js`): the picture as a button that
+   opens it, its caption, one status line with its action, opening to its
+   table as a tool call's row does. The picture keeps the shape it was asked at while it is drawn
+   (`--chat-figure-ratio`, set on the button that reads it); nothing moves
+   while it draws. */
+@property --chat-figure-ratio {
+  syntax: "*";
+  inherits: false;
+}
+
+.chat-figure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-1-5);
+  max-width: 320px;
+}
+
+.chat-figure-open {
+  display: block;
+  width: 100%;
+  aspect-ratio: var(--chat-figure-ratio, 4 / 3);
+  padding: 0;
+  border: var(--border-light);
+  background: var(--color-surface-sunken);
+  cursor: zoom-in;
+}
+
+.chat-figure-open:disabled {
+  cursor: default;
+}
+
+.chat-figure-open:focus-visible {
+  outline: var(--border-width-2) solid var(--color-border-focus);
+  outline-offset: var(--space-px);
+}
+
+.chat-figure-open img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.chat-figure[data-image="none"] .chat-figure-open img {
+  visibility: hidden;
+}
+
+.chat-figure figcaption {
+  font-size: var(--type-hint);
+  color: var(--color-text-primary);
+}
+
+.chat-figure-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.chat-figure .chat-figure-head {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  gap: var(--space-1);
+  background: transparent;
+}
+
+.chat-figure .chat-figure-head > .chat-figure-status-text,
+.chat-figure .chat-figure-head[aria-expanded="true"] > .chat-figure-status-text {
+  flex: 0 1 auto;
+  font-size: var(--type-hint);
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.chat-figure-facts {
+  margin: 0;
+  font-size: var(--type-hint);
+}
+
+/* A figure opened: the picture fills the expanded view's plot area, its status under it. */
+.chat-figure-modal .analysis-modal-plot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.chat-figure-modal-image {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+}
+
+.chat-figure-modal-status {
+  flex: none;
+  margin: 0;
+  font-size: var(--type-hint);
+  color: var(--color-text-secondary);
+}

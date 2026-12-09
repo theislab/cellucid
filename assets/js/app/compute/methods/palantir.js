@@ -41,7 +41,7 @@ export const PALANTIR = defineMethod({
     {
       key: 'root', kind: 'cell', required: true, label: 'Root', default: null, scanpy: 'early_cell',
       defaultText: 'Chosen before a run',
-      means: '{field, category}: the earliest cell of that category starts the order; add cell (an original position) to start at one cell.',
+      means: '{field, category}: the earliest cell of that category starts the order; add cell (an original position or its obs name) to start at one cell.',
       help: 'The cell the pseudotime starts from (Palantir\'s early cell). Choose a category (the start of the process, such as a progenitor type) and its earliest cell is found: the end of the first diffusion component inside it facing away from the other cells. Or pick a cell on the plot or name it; the category travels with it, so the step replays on another dataset from that category\'s earliest cell.',
     },
     {
@@ -101,6 +101,11 @@ export const PALANTIR = defineMethod({
     { role: 'waypoints', structure: 'uns.cells', final: true },
   ],
   name: { form: 'set', keys: { ...PALANTIR_KEYS } },
+  version: 2,
+  upgrade: {
+    // Version 2 also names the root cell by its obs name; a cell version 1 named by its position is the same cell.
+    1: params => params,
+  },
   kernel: PALANTIR_KERNEL,
   refusals: {
     'terminal-is-root': ({ category, field }) => `${quoteName(category)} (${quoteName(field)}) is the root's category, where the process starts: it is no terminal state of it.`,

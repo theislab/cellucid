@@ -5,7 +5,9 @@
  * read through the AnnData reader, value for value against what anndata
  * itself read back: the shape, the obs and var names, every obs column, the
  * gene-name columns of var, every gene column and cell row of X, the layers
- * and raw.X, every dense embedding, every obsp graph and the title.
+ * and raw.X, every dense embedding, every obsp graph, the title, and every
+ * record array of uns field by field (scanpy's `rank_genes_groups`), as a
+ * copy of the file reads it.
  *
  * Each `.h5ad` is read as a local file and as a remote one (over HTTP range
  * requests, where a cell-major matrix is indexed by its structure first);
@@ -196,6 +198,9 @@ async function sourcesOf(fixture) {
   ];
 }
 
+/** The store each reader of a fixture opened, by reader: what its uns record arrays are read from (`storeRecords`). */
+const storeRoots = new WeakMap();
+
 async function openReader({ source }, format) {
   const opened = await openDatasetStore({ source }, { decodedChunkCacheBytes: CACHE_BYTES });
   // The format is told from the content and the name, as the app opens it.
@@ -212,7 +217,30 @@ async function openReader({ source }, format) {
     opened.root.close?.();
     throw error;
   }
+  storeRoots.set(reader, opened.root);
   return reader;
+}
+
+/**
+ * Every record array under `entries` (the expected uns, `at` its path),
+ * each field read from the store as a copy of the file reads it
+ * (`data/anndata/write/copy.js` `fieldValues`), against what anndata read:
+ * text as text, numbers to the bit at their stored width.
+ */
+async function storeRecords(root, entries, where, at = 'uns') {
+  for (const [key, entry] of Object.entries(entries)) {
+    const path = `${at}/${key}`;
+    if (entry.t === 'dict') await storeRecords(root, entry.v, where, path);
+    if (entry.t !== 'records') continue;
+    await root.load([path]);
+    const node = root.get(path);
+    assert.ok(node !== null && node.kind === 'array', `${where} ${path} is an array`);
+    for (const [field, { dtype, values }] of Object.entries(entry.fields)) {
+      const read = Array.from(await node.readField(field));
+      const want = /^[<>|]?[OSU]/.test(dtype) ? values : values.map(value => (/f4$/.test(dtype) ? f32(value) : numberOf(value)));
+      assert.deepEqual(read, want, `${where} ${path}['${field}']`);
+    }
+  }
 }
 
 /**
@@ -435,6 +463,7 @@ async function checkFixture(reader, expected, where, readsMore = null) {
   const metadata = await reader.getDatasetMetadata();
   const title = typeof expected.uns_title === 'string' && expected.uns_title.trim().length > 0 ? expected.uns_title.trim() : null;
   assert.equal(metadata.title, title, `${where}: title`);
+  await storeRecords(storeRoots.get(reader), expected.uns, where);
 }
 
 /** The words a refusal must contain, from the corpus reason ("zarr codec 'bz2'" → bz2). */

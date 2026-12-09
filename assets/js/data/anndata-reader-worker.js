@@ -32,7 +32,8 @@
  *   `hasExpressionMatrix`, `isOpen`) with `name`, `format` (the input format
  *   id, `data/input-formats.js`), `layout`, `zarrVersion`, `conversion`
  *   (where a format read once is kept, and what was not read; null
- *   otherwise), `requestConcurrency` and `embeddingHint` (where an
+ *   otherwise), `requestConcurrency`, `identity` (what the source is filed
+ *   under: `anndata/open.js`, null for none) and `embeddingHint` (where an
  *   embedding of this kind of input is when it holds none, or null:
  *   `views/refusal.js` `embeddingHintOf`).
  * - `{id, method: 'describe', args: [{source, expect}]}` reads what a catalog
@@ -124,7 +125,8 @@
  *   `fillObsValues(key, {scope, as, target, owner})` an obs column's codes or
  *   values at a scope's cells; `fillVarFlags(key, {modality, axis, target,
  *   owner})` a var column's flags, `varFlagCount(key, {modality, axis})` how
- *   many genes it marks; `fillGeneFamilies({modality, axis, names, patterns,
+ *   many genes it marks; `fillVarmRows(key, {modality, axis, target,
+ *   owner})` a varm array whole, a row a gene; `fillGeneFamilies({modality, axis, names, patterns,
  *   target, owner})` the families of each gene; `modalityCells(name)` the
  *   cells a modality measured; `storedKeys(slot, {modality})` the keys a
  *   group of the file holds;
@@ -292,7 +294,7 @@
 
 import { AnnDataReader } from './anndata/reader.js';
 import {
-  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, graphShape, listAbstractions, modalityCells, readPaga, readUns,
+  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, fillVarmRows, graphShape, listAbstractions, modalityCells, readPaga, readUns,
   releaseScopes, scopeCells, storedElementFits, storedKeys, storedReadBytes, storedRoot, varFlagCount,
 } from './anndata/reader/compute-reads.js';
 import { fillPassOrder, matrixPassFacts, matrixPassMajors, streamFree, streamLanded, streamMatrix } from './anndata/reader/matrix-pass.js';
@@ -1205,6 +1207,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     fillObsmRows: ({ signal }, key, options) => fillObsmRows(readerWithStore(), key, { ...options, signal }),
     fillObsValues: ({ signal }, key, options) => fillObsValues(readerWithStore(), key, { ...options, signal }),
     fillVarFlags: ({ signal }, key, options) => fillVarFlags(reader, key, { ...options, signal }),
+    fillVarmRows: ({ signal }, key, options) => fillVarmRows(readerWithStore(), key, { ...options, signal }),
     varFlagCount: ({ signal }, key, options) => varFlagCount(reader, key, { ...options, signal }),
     fillGeneFamilies: ({ signal }, options) => fillGeneFamilies(reader, { ...options, signal }),
     modalityCells: ({ signal }, name) => modalityCells(reader, name, { signal }),
@@ -1478,6 +1481,9 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         zarrVersion: opened.zarrVersion,
         conversion: opened.conversion ?? null,
         requestConcurrency: requestConcurrencyOf(source, link),
+        // What the source is filed under (`anndata/open.js`): what names its
+        // bytes, which a reference's holder records (`app/compute/reference.js`).
+        identity: opened.identity ?? null,
         cellSubset: cellSubsetOf(reader),
         // Whether this reading took over the store of the reading before it:
         // the same version of the same bytes, so the cells both show may stay

@@ -1,7 +1,8 @@
 /**
  * @fileoverview The chat bar's conversation as it is shown: the person's
  * messages (Edit puts one back in the message field), the agent's replies
- * (Markdown, `markdown.js`; Copy), each tool call as one compact row named by
+ * (Markdown, `markdown.js`; Copy; a picture the reply shows as its card,
+ * `figure-card.js`, drawn by the `figure` hook), each tool call as one compact row named by
  * what it was about (`work.js`) that opens to what was asked and answered (a
  * row that made a step shows it in the history, Show), a long turn's calls
  * folded under one summary row (`work.js` `turnFoldOf`: its answer is what
@@ -46,6 +47,7 @@ import { offersRetry, progressNotes, replyText } from './conversation.js';
 import { ASK_TOOL, askOf } from './ask.js';
 import { plainText, resultDataOf } from '../bridge/mcp-content.js';
 import { RESULT_DATA_TAGS } from '../bridge/relay-protocol.js';
+import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../data-scope.js';
 import { selectionLabel, selectionTitle } from './selection.js';
 import { bindDisclosure, buttonClassName } from '../../ui/components/controls.js';
 import { createDomId } from '../../utils/dom-id.js';
@@ -74,7 +76,10 @@ export function tokensText(usage) {
 /**
  * What left this browser in a turn, as one sentence (`conversation.js` `sentOf`). A turn the
  * conversation received (a shared session or a saved state opened) was sent by the browser it
- * came from, not this one: said so, never "your message … left this browser".
+ * came from, not this one: said so, never "your message … left this browser". A turn whose every
+ * result was made under names and summaries only says what the switch kept out in its words
+ * (`data-scope.js`), and, where the turn carried pictures, that they are of plots of groups: the
+ * only pictures the switch lets through.
  */
 export function sentText(sent, provider, { received = false } = {}) {
   const parts = [received ? 'the message' : 'your message'];
@@ -82,14 +87,16 @@ export function sentText(sent, provider, { received = false } = {}) {
     const pictures = sent.pictures > 0 ? `, ${formatCountOf(sent.pictures, 'picture')}` : '';
     parts.push(`${formatCountOf(sent.results, 'tool result')} (${formatCountOf(sent.resultChars, 'character')}${pictures})`);
   }
+  const kept = `so no result carried values of single cells or ${SUMMARIES_ONLY_PICTURES_OUT}`
+    + (sent.pictures > 0 ? `, and each picture is of ${SUMMARIES_ONLY_PICTURED}` : '');
   if (received) {
     const carried = sent.summariesOnly
-      ? 'its dataset was set to names and summaries only, so no result carried values of cells or a picture'
+      ? `its dataset was set to names and summaries only, ${kept}`
       : 'a result can carry part of the data (the values of cells, a picture of the plot)';
     return `Nothing of this turn left this browser: it came with the conversation (a shared session or a saved state). The browser it was made in sent ${provider} ${parts.join(' and ')}; ${carried}.`;
   }
   const data = sent.summariesOnly
-    ? 'and the dataset was set to names and summaries only, so no result carried values of cells or a picture'
+    ? `and the dataset was set to names and summaries only, ${kept}`
     : 'but a result can carry part of the data (the values of cells, a picture of the plot)';
   return `Sent to ${provider}: ${parts.join(' and ')}. That is all that left this browser for this turn; the dataset's files stay here, ${data}.`;
 }
@@ -121,9 +128,10 @@ function prettyJson(text) {
  *   onEdit: (text: string) => void,
  *   onRetry: (turn: string) => void,
  *   onCopy: (text: string, button: HTMLButtonElement) => void,
- * }} options
+ *   figure?: import('./markdown.js').FigureHook|null,
+ * }} options - `figure`: a figure line's card (`markdown.js`), for the conversation shown
  */
-export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealStep, onEdit, onRetry, onCopy }) {
+export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealStep, onEdit, onRetry, onCopy, figure = null }) {
   const doc = log.ownerDocument;
   const controller = new AbortController();
   const { signal } = controller;
@@ -166,7 +174,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
   const streamingBody = doc.createElement('div');
   streamingBody.className = 'agent-msg-body';
   streaming.append(streamingNotes, streamingBody);
-  const stream = createMarkdownStream(doc, streamingBody);
+  const stream = createMarkdownStream(doc, streamingBody, { figure });
   let streamedText = null;
   /** The streamed message's notes as drawn (joined), or null. */
   let streamedNotes = null;
@@ -381,7 +389,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     const copy = smallButton('Copy', 'agent-msg-copy', 'Copy this answer', button => onCopy(text, button));
     copy.hidden = !hasText;
     element.append(messageHead(message.agent, copy), body);
-    if (hasText) body.appendChild(renderMarkdown(doc, text));
+    if (hasText) body.appendChild(renderMarkdown(doc, text, { figure }));
     else element.dataset.empty = 'true';
     const calls = new Map();
     const tools = doc.createElement('div');

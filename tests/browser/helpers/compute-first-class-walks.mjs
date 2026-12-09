@@ -22,12 +22,13 @@
  * written open in the app again, each element a stored one.
  */
 import { writeFileSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { closeContextWithApplicationRetirement, expect } from './test.mjs';
 import { obsmColumnKey } from '../../../assets/js/data/obsm-column-fields.js';
+import { METHODS } from '../../../assets/js/app/compute/methods/index.js';
 import { SKIP as PYTHON_SKIP, python } from '../../helpers/anndata-copy-python.mjs';
 import { runChild } from '../../helpers/sync-child.mjs';
 import { copyElements, saveAnnDataCopy } from './anndata-copy-file.mjs';
@@ -42,6 +43,7 @@ import { decodePng } from './png-pixels.mjs';
 import { viewerInterpreter } from './viewer-interpreters.mjs';
 import { FIRST_CLASS_FIXTURES, FIRST_CLASS_MATRIX, FIRST_CLASS_RUNS, PREPARE_RUNS } from './compute-first-class.mjs';
 import { openRow } from './compute-workflow.mjs';
+import { RECIPES, WITH_VALUES, shared } from './history-share.mjs';
 
 export const fixturePath = name => path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', name);
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=compute-first-class`;
@@ -165,6 +167,18 @@ async function enableLayout(page, ref) {
   return enabled === null ? {} : act(page, 'mapping.set', { embeddings: enabled });
 }
 
+/**
+ * A range of a column that holds some of its cells and not all, from its groups' summary: from the least value to the
+ * least median, which leaves the cells above it out; where every group's median is the greatest value (shares of a
+ * vote, most of them whole), to the middle of the values.
+ *
+ * @param {Array<{min: number, max: number, median: number}>} groups
+ */
+function partOfRange(groups) {
+  const [min, top, median] = [Math.min(...groups.map(group => group.min)), Math.max(...groups.map(group => group.max)), Math.min(...groups.map(group => group.median))];
+  return { min, max: median < top ? median : (min + top) / 2 };
+}
+
 /** The genes the dot plot walk plots: a marker of each of the clustering fixture's types. */
 const DOTPLOT_MARKERS = Object.freeze(['MS4A1', 'CD3E', 'NKG7', 'LYZ']);
 
@@ -217,7 +231,7 @@ export const WALKS = {
     const shown = async () => (await visibleOf(page, by)).reduce((sum, cells) => sum + cells, 0);
     const all = await shown();
     const { groups } = await act(page, 'field.summary', { field: field(key), by: field(by) });
-    const [min, max] = [Math.min(...groups.map(group => group.min)), Math.min(...groups.map(group => group.median))];
+    const { min, max } = partOfRange(groups);
     const within = await act(page, 'field.summary', { field: field(key), by: field(by), within: { field: field(key), min, max } });
     const ranged = await act(page, 'filter.continuous.range', { field: field(key), min, max });
     await whenActionsDone(page);
@@ -460,7 +474,9 @@ export const WALKS = {
       expect(await outOfDate(run), `Marker genes on ${key} stay up to date when another result lands`).toBe(false);
       await act(page, 'history.undo');
       const made = runs.find(each => each.type === row.run);
-      const again = await act(page, made.type, { ...made.params, key_added: key, ...(row.again ?? { resolution: 2 }) });
+      // A method that writes its keys from one name is given the key's; one of fixed keys (a set) writes them there again.
+      const named = METHODS.find(method => method.action === made.type).name.form === 'named' ? { key_added: key } : {};
+      const again = await act(page, made.type, { ...made.params, ...named, ...(row.again ?? { resolution: 2 }) });
       expect(again.refused, 'other clusters are computed under the key').toBeUndefined();
       expect(await outOfDate(run), `Marker genes on ${key} are out of date once other clusters are under the key`).toBe(true);
       // Its result drawn another way and another analysis set since: it is still the result the run made, and
@@ -760,7 +776,7 @@ export const WALKS = {
     const of = field(fieldName(element));
     const by = field(groupsOf(row));
     const { groups } = await act(page, 'field.summary', { field: of, by });
-    const [min, max] = [Math.min(...groups.map(group => group.min)), Math.min(...groups.map(group => group.median))];
+    const { min, max } = partOfRange(groups);
     const within = await act(page, 'field.summary', { field: of, by, within: { field: of, min, max } });
     const name = `Range of ${fieldName(element)}`;
     try {
@@ -1243,28 +1259,19 @@ export async function runFixture(page, file, until = null) {
   return made;
 }
 
-/** The page's history saved through the share action: the file's bytes. */
-export async function shared(page, params) {
-  const download = page.waitForEvent('download');
-  // A share that fails leaves no download to wait for: the wait is let go with it.
-  await act(page, 'history.share', params).catch(error => {
-    download.catch(() => {});
-    throw error;
-  });
-  return readFile(await (await download).path());
-}
+/** Whether a fixture's computations read a reference named by a link. */
+const linksAReference = file => FIRST_CLASS_FIXTURES[file].runs.some(run => /^https?:\/\//.test(run.params.reference ?? ''));
 
-/** Every result's values in the file, the intermediates' among them. */
-export const WITH_VALUES = Object.freeze({ results: 'include', intermediates: 'include' });
-/** Every result as its recipe alone: computed again in the browser that opens it. */
-export const RECIPES = Object.freeze({ results: 'recompute', intermediates: 'recompute' });
-
-/** A session file opened on the page (as Load session does), its results listed as `results` names them. */
-export async function openSession(page, bytes, results, how) {
+/**
+ * A session file opened on the page (as Load session does), its results listed as `results` names them; `answer`,
+ * what the person answers before the page settles (a question its opening asks: a making waits on it).
+ */
+export async function openSession(page, bytes, results, how, answer = async () => {}) {
   const chooser = page.waitForEvent('filechooser');
   await clickLoadSession(page);
   await (await chooser).setFiles({ name: 'first-class.cellucid-session', mimeType: 'application/octet-stream', buffer: bytes });
   await expect.poll(async () => (await act(page, 'compute.list')).results.map(result => result.result), how).toEqual(results);
+  await answer();
   await settled(page);
 }
 
@@ -1299,7 +1306,7 @@ async function wearColumns(page, rows) {
     const [row] = columns;
     const ranged = field(fieldName(row.stored));
     const { groups } = await act(page, 'field.summary', { field: ranged, by: field(groupsOf(row)) });
-    const range = { min: Math.min(...groups.map(group => group.min)), max: Math.min(...groups.map(group => group.median)) };
+    const range = partOfRange(groups);
     for (const [type, params] of [
       ['color.by', { field: ranged }], ['filter.continuous.range', { field: ranged, ...range }], ['color.by', { field: field(fieldName(row.computed)) }],
     ]) expect((await act(page, type, params)).refused, type).toBeUndefined();
@@ -1418,7 +1425,14 @@ export function firstClassTests(test, files) {
           const bytes = await shared(page, params);
           const other = await anotherPage(browser, contexts);
           await openFixture(other, file);
-          await openSession(other, bytes, results, how);
+          // Made from its recipe in a tab that never saw the link its reference names: the person is asked about the
+          // link first, as of a session's work, and allows it.
+          await openSession(other, bytes, results, how, async () => {
+            if (params !== RECIPES || !linksAReference(file)) return;
+            const card = other.locator('#agent-presence .agent-confirm');
+            await expect(card, `${how}: the reference's link is asked about`).toHaveAttribute('data-asking', 'unseen-link');
+            await card.locator('.agent-confirm-allow').click();
+          });
           // A field made again from its recipe is shown once it is made.
           await expect.poll(() => wornBy(other, rows), `${how}: the view wears what it wore`).toEqual(worn);
           await settled(other);

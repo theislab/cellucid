@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  INTERRUPTED_LEAD, RECEIVED_TOLD, RETRY_NOTE_KINDS, SAVED_BY_CALL_TEXT, SAVED_MID_CALL_TEXT, SAVED_MID_TURN_TEXT, appendMessage, closeInterrupted, conversationFrom,
+  INTERRUPTED_LEAD, RECEIVED_TOLD, RETRY_NOTE_KINDS, SAVED_BY_CALL_TEXT, SAVED_MID_CALL_TEXT, SAVED_MID_TURN_TEXT, TRANSCRIPT_SCHEMA, appendMessage, closeInterrupted, conversationFrom,
   createConversation, modelMessages, offersRetry, sentOf, transcriptForSave, transcriptOf,
 } from '../assets/js/app/agent/chat/conversation.js';
 import { summaryInputOf } from '../assets/js/app/agent/chat/context.js';
@@ -29,7 +29,7 @@ const call = (id, name) => ({ type: 'tool-call', id, name, args: {} });
 const result = (id, name) => ({ id, name, title: name, isError: false, step: null, content: [{ type: 'text', text: '{}' }] });
 
 function transcript(messages) {
-  return { schema: 1, id: 'chat-1', createdAt: 1, updatedAt: 2, summary: null, messages };
+  return { schema: TRANSCRIPT_SCHEMA, id: 'chat-1', createdAt: 1, updatedAt: 2, summary: null, figures: [], messages };
 }
 
 const DONE = [

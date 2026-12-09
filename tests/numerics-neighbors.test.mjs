@@ -10,10 +10,15 @@
  *
  * - the exact search equals a brute-force search written here, value for
  *   value and bit for bit (ties to the smaller cell, rows that are not
- *   finite left out, fewer cells than neighbours);
- * - every row of the approximate search is a row the exact search could
- *   have made of its cells, its recall meets the bar the defaults are held
- *   to, and the recall and the distance ratio it reports are its own;
+ *   finite left out, fewer cells than neighbours), and so does its search of
+ *   queries against a reference;
+ * - every row of the approximate search, of a cell or of a query, is a row
+ *   the exact search could have made of its cells, its recall meets the bar
+ *   the defaults are held to, and the recall and the distance ratio it
+ *   reports are its own; a query equal to a reference cell finds it first,
+ *   at no distance;
+ * - a search with queries gives the same bytes in one thread and on eight
+ *   members over both transports;
  * - the modules are what the pinned zig builds from the sources, import one
  *   shared memory, and export what the twin does; the build refuses a kernel
  *   with a stack or static data;
@@ -30,9 +35,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { runInline } from '../assets/js/numerics/engine/inline.js';
-import { NEIGHBOR_EXACT, exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
+import { NEIGHBOR_EXACT, exampleLatent, exampleQueries } from '../assets/js/numerics/programs/neighbor-exact.js';
 import {
-  EXACT_BELOW_CELLS, NEIGHBOR_SEARCH, RECALL_BAR, RECALL_SAMPLE, neighborProgramFor, neighborSearchParams,
+  EXACT_BELOW_CELLS, EXACT_BELOW_QUERIES, NEIGHBOR_SEARCH, RECALL_BAR, RECALL_SAMPLE, neighborProgramFor, neighborSearchParams, querySearchParams,
 } from '../assets/js/numerics/programs/neighbor-search.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
@@ -40,6 +45,7 @@ import { numericsWasm, numericsWasm64 } from '../assets/workers/scripts.js';
 import { WORKER_ASSETS } from '../scripts/build-worker-bundles.mjs';
 import { MODULES, memory64Compiles, sectionsOf, shippedModule } from '../scripts/build-wasm-numerics.mjs';
 import { zigIsCached } from '../scripts/lib/wasm-toolchain.mjs';
+import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import { runChild } from './helpers/sync-child.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -67,25 +73,35 @@ function squaredDistance(latent, d, i, j) {
 
 const isCell = (latent, d, i) => latent.subarray(i * d, (i + 1) * d).every(Number.isFinite);
 
-/** Every cell's k nearest other cells by comparing all pairs: nearest first, equal distances by the smaller cell. */
-function bruteForce(latent, d, k) {
+/**
+ * Every cell's k nearest other cells by comparing all pairs: nearest first, equal distances by the smaller cell.
+ * With `queries`, the latent's last rows are searched instead, each among the rows before them.
+ */
+function bruteForce(latent, d, k, queries = 0) {
   const n = latent.length / d;
-  const indices = new Int32Array(n * k).fill(-1);
-  const distances = new Float32Array(n * k).fill(Infinity);
-  for (let i = 0; i < n; i++) {
+  const among = n - queries;
+  const searched = queries > 0 ? queries : n;
+  const first = queries > 0 ? among : 0;
+  const indices = new Int32Array(searched * k).fill(-1);
+  const distances = new Float32Array(searched * k).fill(Infinity);
+  for (let row = 0; row < searched; row++) {
+    const i = first + row;
     if (!isCell(latent, d, i)) continue;
     const others = [];
-    for (let j = 0; j < n; j++) {
+    for (let j = 0; j < among; j++) {
       if (j !== i && isCell(latent, d, j)) others.push([squaredDistance(latent, d, i, j), j]);
     }
     others.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
     others.slice(0, k).forEach(([distance, j], at) => {
-      indices[i * k + at] = j;
-      distances[i * k + at] = distance;
+      indices[row * k + at] = j;
+      distances[row * k + at] = distance;
     });
   }
   return { indices, distances };
 }
+
+/** A search's examples of one kind: those of every cell, or those with queries. */
+const examplesOf = (program, withQueries) => program.examples.filter(example => (example.params.queries ?? 0) > 0 === withQueries);
 
 /** The share of each cell's true neighbours its row holds, for the cells that have any. */
 function recallsOf(found, truth, k) {
@@ -122,7 +138,7 @@ const meanOf = values => values.reduce((sum, value) => sum + value, 0) / values.
 const firstPercentileOf = sorted => sorted[Math.floor(sorted.length / 100)];
 
 test('the exact search is a brute-force search: nearest first, ties to the smaller cell, rows that are not finite left out', () => {
-  for (const example of NEIGHBOR_EXACT.examples) {
+  for (const example of examplesOf(NEIGHBOR_EXACT, false)) {
     const inputs = example.inputs(makeStream(1));
     const { d, k } = example.params;
     const truth = bruteForce(inputs.latent, d, k);
@@ -135,8 +151,64 @@ test('the exact search is a brute-force search: nearest first, ties to the small
   }
 });
 
+test('the exact search of queries is a brute-force search of each among the reference rows, and a query equal to a reference cell finds it first', () => {
+  for (const example of examplesOf(NEIGHBOR_EXACT, true)) {
+    const inputs = example.inputs(makeStream(1));
+    const { d, k, queries } = example.params;
+    const references = inputs.latent.length / d - queries;
+    const truth = bruteForce(inputs.latent, d, k, queries);
+    const { outputs, summary } = runInline(NEIGHBOR_EXACT, { params: example.params, inputs, kernels: binary });
+    assert.deepEqual(outputs.knnIndices, truth.indices, example.name);
+    assert.deepEqual(outputs.knnDistances, truth.distances, example.name);
+    const finiteOf = (from, to) => Array.from({ length: to - from }, (_, at) => isCell(inputs.latent, d, from + at)).filter(Boolean).length;
+    assert.deepEqual(
+      [summary.cells, summary.nonFinite, summary.references, summary.referencesNonFinite],
+      [finiteOf(references, references + queries), queries - finiteOf(references, references + queries), finiteOf(0, references), references - finiteOf(0, references)],
+      example.name,
+    );
+  }
+});
+
+/**
+ * The query rows of a search with queries that equal a finite reference row: the row each equals, the smallest
+ * where several do.
+ */
+function copiesOf(latent, d, queries) {
+  const references = latent.length / d - queries;
+  const copies = [];
+  for (let q = 0; q < queries; q++) {
+    const row = latent.subarray((references + q) * d, (references + q + 1) * d);
+    if (!row.every(Number.isFinite)) continue;
+    for (let j = 0; j < references; j++) {
+      if (latent.subarray(j * d, (j + 1) * d).every((value, t) => value === row[t])) {
+        copies.push([q, j]);
+        break;
+      }
+    }
+  }
+  return copies;
+}
+
+test('a query equal to a reference cell finds it first, at no distance, in both searches', () => {
+  for (const program of [NEIGHBOR_EXACT, NEIGHBOR_SEARCH]) {
+    for (const example of examplesOf(program, true)) {
+      const inputs = example.inputs(makeStream(1));
+      const { d, queries } = example.params;
+      const k = example.params.kQuery ?? example.params.k;
+      const copies = copiesOf(inputs.latent, d, queries);
+      const { outputs } = runInline(program, { params: example.params, inputs, kernels: binary });
+      for (const [q, j] of copies) {
+        assert.equal(outputs.knnIndices[q * k], j, `${program.id}, ${example.name}: query ${q}`);
+        assert.equal(outputs.knnDistances[q * k], 0, `${program.id}, ${example.name}: query ${q}`);
+      }
+    }
+  }
+  // The examples hold such queries.
+  assert.ok(copiesOf(examplesOf(NEIGHBOR_SEARCH, true)[0].inputs(makeStream(1)).latent, 13, 300).length >= 50);
+});
+
 test('a row of the approximate search holds true distances of other cells, nearest first, and the recall and distance ratio it reports are its own', () => {
-  for (const example of NEIGHBOR_SEARCH.examples) {
+  for (const example of examplesOf(NEIGHBOR_SEARCH, false)) {
     const inputs = example.inputs(makeStream(1));
     const { d, k } = example.params;
     const { latent } = inputs;
@@ -176,6 +248,75 @@ test('a row of the approximate search holds true distances of other cells, neare
   }
 });
 
+test('a query\'s row of the approximate search holds true distances of reference cells, nearest first, and the recall and distance ratio it reports are its own', () => {
+  for (const example of examplesOf(NEIGHBOR_SEARCH, true)) {
+    const inputs = example.inputs(makeStream(1));
+    const { d, queries, kQuery: k } = example.params;
+    const { latent } = inputs;
+    const references = latent.length / d - queries;
+    const { outputs, summary } = runInline(NEIGHBOR_SEARCH, { params: example.params, inputs, kernels: binary });
+    const cells = Array.from({ length: references + queries }, (_, i) => isCell(latent, d, i));
+    const referenceCells = cells.slice(0, references).filter(Boolean).length;
+    assert.deepEqual(
+      [summary.cells, summary.nonFinite, summary.references, summary.referencesNonFinite],
+      [cells.slice(references).filter(Boolean).length, cells.slice(references).filter(cell => !cell).length, referenceCells, references - referenceCells],
+      example.name,
+    );
+    assert.equal(outputs.knnIndices.length, queries * k, example.name);
+    for (let q = 0; q < queries; q++) {
+      const i = references + q;
+      const row = [...outputs.knnIndices.subarray(q * k, (q + 1) * k)];
+      const held = row.filter(j => j >= 0);
+      const where = `${example.name}, query ${q}`;
+      assert.deepEqual(row.slice(held.length), new Array(k - held.length).fill(-1), `${where}: the empty entries are the last`);
+      // A finite query meets at least the reference cells of its leaf, and keeps them all where there are no more than k.
+      assert.equal(held.length, cells[i] ? Math.min(k, referenceCells) : 0, `${where}: every reference cell it can have, up to k`);
+      assert.equal(new Set(held).size, held.length, `${where}: no cell twice`);
+      assert.ok(held.every(j => j < references && cells[j]), `${where}: finite reference cells only`);
+      row.forEach((j, at) => {
+        const distance = outputs.knnDistances[q * k + at];
+        assert.equal(distance, j < 0 ? Infinity : squaredDistance(latent, d, i, j), `${where}: the distance of entry ${at}`);
+        if (at === 0 || j < 0) return;
+        const before = outputs.knnDistances[q * k + at - 1];
+        assert.ok(before < distance || (before === distance && row[at - 1] < j), `${where}: entry ${at} follows entry ${at - 1}`);
+      });
+    }
+    // Every query row is sampled when there are no more than the sample takes.
+    assert.ok(queries <= RECALL_SAMPLE);
+    const truth = bruteForce(latent, d, k, queries);
+    const recalls = recallsOf(outputs.knnIndices, truth.indices, k);
+    assert.equal(summary.recallSampled, recalls.length, example.name);
+    if (recalls.length === 0) continue;
+    assert.ok(Math.abs(summary.recallMean - meanOf(recalls)) < 1e-12, `${example.name}: the mean recall`);
+    assert.equal(summary.recallP1, firstPercentileOf(recalls), `${example.name}: the 1st percentile of recall`);
+    const ratios = distanceRatiosOf(outputs, truth, k);
+    assert.ok(ratios.every(ratio => ratio >= 1), `${example.name}: no found row is nearer than the truth`);
+    assert.ok(Math.abs(summary.distanceRatioMean - (ratios.length > 0 ? meanOf(ratios) : 1)) < 1e-12, `${example.name}: the mean distance ratio`);
+    assert.equal(summary.distanceRatioMost, Math.max(1, ...ratios), `${example.name}: the largest distance ratio`);
+  }
+});
+
+test('a search with queries gives the same bytes in one thread and on eight members over both transports, and its reference takes the rounds the reference alone takes', async t => {
+  const gang = startNodeGang(8);
+  t.after(() => gang.close());
+  // Enough reference rows and queries for many units of every phase.
+  const [references, queries, d] = [7000, 2600, 24];
+  const latent = exampleQueries(makeStream(5), references, queries, d);
+  const params = { ...querySearchParams({ cells: references, queries, dimensions: d, k: 15 }), seed: 3 };
+  const inline = runInline(NEIGHBOR_SEARCH, { params, inputs: { latent: latent.slice() }, kernels: binary });
+  for (const transport of ['shared', 'handed']) {
+    const run = await runOnGang(gang, NEIGHBOR_SEARCH, { params, inputs: { latent: latent.slice() }, members: 8, transport, module: binary });
+    assert.deepEqual(run.outputs.knnIndices, inline.outputs.knnIndices, transport);
+    assert.deepEqual(run.outputs.knnDistances, inline.outputs.knnDistances, transport);
+    assert.deepEqual(run.summary, inline.summary, transport);
+  }
+  // The rounds the reference took are those of a search of the reference's rows alone, under the same parameters.
+  const { queries: _queries, kQuery: _kQuery, kappaQuery: _kappaQuery, epsilon: _epsilon, ...alone } = params;
+  const own = runInline(NEIGHBOR_SEARCH, { params: alone, inputs: { latent: latent.slice(0, references * d) }, kernels: binary });
+  assert.equal(inline.summary.rounds, own.summary.rounds);
+  assert.equal(inline.summary.references, own.summary.cells);
+});
+
 test('the parameters the rule gives reach the recall bar on clustered cells of 24 and 50 dimensions', () => {
   // t-SNE's 90 neighbours among them, where a round joins fewer columns than it searches.
   for (const [d, k] of [[24, 15], [50, 15], [24, 30], [24, 60], [24, 90], [50, 90]]) {
@@ -189,6 +330,20 @@ test('the parameters the rule gives reach the recall bar on clustered cells of 2
     assert.ok(meanOf(recalls) >= RECALL_BAR.mean, `${what}: mean recall ${meanOf(recalls)}`);
     assert.ok(firstPercentileOf(recalls) >= RECALL_BAR.firstPercentile, `${what}: 1st percentile of recall ${firstPercentileOf(recalls)}`);
     assert.ok(summary.recallMean >= RECALL_BAR.mean && summary.recallP1 >= RECALL_BAR.firstPercentile, `${what}: the reported recall`);
+  }
+});
+
+test('the parameters the rule gives a search of queries reach the recall bar on clustered cells', () => {
+  // The fewest queries the walk is given, against the smallest reference the self search is given.
+  const [references, queries] = [EXACT_BELOW_CELLS, EXACT_BELOW_QUERIES];
+  for (const [d, k] of [[24, 15], [50, 5], [50, 15], [50, 30]]) {
+    const latent = exampleQueries(makeStream(d + k), references, queries, d);
+    const params = { ...querySearchParams({ cells: references, queries, dimensions: d, k }), seed: 11 };
+    const { summary } = runInline(NEIGHBOR_SEARCH, { params, inputs: { latent }, kernels: binary });
+    const what = `${d} dimensions, k = ${k}`;
+    assert.ok(summary.recallSampled >= RECALL_SAMPLE - 1, `${what}: the sampled finite queries`);
+    assert.ok(summary.recallMean >= RECALL_BAR.mean, `${what}: mean recall ${summary.recallMean}`);
+    assert.ok(summary.recallP1 >= RECALL_BAR.firstPercentile, `${what}: 1st percentile of recall ${summary.recallP1}`);
   }
 });
 
@@ -307,4 +462,28 @@ test('the rule asks no more of a smaller latent than of a larger one, and the ex
   }
   assert.equal(neighborProgramFor(EXACT_BELOW_CELLS - 1), NEIGHBOR_EXACT);
   assert.equal(neighborProgramFor(EXACT_BELOW_CELLS), NEIGHBOR_SEARCH);
+});
+
+test('a search of queries asks no less of a larger reference or more queries, keeps k at the fewest, and the exact search takes the few queries at any reference', () => {
+  for (const dimensions of [24, 50]) {
+    for (const k of [1, 5, 15, 30, 90]) {
+      let before = null;
+      for (let cells = 1000; cells <= 64e6; cells *= 2) {
+        const params = querySearchParams({ cells, queries: 1000, dimensions, k });
+        const what = `${cells} reference cells, ${dimensions} dimensions, k = ${k}`;
+        assert.equal(params.kQuery, k, what);
+        assert.ok(params.kappaQuery >= k, `${what}: a walk keeps at least k cells`);
+        assert.ok(params.k >= 2 * k - 1, `${what}: the walk follows at least 2k - 1 columns of the reference's lists`);
+        // The reference's own parameters are the search's rule at the columns the walk follows.
+        const { queries: _queries, kQuery: _kQuery, kappaQuery: _kappaQuery, epsilon: _epsilon, ...own } = params;
+        assert.deepEqual(own, neighborSearchParams({ cells, dimensions, k: params.k }), what);
+        if (before !== null) for (const name of ['k', 'kappa', 'join', 'trees', 'kappaQuery']) assert.ok(params[name] >= before[name], `${what}: ${name}`);
+        before = params;
+      }
+    }
+  }
+  for (const cells of [1, 2000, EXACT_BELOW_CELLS, 281099, 4e6]) {
+    assert.equal(neighborProgramFor(cells, EXACT_BELOW_QUERIES - 1), NEIGHBOR_EXACT, `${cells} reference cells`);
+    assert.equal(neighborProgramFor(cells, EXACT_BELOW_QUERIES), NEIGHBOR_SEARCH, `${cells} reference cells`);
+  }
 });

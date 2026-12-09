@@ -56,6 +56,12 @@
  * - `values` (eager or lazy): `{<hash>: <skeleton>}`.
  * - `journal` (lazy; `tracker`): one tracker's journal entries, JSON.
  * - `chat` (lazy; `tracker`, `conversation`): one conversation, JSON.
+ * - `figure` (lazy; `tracker`, `conversation`, `figure`, `mimeType`): the
+ *   picture of one figure of a conversation the file holds (its id among the
+ *   transcript's `figures`, `agent/chat/figures.js`), as the image's encoded
+ *   bytes (`FIGURE_IMAGE_TYPES`). A conversation's figures are kept as their
+ *   recipes; a file that carries its chats carries the pictures beside them,
+ *   so a person who opens it sees what the author saw.
  *
  * JSON chunks (`steps`, `parts`, `values`) are cut where their text passes
  * {@link CHUNK_TEXT_CHARS}, so no single string nears the page's longest
@@ -68,12 +74,14 @@
  * history accepts a step: every other value, the arrays and parts only steps'
  * parameters name (a step whose parameters need one comes with them still a
  * skeleton, and `readRest` gives them joined), the journal and the
- * conversations.
+ * conversations and their figures' pictures.
  *
  * **Untrusted input.** Every chunk is inflated to exactly its declared size;
  * every array is checked against its digest and every value against its hash
  * once joined; parts that name themselves or expand past what a page can
- * hold are refused before they are expanded; the trackers are checked whole
+ * hold are refused before they are expanded; a figure's picture is of a
+ * conversation the file holds, of one of that conversation's figures, and
+ * starts as its image type does; the trackers are checked whole
  * by the model's validators (`validateSession`); a value, an array or a part
  * nothing refers to, one a step needs that the file lacks, and trailing
  * bytes are refused. Nothing is applied before all of it passes.
@@ -136,7 +144,19 @@ const CHUNK_KEYS_BY_KIND = Object.freeze({
   values: CHUNK_BASE_KEYS,
   journal: Object.freeze([...CHUNK_BASE_KEYS, 'tracker']),
   chat: Object.freeze([...CHUNK_BASE_KEYS, 'tracker', 'conversation']),
+  figure: Object.freeze([...CHUNK_BASE_KEYS, 'tracker', 'conversation', 'figure', 'mimeType']),
 });
+
+/**
+ * The image types a figure's picture is carried as, each with the bytes its
+ * encoding starts with: JPEG (`agent/chat/figure-image.js` `encodeFigure`
+ * writes it in every engine). A picture of another type, or bytes that do
+ * not start as its type's, is a damaged file.
+ */
+const FIGURE_IMAGE_TYPES = Object.freeze({ 'image/jpeg': Object.freeze([0xff, 0xd8, 0xff]) });
+
+/** A figure's id in its conversation (`agent/chat/figures.js`: f1, f2, …). */
+const FIGURE_ID_PATTERN = /^f[1-9][0-9]*$/;
 /** No computed result: what a session of a dataset nothing was computed on names. */
 export const NO_COMPUTED = Object.freeze({ results: Object.freeze([]), scopes: Object.freeze({}) });
 
@@ -159,8 +179,12 @@ const NO_STALE = Object.freeze([]);
  * @param {{stale?: object[]}} manifest
  */
 export const staleOf = manifest => manifest.stale ?? NO_STALE;
-/** The kinds in the order a file holds them within a priority. */
-const KIND_ORDER = Object.freeze(['steps', 'parts', 'array', 'values', 'journal', 'chat']);
+/**
+ * The kinds in the order a file holds them within a priority. The golden
+ * session holds a chunk of each, and the packages' readers compare their own
+ * order with the golden's.
+ */
+export const KIND_ORDER = Object.freeze(['steps', 'parts', 'array', 'values', 'journal', 'chat', 'figure']);
 const ARRAY_ENCODINGS = Object.freeze(['raw', 'cell-set']);
 
 /**
@@ -364,6 +388,29 @@ export function namedComputed(history, valueOf, scope) {
   };
 }
 
+/** One key for a conversation of a tracker (and one of its figures). */
+function figureKey(tracker, conversation, figure = '') {
+  return `${tracker}\u0000${conversation}\u0000${figure}`;
+}
+
+/**
+ * Check a figure's picture against the conversation it belongs to: one of
+ * the transcript's figures (`figures: [{id, recipe}]`), its bytes starting
+ * as its image type's do (`FIGURE_IMAGE_TYPES`).
+ *
+ * @param {unknown} transcript - the conversation as the file holds it
+ * @param {{figure: string, mimeType: string, bytes: Uint8Array}} picture
+ * @param {string} label
+ */
+function assertFigurePicture(transcript, { figure, mimeType, bytes }, label) {
+  const figures = isPlainRecord(transcript) && Array.isArray(transcript.figures) ? transcript.figures : [];
+  if (!figures.some(entry => isPlainRecord(entry) && entry.id === figure)) throw invalid(`${label} is of figure ${figure}, which its conversation does not keep.`);
+  const signature = FIGURE_IMAGE_TYPES[mimeType];
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < signature.length || signature.some((byte, at) => bytes[at] !== byte)) {
+    throw invalid(`${label} is not an image of type ${mimeType}.`);
+  }
+}
+
 function assertTrackerRecord(record, index) {
   const label = `Session manifest tracker ${index}`;
   requireExactKeys(record, TRACKER_RECORD_KEYS, label);
@@ -390,11 +437,15 @@ function assertChunkRecord(entry, index) {
   }
   if (entry.codec === 'none' && entry.storedBytes !== entry.uncompressedBytes) throw invalid(`${label} is stored as it is, at another size.`);
   if (entry.kind === 'steps' && entry.priority !== 'eager') throw invalid(`${label}: steps are read first.`);
-  if ((entry.kind === 'journal' || entry.kind === 'chat') && entry.priority !== 'lazy') throw invalid(`${label}: a ${entry.kind} is read last.`);
-  if (['steps', 'journal', 'chat'].includes(entry.kind) && !HISTORY_ID_PATTERNS.tracker.test(entry.tracker)) {
+  if (['journal', 'chat', 'figure'].includes(entry.kind) && entry.priority !== 'lazy') throw invalid(`${label}: a ${entry.kind} is read last.`);
+  if (['steps', 'journal', 'chat', 'figure'].includes(entry.kind) && !HISTORY_ID_PATTERNS.tracker.test(entry.tracker)) {
     throw invalid(`${label} tracker must be a tracker id.`);
   }
-  if (entry.kind === 'chat') requireText(entry.conversation, `${label} conversation`);
+  if (entry.kind === 'chat' || entry.kind === 'figure') requireText(entry.conversation, `${label} conversation`);
+  if (entry.kind === 'figure') {
+    if (typeof entry.figure !== 'string' || !FIGURE_ID_PATTERN.test(entry.figure)) throw invalid(`${label} figure must be a figure id (f1, f2, …).`);
+    if (!Object.hasOwn(FIGURE_IMAGE_TYPES, entry.mimeType)) throw invalid(`${label} mimeType must be one of ${Object.keys(FIGURE_IMAGE_TYPES).join(', ')}.`);
+  }
   if (entry.kind === 'array') {
     const { type } = parseArrayDigest(entry.digest);
     if (!ARRAY_ENCODINGS.includes(entry.encoding) || (entry.encoding === 'cell-set' && type !== Uint32Array)) {
@@ -492,6 +543,15 @@ export function assertHistoryManifest(manifest) {
   }
   for (const entry of manifest.chunks) {
     if (['steps', 'journal', 'chat'].includes(entry.kind) && !named.has(entry.id)) throw invalid(`its chunk "${entry.id}" belongs to no tracker.`);
+  }
+  // A figure's picture belongs to a conversation the file holds, once.
+  const held = new Set(manifest.chunks.filter(entry => entry.kind === 'chat').map(entry => figureKey(entry.tracker, entry.conversation)));
+  const pictured = new Set();
+  for (const entry of manifest.chunks.filter(each => each.kind === 'figure')) {
+    if (!held.has(figureKey(entry.tracker, entry.conversation))) throw invalid(`its chunk "${entry.id}" is a figure of a conversation it does not hold.`);
+    const key = figureKey(entry.tracker, entry.conversation, entry.figure);
+    if (pictured.has(key)) throw invalid(`it holds the picture of figure ${entry.figure} of a conversation twice.`);
+    pictured.add(key);
   }
   // What it carries of computed results: arrays the file holds, the cells of a scope among its first chunks.
   const arrayChunk = new Map(manifest.chunks.filter(entry => entry.kind === 'array').map(entry => [entry.digest, entry]));
@@ -670,6 +730,38 @@ function reachOf(skeletons, parts) {
 }
 
 /**
+ * The figures' pictures a file is given, each checked against the
+ * conversation it belongs to (`assertFigurePicture`) and placed after the
+ * conversations: by tracker, by conversation in the tracker's order, by
+ * figure in the transcript's order.
+ *
+ * @param {Array<{id: string, chats: Array<[string, unknown]>}>} trackers
+ * @param {Array<{tracker: string, conversation: string, figure: string, mimeType: string, bytes: Uint8Array}>} figures
+ * @returns {Array<{at: {tracker: number, conversation: number, figure: number}, picture: object}>}
+ */
+function placedFigures(trackers, figures) {
+  if (!Array.isArray(figures)) throw new TypeError('A session file\'s figures are a list of pictures.');
+  const conversations = new Map();
+  trackers.forEach((tracker, t) => tracker.chats.forEach(([conversation, transcript], c) => {
+    conversations.set(figureKey(tracker.id, conversation), { at: { tracker: t, conversation: c }, transcript });
+  }));
+  const seen = new Set();
+  const placed = figures.map(picture => {
+    const held = conversations.get(figureKey(picture.tracker, picture.conversation));
+    const label = `The picture of figure ${picture.figure}`;
+    if (held === undefined) throw new RangeError(`${label} is of a conversation the file does not hold ("${picture.conversation}").`);
+    if (!Object.hasOwn(FIGURE_IMAGE_TYPES, picture.mimeType)) throw new TypeError(`${label} is of type ${picture.mimeType}; a file carries ${Object.keys(FIGURE_IMAGE_TYPES).join(', ')}.`);
+    const key = figureKey(picture.tracker, picture.conversation, picture.figure);
+    if (seen.has(key)) throw new RangeError(`${label} is given twice.`);
+    seen.add(key);
+    assertFigurePicture(held.transcript, picture, label);
+    const figure = held.transcript.figures.findIndex(entry => entry.id === picture.figure);
+    return { at: { ...held.at, figure }, picture };
+  });
+  return placed.sort((a, b) => a.at.tracker - b.at.tracker || a.at.conversation - b.at.conversation || a.at.figure - b.at.figure);
+}
+
+/**
  * Write a history as a format-4 session file.
  *
  * The history is what the share or save chose (`app/session/share-scope.js`
@@ -692,6 +784,7 @@ function reachOf(skeletons, parts) {
  *     read: ((id: string, element: {slot: string, key: string, modality: string|null}) => Promise<{parts: Record<string, ArrayBufferView>, literals: object}>)|null,
  *   },
  *   chrome?: {pressed: Record<string, string>},
+ *   figures?: Array<{tracker: string, conversation: string, figure: string, mimeType: string, bytes: Uint8Array}>,
  *   signal?: AbortSignal|null,
  * }} options - `app` and `actions`: `app-stamp.js`; `scope`: the model's `Scope`;
  *   `stale`: the model's `StaleStep` list, every step stale at its tracker's head as the history that
@@ -701,11 +794,13 @@ function reachOf(skeletons, parts) {
  *   carries their values (`carry`; else its recipe only), whether the active head mounts it
  *   (`shown`: its arrays are read first), the cells of every scope, and `read`, which answers one element whole
  *   (`AnnDataReaderClient.computedRead`; asked once an element, one at a time); `chrome`: the
- *   page chrome it carries outside its history (`assertPageChrome`; none by default)
+ *   page chrome it carries outside its history (`assertPageChrome`; none by default); `figures`:
+ *   the pictures of figures of the conversations it holds, each an encoded image
+ *   (`FIGURE_IMAGE_TYPES`), written after the conversations in their order (none by default)
  * @returns {Promise<Blob>}
  */
 export async function writeHistoryFile({
-  header, app, actions, scope, history, stale, valueOf, computed = { ...NO_COMPUTED, read: null }, chrome = NO_PAGE_CHROME, signal = null,
+  header, app, actions, scope, history, stale, valueOf, computed = { ...NO_COMPUTED, read: null }, chrome = NO_PAGE_CHROME, figures = [], signal = null,
 }) {
   // What a reader that cannot compare by part is told is stale: the writer says it, always (no default says "none").
   if (!Array.isArray(stale)) throw new TypeError('A session file names the steps stale at each head (stale: provenance.js staleSteps).');
@@ -842,6 +937,13 @@ export async function writeHistoryFile({
       }, encoder.encode(JSON.stringify(transcript)), signal));
     }
   }
+  for (const { at, picture } of placedFigures(history.trackers, figures)) {
+    throwIfAborted(signal);
+    stored.push(await storeChunk({
+      id: `figure/${at.tracker}/${at.conversation}/${picture.figure}`, kind: 'figure', tracker: picture.tracker,
+      conversation: picture.conversation, figure: picture.figure, mimeType: picture.mimeType, priority: 'lazy',
+    }, picture.bytes, signal));
+  }
   for (let index = 0; index < trackerSteps.length; index++) {
     const { tracker, journal } = trackerSteps[index];
     const record = {};
@@ -879,9 +981,10 @@ export async function writeHistoryFile({
  *   values are read by now (those the head mounts), `{id, scope, elements:
  *   [{slot, key, modality, role, literals, parts}]}` as the computed store
  *   takes an element back (`data/kept/computed-format.js` `specOfRead`).
- * - `readRest()` resolves `{values, chats, journals, params, computed}`:
+ * - `readRest()` resolves `{values, chats, figures, journals, params, computed}`:
  *   every other value, the conversations `{tracker, conversation,
- *   transcript}`, each tracker's journal `{tracker, journal}`, the joined
+ *   transcript}`, their figures' pictures `{tracker, conversation, figure,
+ *   mimeType, bytes}` (none unless the file carries them), each tracker's journal `{tracker, journal}`, the joined
  *   parameters and outcomes of the steps that had skeletons `{tracker, step,
  *   params, outcome}` (journal patches' steps come joined), and every other
  *   computed result the file carries the values of (`computed.results`). The
@@ -1051,6 +1154,12 @@ export async function openHistoryFile(source, { signal, onProgress }) {
       rest.journals.set(meta.tracker, journal);
     } else if (meta.kind === 'chat') {
       rest.chats.push({ tracker: meta.tracker, conversation: meta.conversation, transcript: parseJson(bytes, `the conversation "${meta.conversation}"`) });
+    } else if (meta.kind === 'figure') {
+      // Its conversation is read by now: every chat chunk comes before the figures (`KIND_ORDER`).
+      const chat = rest.chats.find(entry => entry.tracker === meta.tracker && entry.conversation === meta.conversation);
+      const picture = { tracker: meta.tracker, conversation: meta.conversation, figure: meta.figure, mimeType: meta.mimeType, bytes };
+      assertFigurePicture(chat.transcript, picture, `its chunk "${meta.id}"`);
+      rest.figures.push(picture);
     }
   }
 
@@ -1116,7 +1225,7 @@ export async function openHistoryFile(source, { signal, onProgress }) {
   async function readRest() {
     if (stage !== 'eager') throw new Error('A session file\'s lazy chunks are read after its eager ones, once.');
     stage = 'rest';
-    const rest = { journals: new Map(), chats: [] };
+    const rest = { journals: new Map(), chats: [], figures: [] };
     await readStage('lazy', (meta, bytes) => takeChunk(meta, bytes, rest));
     // The chunk stream ended where the manifest said, with no trailing bytes.
     const end = await iterator.next();
@@ -1163,7 +1272,7 @@ export async function openHistoryFile(source, { signal, onProgress }) {
     for (const name of partSkeletons.keys()) if (!used.has(name)) throw invalid('it holds a part nothing refers to.');
     for (const digest of arrays.keys()) if (!referencedArrays.has(digest)) throw invalid('it holds an array nothing refers to.');
     stage = 'done';
-    return { values: more, chats: rest.chats, journals, params, computed: { results: carriedResults() } };
+    return { values: more, chats: rest.chats, figures: rest.figures, journals, params, computed: { results: carriedResults() } };
   }
 
   return { manifest, readEager, readRest, cancel: reason => bundle.cancel(reason) };
@@ -1189,14 +1298,17 @@ export async function readHistoryFileManifest(source) {
  *
  * @param {Blob} source
  * @param {{signal?: AbortSignal|null}} [options]
- * @returns {Promise<{manifest: object, history: {dataset: object, activeTracker: string, trackers: object[]}, values: Map<string, unknown>}>}
+ * @returns {Promise<{manifest: object, history: {dataset: object, activeTracker: string, trackers: object[]}, values: Map<string, unknown>,
+ *   figures: Array<{tracker: string, conversation: string, figure: string, mimeType: string, bytes: Uint8Array}>}>}
  */
 export async function readHistoryFile(source, { signal = null } = {}) {
   const file = await openHistoryFile(source, { signal, onProgress: null });
   try {
     const eager = await file.readEager();
     const rest = await file.readRest();
-    return { manifest: file.manifest, ...assembleHistory(eager, rest), values: new Map([...eager.values, ...rest.values]) };
+    return {
+      manifest: file.manifest, ...assembleHistory(eager, rest), values: new Map([...eager.values, ...rest.values]), figures: rest.figures,
+    };
   } catch (error) {
     await file.cancel(error);
     throw error;

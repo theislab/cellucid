@@ -2,12 +2,12 @@
 
 **Owns:** Cellucid's own chat with an agent (Claude, or OpenAI's models), with the person's API
 key, in the tab: the conversation, one agent turn, the context rule, the keys, the transcript as
-shown, what the empty chat offers, the chat as Markdown, and whether a saved session carries the
-conversations.
+shown, the figures a reply shows, what the empty chat offers, the chat as Markdown, and whether a
+saved session carries the conversations.
 
 | Module | What it is |
 | --- | --- |
-| `index.js` | `initAgentChat({dom, actions, presence})`: the bar's controls and settings, sending a message, following the history it keeps the conversation with |
+| `index.js` | `initAgentChat({dom, actions, presence, computed})`: the bar's controls and settings, sending a message, following the history it keeps the conversation with |
 | `conversation.js` | pure: a conversation (append only), what a model is sent (`modelMessages`), what the history keeps (`transcriptOf`), continuing a kept one (`conversationFrom`; one kept mid-turn has its calls answered, `closeInterrupted`), one a save or a share takes during a turn ended as saved and its turns marked received (`transcriptForSave`; a received turn offers no Try again, `offersRetry`, and its question no choices), tokens (`usageOf`, every call) and what left the browser (`sentOf`) per turn |
 | `agent-loop.js` | `runAgentTurn`: model call → tool calls (`bridge/tool-call.js`) → results → … ; the effort, the token budget, Stop, waiting out a busy provider, a conversation too long |
 | `context.js` | pure: the context budget (the model's own window) and the summarizing rule |
@@ -15,9 +15,13 @@ conversations.
 | `preferences.js` | what this browser remembers (`cellucid:agent-chat`): provider, model per provider, effort per model, the person's instructions, the token budget, open |
 | `transcript-view.js` | the conversation drawn: messages (Edit, Copy), Markdown replies, a compact row per tool call (Show its step; interrupted when the page closed before it finished) with the model's note before it (`progress`), a long turn's summary row (a disclosure), notes (Try again), turn footers (steps, Sent, Undo turn); a streamed piece costs the same however long the chat or the reply |
 | `work.js` | pure: a turn's work as shown: each call named by what it was about (a read by its action's `describe(args)`, a running or refused call by its title and the names in its arguments, `subjectOf`), and the fold of a turn with more than `LIVE_ROWS` calls (`turnFoldOf`: ended, its answer and what went wrong; running, its latest calls) with the summary's words |
-| `export.js` | pure: the chat as Markdown (Export; every call, named as its row is; raw HTML escaped and script links left as text, `markdownSafe`), a turn as a short note (what it asked, its steps, why) |
+| `export.js` | the chat as Markdown (Export; every call, named as its row is; raw HTML escaped and script links left as text, `markdownSafe`; each figure a reply shows as its picture's file and its recipe line), with its figures' pictures a ZIP (`conversationArchive`); a turn as a short note (what it asked, its steps, why) |
 | `suggestions.js` | the first prompts the empty chat offers, from the dataset shown |
-| `markdown.js` | a reply's Markdown as elements, text nodes only; a streamed reply redraws only the blocks that changed (`createMarkdownStream`) |
+| `markdown.js` | a reply's Markdown as elements, text nodes only; a line `![what it shows](figure:f3)` as its figure's card (the `figure` hook), any other image Markdown as its text; a streamed reply redraws only the blocks that changed (`createMarkdownStream`) |
+| `figures.js` | a picture a tool returned, numbered by the conversation (`f1`, `f2`, …; `takeFigure`, the id told to the model after the result) and kept as its recipe: the read and its target, its size, the step and the hash of each state domain it depends on (`FIGURE_KINDS`, a per-view domain at its own view, and each kind's picture read, the only action a recipe may name: `isFigureRecipe`, refused when a conversation is read and never drawn); where it stands against the history shown (`figureStanding`); drawn again by its read (`drawFigure`); the images held in memory with the background each stood on, counted, else one a session file brought (`createFigureStore`) |
+| `figure-image.js` | a figure's picture as it leaves the page: the one encoder (`encodeFigure`: JPEG 0.85 on the background it stood on), and which picture an export or a share carries (`createFigurePictures`: held, drawn again while live, for an export drawn at its step; else why not) |
+| `figure-card.js` | a figure in a reply as a card: its picture (drawn again by its read, lazily, while live; a diagnostic's drawn once its result's values are made here, whoever makes them, told by the computed data's mounts), caption, one status line (Show step, Make, Try again) and (i) |
+| `figure-modal.js` | a card opened: the picture large in the analysis plots' expanded view (`analysis/ui/components/modal.js`), drawn at its size while live, its PNG |
 | `selection.js` | the selection attached to a message: a reference to the highlighted cells of the active page (its name, groups, counts), never the cells; the chip's words; what the model is told (names as data) |
 | `ask.js` | the chat's own tool, a question with 2–5 choices (`ask_person`, strict for both providers): checked, answered at once, the turn ends; the question still waiting (`pendingQuestion`) |
 
@@ -48,8 +52,16 @@ note. Every call counts: a try that failed or was stopped after the provider beg
 the summarizer's calls, are carried by the next message or note of the turn (`otherCalls`), so the
 tokens shown and the budget count them.
 
+**Figures.** A picture a tool returns (its result schema holds an image) is a figure of the
+conversation: the model is told its id after the result and shows it with `![what it shows](figure:f3)`
+on a line of its own. The conversation keeps the figure as a recipe, never its pixels; this page holds
+its image while the conversation is shown. A card is live while every state domain the figure depends
+on hashes as when it was drawn, and only then draws it again (after a reload, and with the theme), by
+dispatching its read: the one drawing path. Otherwise it says why ("Of step 12 · changed since", with
+Show step 12).
+
 **Kept with the history:** after every message, `history.setChat(tracker, id, transcript)` (no
-providers' reasoning, no pictures). The chat belongs to the tab; a history to its dataset, so
+providers' reasoning, no pictures; transcript schema 2, its `figures` as recipes). The chat belongs to the tab; a history to its dataset, so
 another tracker, dataset or loaded session shows its latest conversation (or a new one). Messages
 and steps find each other through `../history-link.js` only. What a running turn does when the
 dataset changes, and how a conversation kept mid-turn is answered (`closeInterrupted`), is
@@ -66,6 +78,9 @@ developer doc 32, "Conversations and the history"
   bound to its conversation; a prompt cache to an unchanged prefix).
 - A key goes only to its provider, never into the DOM after it is entered, the history, a session
   file or the URL.
+- Figure ids are the conversation's, never the read's: the read's result is what any agent receives.
+  A card loads nothing from outside the page (its image is a Blob of this page).
 
-**Tests:** `tests/agent-chat.test.mjs`, `tests/browser/agent-chat.spec.mjs`,
+**Tests:** `tests/agent-chat.test.mjs`, `tests/agent-figures.test.mjs`, `tests/browser/agent-chat.spec.mjs`,
+`tests/browser/agent-figure-cards.spec.mjs`,
 `tests/browser/agent-chat-features.spec.mjs`, `tests/browser/live-agents/`.

@@ -86,19 +86,56 @@
  * cells counted are the others, its scores are NaN (`noTotal`). A zero
  * total gives a cell of zeros, centred like any other.
  *
+ * **The centre and the scale are outputs** (`means`, and with `scale`
+ * `stds`): each gene's mean of the values the components are of, and the
+ * divisor it was scaled by (its standard deviation, ddof 1; 1 for a gene
+ * that never varies, as scanpy's `pp.scale` records one), the bits the
+ * products and the scores used. With them and the loadings, another
+ * matrix's cells are put on the same components (the projection, below),
+ * and this run's own cells are put back on their scores bit for bit.
+ *
+ * **The projection** (`mode: 'project'`): each cell's scores on `k` given
+ * loadings, `X̃V` with `X̃` the cell's values on the stream's genes, made
+ * as above (`log1p`, `norm` or `stored`; Pearson residuals are not
+ * projected: they are of the reference's gene totals and θ) and centred and
+ * scaled as `center` says: by given means (`given`, and with `scale` given
+ * divisors), by the stream's own moments (`own`, and with `scale` its own
+ * divisors, both outputs), or not centred (`none`, with `scale` given
+ * divisors). The scores are those of the components (`scoreRows`,
+ * `scoreCells`): each cell's sum in ascending stream gene of `x·(w·V)`, less
+ * `μᵀ(w·V)` summed a gene group at a time in group order, implicitly
+ * centred, float32. So the loadings, means and divisors a run of the
+ * components made, given back over the same stream, give its scores bit for
+ * bit; given or own, the same means give the same bits. The moments are a
+ * traversal of their own where the scores need the divisors first (by
+ * cells, always; by genes, with `scale`), else they are summed beside the
+ * scores, whose rows by genes are float64 until the centring is known; the
+ * scores' traversal counts the entries' kinds where no moments do. A given
+ * loading, mean or divisor that is not a finite number (a divisor below 0)
+ * ends the run before its traversal (`givenUnusable`); 0 as a divisor, as
+ * a gene that never varies, leaves the gene as it is.
+ *
  * Inputs: `totals` (f64 at scope rows; `log1p`, `norm` and `pearson`),
  * `geneTotal` (f64, each selected gene's total over the scope's cells;
- * `pearson`), `genes` (i32, each selected gene's var position: the start's
- * draws), `scopeRow` (u32, one a pass row, or none when pass rows are the
- * scope's order), the stream `X` over the selected genes (with groups: the
- * union of the groups' genes, ascending); with groups, `groupOf` (i32 at
- * scope rows: a cell's group, −1 for none) and `member` (i32, one a stream
- * gene and a group, gene-major: the gene's place among its group's genes,
- * −1 where the group does not select it). Outputs: `scores` (f32, n × k at
- * scope rows: a cell's row in its group's components, NaN past them),
- * `loadings` (f64, one block of `Gmost × k` a group, a row a gene of the
- * group's in its order), `variance`, `ratio` (f64, k a group: NaN past its
- * components); with groups, `ranks` (i32, the components each group holds).
+ * `pearson`; not an input of a projection), `genes` (i32, each selected
+ * gene's var position: the start's draws; not an input of a projection,
+ * which draws nothing), `scopeRow` (u32, one a pass row, or none
+ * when pass rows are the scope's order), the stream `X` over the selected
+ * genes (with groups: the union of the groups' genes, ascending); with
+ * groups, `groupOf` (i32 at scope rows: a cell's group, −1 for none) and
+ * `member` (i32, one a stream gene and a group, gene-major: the gene's place
+ * among its group's genes, −1 where the group does not select it); in a
+ * projection, `basis` (f64, `G × k`: each stream gene's loadings, a gene the
+ * loadings do not hold a row of 0), `givenMeans` (f64, one a stream gene;
+ * `given` only) and `givenStds` (f64, one a stream gene; with `scale`,
+ * unless `own`). Outputs: `scores` (f32, n × k at scope rows: a cell's row
+ * in its group's components, NaN past them), `loadings` (f64, one block of
+ * `Gmost × k` a group, a row a gene of the group's in its order), `variance`,
+ * `ratio` (f64, k a group: NaN past its components), `means` (f64, one block
+ * of `Gmost` a group, laid as the loadings' rows, NaN past its genes) and
+ * with `scale` `stds` (the same); with groups, `ranks` (i32, the components
+ * each group holds). A projection's outputs are its `scores`, and with
+ * `own` its `means` (and with `scale` its `stds`), one a stream gene.
  *
  * @module numerics/programs/pca-krylov
  */
@@ -117,7 +154,7 @@ import { BY_CELLS, BY_GENES } from '../pass/cuts.js';
 import {
   CELL_GRAIN, geneRunEnd, geneRunFirst, grainEnd, grainFirst, grainsOf, groupEnd, groupFirst, groupsOf, rowUnitEnd, rowUnitFirst,
 } from '../pass/grain.js';
-import { addEntryKinds, ENTRY_COUNTERS } from '../pass/kinds.js';
+import { addEntryKinds, ENTRY_COUNTERS, entryKind } from '../pass/kinds.js';
 import { addMoment, finishMoments, MOMENT_WIDTH } from '../pass/moments.js';
 import { pearsonResidual } from '../pass/pearson.js';
 import { knownTotal } from '../pass/sums.js';
@@ -134,6 +171,12 @@ const LOG1P = 0;
 const PEARSON = 1;
 const STORED = 2;
 const NORM = 3;
+
+/** What a run makes: the components of the stream (the default), or the stream's cells projected on given ones. */
+const PCA_MODES = Object.freeze(['components', 'project']);
+
+/** How a projection centres each gene, and scales it with `scale`: by given numbers, by the stream's own, or not centred. */
+const PROJECT_CENTRES = Object.freeze(['given', 'own', 'none']);
 
 /**
  * Krylov products after the start: the fewest that meet the bars against
@@ -275,13 +318,17 @@ export const PCA_KRYLOV = defineProgram({
   wasm: false,
   streams: {
     // By cells: the moments, the q + 1 products, the scores. By genes: two traversals a product, the moments beside
-    // the first (unless scaling needs them before it), the scores.
-    X: { traversals: S => (S.orientation === BY_CELLS ? S.q + 3 : 2 * (S.q + 1) + 1 + S.ownMoments) },
+    // the first (unless scaling needs them before it), the scores. A projection: its moments where they have a
+    // traversal of their own, then the scores.
+    X: { traversals: S => (S.project === 1 ? S.ownMoments + 1 : S.orientation === BY_CELLS ? S.q + 3 : 2 * (S.q + 1) + 1 + S.ownMoments) },
   },
   shape: (params, lengths, { X }) => {
     const refuse = message => {
       throw new TypeError(`Program 'pca-krylov': ${message}`);
     };
+    const mode = params.mode ?? 'components';
+    if (!PCA_MODES.includes(mode)) refuse(`mode is one of ${PCA_MODES.join(', ')}, not ${String(mode)}.`);
+    if (mode === 'project') return projectShape(params, lengths, X, refuse);
     const { k, l, q } = params;
     const values = PCA_VALUES.indexOf(params.values);
     if (values < 0) refuse(`values is one of ${PCA_VALUES.join(', ')}, not ${String(params.values)}.`);
@@ -308,10 +355,10 @@ export const PCA_KRYLOV = defineProgram({
     // Each group is laid at the largest group's genes (`Gp`); without groups, the run's one problem holds every gene.
     const Gp = grouping === null ? G : grouping.genesMost;
     return {
-      ...pass, k, l, q, m, values, normalised, pearson, scale, center: params.zeroCenter === false ? 0 : 1, made,
+      ...pass, project: 0, k, l, q, m, values, normalised, pearson, scale, center: params.zeroCenter === false ? 0 : 1, made,
       byGenes, grains: grainsOf(n), groups: groupsOf(Gp),
       // By genes, the moments share product 0's first traversal, unless scaling needs each gene's spread before it.
-      ownMoments: byGenes === 1 ? scale : 1,
+      moments: 1, ownMoments: byGenes === 1 ? scale : 1, own: 0, given: 0, kindsInScores: 0,
       ownedUnits: byGenes * X.rowUnits, foldUnits: Math.ceil(m / FOLD_ROWS),
       grouped, cellGroups: grouping === null ? 1 : grouping.count, Gp,
       // A number a pass row: its factor or total, or (stored values in groups) 0 for a cell of a group, NaN for none.
@@ -325,11 +372,21 @@ export const PCA_KRYLOV = defineProgram({
     const { n, G, k, l, m, Gp } = S;
     const P = S.cellGroups;
     const pearsonN = S.pearson * n;
+    // The Krylov iteration's own buffers: none in a projection.
+    const krylov = 1 - S.project;
     return {
       ...streamBuffers(S, 'X'),
       totals: { type: 'f64', length: S.normalised * n, role: 'input' },
-      geneTotal: { type: 'f64', length: S.pearson * G, role: 'input' },
-      genes: { type: 'i32', length: G, role: 'input' },
+      ...(S.project === 1
+        ? {
+          basis: { type: 'f64', length: G * k, role: 'input' },
+          givenMeans: { type: 'f64', length: S.given * G, role: 'input' },
+          givenStds: { type: 'f64', length: S.scale * (1 - S.own) * G, role: 'input' },
+        }
+        : {
+          geneTotal: { type: 'f64', length: S.pearson * G, role: 'input' },
+          genes: { type: 'i32', length: G, role: 'input' },
+        }),
       ...(S.grouped === 1
         ? {
           groupOf: { type: 'i32', length: n, role: 'input' },
@@ -353,53 +410,62 @@ export const PCA_KRYLOV = defineProgram({
       A: { type: 'f64', length: pearsonN * l, role: 'state' },
       // By (stream gene, group), gene-major, as the traversals write them: each gene's moments (`pass/moments.js`), then
       // its mean and variance; its scale. Each group's gene groups' variances.
-      mom: { type: 'f64', length: G * P * MOMENT_WIDTH, role: 'state' },
-      w: { type: 'f64', length: G * P, role: 'state' },
-      groupVariance: { type: 'f64', length: P * S.groups, role: 'state' },
+      mom: { type: 'f64', length: S.moments * G * P * MOMENT_WIDTH, role: 'state' },
+      w: { type: 'f64', length: S.moments * G * P, role: 'state' },
+      groupVariance: { type: 'f64', length: krylov * P * S.groups, role: 'state' },
       // The Krylov basis, by group then block (block b of group g, its gene i, column j at basisAt(g, b) + i·l + j), and
       // which columns live (group g's at g·m).
-      Q: { type: 'f64', length: P * (S.q + 1) * Gp * l, role: 'state' },
-      live: { type: 'u8', length: P * m, role: 'state' },
+      Q: { type: 'f64', length: krylov * P * (S.q + 1) * Gp * l, role: 'state' },
+      live: { type: 'u8', length: krylov * P * m, role: 'state' },
       // A product's block as the values' genes read it (scaled), its centring, by group.
-      Bx: { type: 'f64', length: P * Gp * l, role: 'state' },
-      groupMean: { type: 'f64', length: P * S.groups * l, role: 'state' },
-      mean: { type: 'f64', length: P * l, role: 'state' },
+      Bx: { type: 'f64', length: krylov * P * Gp * l, role: 'state' },
+      groupMean: { type: 'f64', length: krylov * P * S.groups * l, role: 'state' },
+      mean: { type: 'f64', length: krylov * P * l, role: 'state' },
       // A product's answer as its traversals sum it, by (stream gene, group), gene-major; then closed, by group.
-      Zstream: { type: 'f64', length: G * P * l, role: 'state' },
-      Z: { type: 'f64', length: P * Gp * l, role: 'state' },
-      grainSum: { type: 'f64', length: S.grains * P * l, role: 'state' },
-      sum: { type: 'f64', length: P * l, role: 'state' },
+      Zstream: { type: 'f64', length: krylov * G * P * l, role: 'state' },
+      Z: { type: 'f64', length: krylov * P * Gp * l, role: 'state' },
+      grainSum: { type: 'f64', length: krylov * S.grains * P * l, role: 'state' },
+      sum: { type: 'f64', length: krylov * P * l, role: 'state' },
       // Products over genes, a gene group at a time, folded in group order; all by group.
-      groupPart: { type: 'f64', length: P * S.groups * m * l, role: 'state' },
-      groupNorm: { type: 'f64', length: P * S.groups * l, role: 'state' },
-      P: { type: 'f64', length: P * m * l, role: 'state' },
-      T: { type: 'f64', length: P * m * m, role: 'state' },
-      Q1: { type: 'f64', length: P * Gp * l, role: 'state' },
-      dead: { type: 'u8', length: P * l, role: 'state' },
+      groupPart: { type: 'f64', length: krylov * P * S.groups * m * l, role: 'state' },
+      groupNorm: { type: 'f64', length: krylov * P * S.groups * l, role: 'state' },
+      P: { type: 'f64', length: krylov * P * m * l, role: 'state' },
+      T: { type: 'f64', length: krylov * P * m * m, role: 'state' },
+      Q1: { type: 'f64', length: krylov * P * Gp * l, role: 'state' },
+      dead: { type: 'u8', length: krylov * P * l, role: 'state' },
       // Rayleigh–Ritz: the eigenvectors on the basis, the values, the loadings and what the sign rule reads; by group.
-      W: { type: 'f64', length: P * m * k, role: 'state' },
-      lambda: { type: 'f64', length: P * k, role: 'state' },
-      V: { type: 'f64', length: P * Gp * k, role: 'state' },
+      W: { type: 'f64', length: krylov * P * m * k, role: 'state' },
+      lambda: { type: 'f64', length: krylov * P * k, role: 'state' },
+      V: { type: 'f64', length: krylov * P * Gp * k, role: 'state' },
+      // The loadings as the values' genes read them (scaled), what the scores multiply; their centring, by gene group
+      // then folded, by group.
       Vx: { type: 'f64', length: P * Gp * k, role: 'state' },
-      groupBest: { type: 'f64', length: P * S.groups * 2 * k, role: 'state' },
+      groupBest: { type: 'f64', length: krylov * P * S.groups * 2 * k, role: 'state' },
       groupMeanV: { type: 'f64', length: P * S.groups * k, role: 'state' },
-      sign: { type: 'f64', length: P * k, role: 'state' },
+      sign: { type: 'f64', length: krylov * P * k, role: 'state' },
       meanV: { type: 'f64', length: P * k, role: 'state' },
       // By genes: each pass row's product, owned by its row unit (the scores' sums at the end). By cells: a block's rows.
       Y: { type: 'f64', length: S.ownedUnits * S.rowUnit * l, role: 'state', owned: { by: S.ownedUnits, row: S.byGenes === 1 ? S.rowUnit * l : 1 } },
-      Yb: { type: 'f64', length: (1 - S.byGenes) * S.blockMajors * l, role: 'state' },
+      Yb: { type: 'f64', length: krylov * (1 - S.byGenes) * S.blockMajors * l, role: 'state' },
       passScores: { type: 'f32', length: (1 - S.byGenes) * S.permuted * n * k, role: 'state' },
       lane: { type: 'f64', length: l, role: 'scratch' },
       // The work of the start's and each product's QR decompositions (`householderQrWorkLength`: a work for more rows
       // serves fewer, so the largest group's serves every group).
-      qr: { type: 'f64', length: householderQrWorkLength(Gp, l), role: 'scratch' },
+      qr: { type: 'f64', length: krylov * householderQrWorkLength(Gp, l), role: 'scratch' },
       // The Rayleigh–Ritz step: the basis's live columns, and the work of its eigen problem (`symmetricEigenWorkLength`).
-      columns: { type: 'i32', length: m, role: 'scratch' },
-      eigen: { type: 'f64', length: symmetricEigenWorkLength(m), role: 'scratch' },
+      columns: { type: 'i32', length: krylov * m, role: 'scratch' },
+      eigen: { type: 'f64', length: krylov * symmetricEigenWorkLength(m), role: 'scratch' },
       scores: { type: 'f32', length: n * k, role: 'output', row: k },
-      loadings: { type: 'f64', length: P * Gp * k, role: 'output', over: 'V' },
-      variance: { type: 'f64', length: P * k, role: 'output' },
-      ratio: { type: 'f64', length: P * k, role: 'output' },
+      ...(S.project === 1
+        ? {}
+        : {
+          loadings: { type: 'f64', length: P * Gp * k, role: 'output', over: 'V' },
+          variance: { type: 'f64', length: P * k, role: 'output' },
+          ratio: { type: 'f64', length: P * k, role: 'output' },
+        }),
+      // Each gene's mean and divisor, of the moments a run summed (`centres`): by group, laid as the loadings' rows.
+      means: { type: 'f64', length: S.moments * P * Gp, role: 'output' },
+      stds: { type: 'f64', length: S.moments * S.scale * P * Gp, role: 'output' },
       ...(S.grouped === 1 ? { ranks: { type: 'i32', length: P, role: 'output' } } : {}),
     };
   },
@@ -716,6 +782,103 @@ export const PCA_KRYLOV = defineProgram({
         groupVariance[u] = sum;
       },
     },
+    // Each group's genes' means, and with scale their divisors (the standard deviation, 1 for a gene that never varies),
+    // in its genes' order: a gene group of a group a unit, NaN past the group's genes.
+    centres: {
+      units: S => S.cellGroups * S.groups,
+      scratch: [],
+      sends: (S, b) => b.means + b.stds,
+      writes: (S, a, u, P, into) => {
+        const g = groupOfUnit(S, u);
+        const gg = geneGroupOfUnit(S, u);
+        into.write('means', g * S.Gp + groupFirst(S, gg), g * S.Gp + localEnd(S, S.Gp, gg));
+        if (S.scale === 1) into.write('stds', g * S.Gp + groupFirst(S, gg), g * S.Gp + localEnd(S, S.Gp, gg));
+      },
+      run(c, u) {
+        const { S, params, v } = c;
+        const { mom, means, stds } = v;
+        const g = groupOfUnit(S, u);
+        const gg = geneGroupOfUnit(S, u);
+        const genes = groupGenes(S, params, g);
+        const to = localEnd(S, S.Gp, gg);
+        for (let i = groupFirst(S, gg); i < to; i++) {
+          const at = g * S.Gp + i;
+          if (i >= genes) {
+            means[at] = NaN;
+            if (S.scale === 1) stds[at] = NaN;
+            continue;
+          }
+          const moments = ((S.grouped === 1 ? v.geneOf[g * S.Gp + i] : i) * S.cellGroups + g) * MOMENT_WIDTH;
+          means[at] = mom[moments];
+          if (S.scale === 1) {
+            // The divisor the moments' scale is of (`moments`: w = 1 / spread, 1 for a spread of 0 or none).
+            const spread = Math.sqrt(mom[moments + 1]);
+            stds[at] = spread > 0 ? spread : 1;
+          }
+        }
+      },
+    },
+    // A projection's loadings as the values read them, Vx = w·V, w each gene's scale (1 / its divisor, 1 without scale,
+    // for a divisor of 0 and for a gene of no spread): a gene group a unit. Answers the given numbers it cannot use (a
+    // loading or a mean that is not finite, a divisor that is not finite or is below 0).
+    project: {
+      units: S => S.project * S.groups,
+      scratch: [],
+      sends: (S, b) => b.Vx,
+      partial: 1,
+      writes: (S, a, u, P, into) => into.write('Vx', groupFirst(S, u) * S.k, groupEnd(S, u) * S.k),
+      run(c, u) {
+        const { S, v } = c;
+        const { k } = S;
+        const { basis, Vx } = v;
+        let unusable = 0;
+        for (let i = groupFirst(S, u); i < groupEnd(S, u); i++) {
+          let w = 1;
+          if (S.scale === 1 && S.own === 1) w = v.w[i];
+          else if (S.scale === 1) {
+            const divisor = v.givenStds[i];
+            if (!(divisor >= 0 && divisor < Infinity)) unusable++;
+            w = divisor > 0 ? 1 / divisor : 1;
+          }
+          if (S.given === 1 && v.givenMeans[i] - v.givenMeans[i] !== 0) unusable++;
+          for (let j = 0; j < k; j++) {
+            const loading = basis[i * k + j];
+            if (loading - loading !== 0) unusable++;
+            Vx[i * k + j] = w * loading;
+          }
+        }
+        c.part[0] = unusable;
+      },
+    },
+    // A projection's centring μᵀ(w·V), μ the given means or the stream's own: a gene group's part a unit, its genes in
+    // order (as the components' `loadings` sums its own).
+    projectMean: {
+      units: S => S.project * S.center * S.groups,
+      scratch: [],
+      sends: (S, b) => b.groupMeanV,
+      writes: (S, a, u, P, into) => into.write('groupMeanV', u * S.k, (u + 1) * S.k),
+      run(c, u) {
+        const { S, v } = c;
+        const { k } = S;
+        const { Vx, groupMeanV } = v;
+        groupMeanV.fill(0, u * k, (u + 1) * k);
+        for (let i = groupFirst(S, u); i < groupEnd(S, u); i++) {
+          const mu = S.own === 1 ? v.mom[i * MOMENT_WIDTH] : v.givenMeans[i];
+          for (let j = 0; j < k; j++) groupMeanV[u * k + j] += mu * Vx[i * k + j];
+        }
+      },
+    },
+    // A projection's centring, its gene groups' parts folded in group order (as the components' `signs` folds its own).
+    projectFold: {
+      units: S => S.project * S.center,
+      scratch: [],
+      sends: (S, b) => b.meanV,
+      writes: (S, a, u, P, into) => into.write('meanV', 0, S.k),
+      run(c) {
+        const { S, v } = c;
+        for (let j = 0; j < S.k; j++) v.meanV[j] = sumOfParts(v.groupMeanV, S.groups, S.k, j);
+      },
+    },
     // A product's block as the values read it (Bx = W·Bᵢ); with `a[1]`, the centring's parts μᵀBx.
     basis: {
       units: S => S.cellGroups * S.groups,
@@ -963,7 +1126,7 @@ export const PCA_KRYLOV = defineProgram({
       sends: () => 0,
       writes: (S, a, u, P, into) => into.write('Y', u * S.rowUnit * S.l, (u + 1) * S.rowUnit * S.l),
       run(c, u, a) {
-        productRows(c, u, a, c.v.Bx, c.S.l);
+        productRows(c, u, a, c.v.Bx, c.S.l, false);
       },
     },
     // By genes: row unit u's rows of Y centred, Ỹ = Y + H − μᵀBx of the row's group (0 for a cell left out), and each
@@ -1300,7 +1463,7 @@ export const PCA_KRYLOV = defineProgram({
     signs: {
       units: S => S.cellGroups,
       scratch: [],
-      sends: (S, b) => b.sign + b.meanV + b.variance + b.ratio,
+      sends: (S, b) => b.sign + b.meanV + (b.variance ?? 0) + (b.ratio ?? 0),
       writes: (S, a, u, P, into) => {
         into.write('sign', u * S.k, (u + 1) * S.k);
         into.write('meanV', u * S.k, (u + 1) * S.k);
@@ -1365,13 +1528,15 @@ export const PCA_KRYLOV = defineProgram({
     },
     // By cells, the scores: unit u is a grain of the block; each row's X·(W·V) (+ H, Pearson's cells' part of no entry)
     // − μᵀ(W·V) in its group's components, float32, NaN for a cell left out and past its group's components; at scope
-    // rows directly where pass rows are the scope's order, else at pass rows for `place`.
+    // rows directly where pass rows are the scope's order, else at pass rows for `place`. Where no moments read the
+    // stream (a projection's given centre), the kinds of its rows' entries.
     scoreRows: {
       stream: 'X',
       reads: (S, a, u, P, into) => grainReads(S, a, u, P.X, into),
       units: S => (1 - S.byGenes) * S.blockUnits,
       scratch: ['lane'],
       sends: S => 4 * S.k * Math.min(S.n, S.blockMajors),
+      partial: ENTRY_COUNTERS.length,
       writes: (S, a, u, P, into) => {
         const grain = grainOf(P.X, blockOf(S, a[0]), u);
         if (grain >= 0) into.write(S.permuted === 1 ? 'passScores' : 'scores', grainFirst(S, grain) * S.k, grainEnd(S, grain) * S.k);
@@ -1389,6 +1554,7 @@ export const PCA_KRYLOV = defineProgram({
         const to = grainEnd(S, grain);
         for (let row = grainFirst(S, grain); row < to; row++) {
           const local = row - head[0];
+          if (S.kindsInScores === 1) addEntryKinds(c.part, 0, val, ptr[local], ptr[local + 1]);
           const number = S.numbered === 1 ? cell[row] : 0;
           if (number !== number) {
             for (let j = 0; j < k; j++) out[row * k + j] = NaN;
@@ -1414,7 +1580,8 @@ export const PCA_KRYLOV = defineProgram({
         }
       },
     },
-    // By genes, the scores' traversal: row unit u owns its rows of Y and adds x·(W·V) of each gene of the block.
+    // By genes, the scores' traversal: row unit u owns its rows of Y and adds x·(W·V) of each gene of the block; where no
+    // moments read the stream (a projection's given centre), it counts the kinds of its rows' entries.
     scoreCells: {
       stream: 'X',
       reads: (S, a, u, P, into) => rowUnitReads(S, u, into),
@@ -1422,9 +1589,10 @@ export const PCA_KRYLOV = defineProgram({
       units: S => S.ownedUnits,
       scratch: [],
       sends: () => 0,
+      partial: ENTRY_COUNTERS.length,
       writes: (S, a, u, P, into) => into.write('Y', u * S.rowUnit * S.l, (u + 1) * S.rowUnit * S.l),
       run(c, u, a) {
-        productRows(c, u, a, c.v.Vx, c.S.k);
+        productRows(c, u, a, c.v.Vx, c.S.k, c.S.kindsInScores === 1);
       },
     },
     // Pass rows to scope rows: by genes, each row's sums (+ H) less its group's centring, float32 (NaN for a cell left
@@ -1458,6 +1626,7 @@ export const PCA_KRYLOV = defineProgram({
     },
   },
   *plan(S) {
+    if (S.project === 1) return yield* projectPlan(S);
     const B = S.blocks;
     const byCells = S.orientation === BY_CELLS;
     let traversal = 0;
@@ -1491,6 +1660,7 @@ export const PCA_KRYLOV = defineProgram({
       if (notCounts() > 0) return { summary: summary(0, groups) };
       yield ['moments', known, groups];
       yield ['variances'];
+      yield ['centres'];
     }
     for (let i = 0; i <= S.q; i++) {
       const fused = S.ownMoments === 0 && i === 0;
@@ -1517,6 +1687,7 @@ export const PCA_KRYLOV = defineProgram({
           if (notCounts() > 0) return { summary: summary(0, groups) };
           yield ['moments', known, groups];
           yield ['variances'];
+          yield ['centres'];
           if (S.center === 1) {
             yield ['centring'];
             yield ['foldMean'];
@@ -1553,6 +1724,7 @@ export const PCA_KRYLOV = defineProgram({
     return { summary: summary(rank, groups) };
   },
   work: S => {
+    if (S.project === 1) return projectWork(S);
     const { n, G, l, q, m, k } = S;
     const P = S.cellGroups;
     // A product multiplies each entry of a cell in a gene its group reads (with groups, the stream's entries in
@@ -1607,6 +1779,7 @@ export const PCA_KRYLOV = defineProgram({
       { phase: 'census', count: S.grouped * n, calls: S.grouped },
       { phase: 'moments', count: G * P, calls: 1 },
       { phase: 'variances', count: S.genesSum, calls: 1 },
+      { phase: 'centres', count: S.genesSum, calls: 1 },
       { phase: 'basis', count: (q + 1) * S.genesSum * l, calls: q + 1 },
       { phase: 'foldMean', count: (q + 1) * S.geneGroupsSum * l, calls: S.center === 1 ? q + 1 : 0 },
       { phase: 'foldSum', count: (q + 1) * S.grains * P * l, calls: S.center === 1 ? q + 1 : 0 },
@@ -1644,7 +1817,10 @@ export const PCA_KRYLOV = defineProgram({
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
   // own (developer doc 40). The first run's own rates take their place.
   // `groups`, `residualBasis`, `groupSum` and `groupFold` are one worker's, measured in Chromium on the PBMC's
-  // Pearson residuals; `census` and `variances`, of groups, on two V8 threads over 25 groups of 400 genes. Handed over, what a call writes of the state reaches every other worker after it: a phase
+  // Pearson residuals; `census` and `variances`, of groups, on two V8 threads over 25 groups of 400 genes. `centres`,
+  // `project`, `projectMean` and `projectFold` take the rates of the phases that do the same work a count
+  // (`variances`, `loadings`, `foldMean`): each is a pass over the genes' loadings, a thousandth of a projection's
+  // scores, which `scoreRows` and `scoreCells` price. Handed over, what a call writes of the state reaches every other worker after it: a phase
   // that writes a share of a buffer's rows each call costs more there.
   rates: {
     shared: {
@@ -1653,6 +1829,7 @@ export const PCA_KRYLOV = defineProgram({
       start: 3.7, factors: 220, moments: 1000, basis: 15, foldMean: 100, foldSum: 2.7, close: 1.3, foldP: 6.1, orthogonalise: 1.2,
       firstQr: 2.5, secondQr: 2.5, eigen: 2.9, loadings: 2.1, signs: 0.91, flip: 53, place: 2.2, centring: 30,
       groups: 270, residualBasis: 1, groupSum: 5.5, groupFold: 5.5, census: 3, variances: 26,
+      centres: 26, project: 2.1, projectMean: 2.1, projectFold: 100,
     },
     handed: {
       momentRows: 70, rows: 1.1, gsum: 0.96, scoreRows: 1.1, momentGenes: 84, cells: 1.8, centre: 2.4, genes: 4.7, scoreCells: 1.9,
@@ -1660,6 +1837,7 @@ export const PCA_KRYLOV = defineProgram({
       start: 4.3, factors: 410, moments: 2100, basis: 56, foldMean: 300, foldSum: 11, close: 1.5, foldP: 27, orthogonalise: 1.3,
       firstQr: 2.7, secondQr: 2.6, eigen: 3.1, loadings: 2.5, signs: 3.2, flip: 74, place: 2.8, centring: 60,
       groups: 280, residualBasis: 1, groupSum: 5.5, groupFold: 5.5, census: 3, variances: 26,
+      centres: 26, project: 2.5, projectMean: 2.5, projectFold: 300,
     },
   },
   examples: [
@@ -1752,6 +1930,50 @@ export const PCA_KRYLOV = defineProgram({
         };
       },
     },
+    {
+      name: 'a projection of log1p of counts on given loadings, means and divisors, a shuffled scope, cells of no total, a divisor of 0 and a gene of no loading',
+      params: { mode: 'project', values: 'log1p', k: 4, targetSum: 1e4, center: 'given', scale: true },
+      inputs: rng => {
+        const matrix = exampleCounts(rng, { rows: 96, genes: 18, density: 0.35, dropRows: [12] });
+        const scope = shuffled(rng, Int32Array.from({ length: 96 }, (_, row) => row).filter(row => row % 8 !== 5));
+        const genes = Int32Array.from({ length: 18 }, (_, gene) => gene).filter(gene => gene % 4 !== 2);
+        const totals = totalsOf(matrix, scope);
+        totals[7] = NaN;
+        const { basis, givenMeans, givenStds } = exampleBasis(rng, genes.length, 4, { means: true, stds: true });
+        givenStds[3] = 0;
+        basis.fill(0, 5 * 4, 6 * 4);
+        return { X: streamOfMatrix(matrix, { scope, genes, slotEntries: 110, unitEntries: 18 }), totals, scopeRow: passOrderOf(scope).scopeRow, basis, givenMeans, givenStds };
+      },
+    },
+    {
+      name: 'a projection of norm values centred by their own moments, not scaled, cells of no total',
+      params: { mode: 'project', values: 'norm', k: 3, targetSum: 1e6, center: 'own', scale: false },
+      inputs: rng => {
+        const matrix = exampleCounts(rng, { rows: 84, genes: 14, density: 0.4, dropGenes: [6] });
+        const totals = totalsOf(matrix);
+        totals[30] = NaN;
+        const { basis, givenMeans, givenStds } = exampleBasis(rng, 14, 3, {});
+        return { X: streamOfMatrix(matrix, { slotEntries: 90, unitEntries: 14 }), totals, scopeRow: new Uint32Array(0), basis, givenMeans, givenStds };
+      },
+    },
+    {
+      name: 'a projection of stored values centred and scaled by their own moments, a gene that never varies',
+      params: { mode: 'project', values: 'stored', k: 5, center: 'own', scale: true },
+      inputs: rng => {
+        const matrix = exampleCounts(rng, { rows: 70, genes: 11, density: 0.45, real: true, dropGenes: [4] });
+        const { basis, givenMeans, givenStds } = exampleBasis(rng, 11, 5, {});
+        return { X: streamOfMatrix(matrix, { slotEntries: 60, unitEntries: 10 }), totals: new Float64Array(0), scopeRow: new Uint32Array(0), basis, givenMeans, givenStds };
+      },
+    },
+    {
+      name: 'a projection of stored values not centred, scaled by given divisors',
+      params: { mode: 'project', values: 'stored', k: 2, center: 'none', scale: true },
+      inputs: rng => {
+        const matrix = exampleCounts(rng, { rows: 64, genes: 9, density: 0.5, real: true });
+        const { basis, givenMeans, givenStds } = exampleBasis(rng, 9, 2, { stds: true });
+        return { X: streamOfMatrix(matrix, { slotEntries: 50, unitEntries: 9 }), totals: new Float64Array(0), scopeRow: new Uint32Array(0), basis, givenMeans, givenStds };
+      },
+    },
   ],
 });
 
@@ -1808,6 +2030,136 @@ function groupsShape(params, lengths, n, G, values, refuse) {
   return { count: groups.length, genesMost, genesSum, geneGroupsSum, memberShare: n > 0 && G > 0 ? share / (n * G) : 0 };
 }
 
+/**
+ * The shape of a projection (`mode: 'project'`; module overview): `k` given components of the stream's `G` genes,
+ * its values made as the components' are (Pearson residuals refused: they are of the reference's gene totals and θ),
+ * centred as `center` says, scaled with `scale`; the inputs each holds, checked against the stream. Laid as a run of
+ * the components of one group would be, with a block of `l = k` columns and no product (`q = 0`), whose own buffers
+ * hold nothing.
+ */
+function projectShape(params, lengths, X, refuse) {
+  const { k } = params;
+  const values = PCA_VALUES.indexOf(params.values);
+  if (values < 0 || values === PEARSON) refuse(`a projection's values are one of log1p, norm, stored, not ${String(params.values)}: Pearson residuals are of the reference's gene totals and theta.`);
+  if (params.groups !== undefined) refuse('a projection is one problem\'s: it takes no groups.');
+  if (!PROJECT_CENTRES.includes(params.center)) refuse(`a projection's center is one of ${PROJECT_CENTRES.join(', ')}, not ${String(params.center)}.`);
+  const n = X.rows;
+  const G = X.genes;
+  if (!Number.isSafeInteger(k) || k < 1) refuse(`k is a whole number of components, 1 or more, not ${String(k)}.`);
+  if (G < 1) refuse('a projection reads one gene or more of the stream.');
+  if ((values === LOG1P || values === NORM) && !(params.targetSum > 0)) refuse(`values '${params.values}' scale each cell to a target sum above 0, not ${String(params.targetSum)}.`);
+  const normalised = values === STORED ? 0 : 1;
+  const scale = params.scale === true ? 1 : 0;
+  const own = params.center === 'own' ? 1 : 0;
+  const given = params.center === 'given' ? 1 : 0;
+  if (lengths.totals !== normalised * n) refuse(`totals holds ${formatCountOf(lengths.totals, 'value')}: ${values === STORED ? 'none for stored values' : `one a cell (${n})`}.`);
+  if (lengths.basis !== G * k) refuse(`basis holds ${formatCountOf(lengths.basis ?? 0, 'loading')}: k a stream gene (${G} × ${k}).`);
+  if (lengths.givenMeans !== given * G) refuse(`givenMeans holds ${formatCountOf(lengths.givenMeans ?? 0, 'value')}: ${given === 1 ? `one a stream gene (${G})` : 'none unless the center is given'}.`);
+  const divisors = scale * (1 - own);
+  if (lengths.givenStds !== divisors * G) refuse(`givenStds holds ${formatCountOf(lengths.givenStds ?? 0, 'value')}: ${divisors === 1 ? `one a stream gene (${G})` : 'none unless scaled by given divisors'}.`);
+  const pass = streamShape(X, lengths, refuse);
+  const byGenes = X.orientation === BY_GENES ? 1 : 0;
+  // The stream's own moments have a traversal of their own where the scores need each gene's scale before them: by
+  // cells always (the scores are centred as they are summed), by genes with scale.
+  const ownMoments = own === 1 ? (byGenes === 1 ? scale : 1) : 0;
+  return {
+    ...pass, project: 1, k, l: k, q: 0, m: k, values, normalised, pearson: 0, scale, center: own === 1 || given === 1 ? 1 : 0,
+    // Made once where a traversal after the moments' reads them, held resident.
+    made: (values === LOG1P || values === NORM) && X.resident === 1 && ownMoments === 1 ? 1 : 0,
+    byGenes, grains: grainsOf(n), groups: groupsOf(G),
+    moments: own, ownMoments, own, given, kindsInScores: 1 - own,
+    ownedUnits: byGenes * X.rowUnits, foldUnits: 0, grouped: 0, cellGroups: 1, Gp: G, numbered: normalised,
+    genesSum: G, geneGroupsSum: groupsOf(G), memberEntries: X.entries,
+  };
+}
+
+/**
+ * A projection's plan (`mode: 'project'`): each cell's factor; the stream's own moments where they have a traversal
+ * of their own (by cells, or with scale), its values made once where they are held; the loadings as the values read
+ * them and their centring; the scores' traversal, with the moments summed beside it by genes otherwise, then the
+ * centring; the rows of the scores where they belong. Values that are not counts end it after the traversal that
+ * counts them, and given numbers it cannot use before any traversal of the scores.
+ */
+function* projectPlan(S) {
+  const B = S.blocks;
+  const byCells = S.orientation === BY_CELLS;
+  const counted = ENTRY_COUNTERS.map(() => 0);
+  const count = kinds => {
+    for (let i = 0; i < counted.length; i++) counted[i] += kinds[i];
+  };
+  const notCounts = () => (S.values === STORED ? counted[1] : counted[1] + counted[2] + counted[3]);
+  let unusable = 0;
+  const known = S.numbered === 1 ? (yield ['factors'])[0] : S.n;
+  const summary = () => ({
+    cells: S.n, noTotal: S.n - known, genes: S.G, components: S.k,
+    entries: counted[0] + counted[1] + counted[2] + counted[3], nonFinite: counted[1], negative: counted[2], nonInteger: counted[3],
+    notCounts: notCounts(), givenUnusable: unusable,
+  });
+  const centring = function* () {
+    yield ['moments', known, 0];
+    yield ['centres'];
+  };
+  let traversal = 0;
+  if (S.ownMoments === 1) {
+    for (let j = 0; j < B; j++) {
+      count(yield [byCells ? 'momentRows' : 'momentGenes', j]);
+      if (S.made === 1) yield ['values', j];
+    }
+    traversal++;
+    if (notCounts() > 0) return { summary: summary() };
+    yield* centring();
+  }
+  [unusable] = yield ['project'];
+  if (unusable > 0) return { summary: summary() };
+  // By genes with the stream's own centre and no scale, the moments are summed beside the scores, and the centring
+  // follows them.
+  const beside = S.moments === 1 && S.ownMoments === 0;
+  if (S.center === 1 && !beside) {
+    yield ['projectMean'];
+    yield ['projectFold'];
+  }
+  for (let j = 0; j < B; j++) {
+    const kinds = yield [byCells ? 'scoreRows' : 'scoreCells', traversal * B + j, S.made];
+    if (S.kindsInScores === 1) count(kinds);
+    if (beside) count(yield ['momentGenes', traversal * B + j]);
+  }
+  traversal++;
+  if (notCounts() > 0) return { summary: summary() };
+  if (beside) {
+    yield* centring();
+    yield ['projectMean'];
+    yield ['projectFold'];
+  }
+  if (!byCells) yield ['gather', 'Y'];
+  if (!byCells || S.permuted === 1) yield ['place'];
+  return { summary: summary() };
+}
+
+/** The work of a projection's plan (`projectPlan`), as `work` states the components'. */
+function projectWork(S) {
+  const { n, G, k } = S;
+  const B = S.blocks;
+  const byCells = S.orientation === BY_CELLS;
+  const scores = byCells ? 'scoreRows' : 'scoreCells';
+  /** @type {Array<import('../program.js').StatedWork>} */
+  const work = [
+    { phase: 'factors', count: S.numbered * n, calls: S.numbered },
+    { phase: byCells ? 'momentRows' : 'momentGenes', count: S.moments * S.entries, calls: S.moments * B },
+    { phase: 'moments', count: S.moments * G, calls: S.moments },
+    { phase: 'centres', count: S.moments * G, calls: S.moments },
+    { phase: 'project', count: G * k, calls: 1 },
+    { phase: 'projectMean', count: S.center * G * k, calls: S.center },
+    { phase: 'projectFold', count: S.center * S.groups * k, calls: S.center },
+    { phase: scores, count: S.entries * k, calls: B },
+    { phase: 'place', count: n * k, calls: byCells && S.permuted !== 1 ? 0 : 1 },
+  ];
+  // Each value made once where the stream is held after the moments' traversal; else the scores make it as they read.
+  if (S.made === 1) work.push({ phase: 'values', count: S.entries, calls: B });
+  if (S.values === LOG1P || S.values === NORM) work.push({ phase: 'values', count: (1 - S.made) * S.entries, by: scores });
+  if (!byCells) work.push({ exchange: 'gather', buffer: 'Y', count: 1 });
+  return work;
+}
+
 /** Unit `u`'s part of the centring μᵀBx: a gene group of a group, its genes in order. */
 function meanPart(S, params, v, u) {
   const { l } = S;
@@ -1848,9 +2200,11 @@ function subtractGroup(S, v, u, from, to, M, at, last) {
  * block) gain x·M_g of each gene of block `a[0]` that the row's group reads,
  * its entries in the unit's rows found by a binary search; `width` columns
  * of M, a group's genes at `Gmost · width` apart. Each value is read as made
- * where the call says so (`readsMade`), else made here from its count.
+ * where the call says so (`readsMade`), else made here from its count; with
+ * `kinds`, each entry of the unit's rows is counted by its kind into the
+ * unit's partial.
  */
-function productRows(c, u, a, M, width) {
+function productRows(c, u, a, M, width, kinds) {
   const { S, params, v } = c;
   const { l } = S;
   const P = S.cellGroups;
@@ -1866,6 +2220,7 @@ function productRows(c, u, a, M, width) {
     const p = S.pearson === 1 ? share[g] : 0;
     for (let e = firstAtOrAfter(minor, ptr[gene], end, from); e < end && minor[e] < to; e++) {
       const row = minor[e];
+      if (kinds) c.part[entryKind(val[e])]++;
       // A made value of a cell left out is NaN, skipped below with any value that is not finite.
       const number = made || S.numbered === 0 ? 0 : cell[row];
       if (number !== number) continue;
@@ -1879,6 +2234,18 @@ function productRows(c, u, a, M, width) {
       for (let j = 0; j < width; j++) Y[at + j] += x * M[b + j];
     }
   }
+}
+
+/**
+ * A projection's given numbers for an example: loadings of `genes × k` drawn in (−1, 1), and with `means` and `stds`
+ * each gene's mean in [0, 3) and divisor in (0.5, 2.5); none where not asked.
+ */
+function exampleBasis(rng, genes, k, { means = false, stds = false }) {
+  return {
+    basis: Float64Array.from({ length: genes * k }, () => 2 * rng.unit() - 1),
+    givenMeans: means ? Float64Array.from({ length: genes }, () => 3 * rng.unit()) : new Float64Array(0),
+    givenStds: stds ? Float64Array.from({ length: genes }, () => 0.5 + 2 * rng.unit()) : new Float64Array(0),
+  };
 }
 
 /** Each cell's total over every gene of `matrix`, at the rows `scope` names (every row by default). */

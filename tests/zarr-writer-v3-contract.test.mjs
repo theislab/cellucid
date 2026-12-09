@@ -181,6 +181,18 @@ test('a Zarr v3 store of every kind of array reads back value for value, consoli
     }
     // The app's reader: from the consolidated metadata, or by listing every document.
     await assertCorpusReads(await openZarr(memoryStore(sink.entries)));
+    if (consolidated) continue;
+    // A bytes codec that names no byte order, as zarr-python 3.1 writes a record array's: the records are read
+    // little-endian, as zarr-python reads them; numbers of more than one byte with none are refused, as there.
+    const unordered = at => {
+      const entries = new Map(sink.entries);
+      const document = { ...doc(at), codecs: [{ name: 'bytes' }, ...doc(at).codecs.slice(1)] };
+      entries.set(`${at}/zarr.json`, new TextEncoder().encode(JSON.stringify(document)));
+      return memoryStore(entries);
+    };
+    const records = (await openZarr(unordered('group/records'))).get('group/records');
+    assert.deepEqual([await records.readField('names'), [...await records.readField('scores')]], [['ab', 'ünï', 'xyzzy'], [0.5, 1.5, 2.5]]);
+    await assert.rejects(openZarr(unordered('floats')), /'\/floats': the bytes codec needs an endian for multi-byte elements/);
   }
 });
 

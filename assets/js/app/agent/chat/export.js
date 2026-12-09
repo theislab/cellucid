@@ -2,7 +2,14 @@
  * @fileoverview A conversation in words: the whole chat as Markdown (Export,
  * to keep or share it), one reply as text (Copy), and a turn in one short
  * note: what the agent did and why, as the history shows it beside the
- * turn's steps. Pure.
+ * turn's steps.
+ *
+ * A conversation whose replies show figures (`figures.js`) exports as a
+ * ZIP (`conversationArchive`): `conversation.md` and each picture under
+ * `figures/` (`figure-image.js`), each figure written where its reply shows
+ * it as the image file and its recipe line; one whose figures could not be
+ * drawn says why on that line. A conversation with no picture to carry is
+ * one `.md`. The words are made purely (`conversationMarkdown`).
  *
  * @module app/agent/chat/export
  */
@@ -11,9 +18,17 @@ import { progressNotes, replyText, usageOf } from './conversation.js';
 import { ASK_TOOL, askOf } from './ask.js';
 import { selectionTitle } from './selection.js';
 import { plainText } from '../bridge/mcp-content.js';
-import { parseInline } from './markdown.js';
+import { parseInline, parseMarkdown } from './markdown.js';
 import { namedCall, saysUnchanged, toolRowText } from './work.js';
+import { FIGURE_IMAGE } from './figure-image.js';
+import { toolNameOf } from '../../actions/catalog.js';
+import { ROOT_STEP_ID, idNumber } from '../../history/model.js';
+import { createZipWriter } from '../../../formats/zip/writer.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
+
+/** The Markdown file of an archive, and the folder its pictures are in. */
+const ARCHIVE_MARKDOWN = 'conversation.md';
+const ARCHIVE_FIGURES = 'figures';
 
 function quote(text) {
   return text.split('\n').map(line => `> ${line}`).join('\n');
@@ -84,16 +99,22 @@ export function markdownInlineSafe(text) {
  *
  * The structure is the chat's own, written in a form every CommonMark
  * renderer reads one way; guessing a renderer's structure from the text
- * (where a code span or a fence ends) is what lets raw HTML through.
+ * (where a code span or a fence ends) is what lets raw HTML through. A
+ * line the chat draws as a figure (`markdown.js`, a figure block) is written
+ * as `figure` writes it, or as its text when that answers null.
  * @param {string} text
+ * @param {{figure?: ((id: string, caption: string) => string|null)|null}} [options]
  */
-export function markdownSafe(text) {
+export function markdownSafe(text, { figure = null } = {}) {
   const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const figures = figure === null ? new Map()
+    : new Map(parseMarkdown(text).filter(block => block.type === 'figure').map(block => [block.line, block]));
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     const fence = lines[i].match(FENCE);
     if (fence === null) {
-      out.push(inlineRuns(parseInline(lines[i])));
+      const shown = figures.has(i) ? figure(figures.get(i).id, figures.get(i).caption) : null;
+      out.push(shown ?? inlineRuns(parseInline(lines[i])));
       continue;
     }
     const indent = fence[1].length;
@@ -117,20 +138,84 @@ function codeSpan(text) {
   return `${fence} ${text} ${fence}`;
 }
 
+/** A figure's step as its recipe line names it ("step 12 (Leiden)", the root "the opening"). */
+function figureStepWords(step) {
+  return step.id === ROOT_STEP_ID ? 'the opening' : `step ${idNumber(step.id)} (${step.label})`;
+}
+
+/**
+ * A figure where a reply shows it, as the export writes it: its picture
+ * (the one image a renderer loads, a file of the archive) and its recipe
+ * line, the read that drew it and the step it was of; or, not drawn, the
+ * recipe line with why.
+ *
+ * @param {{id: string, recipe: {tool: string, params: object, step: {id: string, label: string}|null}}} figure
+ * @param {string} caption
+ * @param {{file: string}|{reason: string}} picture
+ */
+function figureLines(figure, caption, picture) {
+  const { recipe } = figure;
+  const call = codeSpan(`${toolNameOf(recipe.tool)} ${JSON.stringify(recipe.params)}`);
+  const step = recipe.step === null ? 'drawn while the view changed' : `${'file' in picture ? 'after' : 'of'} ${figureStepWords(recipe.step)}`;
+  const line = `*Figure ${figure.id}${'reason' in picture ? `, not drawn: ${picture.reason}` : ''} · ${call} · ${markdownInlineSafe(step)}*`;
+  // The image's text is the caption, escaped as any text is; its address a file of the archive, nothing else.
+  // Blank lines around it: a block of its own whatever the reply puts beside it.
+  return 'file' in picture ? `\n![${escapeText(caption.trim() === '' ? `Figure ${figure.id}` : caption)}](${picture.file})\n\n${line}\n` : `\n${line}\n`;
+}
+
+/** The file of a figure's picture in the archive. */
+function figureFile(id) {
+  return `${ARCHIVE_FIGURES}/${id}.${FIGURE_IMAGE.extension}`;
+}
+
+/**
+ * The figures the replies of a conversation show, each once, in the order
+ * they are first shown (an id the conversation did not number stays its
+ * text, as in the chat).
+ *
+ * @param {{messages: object[], figures: Array<{id: string, recipe: object}>}} conversation
+ * @returns {Array<{id: string, recipe: object}>}
+ */
+export function shownFigures(conversation) {
+  const byId = new Map(conversation.figures.map(figure => [figure.id, figure]));
+  const shown = new Map();
+  for (const message of conversation.messages) {
+    if (message.role !== 'assistant') continue;
+    for (const block of parseMarkdown(replyText(message))) {
+      if (block.type === 'figure' && byId.has(block.id) && !shown.has(block.id)) shown.set(block.id, byId.get(block.id));
+    }
+  }
+  return [...shown.values()];
+}
+
 /**
  * The chat as Markdown: who said what (an agent's notes between its calls in
  * italics), every call the agent made (a step by
  * the history's label, a read by what it read, as the chat's rows name them:
- * `work.js`; a refusal with its reason), notes, and the tokens used. Tool
- * results are summarized, not copied (they are in the session's history).
- * Every call is listed, folded or not in the chat. Every text in it is
- * `markdownSafe`: a renderer that does not sanitize runs nothing of it.
+ * `work.js`; a refusal with its reason), notes, the figures its replies show
+ * (`figureLines`: with `pictures`, each as its picture's file and its
+ * recipe line, or its recipe line and why it was not drawn), and the tokens
+ * used. Tool results are summarized, not copied (they are in the session's
+ * history). Every call is listed, folded or not in the chat. Every text in
+ * it is `markdownSafe`: a renderer that does not sanitize runs nothing of
+ * it, and the one image it writes is a figure's file.
  *
  * @param {object} conversation
- * @param {{dataset?: string|null, version?: string|null, now?: number, toolIndex?: Map<string, object>}} [about]
- *   toolIndex: the tools' actions (`toolIndexOf`), which name what a call read
+ * @param {{dataset?: string|null, version?: string|null, now?: number, toolIndex?: Map<string, object>,
+ *   pictures?: Map<string, {bytes: Uint8Array}|{reason: string}>}} [about]
+ *   toolIndex: the tools' actions (`toolIndexOf`), which name what a call read; pictures: by figure id, each
+ *   shown figure's picture or why it is not drawn (`figure-image.js` `exportPictures`); a figure it does not
+ *   name stays its text
  */
-export function conversationMarkdown(conversation, { dataset = null, version = null, now = Date.now(), toolIndex = new Map() } = {}) {
+export function conversationMarkdown(conversation, {
+  dataset = null, version = null, now = Date.now(), toolIndex = new Map(), pictures = new Map(),
+} = {}) {
+  const byId = new Map(conversation.figures.map(figure => [figure.id, figure]));
+  const figure = (id, caption) => {
+    const picture = pictures.get(id);
+    if (picture === undefined || !byId.has(id)) return null;
+    return figureLines(byId.get(id), caption, 'bytes' in picture ? { file: figureFile(id) } : picture);
+  };
   const lines = [`# Cellucid chat${dataset ? `: ${markdownInlineSafe(dataset)}` : ''}`, ''];
   const usage = usageOf(conversation);
   lines.push(`Exported ${new Date(now).toISOString()}${version ? ` from Cellucid ${version}` : ''}. ${formatCountOf(usage.calls, 'model call')}, ${formatCount(usage.input)} prompt tokens, ${formatCount(usage.output)} written.`, '');
@@ -148,7 +233,7 @@ export function conversationMarkdown(conversation, { dataset = null, version = n
       for (const part of message.parts) if (part.type === 'tool-call') calls.set(part.id, part);
       const notes = progressNotes(message);
       if (text !== '' || questions.length > 0 || notes.length > 0) lines.push(`**${markdownInlineSafe(message.agent)}** (${markdownInlineSafe(message.model)})`, '');
-      if (text !== '') lines.push(markdownSafe(text), '');
+      if (text !== '') lines.push(markdownSafe(text, { figure }), '');
       // The notes it showed between its calls, as the chat showed them: quiet lines.
       for (const note of notes) lines.push(`*${markdownInlineSafe(note)}*`, '');
       for (const question of questions) lines.push(`${markdownInlineSafe(question.question)} *(${question.choices.map(markdownInlineSafe).join(' · ')})*`, '');
@@ -164,6 +249,27 @@ export function conversationMarkdown(conversation, { dataset = null, version = n
     }
   }
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+}
+
+/**
+ * A conversation as its export file: one `.md` when no figure's picture is
+ * carried, else a ZIP (stored entries) of `conversation.md` and each
+ * picture under `figures/`.
+ *
+ * @param {string} markdown - `conversationMarkdown` with the same `pictures`
+ * @param {Map<string, {bytes: Uint8Array, mimeType: string}|{reason: string}>} pictures
+ * @param {string} name - the file's name without its extension
+ * @returns {Promise<{blob: Blob, fileName: string}>}
+ */
+export async function conversationArchive(markdown, pictures, name) {
+  const carried = [...pictures].filter(([, picture]) => 'bytes' in picture);
+  if (carried.length === 0) return { blob: new Blob([markdown], { type: 'text/markdown' }), fileName: `${name}.md` };
+  const parts = [];
+  const zip = createZipWriter({ write: part => { parts.push(part); } });
+  await zip.add(ARCHIVE_MARKDOWN, new TextEncoder().encode(markdown));
+  for (const [id, { bytes }] of carried) await zip.add(figureFile(id), bytes);
+  await zip.finish();
+  return { blob: new Blob(parts, { type: 'application/zip' }), fileName: `${name}.zip` };
 }
 
 /**

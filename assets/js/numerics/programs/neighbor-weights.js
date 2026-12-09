@@ -30,7 +30,9 @@
  *   over its neighbours is `log2(n_neighbors)`, and is never under a
  *   thousandth of the cell's mean distance; an entry's strength is 1 at
  *   `rho` or nearer, else `exp(−(d − rho) / sigma)`, in float32 as
- *   umap-learn computes it; the pair is `w + w′ − w·w′`.
+ *   umap-learn computes it (the search and the strength are
+ *   `../umap-strength.js`', which the weights of new cells on a reference
+ *   share, `query-weights.js`); the pair is `w + w′ − w·w′`.
  * - **`adaptive`**: Palantir's adaptive kernel (Setty et al. 2019,
  *   "Characterization of cell fate probabilities in single-cell data with
  *   Palantir"): each cell's scale `σ` is its distance to its `scaleNeighbor`-th
@@ -125,27 +127,20 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { exp, expOfNonPositive, log } from '../det-math.js';
 import { PERPLEXITY_FOUND, PERPLEXITY_FOUND_LENGTH, PERPLEXITY_SEARCHES, PERPLEXITY_SIDE, perplexityPrecision, sortByColumn } from '../perplexity.js';
 import { AGAIN, defineProgram } from '../program.js';
+import { UMAP_SIGMA_FOUND, UMAP_SIGMA_FOUND_LENGTH, UMAP_SIGMA_MEAN_SHARE, UMAP_SIGMA_STEPS, umapMembership, umapSigma, umapTarget } from '../umap-strength.js';
 import { exampleLatent } from './neighbor-exact.js';
 
 /**
  * Ranges of rows a phase over the rows is cut into: its units. A fixed
  * number, so a call can answer one count a range and the next call can be
- * told where each range's entries begin.
+ * told where each range's entries begin (`query-weights.js` cuts its rows
+ * so too).
  */
-const ROW_RANGES = 256;
+export const ROW_RANGES = 256;
 /** Ranges of rows the incoming entries are gathered by: each scans every list for the rows of its range. */
 const TARGET_RANGES = 16;
 /** List entries a unit scans between two checkpoints. */
 const SCAN_ENTRIES = 2 ** 22;
-/** Steps of the bisection for `sigma` at most (umap-learn's `n_iter`). */
-const SIGMA_STEPS = 64;
-/** The bisection ends when the strengths sum to the target within this (umap-learn's `SMOOTH_K_TOLERANCE`). */
-const SIGMA_TOLERANCE = 1e-5;
-/** `sigma` is at least this share of a cell's mean distance (umap-learn's `MIN_K_DIST_SCALE`). */
-const SIGMA_MEAN_SHARE = 1e-3;
-/** The largest float32: the bisection's upper end until one is found. */
-const LARGEST_FLOAT32 = 3.4028234663852886e38;
-const LN2 = log(2);
 
 /**
  * The kernels, a row each: its code (what a unit is told, `S.kernel`), the
@@ -203,7 +198,7 @@ function kernelOf(form, params) {
 }
 
 /** The first row of range `u` of `parts` over `n` rows; range `u + 1`'s is past its last. */
-const rangeFirst = (n, parts, u) => Math.floor((u * n) / parts);
+export const rangeFirst = (n, parts, u) => Math.floor((u * n) / parts);
 
 /**
  * Where each unit's entries begin, from each unit's count: `units + 1`
@@ -213,14 +208,14 @@ const rangeFirst = (n, parts, u) => Math.floor((u * n) / parts);
  * @param {number} units
  * @returns {number[]}
  */
-function boundsOf(counts, units) {
+export function boundsOf(counts, units) {
   const bounds = [0];
   for (let u = 0; u < units; u++) bounds.push(bounds[u] + counts[u]);
   return bounds;
 }
 
 /** A call's answer that keeps each unit's first number apart, then sums the others in unit order. */
-function countsThenSums(width) {
+export function countsThenSums(width) {
   return (parts, units, out) => {
     for (let u = 0; u < units; u++) {
       out[u] = parts[u * width];
@@ -627,6 +622,8 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
     distancesIndices: { type: 'i32', length: S.lists * S.n * S.k, role: 'output', over: 'inEntry' },
     distancesData: { type: 'f32', length: S.lists * S.n * S.k, role: 'output', over: 'strength' },
     distance: { type: 'f32', length: S.k, role: 'scratch' },
+    // What the search of a row's sigma found beside it (`../umap-strength.js`).
+    found: { type: 'f64', length: UMAP_SIGMA_FOUND_LENGTH, role: 'scratch' },
     cursor: { type: 'i32', length: S.targets, role: 'scratch' },
     ownIndex: { type: 'i32', length: S.k, role: 'scratch' },
     ownValue: { type: 'f32', length: S.k, role: 'scratch' },
@@ -636,7 +633,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
     // UMAP's kernel: each row's rho and sigma, and from them the strength of each of its entries.
     sigma: {
       units: () => ROW_RANGES,
-      scratch: ['distance'],
+      scratch: ['distance', 'found'],
       sends: (S, b) => b.strength,
       writes: (S, a, u, P, into) => into.write('strength', rangeFirst(S.n, ROW_RANGES, u) * S.k, rangeFirst(S.n, ROW_RANGES, u + 1) * S.k),
       partial: 3,
@@ -644,10 +641,10 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
       merge: countsThenSums(3),
       run(c, u) {
         const { n, k } = c.S;
-        const { knnIndices, knnDistances, strength, distance } = c.v;
+        const { knnIndices, knnDistances, strength, distance, found } = c.v;
         const from = rangeFirst(n, ROW_RANGES, u);
         const to = rangeFirst(n, ROW_RANGES, u + 1);
-        const target = log(k + 1) / LN2;
+        const target = umapTarget(k + 1);
         let entries = 0;
         let steps = 0;
         let atLimit = 0;
@@ -668,36 +665,12 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
             strength.fill(1, row, row + count);
             continue;
           }
-          let low = 0;
-          let high = LARGEST_FLOAT32;
-          let middle = 1;
-          let step = 0;
-          for (; step < SIGMA_STEPS; step++) {
-            let total = 0;
-            for (let column = 0; column < count; column++) {
-              const beyond = Math.fround(distance[column] - rho);
-              total += beyond > 0 ? exp(-(beyond / middle)) : 1;
-            }
-            if (Math.abs(total - target) < SIGMA_TOLERANCE) break;
-            if (total > target) {
-              high = middle;
-              middle = (low + high) / 2;
-            } else {
-              low = middle;
-              if (high >= LARGEST_FLOAT32) middle *= 2;
-              else middle = (low + high) / 2;
-            }
-          }
-          steps += step;
-          if (step === SIGMA_STEPS) atLimit++;
-          let sigma = Math.fround(middle);
           // The mean counts the cell itself, at distance 0, as the lists of umap-learn do.
-          const floor = SIGMA_MEAN_SHARE * Math.fround(sum / (count + 1));
-          if (sigma < floor) sigma = Math.fround(floor);
-          for (let column = 0; column < count; column++) {
-            const beyond = Math.fround(distance[column] - rho);
-            strength[row + column] = beyond > 0 ? Math.fround(exp(-Math.fround(beyond / sigma))) : 1;
-          }
+          const sigma = umapSigma(distance, 0, count, target, rho, UMAP_SIGMA_MEAN_SHARE * Math.fround(sum / (count + 1)), found);
+          const step = found[UMAP_SIGMA_FOUND.steps];
+          steps += step;
+          if (step === UMAP_SIGMA_STEPS) atLimit++;
+          for (let column = 0; column < count; column++) strength[row + column] = umapMembership(distance[column], rho, sigma);
         }
         c.part[0] = entries;
         c.part[1] = steps;

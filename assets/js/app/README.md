@@ -66,8 +66,10 @@ app/
 ├── analysis/                # Analysis windows, operations, plots, statistics (developer doc 11);
 │                            #   actions.js: the analyses as actions; options/analysis-modes.js: the one
 │                            #   list of the analyses, options/analysis-rows.js: the accordion's rows;
-│                            #   options/option-schema.js: every option kind (a root `cell`, terminal
-│                            #   states `categories`, a `pseudotime` among them), `required`; the controls
+│                            #   options/option-schema.js: every option kind (a root `cell`, which takes
+│                            #   an obs name as `cell`, terminal states `categories`, a `pseudotime`, a
+│                            #   `dataset` by its name), `required`, an option's `source: 'reference'`
+│                            #   checked against `context.reference`; the controls
 │                            #   of a form in ui/components/ (render-options-form.js, cell-control.js: one
 │                            #   cell of a category, categories-picker.js: some categories of a field)
 ├── worker-pool/             # The page's one worker pool, for analyses' tasks and kernel programs alike,

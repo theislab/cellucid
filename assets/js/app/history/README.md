@@ -114,7 +114,9 @@ generated from), and the history's core:
   modality's arrays are paired by slot and modality, as a later step names them:
   `obs/rna:total_counts`, `rna:var/highly_variable`). One cell a step names by its position beside
   its category (`x-cell`: a root) is left out on another dataset (`withoutCellsElsewhere`), the
-  step applied from the category's earliest cell, and the report's entry says so (`note`).
+  step applied from the category's earliest cell, and the report's entry says so (`note`); one
+  named by its obs name is kept where an open cell there has that name (`cellsNamed`, the history's
+  option), else left out the same way.
 
 Beside the core: the content-addressed pool of domain values (`value-pool.js`: SHA-256 of the
 canonical text, written in one synchronous pass after the arrays' digests; its byte count is a
@@ -185,8 +187,11 @@ checked whole by its validator:
   paused) adds one squashed step (`cause: 'paused'`) for what differs; a file keeps `draft: null`.
   The detail switches of History settings (camera, layout) are a preference of this browser, never
   in the model.
-- **No stored pictures**: no step, chunk or scope holds one; the report draws them from
-  the live view (`history-settings.js` `reportPictures`), an agent reads `view.picture`.
+- **No stored pictures**: no step, scope or saved history holds one; the report draws them from
+  the live view (`history-settings.js` `reportPictures`), an agent reads `view.picture`. A
+  conversation keeps the pictures its agent showed as figures, each as its recipe; only a shared
+  session file carries their images, beside its conversations (`app/session/README.md`, "Figures'
+  pictures"), and those a file brings are held in memory, never kept.
 - **Scope** of a file (`Scope.content`: `history`, `state`, `steps`; `results`: `include`,
   `recompute`) and what it leaves out are checked against what the file holds (`validateSession`).
 - The journal's ops are the history actions' types without `history.` (`JOURNAL_OPS`), and `load`,

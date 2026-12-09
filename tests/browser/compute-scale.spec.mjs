@@ -30,8 +30,13 @@
  * which its price is of), agreement with a coarser labeling, batch mixing
  * and condition enrichment with the neighbors each makes first; and a save
  * into Suo's own folder (Chromium, the private file system) of a graph, a
- * layout and a column computed there. The cell cycle's refusal at Suo (its
- * lists' genes are not in the matrix) is the gestures' walk's, not timed.
+ * layout and a column computed there. And reference mapping: Suo split by
+ * donor in two (`helpers/dataset-halves.mjs`), the query half opened by its
+ * link and mapped onto the reference half named by its link, PCA computed on
+ * the reference first, its labels held to scanpy's on the same split, then
+ * mapped again centred by the reference's means. The cell cycle's refusal
+ * at Suo (its lists' genes are not in the matrix) is the gestures' walk's,
+ * not timed.
  *
  * Only an engine can show this: the time of each step on its workers, the
  * page's frames while they run (its main-thread frames where the engine
@@ -85,12 +90,18 @@ import { promisify } from 'node:util';
 
 import { expect, test } from './helpers/test.mjs';
 import { runMeasured, watchFrames } from './helpers/compute-run-measure.mjs';
+import { HALVES_SKIP, labelAccuracy, writeHalves } from './helpers/dataset-halves.mjs';
+import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { SAMPLES, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { openDrawing } from './helpers/drawing-gestures.mjs';
+import { serveIsolated } from './helpers/isolation.mjs';
+import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
+import { waitForHistory } from './helpers/state-history.mjs';
 import { answerFolderPicker, chooseSave, removeFolder, writeFolder } from './helpers/private-folder.mjs';
 import { SUO_CELLS as CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo, stopServing } from './helpers/suo-sample.mjs';
 import { bytesOfKind, watchThreads } from './helpers/thread-memory.mjs';
 import { SPREADING } from '../../assets/js/app/compute/kernels/label-propagation.js';
+import { RECALL_BAR } from '../../assets/js/numerics/programs/neighbor-search.js';
 import { LEIDEN } from '../../assets/js/app/compute/methods/leiden.js';
 import { CUT_CLEAN_SHARE, CUT_LADDER, CUT_REFINE_RUNGS } from '../../assets/js/app/compute/ui/gestures/cut.js';
 import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
@@ -112,7 +123,8 @@ const execFileAsync = promisify(execFile);
  * made first, and gene trends; and the embeddings (t-SNE with its neighbors
  * made first and again reading them, ForceAtlas2 in 2D and 3D, the density in
  * 2D and 3D over every cell and by cell type); and the rows of clustering,
- * scores, quality and the save into a folder (a run's, or
+ * scores, quality and the save into a folder, and the reference mapping's
+ * whole run (a run's, or
  * of a step of it where the run makes neighbors first; where an earlier
  * measurement's budget also holds every run, the lower of the two; Firefox's
  * and WebKit's are set when those engines are timed alone). A budget is 1.6 times what a
@@ -178,6 +190,7 @@ const BUDGETS = {
     enrichmentNeighbors: { chromium: 12, firefox: 14, webkit: 12 },
     enrichment: { chromium: 11, firefox: 11, webkit: 14 },
     saveInPlace: { chromium: 5, firefox: null, webkit: null },
+    ingest: { chromium: 54, firefox: 53, webkit: 41 },
     countedBytes: 3 * GIB,
   },
   handed: {
@@ -213,6 +226,7 @@ const BUDGETS = {
     enrichmentNeighbors: { chromium: 16, firefox: 18, webkit: 16 },
     enrichment: { chromium: 11, firefox: 13, webkit: 16 },
     saveInPlace: { chromium: 5, firefox: null, webkit: null },
+    ingest: { chromium: 63, firefox: 68, webkit: 52 },
     countedBytes: 5 * GIB,
   },
 };
@@ -220,7 +234,11 @@ const BUDGETS = {
 /** The components PCA takes, the columns neighbors then compare cells in. */
 const COMPONENTS = 50;
 
-/** What a result's record may take beside its arrays: PCA's is its parameters and three vectors of its components. */
+/**
+ * What a result's record may take beside its arrays and its per-gene vectors: PCA's is its parameters and three
+ * vectors of its components. Its per-gene vectors (each gene's mean and, when scaled, its deviation, float32) are
+ * counted by the genes, beside it.
+ */
 const RECORD_BYTES = 64 * 1024;
 
 // The machine as it is: its cores, and what its runs teach the engine. And a window whose origin has a file system,
@@ -392,7 +410,8 @@ const peakMeasure = (browserName, stops, server, threads) => async run => {
   const measured = await run();
   const to = performance.now();
   loop.disable();
-  const host = { ...server.servedBetween(from, to), loopDelayMs: { p99: Number((loop.percentile(99) / 1e6).toFixed(1)), most: Number((loop.max / 1e6).toFixed(1)) } };
+  // A dataset the browser-test server serves (`helpers/dataset-halves.mjs`) has no host here that keeps its requests.
+  const host = server === null ? null : { ...server.servedBetween(from, to), loopDelayMs: { p99: Number((loop.percentile(99) / 1e6).toFixed(1)), most: Number((loop.max / 1e6).toFixed(1)) } };
   const gang = await stopGang();
   return { ...measured, beforeBytes, peakBytes: await stop(), heldBytes: gang?.bytes ?? null, gangHeld: gang, host };
 };
@@ -456,7 +475,7 @@ function measuredLines(record, idleBytes) {
     `main-thread frames over ${FRAME_BUDGET_MS} ms: ${runs.map(([name, run]) => `${name} ${run.longFrames === null ? 'not said by this engine' : run.longFrames.length === 0 ? 'none' : JSON.stringify(run.longFrames)}`).join('; ')}`,
     `memory counted: ${runs.map(([name, run]) => `${name} priced ${inGiB(run.price.peakBytes)} GiB, counted ${inGiB(run.countedBytes)} GiB (the gang ${inGiB(run.countedParts.compute ?? 0)} GiB${run.heldBytes === null ? '' : `, its workers held ${inGiB(run.heldBytes)} GiB`})`).join('; ')}`,
     `the browser resident (recorded, no bar): peak ${inGiB(Math.max(...runs.map(([, run]) => run.peakBytes)))} GiB, idle ${inGiB(idleBytes)} GiB; ${runs.map(([name, run]) => `${name} from ${inGiB(run.beforeBytes)} to ${inGiB(run.peakBytes)} GiB`).join('; ')}`,
-    `the host: ${runs.map(([name, run]) => `${name} ${run.host.requests} requests, answer ${run.host.answerMs.median}/${run.host.answerMs.p90} ms, ${run.host.meanInFlight} at once, next request ${run.host.nextRequestMs.median} ms, this thread held up ${run.host.loopDelayMs.p99}/${run.host.loopDelayMs.most} ms`).join('; ')}`,
+    `the host: ${runs.filter(([, run]) => run.host !== null).map(([name, run]) => `${name} ${run.host.requests} requests, answer ${run.host.answerMs.median}/${run.host.answerMs.p90} ms, ${run.host.meanInFlight} at once, next request ${run.host.nextRequestMs.median} ms, this thread held up ${run.host.loopDelayMs.p99}/${run.host.loopDelayMs.most} ms`).join('; ')}`,
   ];
 }
 
@@ -464,7 +483,7 @@ function measuredLines(record, idleBytes) {
 function expectSameDigests(record) {
   for (const file of readdirSync(RECORDS).filter(each => each.endsWith('.json'))) {
     const other = JSON.parse(readFileSync(path.join(RECORDS, file), 'utf8'));
-    if (other.build !== record.build || other.cells !== CELLS || other.kind !== record.kind) continue;
+    if (other.build !== record.build || other.cells !== record.cells || other.kind !== record.kind) continue;
     expect.soft(other.digests, `the results of ${other.engine} on ${other.transport} memory`).toEqual(record.digests);
   }
 }
@@ -802,7 +821,7 @@ for (const transport of ['shared', 'handed']) {
       // No result holds a cells × genes array: PCA's are its scores (cells × components), its loadings (genes ×
       // components), both float32, and its record.
       expect.soft(record.pcaStored?.bytes, 'the bytes PCA\'s result keeps').toEqual(expect.any(Number));
-      expect.soft(record.pcaStored?.bytes, 'the bytes PCA\'s result keeps, against its scores, its loadings and its record').toBeLessThanOrEqual(4 * CELLS * COMPONENTS + 4 * qc.outcome.genes * COMPONENTS + RECORD_BYTES);
+      expect.soft(record.pcaStored?.bytes, 'the bytes PCA\'s result keeps, against its scores, its loadings, its per-gene mean and deviation and its record').toBeLessThanOrEqual(4 * CELLS * COMPONENTS + 4 * qc.outcome.genes * COMPONENTS + 2 * 4 * qc.outcome.genes + RECORD_BYTES);
 
       // PCA's memory is given back when it ends: the model counts nothing of it when neighbors are planned, and the
       // browser holds no more than the model says was added. A copy of PCA's arena left in any thread would hold every
@@ -897,6 +916,118 @@ const cutSides = (page, field, category, basis) => page.evaluate(async ({ field:
   const right = cells.filter(cell => along(cell) >= 0 && along(cell) <= half);
   return { cells: cells.length, left, right };
 }, { field, category, basis, line: CUT_LINE });
+
+/**
+ * Scanpy's label accuracy on Suo's split by donor, the lowest of five seeds
+ * of its `tl.ingest` (its search is random): the bar the labels of the
+ * mapping are held to (developer doc 40, reference mapping, has the run).
+ */
+const SCANPY_SUO_ACCURACY = 0.7107;
+
+/** The reference's labeling the mapping carries, and its embedding it places the cells on. */
+const SUO_INGEST = Object.freeze({ labels: CELL_TYPE, embedding: 'X_umap_2d' });
+
+/** Suo split by donor (`helpers/dataset-halves.mjs`), written once for the tests of this file that map it. */
+let suoHalves = null;
+const halvesOfSuo = () => (suoHalves ??= writeHalves('suo', { split: 'donor', name: 'ingest-suo' }));
+test.afterAll(() => suoHalves?.remove());
+
+/**
+ * The dataset at `url` opened by its link as a deployed site, every one of
+ * its `cells` (a share the device opened on is raised to every cell, as
+ * `helpers/suo-sample.mjs` raises Suo's), at rest.
+ */
+async function openLinkAtScale(page, context, url, cells, isolated) {
+  await serveIsolated(context, isolated);
+  await page.goto(`${DEPLOYED_APP_ORIGIN}/?data=${encodeURIComponent(url)}`, { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 240_000 }).toBeGreaterThan(0);
+  await waitForHistory(page);
+  await whenActionsDone(page);
+  if (await page.evaluate(() => window._cellucidState.pointCount) !== cells) await act(page, 'cells.open', { mode: 'all' });
+  await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 240_000 }).toBe(cells);
+  await whenActionsDone(page);
+  await waitForPageAtRest(page, { timeout: 240_000 });
+  expect(await page.evaluate(() => globalThis.crossOriginIsolated), 'the page shares memory with its workers').toBe(isolated);
+}
+
+/**
+ * What each program of a run took, in seconds, from the phases' runs the
+ * page measured (`kernelRuns`, each `[calls, count, ms]`): the parts of a
+ * kernel that runs several programs.
+ */
+const programSeconds = kernelRuns => {
+  const seconds = {};
+  for (const [key, runs] of Object.entries(kernelRuns ?? {})) {
+    const program = key.slice(0, key.indexOf('.'));
+    seconds[program] = (seconds[program] ?? 0) + runs.reduce((sum, run) => sum + run[2], 0) / 1000;
+  }
+  return Object.fromEntries(Object.entries(seconds).map(([program, value]) => [program, Number(value.toFixed(2))]));
+};
+
+for (const transport of ['shared', 'handed']) {
+  test(`Suo split by donor, ${transport}: the query's cells mapped onto the reference named by its link, PCA computed on it first, then again on the PCA it kept, within this machine's budgets and at least scanpy's labels`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+    test.setTimeout(15 * 60_000);
+    test.skip(HALVES_SKIP !== false, String(HALVES_SKIP));
+    const halves = halvesOfSuo();
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openLinkAtScale(page, context, halves.query.url, halves.query.cells, transport === 'shared');
+      threads = await watchThreads(page, browserName);
+      const before = loadNow();
+      const idleBytes = await browserBytes(browserName);
+      const peakOf = peakMeasure(browserName, stopMemory, null, threads);
+      // The reference held open across both runs, as the form holds the one it names (`ui/family-row.js`): what a run
+      // makes on it first is mounted there, where the next run finds it.
+      const openingMs = await page.evaluate(async reference => {
+        const from = performance.now();
+        window.__heldReference = await window._cellucidCompute.references.acquire({ reference, type: 'compute.ingest' }, { origin: 'form' });
+        return performance.now() - from;
+      }, halves.reference.url);
+      const kernelRuns = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY);
+      /** How many PCAs the page has computed: each solves its one eigenproblem (a projection solves none). */
+      const pcasMade = runs => runs?.['pca-krylov.eigen@1']?.length ?? 0;
+      const mapped = await peakOf(() => runMeasured(page, 'compute.ingest', { reference: halves.reference.url, ...SUO_INGEST }));
+      const afterFirst = await kernelRuns();
+      const parts = programSeconds(afterFirst);
+      // Again, centred by the reference's means: no bar on its labels, said beside; the PCA the first made, read.
+      const kept = await peakOf(() => runMeasured(page, 'compute.ingest', { reference: halves.reference.url, ...SUO_INGEST, center: 'reference', if_exists: 'keep' }));
+      const afterSecond = await kernelRuns();
+      await page.evaluate(() => window.__heldReference.release());
+      const labelsOf = run => run.outcome.arrays.find(array => array.slot === 'obs' && !array.key.endsWith('_confidence')).key;
+      const accuracy = { query: await labelAccuracy(page, CELL_TYPE, labelsOf(mapped)), reference: await labelAccuracy(page, CELL_TYPE, labelsOf(kept)) };
+      const record = { ...await recordOf(page, 'ingest', browserName, testInfo, transport, before, idleBytes, { ingest: mapped, again: kept }), cells: halves.query.cells, references: halves.reference.cells, openingMs, parts, accuracy };
+      writeRecord(record, 'ingest', { ingest: mapped.ms / 1000, again: kept.ms / 1000 }, [
+        `the reference opened in ${(openingMs / 1000).toFixed(2)} s, before Run`,
+        `steps: ${JSON.stringify(mapped.steps)}; again ${JSON.stringify(kept.steps)}`,
+        `programs of the first run, s: ${JSON.stringify(parts)}`,
+        `counted by part: ${JSON.stringify(mapped.countedParts)}`,
+        `labels against the query's own: ${accuracy.query.toFixed(4)} (centred by its own means), ${accuracy.reference.toFixed(4)} (by the reference's); scanpy's lowest of five seeds ${SCANPY_SUO_ACCURACY}`,
+        `recall ${mapped.outcome.recall_mean} (mean), ${mapped.outcome.recall_p01} (first percentile); exact search ${mapped.outcome.exact}`,
+      ]);
+
+      // Every query cell mapped onto every reference cell, PCA made on the reference first and kept for the next.
+      expect(mapped.outcome.cells).toBe(halves.query.cells);
+      expect(mapped.outcome.references).toBe(halves.reference.cells);
+      expect(computedSteps(mapped)).toEqual(['ingest']);
+      expect(mapped.outcome.resolved.origin, 'PCA computed on the reference').toBe('computed');
+      expect(pcasMade(afterFirst), 'one PCA, of the reference').toBe(1);
+      expect(kept.outcome.resolved.basis).toBe(mapped.outcome.resolved.basis);
+      expect.soft(pcasMade(afterSecond), 'the second mapping reads the PCA the first made on the reference').toBe(1);
+      expect.soft(accuracy.query, 'the labels, against scanpy\'s lowest of five seeds').toBeGreaterThanOrEqual(SCANPY_SUO_ACCURACY);
+      expect.soft(mapped.outcome.recall_mean, 'the search\'s mean recall').toBeGreaterThanOrEqual(RECALL_BAR.mean);
+      expect.soft(mapped.outcome.recall_p01, 'the search\'s first percentile of recall').toBeGreaterThanOrEqual(RECALL_BAR.firstPercentile);
+
+      expectSameDigests(record);
+      const budget = BUDGETS[transport];
+      expectPriced(record, budget);
+      expectWithin(mapped.ms / 1000, budget.ingest, browserName, `the mapping on ${transport} memory`);
+    } finally {
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
+    }
+  });
+}
 
 /** The first `count` genes of the matrix, in its order: a gene set every flavour of gene score reads alike. */
 const firstGenes = (page, count) => page.evaluate(wanted => window._cellucidState.varData.fields.slice(0, wanted).map(field => String(field.key)), count);

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runChild } from './sync-child.mjs';
+import { viewerInterpreter } from '../browser/helpers/viewer-interpreters.mjs';
 
 const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 /** The workspace folder: the checkout's parent (a worktree's is four levels further down). */
@@ -28,7 +29,9 @@ export const PYTHON_ROOT = process.env.CELLUCID_PYTHON_ROOT ?? path.join(WORKSPA
 // A Python is taken when it has the three installed: whether they are is asked of its import system without importing
 // them, which takes longer than the checks themselves. One that is installed and fails to import fails the check.
 const HAS_PACKAGES = 'import importlib.util, sys; sys.exit(0 if all(importlib.util.find_spec(name) for name in ("anndata", "mudata", "zarr")) else 1)';
-export const PYTHON = [process.env.CELLUCID_PYTHON, path.join(WORKSPACE, '.environments/python/venv/bin/python'), 'python3'].filter(Boolean).find(candidate => {
+// `CELLUCID_PYTHON` is asked for as every viewer spec asks for its interpreter: where the viewers are required it must
+// name one.
+export const PYTHON = [viewerInterpreter('CELLUCID_PYTHON'), path.join(WORKSPACE, '.environments/python/venv/bin/python'), 'python3'].filter(Boolean).find(candidate => {
   if (candidate.includes('/') && !existsSync(candidate)) return false;
   return runChild(candidate, ['-c', HAS_PACKAGES], { encoding: 'utf8' }).status === 0;
 });

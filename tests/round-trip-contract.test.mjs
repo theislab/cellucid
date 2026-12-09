@@ -10,7 +10,7 @@
 import './helpers/process-of-its-own.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -34,6 +34,7 @@ import { until } from './helpers/until.mjs';
 import { settle } from './helpers/virtual-time.mjs';
 import { matrixRows } from './helpers/matrix-rows.mjs';
 import { runChild } from './helpers/sync-child.mjs';
+import { PYTHON, SKIP as PYTHON_SKIP } from './helpers/anndata-copy-python.mjs';
 
 // Every temporary folder a test makes, removed once the file's tests are done.
 const madeFolders = [];
@@ -673,16 +674,9 @@ test('an .h5ad subset is read back exactly by Cellucid\'s own reader', async () 
   assert.deepEqual([...umap], [0, 1, 4, 5, 8, 9]);
   reader.close();
 
-  // anndata reads it too, when this machine has it (the workspace's
-  // Python environment, or any python3 with anndata).
-  const python = [
-    path.resolve(process.cwd(), '../.environments/python/venv/bin/python'),
-    'python3',
-  ].find(candidate => {
-    if (candidate.includes('/') && !existsSync(candidate)) return false;
-    return runChild(candidate, ['-c', 'import anndata'], { encoding: 'utf8' }).status === 0;
-  });
-  if (python === undefined) return;
+  // anndata reads it too, where this machine has it (`helpers/anndata-copy-python.mjs`).
+  if (PYTHON_SKIP !== false) return;
+  const python = PYTHON;
   const folder = temporaryFolder('cellucid-h5ad-');
   const file = path.join(folder, 'subset.h5ad');
   writeFileSync(file, bytes);
@@ -728,11 +722,8 @@ test('an .h5ad reads only the highlighted rows and keeps each categorical\'s ord
   assert.deepEqual((await reader.getObsField('flag')).categories, [false, true], 'boolean labels stay booleans');
   reader.close();
   // The colors as shown, as Scanpy keeps them.
-  const python = [path.resolve(process.cwd(), '../.environments/python/venv/bin/python'), 'python3'].find(candidate => {
-    if (candidate.includes('/') && !existsSync(candidate)) return false;
-    return runChild(candidate, ['-c', 'import anndata'], { encoding: 'utf8' }).status === 0;
-  });
-  if (python !== undefined) {
+  if (PYTHON_SKIP === false) {
+    const python = PYTHON;
     const folder = temporaryFolder('cellucid-k11-');
     const file = path.join(folder, 'subset.h5ad');
     writeFileSync(file, new Uint8Array(await made.blob.arrayBuffer()));
@@ -801,11 +792,8 @@ test('an attribute larger than a header message is written in dense storage, rea
   const folder = temporaryFolder('cellucid-dense-');
   const file = path.join(folder, 'wide.h5ad');
   writeFileSync(file, bytes);
-  const python = [path.resolve(process.cwd(), '../.environments/python/venv/bin/python'), 'python3'].find(candidate => {
-    if (candidate.includes('/') && !existsSync(candidate)) return false;
-    return runChild(candidate, ['-c', 'import anndata, h5py'], { encoding: 'utf8' }).status === 0;
-  });
-  if (python !== undefined) {
+  if (PYTHON_SKIP === false) {
+    const python = PYTHON;
     const run = runChild(python, ['-c', [
       'import sys, anndata',
       'a = anndata.read_h5ad(sys.argv[1])',

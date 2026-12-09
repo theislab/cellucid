@@ -43,15 +43,6 @@ export function elementAt(made, key, slot = null) {
   return element;
 }
 
-/** What a kernel sized by what it reads is told of `read` (`kernel.sizedBy.sizes`, run to its end). */
-export function sizedOf(method, shape, read) {
-  const steps = method.kernel.sizedBy.sizes(shape, read);
-  for (;;) {
-    const step = steps.next();
-    if (step.done === true) return step.value;
-  }
-}
-
 /** Pancreas's stored graph and a labeling of it, as a run is handed them. */
 export async function pancreas(t) {
   const reader = await datasetReader(t, REFERENCE.folder);

@@ -31,6 +31,38 @@ import { valuesAt } from '../history/tree.js';
 
 const COMPUTED = 'computed';
 
+/**
+ * The results of other datasets the recipes of `history` read (a basis made
+ * on a reference, `MethodPlan.inner`): every result a recipe of a `computed`
+ * value of the history names as an input, but those the values hold
+ * themselves, sorted. A reference's store keeps those it holds for the
+ * dataset open (`reference-source.js` `referenceHolder`).
+ *
+ * @param {{pool: object, allTrackers: () => object[], shownHashes: () => Record<string, string>}|null} history
+ * @returns {string[]}
+ */
+export function referenceResultsOf(history) {
+  if (history === null || history === undefined) return [];
+  const own = new Set();
+  const read = new Set();
+  const look = hash => {
+    if (hash === undefined || !history.pool.has(hash)) return;
+    for (const result of history.pool.get(hash)?.results ?? []) {
+      own.add(result.id);
+      for (const input of result.recipe?.inputs ?? []) if ('result' in (input.from ?? {})) read.add(input.from.result);
+    }
+  };
+  look(history.shownHashes()[COMPUTED]);
+  for (const tracker of history.allTrackers()) {
+    look(tracker.rootValues?.[COMPUTED]);
+    for (const step of tracker.steps.values()) {
+      look(step.before[COMPUTED]);
+      look(step.after[COMPUTED]);
+    }
+  }
+  return [...read].filter(id => !own.has(id)).sort();
+}
+
 /** A result a person asked for: one of its elements is final. */
 const isFinal = result => result.elements.some(element => element.role === 'final');
 

@@ -21,6 +21,7 @@ import test from 'node:test';
 
 import {
   HISTORY_GOLDEN_EXPECTED_PATH,
+  HISTORY_GOLDEN_MUDATA_EXPECTED_PATH,
   HISTORY_GOLDEN_MUDATA_SESSION_PATH,
   HISTORY_GOLDEN_SESSION_PATH,
   HISTORY_GOLDEN_STATE_PATH,
@@ -29,11 +30,11 @@ import {
   historyGoldenContent,
   historyGoldenExpectedOf,
 } from '../scripts/generate-history-golden.mjs';
-import { openHistoryFile } from '../assets/js/app/session/history-file.js';
+import { KIND_ORDER, openHistoryFile, readHistoryFileManifest } from '../assets/js/app/session/history-file.js';
 import { METHODS, citeText, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { actionTypeOf, citesOf, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
 import { transformLineWords, transformOfOutcome } from '../assets/js/app/state/domains/expression.js';
-import { goldenAnalysisProblems } from './helpers/golden-analysis-results.mjs';
+import { UNRESTORED_MODES, goldenAnalysisProblems } from './helpers/golden-analysis-results.mjs';
 
 const REGENERATE = 'Run node scripts/generate-history-golden.mjs (it writes the three copies).';
 
@@ -44,18 +45,41 @@ test('the golden reading names the session file it goes with', () => {
   assert.equal(reading.apply.provenance.session_sha256, session, `history-golden.expected.json. ${REGENERATE}`);
 });
 
-test('every analysis result of every golden passes the rules a page restores it by', async () => {
-  const goldens = [HISTORY_GOLDEN_SESSION_PATH, HISTORY_GOLDEN_STATE_PATH, HISTORY_GOLDEN_MUDATA_SESSION_PATH];
+test('the golden holds a chunk of every kind, each priority\'s in the writer\'s order, so the packages read the whole order from it', async () => {
+  const manifest = await readHistoryFileManifest(new Blob([readFileSync(HISTORY_GOLDEN_SESSION_PATH)]));
+  const held = priority => [...new Set(manifest.chunks.filter(entry => entry.priority === priority).map(entry => entry.kind))];
+  const eager = held('eager');
+  const lazy = held('lazy');
+  assert.deepEqual([...new Set([...eager, ...lazy])].sort(), [...KIND_ORDER].sort(), `The golden holds a chunk of every kind. ${REGENERATE}`);
+  // Every two kinds next in the order are side by side in one priority: the file settles the whole order.
+  const besides = new Set([eager, lazy].flatMap(kinds => kinds.slice(1).map((kind, at) => `${kinds[at]} ${kind}`)));
+  assert.deepEqual(KIND_ORDER.slice(1).filter((kind, at) => !besides.has(`${KIND_ORDER[at]} ${kind}`)), [],
+    `Each kind follows the one before it in one of the golden's priorities. ${REGENERATE}`);
+});
+
+test('every analysis of every golden restores through the page\'s own analysis classes, its settings held as the page exports them', async () => {
+  assert.deepEqual(UNRESTORED_MODES, [], 'each analysis of the page has its class in tests/helpers/golden-analysis-results.mjs');
+  const reading = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
+  const mudata = JSON.parse(readFileSync(HISTORY_GOLDEN_MUDATA_EXPECTED_PATH, 'utf8'));
+  const categoricalOf = obs => new Map(Object.entries(obs).map(([key, column]) => [key, [...column.categories]]));
+  const golden = { genes: [...reading.dataset.var_names], categorical: categoricalOf(reading.dataset.obs) };
+  const goldens = [
+    [HISTORY_GOLDEN_SESSION_PATH, golden],
+    [HISTORY_GOLDEN_STATE_PATH, golden],
+    [HISTORY_GOLDEN_MUDATA_SESSION_PATH, { genes: [...mudata.dataset.mod.rna.var_names], categorical: categoricalOf(mudata.dataset.obs) }],
+  ];
   const problems = [];
+  let analyses = 0;
   let results = 0;
-  for (const golden of goldens) {
-    const read = await goldenAnalysisProblems(new Uint8Array(readFileSync(golden)));
+  for (const [file, dataset] of goldens) {
+    const read = await goldenAnalysisProblems(new Uint8Array(readFileSync(file)), dataset);
+    analyses += read.analyses;
     results += read.results;
-    problems.push(...read.problems.map(problem => `${path.basename(golden)}: ${problem}`));
+    problems.push(...read.problems.map(problem => `${path.basename(file)}: ${problem}`));
   }
   assert.deepEqual(problems, [],
-    `Make each result as its analysis exports it (\`_exportResult\`) in scripts/generate-history-golden.mjs. ${REGENERATE}`);
-  assert.ok(results > 0, 'the goldens hold analysis results to check');
+    `Make each analysis as its page exports it (\`exportSettings\`, \`exportResult\`) in scripts/generate-history-golden.mjs. ${REGENERATE}`);
+  assert.ok(results > 0 && analyses >= results, 'the goldens hold analyses to restore');
 });
 
 test('the generator makes the same files again', async () => {

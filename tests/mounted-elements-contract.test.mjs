@@ -263,6 +263,14 @@ const REQUESTS = {
     },
   },
   varFlagCount: { calls: ({ genes }) => [['z_variable', genes]] },
+  // A computed decomposition's loadings, whole: a row a gene of the axis they are beside.
+  fillVarmRows: {
+    async run(call, { axis, genes: of }) {
+      const genes = (await call('readVarNames', axis, null)).index.length;
+      const given = target('f64', genes * 2, 2);
+      return { answer: await call('fillVarmRows', 'zPCs', { ...of, target: given.handoff }), values: await given.taken() };
+    },
+  },
   fillGeneFamilies: {
     async run(call, { axis, genes: of }) {
       const genes = (await call('readVarNames', axis, null)).index.length;

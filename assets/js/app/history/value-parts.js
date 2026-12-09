@@ -53,8 +53,8 @@ const PART_PATTERN = /^[0-9a-f]{64}$/;
  */
 export const MAX_VALUE_TEXT = 2 ** 29 - 24;
 
-/** The typed arrays a value may hold, by the name their digest starts with. */
-const ARRAY_TYPES = Object.freeze(Object.fromEntries([
+/** The typed arrays a value may hold, by the name their digest starts with (the packages' readers hold the same). */
+export const ARRAY_TYPES = Object.freeze(Object.fromEntries([
   Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array,
   Float32Array, Float64Array, BigInt64Array, BigUint64Array,
   ...(typeof globalThis.Float16Array === 'function' ? [globalThis.Float16Array] : []),

@@ -24,15 +24,14 @@
  */
 
 import { defineAction } from '../catalog.js';
-import { ARRAY_BY_SLOT, RESULT_NAME_PATTERN } from '../schema.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { METHODS, RESULT_METHODS, methodOf, methodSentence } from '../../compute/methods/index.js';
-import { isToolOption, pythonLiteral, resolvedParams } from '../../compute/methods/define-method.js';
+import { isToolOption, pythonLiteral, readsAnotherDataset, resolvedParams } from '../../compute/methods/define-method.js';
 import { ELEMENT_SLOT_NAMES } from '../../../data/anndata/element-slots.js';
 import { STRUCTURES } from '../../compute/structures.js';
 import { OPTION_KINDS, sameOptionValue } from '../../analysis/options/option-schema.js';
-import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, GENE_SET, optionParamSchema } from './analysis.js';
+import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, COMPUTED_RESULT, GENE_SET, optionParamSchema } from './analysis.js';
 import { VISIBLE_CELLS_READS, arraysOfVisibleCells } from './params.js';
 
 const GROUP = 'Compute';
@@ -242,6 +241,11 @@ function codeOf(method, params) {
   return `compute_${method.id.replaceAll('-', '_')}(${given.join(', ')})`;
 }
 
+/** The options of a method that name the dataset it reads beside the open one (its reference). */
+function referenceKeys(method) {
+  return method.options.entries.filter(entry => entry.kind === 'dataset').map(entry => entry.key);
+}
+
 /**
  * A method's action: its parameters at the version its definition says
  * (`version`, with the upgrader of each earlier one), so a step recorded
@@ -250,6 +254,9 @@ function codeOf(method, params) {
  * @param {Object} method - A method of `defineMethod`
  */
 export function methodAction(method) {
+  // A method that reads a dataset beside the open one fetches what its reference names: a link an agent names that
+  // the person has not seen is asked about first, and what it downloads once its size is known (`app/compute/run.js`).
+  const reference = readsAnotherDataset(method);
   return defineAction({
     type: method.action,
     title: `Compute ${method.title}`,
@@ -262,6 +269,8 @@ export function methodAction(method) {
     reads: READS,
     names: arraysOfCells,
     effect: 'state',
+    // Its reference is kept as its link's public form: a signed link's key stays in this tab (`keepsLinks`).
+    ...(reference ? { opensLinks: true, keepsLinks: referenceKeys(method), confirm: 'large-download', confirmAt: 'handler' } : {}),
     prepares: true,
     rerun: true,
     result: resultOf(method),
@@ -356,19 +365,6 @@ const pushActions = Object.freeze([
   }),
 ]);
 
-/**
- * A computed result by an element it wrote. The annotation says the string
- * names an array by its slot and key, so a replay on another dataset names
- * the result made there (its keys may have taken a number). A string keeps
- * the name one thing everywhere it is said (`compute.list`, the Computed
- * row, a refusal); an object of slot and key would have been a second form.
- */
-const RESULT = Object.freeze({
-  type: 'string', pattern: RESULT_NAME_PATTERN, 'x-array': ARRAY_BY_SLOT,
-  description: 'A computed result, by an element it wrote as slot/key.',
-  examples: ['obs/leiden'],
-});
-
 const METHOD = Object.freeze({ type: 'string', enum: METHODS.map(method => method.id), description: 'A method, by its id.' });
 
 /** The method of a result the dataset is shown with: one Compute offers, or `pushed` for an array a notebook pushed. */
@@ -420,7 +416,7 @@ export const computeActions = Object.freeze([
     params: {
       type: 'object', additionalProperties: false, required: ['result'],
       properties: {
-        result: RESULT,
+        result: COMPUTED_RESULT,
         with_dependents: { type: 'boolean', default: false, description: 'Also remove the results computed from it. Left false, a result others were computed from is refused, naming them.' },
       },
     },
@@ -429,6 +425,34 @@ export const computeActions = Object.freeze([
     effect: 'state',
     describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed the computed ${quote.bare(params.result)}${params.with_dependents === true ? ' and what was computed from it' : ''}`,
     code: params => `compute_remove(${JSON.stringify(params.result)}${params.with_dependents === true ? ', with_dependents=True' : ''})`,
+  }),
+  defineAction({
+    type: 'compute.make',
+    title: 'Make a computed result\'s values',
+    summary: 'Compute a result\'s values from its recipe where this browser does not hold them (state not-made), as its Make button does. Records no step; asked as heavy work as a run is.',
+    group: GROUP,
+    params: {
+      type: 'object', additionalProperties: false, required: ['result'],
+      properties: { result: COMPUTED_RESULT },
+    },
+    reads: [],
+    effect: 'outside',
+    // A recipe that reads a reference opens it, as the run that made it did: a link not seen in this tab is asked first,
+    // and a file its host serves only whole before it downloads (an agent's making, and a session's).
+    opensLinks: true,
+    confirm: 'large-download',
+    confirmAt: 'handler',
+    acts: { one: 'result made', other: 'results made' },
+    result: {
+      type: 'object', additionalProperties: false, required: ['result', 'made', 'seconds'],
+      properties: {
+        result: { type: 'string' },
+        made: { type: 'boolean', const: true },
+        seconds: { type: 'number', minimum: 0, description: 'How long making it took.' },
+      },
+    },
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Made the values of ${quote.bare(params.result)}`,
+    code: params => `compute_make(${JSON.stringify(params.result)})`,
   }),
   defineAction({
     type: 'compute.list',
@@ -481,7 +505,7 @@ export const computeActions = Object.freeze([
     params: {
       type: 'object', additionalProperties: false, required: ['result'],
       properties: {
-        result: RESULT,
+        result: COMPUTED_RESULT,
         top: TOP,
         component: { type: 'integer', minimum: 1, description: 'PCA: the component whose top genes it answers.' },
         by: { type: 'string', minLength: 1, description: 'A categorical field: each column of the cells it wrote by its categories (a number\'s mean and quartiles, a labeling\'s cells a category).' },
@@ -529,6 +553,10 @@ export const computeActions = Object.freeze([
               properties: { names: { type: 'array', items: { type: 'string' } }, of: { type: 'integer', minimum: 0, description: 'How many it ranks in all.' } },
             },
           ],
+        },
+        diagnostics: {
+          type: 'array', description: 'The plots its Computed details draw, by the id analysis_picture and analysis_export name them by.',
+          items: { type: 'object', additionalProperties: false, required: ['id', 'title'], properties: { id: { type: 'string' }, title: { type: 'string' } } },
         },
         tables: {
           type: 'array', description: 'The numbers of each of its diagnostics that has a table, at most top rows each in the table\'s order; none for a result that is not made.',

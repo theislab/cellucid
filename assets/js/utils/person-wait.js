@@ -9,6 +9,14 @@
  * for as long as it lasts; whatever measures silence listens
  * (`onWaitingOnPerson`).
  *
+ * An action's dispatch waits on the person while they are asked, not on
+ * work (`app/actions/dispatcher.js` `idle`): what its own code asks goes
+ * through `ctx.waitOnPerson`. What code below it asks (an opening's question
+ * which object to open, a sign-in window, the browser's leave to read a kept
+ * file) knows no dispatch: it asks through `awaitPerson`, and the action
+ * whose work it is claims it (`claimWaitsOnPerson`), so the wait is its
+ * dispatch's; one nobody claims is the page's alone.
+ *
  * @module utils/person-wait
  */
 
@@ -54,4 +62,42 @@ export function onWaitingOnPerson(listener) {
   const stop = listeners.add(listener);
   listener(open > 0);
   return stop;
+}
+
+/** Each action claiming the page's waits on the person now (`claimWaitsOnPerson`), the newest first. */
+const claims = [];
+
+/**
+ * Claim the waits on the person asked through `awaitPerson` while `claim`
+ * answers its wait for one: the action's `ctx.waitOnPerson`, or null for a
+ * wait that is not its work's (an opening someone else started). The newest
+ * claim is asked first. Returns the remover, which removes only this claim.
+ *
+ * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
+ * @returns {() => void}
+ */
+export function claimWaitsOnPerson(claim) {
+  if (typeof claim !== 'function') throw new TypeError('A claim of the waits on the person is a function.');
+  claims.unshift(claim);
+  return () => {
+    const at = claims.indexOf(claim);
+    if (at !== -1) claims.splice(at, 1);
+  };
+}
+
+/**
+ * Wait on the person for `answer`, asked by code no action's
+ * `ctx.waitOnPerson` holds: as the wait of the action claiming it, else as
+ * the page's alone (`whileWaitingOnPerson`). Settles as `answer` does.
+ *
+ * @template T
+ * @param {Promise<T>} answer
+ * @returns {Promise<T>}
+ */
+export function awaitPerson(answer) {
+  for (const claim of claims) {
+    const wait = claim();
+    if (wait !== null) return wait(answer);
+  }
+  return whileWaitingOnPerson(answer);
 }

@@ -448,7 +448,9 @@ export function elementOfKey(name) {
  * not columns of the file the launch chose among.
  *
  * - `history_applied`: each apply's `columns` (the person's fields and
- *   highlights it wrote, in the global obs);
+ *   highlights it wrote, in the global obs), each under the name it has now:
+ *   the log keeps what each apply wrote as written, and a later apply's
+ *   `renamed` (a column renamed) names it again;
  * - `computed`: each result's keys of `obs` (`slot/key`, a modality's
  *   `<modality>:obs/key`);
  * - `in_place`: each element of `obs` a save into the folder wrote;
@@ -464,9 +466,17 @@ export function writtenObsKeys(record) {
   if (!isObjectRecord(record)) return [];
   const written = new Set();
   const add = key => { if (typeof key === 'string' && key.length > 0) written.add(key); };
+  // The applies' columns in order, each renamed by the later applies that renamed it.
+  let applied = [];
   for (const entry of recordEntries(record.history_applied)) {
-    if (isObjectRecord(entry) && Array.isArray(entry.columns)) entry.columns.forEach(add);
+    if (!isObjectRecord(entry)) continue;
+    const moves = new Map((Array.isArray(entry.renamed) ? entry.renamed : [])
+      .filter(move => isObjectRecord(move) && move.kind === 'column' && typeof move.from === 'string' && typeof move.to === 'string')
+      .map(move => [move.from, move.to]));
+    if (moves.size > 0) applied = applied.map(name => moves.get(name) ?? name);
+    if (Array.isArray(entry.columns)) applied.push(...entry.columns);
   }
+  applied.forEach(add);
   const addObs = name => {
     const element = typeof name === 'string' ? elementOfKey(name) : null;
     if (element?.slot === 'obs') add(presentedRef(element).key);

@@ -39,7 +39,7 @@ import { storedRefusalWords, storedResultKeys } from '../assets/js/app/compute/c
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
-import { createResolver } from '../assets/js/app/compute/resolve.js';
+import { PRICED_ONCE_OPEN, createResolver } from '../assets/js/app/compute/resolve.js';
 import { chainOf, chainSplit, priceOfPlans } from '../assets/js/app/compute/price.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
@@ -47,8 +47,8 @@ import { defineMethod } from '../assets/js/app/compute/methods/define-method.js'
 import { defineOptions } from '../assets/js/app/analysis/options/option-schema.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { array, categorical, dataFrame, dense, mapping, minimalAnnData, sparse, strings } from './helpers/anndata-store.mjs';
-import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
-import { DATASET_KEY, GROUPS, LATENT, keptIds, loadFieldsOf, openComputePage, plantedDataset, plantedLatent, readElement, stepsOf } from './helpers/compute-page.mjs';
+import { EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { DATASET_KEY, GROUPS, LATENT, keptIds, loadFieldsOf, openComputePage, openReferenceLease, plantedDataset, plantedLatent, readElement, stepsOf } from './helpers/compute-page.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import './helpers/anndata-reader-in-process.mjs';
@@ -241,17 +241,17 @@ test('a labeling chosen as its explicit none reads no field and makes none where
       ? { ...entry, automatic: 'cluster', explicitNone: { label: 'One group', means: 'every cell together' } }
       : entry)),
   });
-  const kernel = { ...density.kernel, resolve: (params, shape) => density.kernel.resolve({ ...params, groupby: shape.labeling?.key ?? null }, shape) };
+  const kernel = { ...density.kernel, resolve: (params, shape) => density.kernel.resolve({ ...params, groupby: shape.labelings.groups?.key ?? null }, shape) };
   const grouping = { ...density, options, kernel };
   const plan = async (method, params) => resolver.runPlans(method, { ...method.options.defaults(), ...params }, { pricing: true });
   const [automatic] = await plan(grouping, {});
   assert.equal(automatic.inputs.groups.key, 'cell_type');
-  assert.equal(automatic.shape.labeling.key, 'cell_type');
+  assert.equal(automatic.shape.labelings.groups.key, 'cell_type');
   const plans = await plan(grouping, { groupby: false });
   assert.deepEqual(plans.map(each => each.method.id), ['embedding-density'], 'nothing is made for it');
   const [none] = plans;
   assert.equal(none.inputs.groups.key, null);
-  assert.equal(none.shape.labeling, null);
+  assert.equal(none.shape.labelings.groups, null);
   const [ungrouped] = await plan(density, {});
   assert.equal(none.id, ungrouped.id, 'one result: the recipe of no labeling');
   assert.deepEqual(priceOfPlans([none]), priceOfPlans([ungrouped]));
@@ -313,6 +313,11 @@ test('a root is placed on the run\'s cells: the field\'s stored key, the stored 
   const [, renamed] = await plan({ root: rootOf('Alpha cells') });
   assert.deepEqual(renamed.recipe.params.root, rootOf('alpha'));
   assert.equal(renamed.id, earliest.id, 'one recipe, one result, whatever the category is shown as');
+  // A cell named by its obs name is the cell at its position: one recipe, one result, however the cell was named.
+  const [, byName] = await plan({ root: rootOf('beta', 'cell-5'), cells: { field: 'cell_type', categories: ['beta'] } });
+  assert.equal(byName.shape.cell.row, 1);
+  assert.deepEqual(byName.recipe.params.root, rootOf('beta', 5));
+  assert.equal(byName.id, picked.id);
 });
 
 test('a root the dataset or the cells do not hold is refused in the option\'s words, a missing category named for a replay to ask about', async t => {
@@ -328,6 +333,10 @@ test('a root the dataset or the cells do not hold is refused in the option\'s wo
     });
   };
   await refused({ root: rootOf('omega') }, /^Root: There is no category "omega" in "cell_type"/, 'no-such-category', { kind: 'category', name: 'omega', field: 'cell_type' });
+  // A name no open cell has: the nearest the open cells have, the same but for case first, then those that hold it or that it holds, in the cells' order.
+  await refused({ root: rootOf('alpha', 'CELL-47') }, /^Root: no open cell is named "CELL-47"; the nearest names are "cell-47", "cell-4", "cell-470", "cell-471" and "cell-472"\.$/, 'no-target', { kind: 'cell', name: 'CELL-47', field: 'cell_type' });
+  // A named cell is held to its category as a position is.
+  await refused({ root: rootOf('alpha', 'cell-1') }, /^Root: cell 1 is in "beta", not "alpha", in "cell_type"\.$/, 'bad-params');
   await refused({ root: { field: 'absent', category: 'alpha', cell: null } }, /^Root: There is no obs field "absent"/, 'no-target');
   await refused({ root: rootOf('alpha', 1) }, /^Root: cell 1 is in "beta", not "alpha", in "cell_type"\.$/, 'bad-params');
   await refused({ root: rootOf('alpha'), cells: { field: 'cell_type', categories: ['beta'] } }, /^Root: no cell of "alpha" is among the cells it is computed on\.$/, 'no-cells');
@@ -338,6 +347,53 @@ test('a root the dataset or the cells do not hold is refused in the option\'s wo
   await refused({ root: rootOf('alpha', page.n + 4) }, /^Root: cell 484 is not open; leave the cell out to start at the earliest cell of "alpha"\.$/, 'no-cells');
   page.state.categoryTransparency = Uint8Array.from({ length: page.n }, (_, cell) => (cell < 8 ? 0 : 1));
   await refused({ root: rootOf('alpha', 0), cells: 'visible' }, /^Root: the cell is outside the cells it is computed on; leave the cell out to start at the earliest cell of "alpha"\.$/, 'no-cells');
+});
+
+test('a method that reads a reference plans its inputs of it on the lease\'s reader and cells, named in its recipe by the reference\'s identity, and is planned whole only once the reference is open', async t => {
+  const page = await groupsPage(t, {});
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
+  const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: 'cell_type' };
+  // Before its reference is open (what a run needs first): its method alone; a price waits for the reference.
+  const [partial] = await resolver.runPlans(method, params);
+  assert.equal(partial.partial, true);
+  await assert.rejects(resolver.runPlans(method, params, { pricing: true }), error => error.code === PRICED_ONCE_OPEN);
+  const lease = await openReferenceLease(t, { dataset: { n: 120 } });
+  const [plan] = await resolver.runPlans(method, params, { pricing: true, reference: lease });
+  const reference = `${lease.digest}|cells:all|modality:auto`;
+  assert.deepEqual(plan.inputs.matrix.from, { file: DATASET_KEY });
+  assert.equal(plan.inputs.matrix.source, undefined, 'an input of the dataset open says no source');
+  for (const role of ['reference_matrix', 'labels']) {
+    assert.equal(plan.inputs[role].source, 'reference');
+    assert.deepEqual(plan.inputs[role].from, { file: reference }, 'the recipe names the reference by its identity and the cells it opened');
+  }
+  assert.equal(plan.inputs.labels.key, 'cell_type');
+  assert.equal(plan.sources.reference.adapter, lease.adapter);
+  assert.equal(plan.sources.reference.scope.n, 120);
+  assert.equal(plan.scope.n, page.n, 'the run itself is on the cells of the dataset open');
+  assert.deepEqual(plan.inner, [], 'the reference holds what it reads: nothing is made there first');
+  // A labeling the reference does not hold is refused as one of the dataset open is.
+  await assert.rejects(resolver.runPlans(method, { ...params, reference_labels: 'absent' }, { pricing: true, reference: lease }), error => error.code === 'no-target' || error.code === 'bad-params');
+});
+
+test('a share of the reference is never priced above a larger share, and every price of it reads its own reader', async t => {
+  const page = await groupsPage(t, {});
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
+  const prices = [];
+  for (const cells of [0.25, 0.5, null]) {
+    const lease = await openReferenceLease(t, { dataset: { n: 400 }, cells });
+    const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: 'cell_type', reference_cells: cells };
+    const plans = await resolver.runPlans(method, params, { pricing: true, reference: lease });
+    assert.equal(plans.at(-1).sources.reference.scope.n, cells === null ? 400 : 400 * cells);
+    prices.push(priceOfPlans(plans));
+  }
+  for (let at = 1; at < prices.length; at++) {
+    for (const part of ['ms', 'peakBytes', 'downloadBytes']) {
+      assert.ok(prices[at - 1][part] <= prices[at][part], `${part}: ${prices.map(price => price[part]).join(' ≤ ')}`);
+    }
+  }
+  assert.ok(prices[0].ms < prices.at(-1).ms, 'a quarter of the reference reads less of it than every cell');
 });
 
 test('DPT runs: from the earliest cell of a category, on a diffusion map made first and linked, or read from the file; the root is the result\'s, and made again from its recipe', async t => {

@@ -31,6 +31,7 @@ export const SAMPLES = Object.freeze({
   pancreas: 'pancreas.zarr',
   suo: 'suo.zarr',
   he: 'he.zarr',
+  garcia: 'garcia.zarr',
   pbmc10k: 'pbmc10k_v3_filtered_feature_bc_matrix.h5',
 });
 

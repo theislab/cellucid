@@ -25,7 +25,8 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { QUALITY_FIXTURE } from './helpers/compute-first-class.mjs';
-import { WITH_VALUES, act, firstClassTests, openFixture, rowsOf, settled, shared, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
+import { act, firstClassTests, openFixture, rowsOf, settled, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
+import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { PANCREAS_STORE, openPancreas } from './helpers/pancreas-sample.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';

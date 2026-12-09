@@ -151,7 +151,8 @@ test('composition: its fields, counts without a condition, a test across samples
     await panel.locator('.disclosure-header', { hasText: 'Display' }).click();
     await panel.getByRole('button', { name: 'Cell counts' }).click();
     await expect(resultLine(panel)).not.toHaveText('Out of date');
-    expect(await page.evaluate(() => window._comparisonModule.getUI('composition')._lastResult.data.bars.proportions)).toBe(false);
+    // The display's redraw is a task of its own (`_redrawForDisplay`): its result once drawn.
+    await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('composition')._lastResult.data.bars.proportions)).toBe(false);
 
     // The expanded view: the per-type table, the per-sample view, one CSV per click.
     await panel.getByRole('button', { name: /Expand/ }).click();

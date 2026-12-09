@@ -16,6 +16,7 @@ import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, VIEW } from './params.js';
+import { PLOT_OF, PLOT_TARGET } from './analysis.js';
 
 
 
@@ -570,5 +571,40 @@ export const readActions = Object.freeze([
     },
     describe: () => 'Took a picture of a view',
     code: params => `picture(${params.view === undefined ? '' : JSON.stringify(params.view)})`,
+  }),
+  defineAction({
+    type: 'analysis.picture',
+    title: 'Take a picture of a plot',
+    summary: 'A PNG of a plot, drawn from what it shows whether or not its window is open: an analysis\'s plot as its window or the panel draws it (analysis, in), or a computed result\'s diagnostic as its Computed details draw it (result, diagnostic, pick). Returned as base64; nothing is downloaded. Its numbers: analysis_result, compute_result.',
+    group: 'Analysis',
+    params: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        ...PLOT_TARGET,
+        width: { type: 'integer', minimum: 100, maximum: 20000, default: 800, description: 'The picture\'s width in pixels.' },
+        height: { type: 'integer', minimum: 100, maximum: 20000, default: 600, description: 'The picture\'s height in pixels.' },
+      },
+      examples: [{ analysis: 'composition' }, { result: 'obs/total_counts', diagnostic: 'distributions', pick: [{ key: 'metric', value: 'total_counts' }] }],
+    },
+    reads: [],
+    effect: 'read',
+    result: {
+      type: 'object', additionalProperties: false, required: ['png', 'width', 'height', 'title', 'of', 'marks', 'notes', 'stale'],
+      properties: {
+        png: {
+          type: 'string', contentEncoding: 'base64', contentMediaType: 'image/png',
+          description: 'The image, base64-encoded PNG bytes (an agent receives it as an image).',
+        },
+        width: { type: 'integer', description: 'The image\'s width in pixels.' },
+        height: { type: 'integer', description: 'The image\'s height in pixels.' },
+        title: { type: 'string', description: 'The plot\'s own title: the analysis\'s, or the diagnostic\'s.' },
+        of: PLOT_OF,
+        marks: { type: 'string', enum: ['cells', 'groups'], description: 'What one mark of the plot stands for: a single cell (a point, a box\'s whisker end) or a summary of a group or a gene.' },
+        notes: { type: 'array', items: { type: 'string' }, description: 'The size it was drawn at, why its result is out of date, what the diagnostic says of itself, the other picks it offers.' },
+        stale: { type: 'boolean', description: 'The result drawn is out of date (the notes say why).' },
+      },
+    },
+    describe: () => 'Took a picture of a plot',
+    code: params => (params.result === undefined ? `plot_picture(${JSON.stringify(params.analysis)})` : `plot_picture(result=${JSON.stringify(params.result)})`),
   }),
 ]);

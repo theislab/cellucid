@@ -34,6 +34,8 @@
  *   cells, as a categorical's codes or as numbers;
  * - `fillVarFlags(reader, key, options)`, `varFlagCount`: a boolean var
  *   column of a gene axis, and how many genes it marks;
+ * - `fillVarmRows(reader, key, options)`: a dense `varm` array of a gene
+ *   axis whole, a row a gene (a decomposition's loadings);
  * - `fillGeneFamilies(reader, options)`: the gene families each gene of an
  *   axis is of, by its name;
  * - `modalityCells(reader, name)`: the cells a modality measured;
@@ -799,6 +801,48 @@ export function fillVarFlags(reader, key, { modality = null, axis = 'var', targe
       for (let gene = 0; gene < flags.length; gene++) trues += flags[gene];
       await handWhole(reader, target, flags, signal);
       return { genes: flags.length, trues };
+    } finally {
+      setWorkingSet(part, 0);
+    }
+  }, signal, owner);
+}
+
+/**
+ * Fill a computation's array with a dense `varm` array of a gene axis,
+ * whole: a row a gene, its columns as stored, in the element type the
+ * array takes (a decomposition's loadings: scanpy's `varm['PCs']`, or a
+ * computed PCA's mounted on the reader). Of the axis `axis` (`var`, or
+ * `raw` for `raw.varm`), of `modality`'s own in a dataset of several.
+ *
+ * @param {AnnDataReader} reader
+ * @param {string} key
+ * @param {{modality?: string|null, axis?: 'var'|'raw', target: ArrayHandoff, signal?: AbortSignal|null, owner?: string|null}} options
+ * @returns {Promise<{rows: number, columns: number}>}
+ */
+export function fillVarmRows(reader, key, { modality = null, axis = 'var', target, signal = null, owner = null }) {
+  reader._ensureOpen();
+  const slot = axis === 'raw' ? 'raw.varm' : 'varm';
+  const path = elementPath({ slot, key, modality });
+  const label = `${modality === null ? '' : `${modality}: `}${slot}['${key}']`;
+  return reader._track('field', `${label} for a computation`, async readOptions => {
+    const generation = reader._generation;
+    const part = `compute read ${++calls}`;
+    try {
+      if (modality !== null) reader._splitModality(`mod/${modality}`);
+      await reader._ready([path], readOptions);
+      let node = reader._fullRoot;
+      for (const name of path.split('/')) node = isGroup(node) ? child(node, name) : null;
+      if (!isArrayNode(node) || node.shape.length !== 2) throw new Error(`${label} is no dense array of rows in this file`);
+      const [rows, columns] = node.shape;
+      if (target.length !== rows * columns || (target.row ?? 1) !== columns) {
+        throw new RangeError(`${label} fills ${formatCountOf(rows, 'row')} of ${columns}; the array given holds ${formatCountOf(target.length, 'value')} in rows of ${target.row ?? 1}.`);
+      }
+      const Type = handoffType(target);
+      setWorkingSet(part, fillHeldBytes({ whole: rows * columns * Type.BYTES_PER_ELEMENT, handed: { rows, rowBytes: columns * Type.BYTES_PER_ELEMENT } }));
+      const read = asNumbers(await node.read([[0, rows], [0, columns]], readOptions), label);
+      reader._assertGeneration(generation, `reading ${label}`);
+      await handWhole(reader, target, read instanceof Type ? read : Type.from(read), signal);
+      return { rows, columns };
     } finally {
       setWorkingSet(part, 0);
     }

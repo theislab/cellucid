@@ -36,10 +36,14 @@
  *             wrote, `slot/key`, or null for the newest one) | 'cell' (one
  *             cell, a root: `{field, category, cell}`, a category of a
  *             categorical field as the legend shows it and the cell by its
- *             original position, or `cell: null` for the cell of that
- *             category the method finds (its earliest); the category travels
- *             with the cell, so a replay on another dataset, where a
- *             position is another cell, still has what to start from; null
+ *             original position or by its obs name (the name a person sees
+ *             on hover, the first open cell of that name), or `cell: null`
+ *             for the cell of that category the method finds (its
+ *             earliest); the category travels with the cell, so a replay on
+ *             another dataset, where a position is another cell, still has
+ *             what to start from; null while none is chosen) | 'dataset'
+ *             (another dataset, by the name `dataset.open` takes: a
+ *             sample's name, a dataset of My datasets, or a link; null
  *             while none is chosen) | 'categories' (some categories of one
  *             categorical field, `{field, categories}`, or null for what the
  *             method finds by itself, or what the option's `defaultText`
@@ -59,9 +63,11 @@
  *             `context.labelingRefusal(key)`, `context.genesRefusal(key)`,
  *             `context.resultRefusal(name)`, `context.cellRefusal(value,
  *             record)`, `context.categoriesRefusal(value, record)`,
- *             `context.pseudotimeRefusal(key)` and
- *             `context.embeddingRefusal(key)` say why the open dataset has
- *             none such, or null. An `expression` option says what its
+ *             `context.pseudotimeRefusal(key)`,
+ *             `context.embeddingRefusal(key)` and
+ *             `context.datasetRefusal(name, record)` say why the open dataset
+ *             (or, for a dataset, the page) has none such, or null. An
+ *             `expression` option says what its
  *             null reads (`automatic`: `'counts'`, the default, the counts
  *             else the mapped matrix; `'mapped'`, the mapped matrix)
  *   label     sentence case, no colon
@@ -88,6 +94,14 @@
  *             gene-sets of one set: the set null reads (`{name, genes}`,
  *             one Cellucid ships: the cell cycle's lists)
  *   single    gene-sets: `true` for one set rather than a list
+ *   source    'reference' on an option whose choices and refusals are of
+ *             the dataset the method's `dataset` option names, not the open
+ *             one (`OPTION_SOURCES`; the kinds of `SOURCED_KINDS`, and a
+ *             select or flags that `names` an array): they read
+ *             `context.reference`, that dataset's own context, which is null
+ *             while it is not open (its choices are then not known, and its
+ *             values are held to their kind alone). Left out: the open
+ *             dataset's
  *   explicitNone  labeling, embedding (`EXPLICIT_NONE_KINDS`): `{label,
  *             means}`, the choice of nothing, whose value is `false` (`'One
  *             sample'`, `'the cells are one sample'`; `'None'`, `'one
@@ -168,7 +182,21 @@ const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
 export const OPTION_KINDS = Object.freeze([
   'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
   'cells', 'latent', 'embedding', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime', 'numbers',
+  'dataset',
 ]);
+
+/**
+ * The datasets an option's choices and refusals are of (`source`): the open
+ * one, or the one the method's `dataset` option names (`reference`).
+ */
+const OPTION_SOURCES = Object.freeze(['open', 'reference']);
+
+/**
+ * The kinds an option of another dataset may be of (`source: 'reference'`):
+ * those whose choices are a dataset's arrays, plus a select or flags that
+ * `names` an array (`OPTION_ARRAY_SLOTS`).
+ */
+const SOURCED_KINDS = Object.freeze(['labeling', 'embedding', 'latent', 'expression']);
 
 /**
  * The kinds whose null means nothing is chosen yet, never a choice of the
@@ -181,6 +209,7 @@ const REQUIRABLE_KINDS = Object.freeze({
   'gene-sets': () => 'a gene set with a gene',
   variable: entry => `a variable of ${(entry.types ?? []).join(' or ')}`,
   labeling: entry => (entry.explicitNone === undefined ? 'a categorical field' : `a categorical field, or ${explicitNoneWords(entry.explicitNone)}`),
+  dataset: () => 'a dataset by its name: a sample, a dataset of My datasets, or a link',
 });
 
 /** The parts of an `explicitNone`: the words of its choice, and what it means. */
@@ -337,6 +366,10 @@ function validateEntry(entry, groupIds, keys) {
   if (entry.names !== undefined && (!OPTION_ARRAY_SLOTS.includes(entry.names) || entry.kind !== 'select')) {
     throw new TypeError(`Option "${key}" names the slot of the array its value is the key of (${OPTION_ARRAY_SLOTS.join(', ')}) on a select, or is left out`);
   }
+  if (entry.source !== undefined && (!OPTION_SOURCES.includes(entry.source) || entry.source === 'open'
+    || !(SOURCED_KINDS.includes(entry.kind) || (['select', 'flags'].includes(entry.kind) && (entry.kind === 'flags' || entry.names !== undefined))))) {
+    throw new TypeError(`Option "${key}" source is 'reference' on an option of another dataset (a ${SOURCED_KINDS.join(', ')}, a select that names an array, or flags), or is left out for the open dataset's`);
+  }
   if (entry.categoryOf !== undefined && (typeof entry.categoryOf !== 'string' || entry.kind !== 'select')) {
     throw new TypeError(`Option "${key}" categoryOf is the key of the option that names its field, on a select, or is left out`);
   }
@@ -457,10 +490,25 @@ function groupsInOrder(entry, value, record, context) {
   return { mode: 'subset', ids: [...listed, ...value.ids.filter(id => !known.has(id))] };
 }
 
-/** An entry's choices; null when they depend on data and no context is given. */
+/**
+ * The context an entry's choices and refusals read: the open dataset's, or
+ * for an option of another dataset (`source: 'reference'`) that dataset's
+ * own (`context.reference`), undefined while it is not open.
+ *
+ * @param {{source?: string}} entry
+ * @param {object|undefined} context
+ * @returns {object|undefined}
+ */
+function contextOf(entry, context) {
+  if (entry.source !== 'reference') return context;
+  return context?.reference ?? undefined;
+}
+
+/** An entry's choices; null when they depend on data and no context (of its dataset) is given. */
 export function choicesOf(entry, context, record) {
   if (Array.isArray(entry.choices)) return entry.choices;
-  if (typeof entry.choices === 'function') return context === undefined ? null : entry.choices(context, record);
+  const own = contextOf(entry, context);
+  if (typeof entry.choices === 'function') return own === undefined ? null : entry.choices(own, record);
   return null;
 }
 
@@ -481,14 +529,14 @@ function isCategoriesOfField(value) {
 
 /**
  * Whether `value` is one cell as a `cell` option holds it: a category of a
- * field by name, and the cell by its original position or null (its
- * earliest); `cell` may be left out (an agent's call), which `normalize`
- * writes as null.
+ * field by name, and the cell by its original position, by its obs name, or
+ * null (its earliest); `cell` may be left out (an agent's call), which
+ * `normalize` writes as null.
  */
 function isCellValue(value) {
   return isObjectRecord(value) && Object.keys(value).every(key => CELL_VALUE_KEYS.includes(key)) &&
     isName(value.field) && isName(value.category) &&
-    (value.cell === undefined || value.cell === null || (Number.isSafeInteger(value.cell) && value.cell >= 0));
+    (value.cell === undefined || value.cell === null || isName(value.cell) || (Number.isSafeInteger(value.cell) && value.cell >= 0));
 }
 
 /** A `cell` value with its three keys in their order: one cell has one form, so two records that mean it compare equal. */
@@ -547,8 +595,10 @@ function refuseNumbers(entry, value) {
  * The reason `value` is not a valid value of `entry`, or null. A null of a
  * `required` option is refused unless the record is a draft.
  */
-function refuseValue(entry, value, record, context, draft = false) {
+function refuseValue(entry, value, record, outer, draft = false) {
   const label = entry.label;
+  // An option of another dataset is held to that dataset's context, or to its kind alone while it is not open.
+  const context = contextOf(entry, outer);
   if (value === null && entry.required === true) {
     return draft ? null : `${label} is needed: ${REQUIRABLE_KINDS[entry.kind](entry)}`;
   }
@@ -608,7 +658,7 @@ function refuseValue(entry, value, record, context, draft = false) {
     }
     case 'cell': {
       if (value === null) break;
-      if (!isCellValue(value)) return `${label} must be { field, category } (the earliest cell of that category), with cell (an original position) for one cell`;
+      if (!isCellValue(value)) return `${label} must be { field, category } (the earliest cell of that category), with cell (an original position or an obs name) for one cell`;
       const reason = context?.cellRefusal?.(canonicalCell(value), record) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
@@ -646,6 +696,13 @@ function refuseValue(entry, value, record, context, draft = false) {
       const { what, refusal } = KEYED_KINDS[entry.kind];
       if (typeof value !== 'string' || value.length === 0) return `${label} must be ${keyedValuesWords(entry, what)}`;
       const reason = context?.[refusal]?.(value) ?? null;
+      if (reason !== null) return `${label}: ${reason}`;
+      break;
+    }
+    case 'dataset': {
+      if (value === null) break;
+      if (!isName(value) || value.trim() !== value) return `${label} must be a dataset by its name: a sample, a dataset of My datasets, or a link`;
+      const reason = context?.datasetRefusal?.(value, record) ?? null;
       if (reason !== null) return `${label}: ${reason}`;
       break;
     }
@@ -904,7 +961,8 @@ export function defineOptions(spec) {
  * history step or a session holds is put back as it was, and the option is
  * the person's to change.
  */
-function namesArrayGone(entry, value, context) {
+function namesArrayGone(entry, value, outer) {
+  const context = contextOf(entry, outer);
   return entry.names !== undefined && typeof value === 'string' && value !== '' &&
     typeof context?.holdsArray === 'function' && context.holdsArray(entry.names, value) === false;
 }
@@ -1026,9 +1084,10 @@ export function describeValue(entry, value) {
       return `${value.field}: ${value.categories.join(', ')}`;
     case 'cell':
       if (value === null) return 'Not chosen';
-      return value.cell === null || value.cell === undefined
-        ? `${value.category} (${value.field}), its earliest cell`
-        : `A cell of ${value.category} (${value.field})`;
+      if (value.cell === null || value.cell === undefined) return `${value.category} (${value.field}), its earliest cell`;
+      return typeof value.cell === 'string' ? `Cell ${value.cell} of ${value.category} (${value.field})` : `A cell of ${value.category} (${value.field})`;
+    case 'dataset':
+      return value === null ? 'Not chosen' : value;
     case 'categories':
       // None named: none chosen yet where it must be, else what the option says that means (Leiden refines none: every
       // cell), else the method finds them.
@@ -1107,7 +1166,8 @@ export function optionValuesWords(entry, { code = text => text, none = 'nothing'
     ]);
     case 'genes': return `A boolean ${code('var')} key of the genes read, or ${none}`;
     case 'result': return `A computed result as ${code('slot/key')}, or ${none}`;
-    case 'cell': return `${code('{field, category}')} (the category's earliest cell), with ${code('cell')} (an original position) for one cell${entry.required === true ? '' : `, or ${none}`}`;
+    case 'cell': return `${code('{field, category}')} (the category's earliest cell), with ${code('cell')} (an original position, or the cell's obs name) for one cell${entry.required === true ? '' : `, or ${none}`}`;
+    case 'dataset': return `A dataset by its name: a sample's, a dataset of My datasets, or a link${entry.required === true ? '' : `, or ${none}`}`;
     case 'categories': return `${code('{field, categories}')}${entry.required === true ? '' : `, or ${none}`}`;
     case 'pseudotime': return `A numeric ${code('obs')} key, or ${none}`;
     case 'gene-sets': return entry.single === true

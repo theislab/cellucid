@@ -7,7 +7,6 @@
  */
 
 import { PlotFactory, PlotRegistry, PlotHelpers, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
-import { getHeatmapTraceType } from '../plotly-loader.js';
 import { getPlotTheme } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { formatPercent } from '../../../../utils/format-units.js';
@@ -31,6 +30,10 @@ const heatmapDefinition = {
   name: 'Heatmap',
   description: 'Matrix view of category distributions',
   supportedTypes: ['categorical'],
+  // Its pages' labels are counted before the draw (`PlotFactory.countCategoriesBeforeDraw`).
+  countsCategories: true,
+  // What one mark stands for (`plot-picture.js` `marksOf`): a cell of the matrix is a count of a category.
+  marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: false,
 
@@ -98,16 +101,15 @@ const heatmapDefinition = {
       textMatrix.push(textRow);
     }
 
-    // Prefer WebGL for large matrices, but use standard heatmap when value
-    // annotations are enabled (heatmapgl does not reliably support them).
-    const traceType = showValues ? 'heatmap' : getHeatmapTraceType();
-
+    // Plotly's SVG heatmap, with or without the values: its WebGL one
+    // (`heatmapgl`) draws no category axis and smooths the cells into one
+    // another.
     // Axis coordinates double as tick labels and as the `%{x}` / `%{y}` hover
     // substitutions, both of which Plotly parses for its HTML subset. Page names
     // and category values are untrusted, so display escaped copies while the raw
     // lists stay behind for count lookups and CSV export.
     return [{
-      type: traceType,
+      type: 'heatmap',
       z: matrix,
       x: pageNames.map(name => escapeHtml(name)),
       y: categories.map(cat => escapeHtml(cat)),
@@ -126,13 +128,27 @@ const heatmapDefinition = {
     }];
   },
 
+  /**
+   * The light figure Plotly's automatic margins are read from before the
+   * heatmap is drawn (`PlotFactory.settleMargins`): the same cells, axes and
+   * color bar without the values' text, which is inside the cells and pushes
+   * no margin. The heatmap then draws its text once, not again in a second
+   * pass.
+   */
+  marginFigure(traces) {
+    if (traces.length !== 1 || traces[0].type !== 'heatmap') return null;
+    const { text, texttemplate, ...cells } = traces[0];
+    return { traces: [cells], layout: {} };
+  },
+
   buildLayout(pageData, options) {
     const theme = getPlotTheme();
     const layout = BasePlot.createLayout({ showLegend: false });
     const pageNames = pageData.map(pd => pd.pageName);
 
-    layout.xaxis = { title: '', tickangle: pageNames.length > 4 ? -45 : 0, automargin: true, tickfont: { size: 10, color: theme.text } };
-    layout.yaxis = { title: '', automargin: true, tickfont: { size: 10, color: theme.text }, autorange: 'reversed' };
+    // Pages and categories by their names, numbers or not: Plotly makes an axis whose names are all numbers a linear one.
+    layout.xaxis = { title: '', type: 'category', tickangle: pageNames.length > 4 ? -45 : 0, automargin: true, tickfont: { size: 10, color: theme.text } };
+    layout.yaxis = { title: '', type: 'category', automargin: true, tickfont: { size: 10, color: theme.text }, autorange: 'reversed' };
     layout.margin = { l: 100, r: 60, t: 30, b: 60 };
 
     return layout;

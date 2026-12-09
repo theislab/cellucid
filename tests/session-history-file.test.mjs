@@ -5,8 +5,12 @@
  * - The golden history (every kind of record the model has) round-trips
  *   exactly through the writer and the reader, whole and in two stages.
  * - The active head's values are eager; every other value, the journal, the
- *   conversations and the arrays only steps' parameters name are lazy, and
- *   such a step's parameters come joined with the rest.
+ *   conversations, their figures' pictures and the arrays only steps'
+ *   parameters name are lazy, and such a step's parameters come joined with
+ *   the rest.
+ * - A figure's picture belongs to a conversation the file holds, to one of
+ *   its figures, once, and is an image of its type; else the file is refused,
+ *   as Python and R refuse it.
  * - JSON chunks are cut into bounded pieces; a chunk is gzip'd only where
  *   that pays; a sub-value values share is stored once (parts).
  * - Damaged, forged, bombed, truncated and foreign files are refused before
@@ -36,6 +40,7 @@ async function golden() {
   const write = (overrides = {}) => writeHistoryFile({
     header: session.header, app: session.app, actions: session.actions, scope: session.scope,
     history: { activeTracker: session.activeTracker, trackers: session.trackers }, stale: session.stale, valueOf: hash => session.values.get(hash),
+    figures: session.figures,
     ...overrides,
   });
   return { ...session, write };
@@ -70,10 +75,12 @@ async function replaceChunk(manifest, chunks, id, payload) {
   return reframe(changed, chunks.map((chunk, i) => (i === index ? stored : chunk.bytes)));
 }
 
-test('the golden history round-trips exactly: every tracker, step, journal entry, conversation and value', async () => {
+test('the golden history round-trips exactly: every tracker, step, journal entry, conversation, figure and value', async () => {
   const session = await golden();
   const read = await readHistoryFile(await session.write());
   assert.deepEqual(read.history.trackers, session.trackers);
+  assert.ok(session.figures.length > 0, 'the golden carries a figure\'s picture');
+  assert.deepEqual(read.figures, session.figures);
   assert.equal(read.history.activeTracker, session.activeTracker);
   for (const [hash, value] of read.values) {
     assert.equal(await hashValue(value), hash);
@@ -83,18 +90,63 @@ test('the golden history round-trips exactly: every tracker, step, journal entry
   assert.deepEqual({ app, actions, scope, createdAt }, { app: session.app, actions: session.actions, scope: session.scope, createdAt: session.header.createdAt });
 });
 
-test('the active head is eager; the rest, the journal and the conversations are lazy, in the order of their kinds', async () => {
+test('the active head is eager; the rest, the journal, the conversations and their pictures are lazy, in the order of their kinds', async () => {
   const session = await golden();
   const blob = await session.write();
   const { manifest } = await chunksOf(blob);
   const order = [...new Set(manifest.chunks.map(chunk => `${chunk.priority}:${chunk.kind}`))];
-  assert.deepEqual(order, ['eager:steps', 'eager:parts', 'eager:array', 'eager:values', 'lazy:parts', 'lazy:array', 'lazy:values', 'lazy:journal', 'lazy:chat']);
+  assert.deepEqual(order, [
+    'eager:steps', 'eager:parts', 'eager:array', 'eager:values', 'lazy:parts', 'lazy:array', 'lazy:values', 'lazy:journal', 'lazy:chat', 'lazy:figure',
+  ]);
+  assert.deepEqual(manifest.chunks.filter(chunk => chunk.kind === 'figure').map(({ id, tracker, conversation, figure, mimeType }) => ({ id, tracker, conversation, figure, mimeType })),
+    [{ id: 'figure/0/0/f1', tracker: session.activeTracker, conversation: 'conv-1', figure: 'f1', mimeType: 'image/jpeg' }]);
   const file = await openHistoryFile(blob, { signal: null, onProgress: null });
   const eager = await file.readEager();
   assert.ok(eager.history.trackers.every(tracker => tracker.journal.length === 0 && tracker.chats.length === 0));
   const rest = await file.readRest();
   assert.deepEqual(rest.journals.map(entry => entry.tracker), session.trackers.filter(tracker => tracker.journal.length > 0).map(tracker => tracker.id));
   assert.deepEqual(assembleHistory(eager, rest).history.trackers, session.trackers);
+  assert.deepEqual(rest.figures, session.figures);
+});
+
+test('a figure\'s picture is of a conversation the file holds, of one of its figures, once, and an image of its type', async () => {
+  const session = await golden();
+  const [picture] = session.figures;
+  // The writer takes only what the reader accepts.
+  const writes = [
+    [{ ...picture, conversation: 'conv-9' }, /of a conversation the file does not hold/],
+    [{ ...picture, figure: 'f2' }, /is of figure f2, which its conversation does not keep/],
+    [{ ...picture, mimeType: 'image/png' }, /is of type image\/png; a file carries image\/jpeg/],
+    [{ ...picture, bytes: Uint8Array.of(0x89, 0x50, 0x4e, 0x47) }, /is not an image of type image\/jpeg/],
+  ];
+  for (const [figure, pattern] of writes) await assert.rejects(session.write({ figures: [figure] }), pattern, String(pattern));
+  await assert.rejects(session.write({ figures: [picture, picture] }), /is given twice/);
+  // Without its conversations a file carries no picture of them.
+  const without = session.trackers.map(tracker => ({ ...tracker, chats: [] }));
+  await assert.rejects(session.write({ history: { activeTracker: session.activeTracker, trackers: without } }), /a conversation the file does not hold/);
+
+  // The reader refuses a file that breaks any of it, before or once its conversation is read.
+  const { manifest, chunks } = await chunksOf(await session.write());
+  const at = manifest.chunks.findIndex(chunk => chunk.kind === 'figure');
+  const cases = [
+    [m => { m.chunks[at].conversation = 'conv-9'; }, /is a figure of a conversation it does not hold/],
+    [m => { m.chunks[at].tracker = m.trackers[1].id; }, /is a figure of a conversation it does not hold/],
+    [m => { m.chunks[at].figure = 'figure-1'; }, /figure must be a figure id/],
+    [m => { m.chunks[at].mimeType = 'image/png'; }, /mimeType must be one of image\/jpeg/],
+    [m => { m.chunks[at].priority = 'eager'; }, /out of order|is read last/],
+    [m => { m.chunks[at].figure = 'f2'; }, /is of figure f2, which its conversation does not keep/],
+    [(m, list) => { m.chunks.push({ ...m.chunks[at], id: 'figure/0/0/again' }); list.push(list[at]); }, /holds the picture of figure f1 of a conversation twice/],
+  ];
+  for (const [mutate, pattern] of cases) {
+    const changed = structuredClone(manifest);
+    const list = [...chunks];
+    mutate(changed, list);
+    assert.match((await refusal(reframe(changed, list))).message, pattern, String(mutate));
+  }
+  const notAnImage = structuredClone(manifest);
+  notAnImage.chunks[at] = { ...notAnImage.chunks[at], codec: 'none', storedBytes: 16, uncompressedBytes: 16 };
+  assert.match((await refusal(reframe(notAnImage, chunks.map((chunk, i) => (i === at ? new Uint8Array(16) : chunk.bytes))))).message,
+    /its chunk "figure\/0\/0\/f1" is not an image of type image\/jpeg/);
 });
 
 test('a step whose parameters name an array only the lazy chunks hold comes joined with the rest', async () => {

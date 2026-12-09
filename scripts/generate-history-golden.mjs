@@ -97,8 +97,10 @@
  * first clustering, that clustering carried over to one of its categories
  * read as no label, the agreement of `leiden_R` with it, batch mixing of
  * the samples with the cell types, and the stimulated samples' enrichment
- * against the controls'. Every
- * action step records the
+ * against the controls'; then the T and NK cells mapped onto a reference
+ * (`GOLDEN_REFERENCE`: every cell's counts again, with the cell types, the
+ * UMAP and a PCA stored), its labels carried and the cells placed, under the
+ * name given (`cell_type_mapped`, …). Every action step records the
  * version of its parameters (`v`). Values hold numbers JSON cannot hold (-0,
  * NaN), so a reader hashes them as the viewer does.
  *
@@ -174,6 +176,8 @@ import { GENE_FAMILIES, QC_FAMILY_KEYS } from '../assets/js/app/analysis/shared/
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { makerParams, outputsOf, rungParams, shownRung, summaryOf } from '../assets/js/app/compute/methods/define-method.js';
 import { SIGNATURE_OPTIONS, signatureComputes } from '../assets/js/app/analysis/options/signature-options.js';
+import { MARKER_OPTIONS } from '../assets/js/app/analysis/options/marker-options.js';
+import { DEFAULTS as HEATMAP_DEFAULTS } from '../assets/js/app/analysis/genes-panel/constants.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
 import { methodOf, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
@@ -259,6 +263,28 @@ const mapping = validateDataMapping({
 // Ids, clock, authors
 
 const T1 = 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10';
+
+/**
+ * The one figure of the golden's conversation and its picture: a 4 × 3
+ * JPEG (white, its second row blue), as `agent/chat/figure-image.js`
+ * encodes pictures for a file (the bytes are any encoder's: readers keep them
+ * as they are).
+ */
+const GOLDEN_FIGURE = Object.freeze({ conversation: 'conv-1', figure: 'f1', mimeType: 'image/jpeg' });
+const GOLDEN_FIGURE_JPEG = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAADAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD6r/4RDSf+fvxB/wCFBff/AB6iiiuj63X/AJ397M/Y0/5V9x//2Q==';
+
+function goldenFigureBytes() {
+  return new Uint8Array(Buffer.from(GOLDEN_FIGURE_JPEG, 'base64'));
+}
+
+/** The golden figure's picture as a reader gives it. */
+function goldenFigureReading() {
+  const bytes = goldenFigureBytes();
+  return {
+    conversation: GOLDEN_FIGURE.conversation, figure: GOLDEN_FIGURE.figure, mime_type: GOLDEN_FIGURE.mimeType, bytes: bytes.byteLength,
+    bytes_sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
 const T2 = 't-5d0e1c2b-7a4f-4e8b-9c3d-2f1a0b9c8d7e';
 const T3 = 't-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const START = 1_767_225_600_000; // 2026-01-01T00:00:00Z
@@ -661,7 +687,7 @@ async function computePrepare(store, targetSum) {
   const flagsAsked = { cells: COMPUTED_ASKED_CELLS };
   const { required, optional } = flagsMethod.inputs.find(input => input.role === 'metrics').reads({ ...flagsMethod.options.defaults(), ...flagsAsked });
   const metrics = Object.fromEntries([...required, ...optional].filter(role => qc.result.recipe.keys[role] !== undefined).map(role => [role, qc.result.recipe.keys[role]]));
-  await run('qc-flags', flagsAsked, { cells: n, labeling: null, result: { roles: Object.keys(metrics) } }, {
+  await run('qc-flags', flagsAsked, { cells: n, labelings: { groups: null }, result: { roles: Object.keys(metrics) } }, {
     recipe: {
       metrics: { slot: 'obs', key: metrics.total_counts, modality: null, from: { result: qc.result.id }, columns: null, keys: metrics },
       groups: { slot: 'obs', key: null, modality: null, from: fromFile, columns: null },
@@ -669,7 +695,7 @@ async function computePrepare(store, targetSum) {
     arrays: { metrics: Object.fromEntries(Object.keys(metrics).map(role => [role, byRole(qc)[role]])), groups: { codes: new Int32Array(0) } },
   });
   const hvg = await run('highly-variable-genes', { flavor: 'seurat', n_top_genes: 10, batch_key: 'leiden', cells: COMPUTED_ASKED_CELLS }, {
-    cells: n, target_sum: targetSum, totals: { source: 'summed' }, log1p: null, labeling: { categories: LEIDEN.length }, expression,
+    cells: n, target_sum: targetSum, totals: { source: 'summed' }, log1p: null, labelings: { batches: { categories: LEIDEN.length } }, expression,
   }, {
     recipe: { matrix: matrixInput, batches: { slot: 'obs', key: 'leiden', modality: null, from: fromFile, columns: null } },
     arrays: { matrix: { matrix }, batches: { codes: Int32Array.from(COMPUTED_CELLS, leidenOf) } },
@@ -744,6 +770,25 @@ function trajectoryCopies(trajectory) {
  * record stands for a session another writer made; the three writers must read it alike.
  */
 const TRAJECTORY_MERGE = Object.freeze({ category: '2', name: '1' });
+
+/**
+ * What the object "Renamed"'s case applies to holds of its own in uns['cellucid'] first: records that name its
+ * columns (the launch defaults' obsKeys, latent outlier quantiles a categorical column, what a pull wrote), each
+ * naming the column the branch renames. The quantiles are float32 (`fields`: their values, one a cell).
+ */
+const SEEDED_CELLUCID = Object.freeze({
+  defaults: { obsKeys: ['cell_type', 'leiden', 'condition'] },
+  outlierQuantiles: {
+    latentKey: 'X_umap', minPoints: 10,
+    fields: { cell_type: range(0, N).map(cell => (cell % 8) / 8), leiden: range(0, N).map(cell => ((cell + 3) % 8) / 8) },
+  },
+  pulled: { leiden: { kind: 'notebook', id: 'leiden', pulled_from: 'golden.ipynb' } },
+});
+/** The columns "Renamed" renames, in its order: one the dataset stores and the first clustering's computed one. */
+const RENAMED_COLUMNS = Object.freeze([
+  Object.freeze({ key: 'leiden', name: 'cluster' }),
+  Object.freeze({ key: 'leiden_2', name: 'leiden_T_NK' }),
+]);
 
 /**
  * A neighbor graph kept on the scope's rows as a computation is handed it
@@ -829,7 +874,7 @@ async function computeTrajectory(store, computed) {
     answers: { root: { codes: { categories: [...CELL_TYPES] } } },
   });
   const paga = await run('paga', { groups: groupsKey }, {
-    cells: n, entriesMost: directed.indices.length, labeling: { key: groupsKey, categories: categories.length }, distances: true,
+    cells: n, entriesMost: directed.indices.length, labelings: { groups: { key: groupsKey, categories: categories.length } }, distances: true,
   }, {
     recipe: { groups: groupsRead, graph: distancesRead },
     arrays: { groups: { codes: groupCodes }, graph: directed },
@@ -957,7 +1002,7 @@ async function computeEmbeddings(store, computed, trajectory) {
 
   // The density of each layout's cells: the t-SNE by the first clustering, the stored embedding over every cell.
   const density = async (embeddingRead, embedding, dims, groups) => {
-    const shape = { cells: n, embeddings: { embedding: { key: embeddingRead.key, dims } }, labeling: groups ? { key: groupsKey, categories: categories.length } : null };
+    const shape = { cells: n, embeddings: { embedding: { key: embeddingRead.key, dims } }, labelings: { groups: groups ? { key: groupsKey, categories: categories.length } : null } };
     shape.sized = finished(methodOf('embedding-density').kernel.sizedBy.sizes(shape, { embedding, groups: groups ? groupCodes : null }));
     return run('embedding-density', { basis: embeddingRead.key, groupby: groups ? groupsKey : null }, shape, {
       recipe: { embedding: embeddingRead, groups: groups ? groupsRead : { slot: 'obs', key: null, modality: null, from: fromFile, columns: null } },
@@ -1037,6 +1082,40 @@ const SIGNATURE_SETTINGS = Object.freeze({
 });
 /** Where a window's analysis runs (`analysis.run`'s `in`): the first floating window. */
 const SIGNATURE_WINDOW = 1;
+
+/** Marker genes' id among the page's analyses (`ANALYSIS_MODES`): the docked panel's key and a window's `modeId`. */
+const MARKERS_PANEL = MARKER_OPTIONS.id;
+/** The categorical obs columns a Marker genes run of the golden picks from (its options' context). */
+const MARKER_CONTEXT = { categoricalFields: [{ key: 'cell_type' }, { key: 'leiden' }] };
+
+/**
+ * A Marker genes run's options as the form holds them (`MARKER_OPTIONS`): every default, then what the run sets,
+ * normalized as the form normalizes it. `minCells` 3: each side of a test holds at least three cells.
+ */
+function markerOptionsOf({ groupBy, topN }) {
+  return MARKER_OPTIONS.normalize({ ...MARKER_OPTIONS.defaults(MARKER_CONTEXT), groupBy, minCells: 3, topN }, MARKER_CONTEXT);
+}
+
+/**
+ * An analysis's settings as its page exports them (`form-based-analysis.js` `exportSettings`): its options, the
+ * highlight pages it compares (none), the form's disclosures and the analysis's own view state, then the
+ * analysis's extra settings.
+ */
+const formSettings = (options, view, extra = {}) => ({
+  options: structuredClone(options), selectedPages: [], view: { disclosures: { more: false, groups: [] }, ...view }, ...extra,
+});
+/** Marker genes' view state as a page opens it (`genes-panel-ui.js`): the heatmap, no group chosen, its defaults. */
+const MARKERS_VIEW = Object.freeze({
+  show: 'heatmap', selectedGroupId: null,
+  heatmap: {
+    transform: HEATMAP_DEFAULTS.transform, colorscale: HEATMAP_DEFAULTS.colorscale, clusterRows: HEATMAP_DEFAULTS.clusterRows,
+    clusterCols: HEATMAP_DEFAULTS.clusterCols, distance: HEATMAP_DEFAULTS.distance, linkage: HEATMAP_DEFAULTS.linkage,
+  },
+});
+/** A Marker genes run's settings, as the page exports them. */
+const markerSettingsOf = options => formSettings(options, structuredClone(MARKERS_VIEW));
+/** A Gene signature run's settings, as the page exports them (`gene-signature-ui.js`: the first set shown, no page colored). */
+const signatureSettingsOf = options => formSettings(options, { shownSet: 0 }, { customPageColors: [] });
 
 /**
  * A list of genes as the plan places it on the golden's genes (`resolve.js`, the gene list's input): the genes the
@@ -1129,7 +1208,7 @@ async function computeClustering(store, computed, trajectory, embeddings) {
   const diffmap = trajectory.find(entry => entry.method.id === 'diffmap').result;
   const components = (await store.read(diffmap.id, elementOf(diffmap, 'components'))).parts.values;
   const dendrogram = await run('dendrogram', { groupby: refined.key, use_rep: diffmap.recipe.keys.components, cells: COMPUTED_ASKED_CELLS }, {
-    cells: n, width: components.length / n, labeling: { key: refined.key, categories: refined.names.length },
+    cells: n, width: components.length / n, labelings: { groups: { key: refined.key, categories: refined.names.length } },
   }, {
     recipe: {
       groups: { slot: 'obs', key: refined.key, modality: null, from: { result: sub.result.id }, columns: null },
@@ -1214,7 +1293,8 @@ function sizedShape(method, shape, read) {
  * carried over to the cells of one of its categories read as no label, the
  * agreement of `leiden_R` with it, batch mixing of the samples with the
  * cell types, and the enrichment of the stimulated samples' cells against
- * the controls', the graph of "Computed" read by each that reads one. Each
+ * the controls', the graph of "Computed" read by each that reads one; then
+ * the T and NK cells mapped onto the reference (`GOLDEN_REFERENCE`). Each
  * kept in `store`, every element carried by the file, but t-SNE's quality:
  * kept in `elsewhere`, it travels as its recipe, whose second layout is an
  * input of no key.
@@ -1263,7 +1343,7 @@ async function computeQuality(store, elsewhere, computed, embeddings, lane) {
   const counts = inMemoryMatrix({ format: 'csr', ...rowsOf(COUNTS, range(0, N)) });
   const scrublet = methodOf('scrublet');
   await run('scrublet', { batch_key: 'sample' }, sizedShape(scrublet, {
-    cells: N, labeling: { key: 'sample', categories: SAMPLES.length },
+    cells: N, labelings: { samples: { key: 'sample', categories: SAMPLES.length } },
     expression: { genes: GENES.length, selected: GENES.length, entries: COUNTS.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
   }, { samples: samplesOfAll }), {
     recipe: { matrix: { slot: 'X', key: null, modality: null, from: fromFile, columns: null }, samples: { slot: 'obs', key: 'sample', modality: null, from: fromFile, columns: null } },
@@ -1293,7 +1373,7 @@ async function computeQuality(store, elsewhere, computed, embeddings, lane) {
   // The label tools over the mapped graph (Automatic) and the clusterings: purity of the first clustering, that
   // clustering carried over to its category read as no label, the agreement of leiden_R (the cut's) with it.
   const first = await resultLabeling(clustering);
-  const labelShape = { cells: n, entriesMost: graph.indices.length, labeling: { key: first.key, categories: first.names.length } };
+  const labelShape = { cells: n, entriesMost: graph.indices.length, labelings: { labels: { key: first.key, categories: first.names.length } } };
   const graphArrays = { indptr: graph.indptr, indices: graph.indices, data: graph.data };
   await run('label-purity', { labels: first.key, cells: COMPUTED_ASKED_CELLS }, labelShape, {
     recipe: { labels: first.read, graph: graphRead },
@@ -1313,10 +1393,9 @@ async function computeQuality(store, elsewhere, computed, embeddings, lane) {
     answers: { labels: answered(first) },
   });
   const refined = await resultLabeling(lane.cut.result);
-  const agreement = methodOf('label-agreement');
-  await run('label-agreement', { labels: refined.key, reference: first.key, cells: COMPUTED_ASKED_CELLS }, sizedShape(agreement, { cells: n }, {
-    labels: refined.codes, reference: first.codes,
-  }), {
+  await run('label-agreement', { labels: refined.key, reference: first.key, cells: COMPUTED_ASKED_CELLS }, {
+    cells: n, labelings: { labels: { key: refined.key, categories: refined.names.length }, reference: { key: first.key, categories: first.names.length } },
+  }, {
     recipe: { labels: refined.read, reference: first.read },
     arrays: { labels: { codes: refined.codes }, reference: { codes: first.codes } },
     answers: { labels: answered(refined), reference: answered(first) },
@@ -1360,7 +1439,83 @@ async function computeQuality(store, elsewhere, computed, embeddings, lane) {
     },
     answers: { condition: answered(conditions), samples: answered(samples) },
   });
+
+  // The T and NK cells mapped onto the reference (`GOLDEN_REFERENCE`): its cell types carried, the cells placed on
+  // its UMAP, each key with the name given as its suffix (`cell_type_mapped`, …): under the reference's own keys it
+  // would take the next number, X_umap_2, and Replace the UMAP of "Computed" there.
+  const reference = GOLDEN_REFERENCE;
+  const referenceFile = { file: await goldenReferenceKey() };
+  const referenceRead = (slot, key) => ({ slot, key, modality: null, from: referenceFile, columns: null });
+  const scoped = rowsOf(COUNTS, COMPUTED_CELLS);
+  await run('ingest', { reference: reference.name, labels: 'cell_type', embedding: 'X_umap', reference_pcs: 'X_pca', key_added: 'mapped', cells: COMPUTED_ASKED_CELLS }, {
+    cells: n, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' },
+    expression: { genes: GENES.length, selected: GENES.length, entries: scoped.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
+    genes: { ids: GENE_IDS, names: GENES },
+    reference: {
+      cells: N, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' },
+      expression: { genes: GENES.length, holdsCounts: true }, genes: { ids: GENE_IDS, names: GENES },
+      labelings: { labels: { key: 'cell_type', categories: CELL_TYPES.length } },
+      embeddings: { embedding: { key: 'X_umap', dims: 2 } },
+      decompositions: { basis: { key: 'PCs', origin: 'stored', components: reference.components, zeroCenter: true, scale: false, values: 'log1p', genes: { ids: GENE_IDS, names: GENES }, rows: null } },
+      curve: null,
+      identity: { title: reference.name, id: reference.identity.id, version: reference.identity.version, modality: null },
+    },
+  }, {
+    recipe: {
+      matrix: { slot: 'X', key: null, modality: null, from: fromFile, columns: null },
+      reference_matrix: referenceRead('X', null),
+      basis: referenceRead('obsm', 'X_pca'),
+      labels: referenceRead('obs', 'cell_type'),
+      embedding: referenceRead('obsm', 'X_umap'),
+    },
+    arrays: {
+      matrix: { matrix: inMemoryMatrix({ format: 'csr', ...scoped }) },
+      reference_matrix: { matrix: counts },
+      basis: { loadings: await goldenReferenceLoadings(counts) },
+      labels: { codes: Int32Array.from(range(0, N), cellTypeOf) },
+      embedding: { values: UMAP },
+    },
+    answers: { labels: { codes: { categories: [...CELL_TYPES] } } },
+  });
   return results;
+}
+
+/**
+ * The dataset the golden's reference mapping reads beside the golden: every
+ * cell of the golden's counts again, with its cell types (as the dataset
+ * stored them before NK cells were renamed), its UMAP, and principal
+ * components stored with their loadings (`X_pca`, `varm['PCs']`), made by
+ * PCA of every gene's log1p values (`goldenReferenceLoadings`). A recipe
+ * names it as a run names a reference (`compute/reference.js`): the digest
+ * of its identity, with the cells and modality it was opened at.
+ */
+const GOLDEN_REFERENCE = Object.freeze({
+  name: 'History golden reference',
+  identity: Object.freeze({ id: 'history_golden_reference', version: null, persists: true }),
+  components: 5,
+});
+
+/** What a recipe of the golden names the reference by (`resolve.js`' reference resolver's `datasetKey`). */
+const goldenReferenceKey = async () => `${await recipeId(GOLDEN_REFERENCE.identity)}|cells:all|modality:auto`;
+
+/**
+ * The reference's stored loadings, a row of components a gene: PCA of
+ * every cell's counts over every gene, normalized to the golden's total and
+ * log1p, run as the page runs it, kept nowhere.
+ *
+ * @param {Object} counts - Every cell's counts (`inMemoryMatrix`)
+ */
+async function goldenReferenceLoadings(counts) {
+  const scratch = createComputedStore({ identity: null, opening: 'history-golden-reference' });
+  const fromReference = { file: await goldenReferenceKey() };
+  const pca = await runGoldenMethod(scratch, EMPTY_COMPUTED, 'pca', { n_comps: GOLDEN_REFERENCE.components, use_mask: false }, {
+    cells: N, genesSelected: GENES.length, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' },
+    expression: { genes: GENES.length, selected: GENES.length, entries: COUNTS.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
+  }, {
+    recipe: { matrix: { slot: 'X', key: null, modality: null, from: fromReference, columns: null }, mask: { slot: 'var', key: null, modality: null, from: fromReference, columns: null } },
+    arrays: { matrix: { matrix: counts } }, scope: { cells: null, n: N },
+  });
+  return Float64Array.from(pca.made.elements[pca.outputs.findIndex(output => output.role === 'loadings')].array.values);
 }
 
 /** The branch "Quality"'s results, kept in the store the golden's file reads, computed once a run of this script. */
@@ -1541,16 +1696,16 @@ async function makeAnnotation() {
     outcome: { name: 'score', kind: 'continuous', id: 'user_obs_value_1' },
   });
   const overlaysS3 = statesOf.get(`${T1}/s3`)['field-overlays'];
-  const markersSettings = { groupBy: 'cell_type', topN: 5 };
+  const markersOptions = markerOptionsOf({ groupBy: 'cell_type', topN: 5 });
   // The categories as they were shown when it ran: NK cell renamed NK (s1).
   const atS3 = statesOf.get(`${T1}/s3`);
   const markersResult = await markersEnvelopeOf({
-    groupBy: 'cell_type', codes: range(0, N).map(cellTypeOf), categories: ['B cell', 'T cell', 'NK'], datasetCategories: CELL_TYPES, transform: atS3.expression, mapping: atS3.mapping, options: markersSettings,
+    groupBy: 'cell_type', codes: range(0, N).map(cellTypeOf), categories: ['B cell', 'T cell', 'NK'], datasetCategories: CELL_TYPES, transform: atS3.expression, mapping: atS3.mapping, options: markersOptions,
   });
   const s4 = await recordStep(tracker, {
     id: 's4', parent: 's3', branch: 'b0', type: 'analysis.run', by: claude('claude-1'), ms: 4200,
     params: { analysis: 'markers' },
-    changes: { analysis: { windows: [], docked: { openMode: 'markers', modes: { markers: { settings: markersSettings, result: markersResult } } } } },
+    changes: { analysis: { windows: [], docked: { openMode: MARKERS_PANEL, modes: { [MARKERS_PANEL]: { settings: markerSettingsOf(markersOptions), result: markersResult } } } } },
     reads: await readsAt(tracker, 's3', catalog.get('analysis.run').reads),
     outcome: { analysis: 'markers' },
   });
@@ -1714,8 +1869,20 @@ async function makeAnnotation() {
   tracker.chats = [['conv-1', {
     messages: [
       { id: 'msg-1', role: 'user', text: 'Find the T cell markers and show the top one.' },
-      { id: 'msg-2', role: 'assistant', text: 'Ran markers on cell_type, kept the T cell markers and colored by CD3E.', turn: 'claude-1' },
+      {
+        id: 'msg-2', role: 'assistant', turn: 'claude-1',
+        text: `Ran markers on cell_type, kept the T cell markers and colored by CD3E.\n\n![The view colored by CD3E](figure:${GOLDEN_FIGURE.figure})`,
+      },
     ],
+    // The picture the agent showed, kept as its recipe (`agent/chat/figures.js`); the file carries its image beside it.
+    figures: [{
+      id: GOLDEN_FIGURE.figure,
+      recipe: {
+        tool: 'view.picture', params: { view: 'View 1', width: 4, height: 3 }, of: { kind: 'view', view: 'View 1', label: 'View 1' },
+        kind: 'view', title: 'View 1', size: { width: 4, height: 3 }, step: { id: 's6', label: stepOf(tracker, 's6').label }, tracker: tracker.id,
+        state: null, at: s6.at,
+      },
+    }],
   }]];
 
   // Delete the gate (s11): its toggle (s12) no longer applies and keeps its
@@ -1836,15 +2003,15 @@ async function makeAnnotation() {
     });
     parent = id;
   }
-  const windowSettings = { groupBy: 'leiden', topN: 5 };
+  const windowOptions = markerOptionsOf({ groupBy: 'leiden', topN: 5 });
   const beforeMarkers = statesOf.get(`${T1}/${parent}`);
   const windowResult = await markersEnvelopeOf({
-    groupBy: 'leiden', codes: range(0, N).map(leidenOf), categories: LEIDEN, transform: beforeMarkers.expression, mapping: beforeMarkers.mapping, options: windowSettings,
+    groupBy: 'leiden', codes: range(0, N).map(leidenOf), categories: LEIDEN, transform: beforeMarkers.expression, mapping: beforeMarkers.mapping, options: windowOptions,
   });
   const markersInWindow = await recordStep(tracker, {
     id: `s${25 + prepare.length}`, parent, branch: 'b6', type: 'analysis.run', by: user, at: preparedAt(1 + prepare.length), ms: 900,
     params: { analysis: 'markers', in: 1 },
-    changes: { analysis: { ...beforeMarkers.analysis, windows: [{ modeId: 'markers', headerTitle: 'Marker genes', settings: windowSettings, result: windowResult }] } },
+    changes: { analysis: { ...beforeMarkers.analysis, windows: [{ modeId: MARKERS_PANEL, headerTitle: 'Marker genes', settings: markerSettingsOf(windowOptions), result: windowResult }] } },
     reads: await readsAt(tracker, parent, catalog.get('analysis.run').reads),
     outcome: { analysis: 'markers' },
   });
@@ -1999,7 +2166,7 @@ async function makeAnnotation() {
   tracker.nextGroup += 1;
   await computedStep(lane.score, { index: 4, group: chain.id, chainOf: 'analysis.run' });
   const beforeSignature = statesOf.get(`${T1}/${clusteringParent}`);
-  const signatureSettings = { ...SIGNATURE_OPTIONS.defaults(), ...structuredClone(SIGNATURE_SETTINGS) };
+  const signatureOptions = SIGNATURE_OPTIONS.normalize({ ...SIGNATURE_OPTIONS.defaults(), ...structuredClone(SIGNATURE_SETTINGS) });
   const signature = await recordStep(tracker, {
     id: `s${number++}`, parent: clusteringParent, branch: 'b11', type: 'analysis.run', by: user, at: clusteringAt(5), ms: 120,
     params: { analysis: 'signature', in: SIGNATURE_WINDOW },
@@ -2007,8 +2174,8 @@ async function makeAnnotation() {
       analysis: {
         ...beforeSignature.analysis,
         windows: [...beforeSignature.analysis.windows, {
-          modeId: 'signature', headerTitle: 'Gene signature', settings: signatureSettings,
-          result: await signatureEnvelopeOf(lane.score, signatureSettings, beforeSignature),
+          modeId: 'signature', headerTitle: 'Gene signature', settings: signatureSettingsOf(signatureOptions),
+          result: await signatureEnvelopeOf(lane.score, signatureOptions, beforeSignature),
         }],
       },
     },
@@ -2027,7 +2194,32 @@ async function makeAnnotation() {
   const quality = await goldenQuality();
   for (const [index, entry] of quality.entries()) await computedStep(entry, { index: 7 + index, branch: 'b13' });
   tracker.branches.push(createBranch({ id: 'b13', name: 'Quality', base: cutStep.id, tip: clusteringParent, createdAt: clusteringAt(7), by: user }));
-  tracker.nextBranch = 14;
+
+  // Two branches from the tip of "Computed", which mounts none of the trajectory's results. "Merged without PAGA"
+  // merges two clusters of the first clustering as "Trajectory merged" does: applied after the tip of "Trajectory",
+  // the graph of groups and the sizes PAGA computed by them, which that apply wrote, no longer follow the column.
+  // "Renamed" renames a column of the dataset's and the first clustering's column.
+  const laterAt = index => START + 60_000 * (800 + index);
+  const overlaysAtComputed = statesOf.get(`${T1}/${relabel.id}`)['field-overlays'];
+  const mergedWithoutPaga = await recordStep(tracker, {
+    id: `s${number++}`, parent: relabel.id, branch: 'b14', type: 'category.rename', by: user, at: laterAt(0),
+    params: { field: { source: 'obs', key: groupsKey }, ...TRAJECTORY_MERGE },
+    changes: { 'field-overlays': { ...overlaysAtComputed, renamedCategories: [...overlaysAtComputed.renamedCategories, merged] } },
+    outcome: { name: TRAJECTORY_MERGE.name },
+  });
+  tracker.branches.push(createBranch({ id: 'b14', name: 'Merged without PAGA', base: relabel.id, tip: mergedWithoutPaga.id, createdAt: laterAt(0), by: user }));
+  let renamedParent = relabel.id;
+  for (const [index, { key, name }] of RENAMED_COLUMNS.entries()) {
+    const overlays = statesOf.get(`${T1}/${renamedParent}`)['field-overlays'];
+    const step = await recordStep(tracker, {
+      id: `s${number++}`, parent: renamedParent, branch: 'b15', type: 'field.rename', by: user, at: laterAt(1 + index),
+      params: { field: { source: 'obs', key }, name },
+      changes: { 'field-overlays': { ...overlays, renamedFields: [...overlays.renamedFields, { source: 'obs', key, name }] } },
+    });
+    renamedParent = step.id;
+  }
+  tracker.branches.push(createBranch({ id: 'b15', name: 'Renamed', base: relabel.id, tip: renamedParent, createdAt: laterAt(1), by: user }));
+  tracker.nextBranch = 16;
   tracker.nextStep = number;
   return tracker;
 }
@@ -2041,18 +2233,18 @@ async function makeAnnotation() {
  * `multi-variable-analysis.js` `signatureOfScores`; no score arrays.
  *
  * @param {Object} score - The score's result (`computeClustering`)
- * @param {Object} settings - The analysis's settings
+ * @param {Object} options - The analysis's options (its settings' `options`)
  * @param {Object} state - The values at the step before the run
  */
-async function signatureEnvelopeOf(score, settings, state) {
+async function signatureEnvelopeOf(score, options, state) {
   const record = score.made.elements[score.outputs.findIndex(output => output.role === 'record')].value;
   const { values } = score.made.elements[score.outputs.findIndex(output => output.role === 'score')].column;
-  const renamed = new Map(state['field-overlays'].renamedCategories.filter(entry => entry.field === settings.groupBy).map(entry => [entry.category, entry.name]));
+  const renamed = new Map(state['field-overlays'].renamedCategories.filter(entry => entry.field === options.groupBy).map(entry => [entry.category, entry.name]));
   const groups = CELL_TYPES.map((category, code) => {
     const name = renamed.get(category) ?? category;
     return { pageId: `category:${name}`, pageName: name, cellIndices: Uint32Array.from(range(0, N).filter(cell => cellTypeOf(cell) === code)) };
   });
-  const [set] = settings.geneSets;
+  const [set] = options.geneSets;
   const field = score.result.recipe.keys.score;
   const compared = await new MultiVariableAnalysis(null).signatureOfScores({
     sets: [{ name: set.name, genes: record.genes, controlGenes: record.control_genes, constantGenes: record.constant_genes, scores: values }],
@@ -2064,8 +2256,8 @@ async function signatureEnvelopeOf(score, settings, state) {
       unmatched: [...record.missing_genes], statistics: each.pages.map(page => page.statistics),
     })),
     unscored: [],
-    method: settings.method,
-    groupBy: settings.groupBy,
+    method: options.method,
+    groupBy: options.groupBy,
     groups,
     // The counts as stored, which the score read (its recipe's values).
     counts: true,
@@ -2076,7 +2268,7 @@ async function signatureEnvelopeOf(score, settings, state) {
     cells: { digest: cellSetDigest(N, null), open: N, of: N, method: null, seed: null },
     genesReadFor: null,
     values: null,
-    options: structuredClone(settings),
+    options: structuredClone(options),
     mapping: await hashValue(structuredClone(state.mapping)),
     pages: [],
     visible: null,
@@ -2204,7 +2396,7 @@ async function makeRemoved() {
 /** The page chrome the golden file carries outside its history. */
 export const GOLDEN_CHROME = Object.freeze({ pressed: Object.freeze({ 'highlight-mode': 'highlight-mode-lasso' }) });
 
-async function writeSession(trackers, { activeTracker, header, app, actions, scope, stale }) {
+async function writeSession(trackers, { activeTracker, header, app, actions, scope, stale, figures }) {
   const referenced = new Set();
   for (const tracker of trackers) {
     const steps = [...tracker.steps, ...tracker.journal.flatMap(entry => (entry.purged ? [] : [...entry.before.steps, ...entry.after.steps]))];
@@ -2217,6 +2409,7 @@ async function writeSession(trackers, { activeTracker, header, app, actions, sco
     computed: await carriedComputed(namedComputed(history, hash => pool.get(hash), scope), await goldenComputedSource()),
     // The page chrome sessions carry outside the history: the selection tool pressed.
     chrome: GOLDEN_CHROME,
+    figures,
   });
   return { bytes: new Uint8Array(await blob.arrayBuffer()), valueCount: referenced.size };
 }
@@ -2304,6 +2497,8 @@ function readingOf(tracker, trackers = [tracker]) {
     journal: tracker.journal.map(entry => ({ id: entry.id, op: entry.op, label: entry.label, purged: entry.purged })),
     stale: read,
     conversations: tracker.chats.map(([conversation]) => conversation),
+    // The figures' pictures the file carries for them, as each reader gives them: their type, size and their bytes' SHA-256.
+    figures: tracker.id === T1 ? [goldenFigureReading()] : [],
   };
 }
 
@@ -2682,13 +2877,76 @@ function plans(annotation, computed, prepare, trajectory, embeddings, lane, qual
     ]),
     var_axis: 'raw', var_columns: [geneSetColumn('cellucid_gene_set__Raw_markers', RAW_GENE_SET.genes, RAW_GENES)], applied: true,
   };
-  return { sequence, with: withRow, raw: rawRow, follows: followsCases };
+  // Chains: each applies tips one after another to a fresh object (`seed`: what its own uns['cellucid'] holds
+  // first, or null), and gives each apply's computed and renamed-column rows, then the object's record of computed
+  // results and, when seeded, its seeded records, once the last apply is made.
+  const columnRows = rows => rows.filter(entry => entry.kind === 'computed' || entry.kind === 'column-renamed');
+  // "held": the tip of "Trajectory", then that of "Merged without PAGA", which mounts no result of the trajectory and
+  // merges two of the clusters PAGA was computed by: its graph of groups and its sizes are taken off the object, by
+  // the labeling the object's record keeps with them.
+  const paga = trajectory.find(entry => entry.method.id === 'paga').result;
+  const mergedNote = element => pagaAligned({ key: element.key, groups: clustering.key, n: groupsCategories.length, recorded: groupsCategories, again: COMPUTE_AGAIN }, groupsCategories.length - 1);
+  const heldTip = annotation.branches.find(each => each.id === 'b14').tip;
+  const carriedComputed = computed.results.slice(0, -1);
+  // "renamed": the tip of "Renamed" on an object whose own records name the column it renames, then again. Each
+  // record names the column by its new name; the computed column renamed is there already the second time.
+  const renamedTip = annotation.branches.find(each => each.id === 'b15').tip;
+  const onRenamed = { tracker: T1, branch: 'b15', step: renamedTip };
+  const renamedRows = written => columnRows(inDomainOrder([
+    ...computedRows(written ? 'unchanged' : 'write'),
+    ...RENAMED_COLUMNS.map(({ key, name }) => row('column-renamed', 'field-overlays', name, written ? 'unchanged' : 'write', { from: [key] })),
+  ]));
+  const newName = new Map(RENAMED_COLUMNS.map(({ key, name }) => [key, name]));
+  const renamedKey = key => (key.startsWith('obs/') && newName.has(key.slice(4)) ? `obs/${newName.get(key.slice(4))}` : key);
+  const renamedRecord = record => Object.fromEntries(Object.entries(record).map(([key, value]) => [newName.get(key) ?? key, value]));
+  const chains = [
+    {
+      name: 'held', seed: null,
+      steps: [
+        { name: 'trajectory', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, rows: columnRows(fresh()), applied: true },
+        {
+          name: 'merged without PAGA', tracker: null, branch: 'Merged without PAGA', step: null, expect: { tracker: T1, branch: 'b14', step: heldTip },
+          rows: [...computedRows('unchanged'), ...paga.elements.map(element => computedRow(element, 'remove', mergedNote(element)))], applied: true,
+        },
+      ],
+      computed: [...carriedComputed, ...trajectory.filter(entry => entry.result.id !== paga.id)].map(({ result }) => appliedOf(result)),
+      cellucid: null,
+    },
+    {
+      name: 'renamed', seed: SEEDED_CELLUCID,
+      steps: [
+        { name: 'renamed', tracker: null, branch: 'Renamed', step: null, expect: onRenamed, rows: renamedRows(false), applied: true },
+        { name: 'renamed again', tracker: null, branch: 'Renamed', step: null, expect: onRenamed, rows: renamedRows(true), applied: false },
+      ],
+      computed: carriedComputed.map(({ result }) => appliedOf(result)).map(entry => ({ ...entry, keys: entry.keys.map(renamedKey) })),
+      cellucid: {
+        defaults: { obsKeys: SEEDED_CELLUCID.defaults.obsKeys.map(key => newName.get(key) ?? key) },
+        outlierQuantiles: { ...SEEDED_CELLUCID.outlierQuantiles, fields: renamedRecord(SEEDED_CELLUCID.outlierQuantiles.fields) },
+        pulled: renamedRecord(SEEDED_CELLUCID.pulled),
+      },
+    },
+  ];
+  return { sequence, with: withRow, raw: rawRow, follows: followsCases, chains };
 }
 
 /** A list of numbers JSON can hold: NaN as null. */
 const jsonNumbers = values => Array.from(values, value => (Number.isNaN(value) ? null : value));
 /** A typed array's dtype, as numpy names it. */
 const dtypeOf = values => ({ Float32Array: 'float32', Float64Array: 'float64', Int32Array: 'int32', Uint8Array: 'bool', Int8Array: 'int8', Uint32Array: 'uint32' })[values.constructor.name];
+
+/**
+ * A result as `uns['cellucid']['computed']` lists it once an apply wrote every element of it (the history model's
+ * `AppliedComputed`): its id, method and recipe, each element by where it is (`slot/key`, a modality's
+ * `<modality>:slot/key`), and the labeling each element by a labeling's categories was computed by
+ * (`STRUCTURES[…].follows`), what a later apply holds it to.
+ */
+function appliedOf(result) {
+  return {
+    id: result.id, method: result.method, recipe: result.recipe, keys: result.elements.map(elementKey),
+    follows: result.elements.filter(element => STRUCTURES[element.structure].follows === 'labeling')
+      .map(element => ({ key: elementKey(element), groups: element.about.groups, categories: element.about.categories.map(String) })),
+  };
+}
 
 /**
  * A record read from the store with its arrays in place of their parts
@@ -2845,7 +3103,7 @@ async function computedExpected(computed, prepare, trajectory, embeddings, lane,
     // result that wrote them, as it holds them.
     removed: { [lane.dendrogram.result.id]: await elementsOf([lane.dendrogram]) },
     // uns['cellucid']['computed'] once the tips are applied, one after the other (its JSON text, parsed).
-    record: written.map(({ result }) => ({ id: result.id, method: result.method, recipe: result.recipe, keys: result.elements.map(element => `${element.slot}/${element.key}`) })),
+    record: written.map(({ result }) => appliedOf(result)),
     recipe_only_notes: RECIPE_ONLY_NOTES,
   };
 }
@@ -2865,7 +3123,7 @@ const plainOf = value => JSON.parse(JSON.stringify(value, (_, item) => (ArrayBuf
  */
 function goldenAnalyses(annotation, prepareTip) {
   const analysis = statesOf.get(`${annotation.id}/${prepareTip}`).analysis;
-  const results = [analysis.docked.modes.markers.result, ...analysis.windows.map(window => window.result)];
+  const results = [analysis.docked.modes[MARKERS_PANEL].result, ...analysis.windows.map(window => window.result)];
   return Object.fromEntries(results.map((envelope, index) => [
     index === 0 ? RANK_GENES_GROUPS_KEY : `${RANK_GENES_GROUPS_KEY}_${index + 1}`,
     plainOf(rankGenesGroupsOf(readResultEnvelope(envelope, 'markers'), { matrix: 'X' })),
@@ -2934,12 +3192,14 @@ export async function goldenSession() {
   validateSession({
     ...header, app, actions, scope, cells: null, genes: null, computed: { results: [], scopes: {} }, activeTracker: T1, trackers, stale,
   });
-  return { trackers, activeTracker: T1, header, app, actions, scope, values: new Map(pool), catalog, computed, stale, staleAt };
+  // The picture of the one figure its conversation keeps, as a share with conversations carries it.
+  const figures = [{ ...GOLDEN_FIGURE, tracker: T1, bytes: goldenFigureBytes() }];
+  return { trackers, activeTracker: T1, header, app, actions, scope, values: new Map(pool), catalog, computed, stale, staleAt, figures };
 }
 
 /** The golden session file and its expected reading, made afresh (the same bytes every run). */
 export async function buildHistoryGolden() {
-  const { trackers, header, app, actions, scope, stale } = await goldenSession();
+  const { trackers, header, app, actions, scope, stale, figures } = await goldenSession();
   const golden = await goldenComputed();
   const prepare = await goldenPrepared();
   const trajectory = await goldenTrajectory();
@@ -2949,7 +3209,7 @@ export async function buildHistoryGolden() {
   const lane = await goldenClustering();
   const quality = await goldenQuality();
   const applied = plans(annotation, golden, prepare, trajectory, embeddings, lane, quality);
-  const file = await writeSession(trackers, { activeTracker: T1, header, app, actions, scope, stale });
+  const file = await writeSession(trackers, { activeTracker: T1, header, app, actions, scope, stale, figures });
   const sha = createHash('sha256').update(file.bytes).digest('hex');
 
   const valueAt = (tracker, step) => {
@@ -3042,6 +3302,7 @@ export async function buildHistoryGolden() {
       with: applied.with,
       raw: applied.raw,
       follows: applied.follows,
+      chains: applied.chains,
       provenance: null,
       // What each Marker genes result is written as (`uns['rank_genes_groups']`, then `_2`): scanpy's record,
       // its record arrays' fields and data frames' columns by group, NaN as null.
@@ -3162,7 +3423,7 @@ export async function buildHistoryGoldenMudata() {
   });
   steps.push(mapped);
   const hvg = await record(await runGoldenMethod(store, value, 'highly-variable-genes', { flavor: 'seurat', n_top_genes: 5 }, {
-    cells: ADT_CELLS, target_sum: 10_000, totals: { source: 'summed' }, log1p: null, labeling: null, expression: expressionOf(adtCounts),
+    cells: ADT_CELLS, target_sum: 10_000, totals: { source: 'summed' }, log1p: null, labelings: { batches: null }, expression: expressionOf(adtCounts),
   }, {
     recipe: { matrix: matrixOf('adt'), batches: { slot: 'obs', key: null, modality: null, from: fromFile, columns: null } },
     arrays: { matrix: { matrix: adt }, batches: { codes: new Int32Array(0) } }, scope: { cells: ADT_SCOPE, n: ADT_CELLS }, modality: 'adt',
@@ -3178,7 +3439,7 @@ export async function buildHistoryGoldenMudata() {
   const directed = await graphFill((await store.read(neighbors.result.id, neighbors.result.elements[distancesAt])).parts, N, { directed: true });
   const groups = presentedRef(MUDATA_GROUPS).key;
   const paga = await record(await runGoldenMethod(store, value, 'paga', { groups }, {
-    cells: N, entriesMost: directed.indices.length, labeling: { key: MUDATA_GROUPS.key, categories: CELL_TYPES.length }, distances: true,
+    cells: N, entriesMost: directed.indices.length, labelings: { groups: { key: MUDATA_GROUPS.key, categories: CELL_TYPES.length } }, distances: true,
   }, {
     recipe: {
       groups: { slot: 'obs', key: groups, modality: null, from: fromFile, columns: null },
@@ -3274,7 +3535,7 @@ export async function buildHistoryGoldenMudata() {
       scopes: { [ADT_SCOPE]: Array.from(ADT_MEASURED) },
       results: results.map(({ result }) => ({ id: result.id, method: result.method, carried: true, keys: result.elements.map(elementKey) })),
       elements,
-      record: results.map(({ result }) => ({ id: result.id, method: result.method, recipe: result.recipe, keys: result.elements.map(elementKey) })),
+      record: results.map(({ result }) => appliedOf(result)),
     },
   };
   return { bytes, expectedText: `${JSON.stringify(expected, null, 2)}\n` };

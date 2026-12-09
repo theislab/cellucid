@@ -8,6 +8,7 @@ of every file and writes the index (postprocess.py).
     python scripts/anndata-corpus/generate.py --setup     # create the writer venvs (once)
     python scripts/anndata-corpus/generate.py             # write the whole corpus
     python scripts/anndata-corpus/generate.py --writer 0.12 x_csr_float32 obs_categoricals
+    python scripts/anndata-corpus/generate.py --writer 0.12-zarr3.1   # the latest release on zarr 3.1
     python scripts/anndata-corpus/generate.py --verify    # write, then run verify_with_python.py
 
 The venvs live in $ANNDATA_CORPUS_VENVS (default: ./.anndata-corpus-venvs next to
@@ -34,6 +35,8 @@ DEFAULT_VENVS = REPOSITORY_ROOT.parent / ".anndata-corpus-venvs"
 WRITERS = [
     ("0.12", "3.12", ["anndata==0.12.19", "numpy==2.5.1", "pandas==2.3.3", "h5py==3.16.0", "zarr==3.3.0",
                       "numcodecs==0.16.5", "scipy==1.18.0", "awkward==2.14.0"]),
+    ("0.12-zarr3.1", "3.12", ["anndata==0.12.19", "numpy==2.5.1", "pandas==2.3.3", "h5py==3.16.0", "zarr==3.1.4",
+                              "numcodecs==0.16.5", "scipy==1.18.0", "awkward==2.14.0"]),
     ("0.11", "3.12", ["anndata==0.11.4", "numpy==2.2.6", "pandas==2.2.3", "h5py==3.13.0", "zarr==2.18.7",
                       "numcodecs==0.15.1", "scipy==1.15.3"]),
     ("0.10", "3.12", ["anndata==0.10.9", "numpy==1.26.4", "pandas==2.2.3", "h5py==3.11.0", "zarr==2.18.2",
@@ -48,6 +51,9 @@ WRITERS = [
                      "numcodecs==0.12.1", "scipy==1.9.3", "natsort==8.4.0"]),
 ]
 LATEST = WRITERS[0][0]
+# The latest release again on an older zarr line: it writes the core set as Zarr v3 only, which is what that zarr
+# writes differently (zarr 3.1 stores a record array's bytes with no byte order); write_corpus.py --older-zarr.
+OLDER_ZARR = {"0.12-zarr3.1"}
 
 
 def venv_root() -> Path:
@@ -110,7 +116,7 @@ def main() -> None:
         if args.writer and key not in args.writer:
             continue
         print("== anndata", key)
-        run(venv_python(key), "write_corpus.py", str(FIXTURES), *args.variants)
+        run(venv_python(key), "write_corpus.py", str(FIXTURES), *(["--older-zarr"] if key in OLDER_ZARR else []), *args.variants)
     print("== postprocess")
     run(venv_python(LATEST), "postprocess.py", str(FIXTURES))
     if args.verify:

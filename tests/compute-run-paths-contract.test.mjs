@@ -574,7 +574,7 @@ function inlineQc(n, flagsOptions = {}) {
   const resolved = qc.kernel.resolve(asked, shape);
   const flagsAsked = { ...flags.options.defaults(), ...flagsOptions };
   const grouped = flagsAsked.per_sample && flagsAsked.groupby !== null;
-  const flagsShape = { cells: n, labeling: grouped ? { categories: GROUPS.length } : null, result: { roles: [] } };
+  const flagsShape = { cells: n, labelings: { groups: grouped ? { categories: GROUPS.length } : null }, result: { roles: [] } };
   const flagsResolved = flags.kernel.resolve(flagsAsked, flagsShape);
   return computeInline([
     {

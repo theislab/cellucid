@@ -15,6 +15,13 @@
  * - The layout keeps the latent's neighbours as well as umap-learn's own
  *   layout of the same graph from the same start: trustworthiness at 15
  *   within 0.005, for `min_dist` 0.5 and 0.1 and in three dimensions.
+ * - The transform (umap-learn's `transform`) holds its fixed vertices as
+ *   the start holds them, to the bit; starts each new vertex at its
+ *   neighbours' weighted mean, or at a neighbour of weight 1; moves a new
+ *   vertex by an edge's pull once and by pushes from fixed vertices alone,
+ *   worked out here for two firings; so each new vertex's place is a
+ *   function of its own entries and the fixed vertices; and its bytes are
+ *   the same on gangs of 1 and 8 over both transports.
  * - Each connected part's own eigenpairs (`answer: 'segments'`) are
  *   eigenpairs of the part's operator, worked out here from the graph.
  * - A spectral start maps each part's eigenvectors onto the box its
@@ -41,9 +48,10 @@ import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js
 import { PAGA_START } from '../assets/js/numerics/programs/paga-start.js';
 import { PAGA, exampleCounted } from '../assets/js/numerics/programs/paga.js';
 import { SPECTRAL_START, spectralLeast } from '../assets/js/numerics/programs/spectral-start.js';
-import { UMAP_LAYOUT, umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
+import { TRANSFORM_ALPHA, TRANSFORM_EPOCHS, UMAP_LAYOUT, exampleTransform, umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { below, draw, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
+import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import { twin } from './helpers/numerics-twin.mjs';
 import { trustworthiness } from './helpers/layout-quality.mjs';
 import { assertCostsRise, costOf, graphReference, unpacked } from './helpers/numerics-fixtures.mjs';
@@ -211,6 +219,11 @@ test('a share of the cells never costs more than a larger share, whichever the s
   const { a, b } = umapCurve(1, 0.5);
   const shares = [0.1, 0.25, 0.5, 1].map(share => Math.round(cells * share));
   assertCostsRise(shares.map(n => costOf(UMAP_LAYOUT, { dim: 2, epochs: 300, a, b, alpha: 1, gamma: 1, negatives: 5, seed: 0 }, { start: n * 2, indptr: n + 1, indices: n * 28, data: n * 28 })), 'umap-layout');
+  // A transform of a share of the new cells onto every fixed one.
+  const fixed = 281099;
+  assertCostsRise(shares.map(n => costOf(UMAP_LAYOUT, { mode: 'transform', fixed, dim: 2, epochs: 100, a, b, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0 }, {
+    start: fixed * 2, indptr: fixed + n + 1, indices: n * 15, data: n * 15,
+  })), 'umap-layout, a transform');
   assertCostsRise(shares.map(n => costOf(LATENT_START, { d: 24, dim: 3 }, { latent: n * 24 })), 'latent-start');
   assertCostsRise(shares.map(n => costOf(SPECTRAL_START, { dim: 2, components: 2 }, { vectors: n * 3, label: n, segStart: n + 1, start: n * 2 })), 'spectral-start');
   assertCostsRise(shares.map(n => costOf(GRAPH_EIGEN, {
@@ -522,4 +535,245 @@ test('a start row that is not finite has no place and moves no other vertex, wha
   assert.equal(made.summary.nonFinite, 3);
   // An infinity is no other start than a NaN: the same bytes as the rows NaN throughout.
   assert.deepEqual(Buffer.from(made.outputs.positions.buffer), Buffer.from(layout(nan).outputs.positions.buffer));
+});
+
+/** A transform's run of `epochs` epochs over `inputs` (`exampleTransform`'s), its parameters `params`'s. */
+const transformOf = (inputs, fixed, params) => runInline(UMAP_LAYOUT, {
+  params: { mode: 'transform', fixed, dim: 2, a: 0.6, b: 1.3, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0, ...params }, inputs, guard: true,
+});
+
+/** Whether row `i` of `values` (`dim` a row) is finite throughout. */
+const finiteRow = (values, i, dim) => [...values.subarray(i * dim, (i + 1) * dim)].every(Number.isFinite);
+
+test('a transform holds its fixed vertices as the start holds them, and starts each new one at its neighbours\' weighted mean, or at a neighbour of weight 1', () => {
+  for (const dim of [2, 3]) {
+    const fixed = 260;
+    const inputs = exampleTransform(makeStream(3 + dim), { fixed, moved: 180, dim, k: 8, exact: 3, alone: 2 });
+    // Fixed vertices with no place: every neighbour of the fourth new vertex, and two more.
+    for (let e = inputs.indptr[fixed + 3]; e < inputs.indptr[fixed + 4]; e++) inputs.start[inputs.indices[e] * dim] = NaN;
+    inputs.start[7 * dim + dim - 1] = -Infinity;
+    inputs.start[200 * dim] = Infinity;
+    const { indptr, indices, data, start } = inputs;
+    const n = indptr.length - 1;
+    const expected = new Float32Array(n * dim).fill(NaN);
+    let fixedUnplaced = 0;
+    for (let i = 0; i < fixed; i++) {
+      if (finiteRow(start, i, dim)) expected.set(start.subarray(i * dim, (i + 1) * dim), i * dim);
+      else fixedUnplaced++;
+    }
+    let unplaced = 0;
+    for (let i = fixed; i < n; i++) {
+      const usable = [];
+      for (let e = indptr[i]; e < indptr[i + 1]; e++) if (data[e] > 0 && finiteRow(start, indices[e], dim)) usable.push(e);
+      const one = usable.find(e => data[e] === 1);
+      if (one !== undefined) {
+        expected.set(start.subarray(indices[one] * dim, (indices[one] + 1) * dim), i * dim);
+        continue;
+      }
+      const total = usable.reduce((sum, e) => sum + data[e], 0);
+      if (total === 0) {
+        unplaced++;
+        continue;
+      }
+      for (let axis = 0; axis < dim; axis++) expected[i * dim + axis] = usable.reduce((sum, e) => sum + data[e] * start[indices[e] * dim + axis], 0) / total;
+    }
+    assert.equal(unplaced, 3, `${dim}D: the two new vertices joined to none and the one whose every neighbour has no place`);
+    const first = data[indptr[fixed]];
+    assert.equal(first, 1, `${dim}D: a new vertex at a fixed one is joined to it with a weight of 1`);
+
+    const begun = transformOf(inputs, fixed, { dim, epochs: 1 });
+    assert.deepEqual(Buffer.from(begun.outputs.positions.buffer), Buffer.from(expected.buffer), `${dim}D: the start`);
+    assert.deepEqual(begun.summary, { vertices: n - fixed, placed: n - fixed - unplaced, nonFinite: unplaced, fixed, fixedNonFinite: fixedUnplaced, epochs: 1, firings: 0, weightMost: 1 });
+    // After the epochs, written into either snapshot: the fixed vertices hold their bytes, the new ones with a place have
+    // moved and have one still, and those with none have none.
+    for (const epochs of [12, 13]) {
+      const { outputs, summary } = transformOf(inputs, fixed, { dim, epochs });
+      const positions = outputs.positions;
+      assert.deepEqual(Buffer.from(positions.buffer, 0, fixed * dim * 4), Buffer.from(expected.buffer, 0, fixed * dim * 4), `${dim}D, ${epochs} epochs: the fixed vertices`);
+      let moved = 0;
+      for (let i = fixed; i < n; i++) {
+        assert.equal(finiteRow(positions, i, dim), finiteRow(expected, i, dim), `${dim}D, ${epochs} epochs: vertex ${i}`);
+        if (positions.subarray(i * dim, (i + 1) * dim).some((value, axis) => value !== expected[i * dim + axis])) moved++;
+      }
+      assert.ok(moved > (n - fixed) / 2, `${dim}D, ${epochs} epochs: ${moved} new vertices moved`);
+      assert.ok(summary.firings > 0);
+    }
+  }
+});
+
+test('a transform\'s firing pulls its vertex once toward the fixed end, and pushes it from fixed vertices alone, at the rate the epochs start at', () => {
+  const a = 0.6;
+  const b = 1.3;
+  const negatives = 4;
+  // Three fixed vertices; the new vertex 3 is joined to the first two with one weight, so it starts halfway between.
+  const fixedAt = [0, 0, 4, 0, 1, 3];
+  const inputs = { start: Float32Array.from(fixedAt), indptr: Int32Array.of(0, 0, 0, 0, 2), indices: Int32Array.of(0, 1), data: Float32Array.of(0.5, 0.5) };
+  const clip = value => Math.max(-4, Math.min(4, value));
+  for (const seed of [0, 9]) {
+    const { outputs, summary } = transformOf(inputs, 3, { epochs: 2, a, b, negatives, seed });
+    // The first of two epochs, at half the rate it starts at. Each firing from the place the one before left.
+    const rate = TRANSFORM_ALPHA * (1 - 1 / 2);
+    let [x, y] = [2, 0];
+    let drawn = 0;
+    for (const end of [0, 1]) {
+      const toward = (ox, oy) => {
+        const [dx, dy] = [x - ox, y - oy];
+        return { dx, dy, d2: dx * dx + dy * dy };
+      };
+      const pull = toward(fixedAt[2 * end], fixedAt[2 * end + 1]);
+      const pullPower = tablePow(pull.d2, b);
+      const pullForce = (-2 * a * b * pullPower) / (pull.d2 * (a * pullPower + 1));
+      let sx = clip(pullForce * pull.dx) * rate;
+      let sy = clip(pullForce * pull.dy) * rate;
+      for (let i = 0; i < negatives; i++) {
+        const other = below(draw(key3(seed, 3, 1), drawn++), 3);
+        const push = toward(fixedAt[2 * other], fixedAt[2 * other + 1]);
+        const power = tablePow(push.d2, b);
+        const force = (2 * b) / ((0.001 + push.d2) * (a * power + 1));
+        sx += clip(force * push.dx) * rate;
+        sy += clip(force * push.dy) * rate;
+      }
+      x += sx;
+      y += sy;
+    }
+    assert.deepEqual([...outputs.positions], [...fixedAt, Math.fround(x), Math.fround(y)], `seed ${seed}`);
+    assert.equal(summary.firings, 2, 'each of the two entries fires: their weight is the largest');
+  }
+});
+
+test('a new vertex\'s place is a function of its own entries and the fixed vertices: the others\' entries do not move it, and an entry to a new vertex counts for nothing', () => {
+  const fixed = 300;
+  const inputs = exampleTransform(makeStream(8), { fixed, moved: 400, dim: 2, k: 10 });
+  const n = inputs.indptr.length - 1;
+  // Every other new vertex joined to other fixed vertices, with the same weights (so the same largest weight).
+  const other = { ...inputs, indices: inputs.indices.slice() };
+  for (let i = fixed + 1; i < n; i += 2) for (let e = inputs.indptr[i]; e < inputs.indptr[i + 1]; e++) other.indices[e] = (inputs.indices[e] + 37) % fixed;
+  const { a, b } = umapCurve(1, 0.5);
+  const params = { epochs: 30, a, b };
+  const one = transformOf(inputs, fixed, params).outputs.positions;
+  const two = transformOf(other, fixed, params).outputs.positions;
+  for (let i = fixed; i < n; i++) {
+    const same = one[2 * i] === two[2 * i] && one[2 * i + 1] === two[2 * i + 1];
+    assert.equal(same, (i - fixed) % 2 === 0, `new vertex ${i}`);
+  }
+  // The nearest entry of every third new vertex turned to another new vertex places every vertex as that entry of
+  // weight 0 does: it starts, pulls and weighs nothing.
+  const toNew = { ...inputs, indices: inputs.indices.slice() };
+  const zeroed = { ...inputs, data: inputs.data.slice() };
+  for (let i = fixed; i < n; i += 3) {
+    toNew.indices[inputs.indptr[i]] = fixed + ((i - fixed + 1) % (n - fixed));
+    zeroed.data[inputs.indptr[i]] = 0;
+  }
+  assert.deepEqual(transformOf(toNew, fixed, params).outputs.positions, transformOf(zeroed, fixed, params).outputs.positions);
+});
+
+test('a transform\'s bytes are the same in one thread and on gangs of 1 and 8 over both transports, in two and three dimensions', async () => {
+  const gang = startNodeGang(8);
+  try {
+    for (const dim of [2, 3]) {
+      // Units of 64 new vertices: more units than workers.
+      const fixed = 2000;
+      const inputs = exampleTransform(makeStream(11), { fixed, moved: 4000, dim, k: 15, exact: 4, alone: 3, spare: 5 });
+      const { a, b } = umapCurve(1, 0.5);
+      const params = { mode: 'transform', fixed, dim, epochs: 6, a, b, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 2 };
+      const one = runInline(UMAP_LAYOUT, { params, inputs, guard: true });
+      assert.ok(one.summary.firings > 0);
+      for (const transport of ['shared', 'handed']) {
+        for (const members of [1, 8]) {
+          const made = await runOnGang(gang, UMAP_LAYOUT, { params, inputs, members, transport });
+          assert.deepEqual(Buffer.from(made.outputs.positions.buffer, made.outputs.positions.byteOffset, made.outputs.positions.byteLength), Buffer.from(one.outputs.positions.buffer), `${dim}D, ${members} workers, ${transport}`);
+          assert.deepEqual(made.summary, one.summary);
+        }
+      }
+    }
+  } finally {
+    await gang.close();
+  }
+});
+
+test('a transform names its fixed vertices, from one to the graph\'s, and its start holds them alone; a layout holds none', () => {
+  const inputs = exampleTransform(makeStream(2), { fixed: 20, moved: 10, dim: 2, k: 4 });
+  const run = (params, given = inputs) => runInline(UMAP_LAYOUT, {
+    params: { dim: 2, epochs: 3, a: 0.6, b: 1.3, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0, ...params }, inputs: given,
+  });
+  assert.equal(run({ mode: 'transform', fixed: 20 }).summary.placed, 10);
+  for (const fixed of [0, 31, 2.5, undefined]) assert.throws(() => run({ mode: 'transform', fixed }), new RegExp(`fixed is ${String(fixed ?? 0)}\\b`), String(fixed));
+  assert.throws(() => run({ mode: 'transform', fixed: 15 }), /start holds 40 values/);
+  assert.throws(() => run({ mode: 'layout', fixed: 20 }), /fixed is 20\b/);
+  assert.throws(() => run({ mode: 'stretch' }), /mode is stretch/);
+  assert.throws(() => run({}), /start holds 40 values/);
+  // Every vertex fixed: nothing moves.
+  const still = exampleTransform(makeStream(2), { fixed: 20, moved: 0, dim: 2, k: 4 });
+  assert.deepEqual(run({ mode: 'transform', fixed: 20 }, still).outputs.positions, still.start);
+});
+
+/**
+ * The reference latent's cells split in two: the even ones fixed where
+ * umap-learn's layout of every cell put them, the odd ones new, each joined
+ * to its 15 nearest fixed cells in the latent with the weights umap-learn's
+ * transform gives them (its `smooth_knn_dist` with a local connectivity of
+ * 0, a float64 rendering here: σ by bisection to log2 15 over the second to
+ * the last neighbour, floored at 1e-3 of the mean distance).
+ */
+function transformOfReference() {
+  const k = REFERENCE.nNeighbors;
+  const fixedCells = [];
+  const newCells = [];
+  for (let cell = 0; cell < CELLS; cell++) (cell % 2 ? newCells : fixedCells).push(cell);
+  const distance = (i, j) => {
+    let sum = 0;
+    for (let t = 0; t < D; t++) sum += (LATENT[i * D + t] - LATENT[j * D + t]) ** 2;
+    return Math.sqrt(sum);
+  };
+  const lists = newCells.map(cell => fixedCells.map((other, f) => [distance(cell, other), f]).sort((x, y) => x[0] - y[0] || x[1] - y[1]).slice(0, k));
+  const meanDistance = lists.flat().reduce((sum, [d]) => sum + d, 0) / (newCells.length * k);
+  const n = CELLS;
+  const indptr = new Int32Array(n + 1);
+  const indices = new Int32Array(newCells.length * k);
+  const data = new Float32Array(newCells.length * k);
+  lists.forEach((list, q) => {
+    let [low, high, sigma] = [0, Infinity, 1];
+    for (let step = 0; step < 64; step++) {
+      const sum = list.slice(1).reduce((total, [d]) => total + Math.exp(-d / sigma), 0);
+      if (Math.abs(sum - Math.log2(k)) < 1e-5) break;
+      if (sum > Math.log2(k)) [high, sigma] = [sigma, (low + sigma) / 2];
+      else [low, sigma] = [sigma, high === Infinity ? sigma * 2 : (sigma + high) / 2];
+    }
+    sigma = Math.max(sigma, 1e-3 * meanDistance);
+    list.forEach(([d, f], j) => {
+      indices[q * k + j] = f;
+      data[q * k + j] = Math.exp(-d / sigma);
+    });
+    indptr[fixedCells.length + q + 1] = (q + 1) * k;
+  });
+  const layout = unpacked(REFERENCE.umapLearn.layout);
+  const start = Float32Array.from(fixedCells.flatMap(cell => [layout[2 * cell], layout[2 * cell + 1]]));
+  const truth = Float32Array.from(newCells.flatMap(cell => [layout[2 * cell], layout[2 * cell + 1]]));
+  return { inputs: { start, indptr, indices, data }, fixed: fixedCells.length, lists, truth };
+}
+
+/** The share of each new cell's nearest fixed cells in the latent (`lists`) that are among its nearest on `placed`. */
+function keptShare({ inputs, lists }, placed) {
+  const { start } = inputs;
+  let kept = 0;
+  lists.forEach((list, q) => {
+    const near = new Set(Array.from({ length: start.length / 2 }, (_, f) => [Math.hypot(placed[2 * q] - start[2 * f], placed[2 * q + 1] - start[2 * f + 1]), f])
+      .sort((x, y) => x[0] - y[0] || x[1] - y[1]).slice(0, list.length).map(([, f]) => f));
+    kept += list.filter(([, f]) => near.has(f)).length / list.length;
+  });
+  return kept / lists.length;
+}
+
+test('the transform keeps new cells\' neighbours as well as umap-learn\'s layout of every cell does, and its epochs improve on its start', () => {
+  const run = transformOfReference();
+  const { a, b } = umapCurve(1, 0.5);
+  const placedAfter = epochs => runInline(UMAP_LAYOUT, {
+    params: { mode: 'transform', fixed: run.fixed, dim: 2, epochs, a, b, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0 }, inputs: run.inputs,
+  }).outputs.positions.subarray(run.fixed * 2);
+  const truth = keptShare(run, run.truth);
+  const begun = keptShare(run, placedAfter(1));
+  // umap-learn's 30 epochs above 10,000 new cells, and the transform's own count.
+  const kept = [30, TRANSFORM_EPOCHS].map(epochs => keptShare(run, placedAfter(epochs)));
+  assert.ok(kept[0] > begun && kept[1] > kept[0], `the start keeps ${begun.toFixed(4)}, 30 epochs ${kept[0].toFixed(4)}, ${TRANSFORM_EPOCHS} epochs ${kept[1].toFixed(4)}`);
+  assert.ok(kept[1] >= truth - TRUST_MARGIN, `${TRANSFORM_EPOCHS} epochs keep ${kept[1].toFixed(4)} of the neighbours, umap-learn's layout of every cell ${truth.toFixed(4)}`);
 });

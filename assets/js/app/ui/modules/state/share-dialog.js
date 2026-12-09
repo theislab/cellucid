@@ -8,7 +8,9 @@
  *   step, "Shared state": no notes, conversations, agents or times), or the
  *   Steps only (a replay plan for any dataset: no cells, no values).
  * - **Include:** notes and bookmarks (on), conversations (off; how many there
- *   are), Recently deleted (off).
+ *   are; with them go the pictures of their figures the page can give,
+ *   `session/session-figures.js`: drawn while the dialog is open, so the
+ *   summary says their count and size), Recently deleted (off).
  * - **Results** (analysis results and the values of computed results kept,
  *   or computed again on open), **Intermediates** (the values of what was
  *   computed on the way to a result, a neighbor graph: computed again when
@@ -28,7 +30,9 @@ import { wireAppDialog } from '../../components/app-dialog.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { createSegmented } from '../../components/controls.js';
 import { PUSHED_METHOD, resultMethodOf } from '../../../compute/methods/index.js';
-import { formatCountOf } from '../../../../utils/format-units.js';
+import { formatBytes, formatCountOf } from '../../../../utils/format-units.js';
+import { figurePicturesOf } from '../../../session/session-figures.js';
+import { isCancellation } from '../../../../utils/abort.js';
 
 /** The dialog's choices: the name the core reads, its label, its options (value, words). */
 const CHOICES = Object.freeze({
@@ -77,6 +81,12 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
   /** tracker id → Set of branch ids ticked */
   let ticked = new Map();
   let timesChosen = false;
+  /**
+   * The pictures the file would carry of the chosen conversations' figures:
+   * the trackers they are of (`key`), and once given, how many and their bytes.
+   * @type {{key: string, controller: AbortController, pictures: number|null, bytes: number}|null}
+   */
+  let pictured = null;
 
   /** name → {root, setValue} of each choice's segmented control, and the value chosen. */
   const choices = {};
@@ -170,7 +180,9 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
   /** What the file would hold, counted from the records chosen. */
   function counts() {
     const content = choice('content');
-    const out = { steps: 0, branches: 0, results: 0, notes: 0, bookmarks: 0, chats: 0, agents: new Set(), people: new Set(), trackers: 0 };
+    const out = {
+      steps: 0, branches: 0, results: 0, notes: 0, bookmarks: 0, chats: 0, figures: 0, agents: new Set(), people: new Set(), trackers: 0,
+    };
     const sets = { finals: new Set(), intermediates: new Map(), pushed: new Set() };
     for (const { view } of trackers) {
       const chosen = content === 'state' ? (view.id === trackers[0].view.id ? new Set([view.activeBranch]) : new Set()) : ticked.get(view.id) ?? new Set();
@@ -178,6 +190,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
       out.trackers += 1;
       out.branches += chosen.size;
       out.chats += view.chatCount;
+      out.figures += conversationsOf(view).reduce((sum, { transcript }) => sum + (transcript?.figures?.length ?? 0), 0);
       const seen = new Set();
       for (const id of chosen) {
         for (const step of [...pathSteps(view, view.branch(id)?.tip)]) {
@@ -199,8 +212,47 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     // The intermediates are named by their methods' titles, each once: what is computed again when first needed.
     const made = content === 'steps' ? [] : [...new Set([...sets.intermediates.values()].map(method => resultMethodOf(method).title))];
     const computed = { computed: of(sets.finals), intermediates: of(sets.intermediates), intermediateMethods: made, pushed: of(sets.pushed) };
-    if (content === 'state') return { ...out, ...computed, steps: 1, branches: 1, trackers: 1, notes: 0, bookmarks: 0, agents: new Set(), people: new Set() };
+    if (content === 'state') {
+      return { ...out, ...computed, steps: 1, branches: 1, trackers: 1, notes: 0, bookmarks: 0, chats: 0, figures: 0, agents: new Set(), people: new Set() };
+    }
     return { ...out, ...computed };
+  }
+
+  /** A tracker's conversations, as a file holds them. */
+  function conversationsOf(view) {
+    return (history()?.chatsOf?.(view.id) ?? []).map(([conversation, transcript]) => ({ tracker: view.id, conversation, transcript }));
+  }
+
+  /**
+   * Ask for the pictures the file would carry of the chosen conversations'
+   * figures (the same the share writes), once for each choice of trackers,
+   * and say their size when given.
+   */
+  function preparePictures(n) {
+    const chosen = choice('content') === 'state' || !chats.checked || n.figures === 0 ? []
+      : trackers.filter(({ view }) => (ticked.get(view.id)?.size ?? 0) > 0).map(({ view }) => view);
+    const key = chosen.map(view => view.id).join(' ');
+    if (pictured?.key === key) return;
+    pictured?.controller.abort();
+    pictured = null;
+    if (chosen.length === 0) return;
+    const asked = { key, controller: new AbortController(), pictures: null, bytes: 0 };
+    pictured = asked;
+    figurePicturesOf(chosen.flatMap(conversationsOf), { signal: asked.controller.signal }).then(pictures => {
+      if (pictured !== asked) return;
+      asked.pictures = pictures.length;
+      asked.bytes = pictures.reduce((sum, picture) => sum + picture.bytes.byteLength, 0);
+      write();
+    }, error => {
+      if (!isCancellation(error)) console.warn('[share] the figures\' pictures could not be drawn', error);
+    });
+  }
+
+  /** The figures the file holds, and once known the size of the pictures it carries of them (null: none to say). */
+  function figuresWords(n) {
+    if (choice('content') === 'state' || !chats.checked || n.figures === 0) return null;
+    const size = pictured?.pictures ? `, ${formatBytes(pictured.bytes)}` : '';
+    return `${formatCountOf(n.figures, 'figure')}${size}`;
   }
 
   function* pathSteps(view, tipId) {
@@ -222,6 +274,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     }
     if (!timesChosen) choose('times', state ? 'none' : 'exact');
     const n = counts();
+    preparePictures(n);
     // Asked only where there is one to carry: a neighbor graph, or another array computed on the way to a result.
     intermediatesRow.hidden = n.intermediates === 0;
     chatsRow.hidden = n.chats === 0 && !state;
@@ -233,9 +286,20 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
         n.results + n.computed > 0 && choice('results') === 'include' ? formatCountOf(n.results + n.computed, 'result') : null,
         n.intermediates > 0 && choice('intermediates') === 'include' ? formatCountOf(n.intermediates, 'intermediate') : null,
         n.pushed > 0 ? formatCountOf(n.pushed, 'pushed array') : null,
+        figuresWords(n),
         n.trackers > 1 ? formatCountOf(n.trackers, 'tracker') : null].filter(Boolean).join(' · ');
     summary.dataset.tone = nothing ? 'warning' : 'muted';
     if (!inside.hidden) writeInside(n);
+  }
+
+  /** The conversations a file holds, with their figures: how many go as pictures (and their size), the rest as their recipes. */
+  function conversationWords(n) {
+    if (n.figures === 0) return String(n.chats);
+    const words = `${n.chats}, with ${formatCountOf(n.figures, 'figure')}`;
+    if (pictured?.pictures == null) return words;
+    const recipes = n.figures - pictured.pictures;
+    const pictures = `${formatCountOf(pictured.pictures, 'picture')} (${formatBytes(pictured.bytes)})`;
+    return `${words}: ${pictures}${recipes > 0 ? `, ${formatCountOf(recipes, 'recipe')}` : ''}`;
   }
 
   function writeInside(n = counts()) {
@@ -250,7 +314,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
       ['Intermediates', n.intermediates === 0 ? 'None' : `${n.intermediates} (${n.intermediateMethods.join(', ')}), ${choice('intermediates') === 'recompute' ? 'computed again when first needed' : 'with their values'}`],
       ['Pushed embeddings and graphs', n.pushed === 0 ? 'None' : `${n.pushed}, with their values`],
       ['Notes and bookmarks', content === 'state' ? 'Not included' : yes(notes.checked, `${formatCountOf(n.notes, 'note')}, ${formatCountOf(n.bookmarks, 'bookmark')}`)],
-      ['Conversations', content === 'state' ? 'Not included' : yes(chats.checked, String(n.chats))],
+      ['Conversations', content === 'state' ? 'Not included' : yes(chats.checked, conversationWords(n))],
       ['Agents and models', content === 'state' || n.agents.size === 0 ? 'None' : [...n.agents].join(', ')],
       ['Names of people', n.people.size === 0 ? 'None' : [...n.people].join(', ')],
       ['Recently deleted', content === 'state' ? 'Not included' : yes(journal.checked, 'Included')],
@@ -323,6 +387,9 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
       // Every tracker, each with its main branch and the branch it shows.
       ticked = new Map(trackers.map(({ view }) => [view.id, new Set([view.mainBranch, view.activeBranch])]));
       timesChosen = false;
+      // The pictures are of the history as it is now: asked again.
+      pictured?.controller.abort();
+      pictured = null;
       choose('content', 'history');
       choose('results', 'include');
       choose('intermediates', 'recompute');
@@ -339,6 +406,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
     },
     close: () => app.close(),
     destroy() {
+      pictured?.controller.abort();
       controller.abort();
       app.destroy();
     },

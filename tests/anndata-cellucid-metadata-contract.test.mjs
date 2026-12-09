@@ -81,6 +81,15 @@ test('the obs columns Cellucid wrote are what its records name: an apply\'s colu
   }
   assert.deepEqual(writtenObsKeys({ computed: JSON.stringify([{ keys: ['obs', 'nowhere/x', 'obs/', 7] }, null]), in_place: record.in_place }), ['mine', 'prot:isotype']);
   assert.deepEqual(writtenObsKeys(null), []);
+  // A column a later apply renamed is named as the object holds it now: the log keeps each apply's columns as written.
+  const renamedLater = {
+    history_applied: JSON.stringify([
+      { columns: ['score', 'cellucid_highlight__QC__Doublets'], renamed: [] },
+      { columns: ['label'], renamed: [{ kind: 'column', column: null, from: 'score', to: 'qc_score' }, { kind: 'category', column: 'cell_type', from: 'T', to: 'T cell' }] },
+      { columns: [], renamed: [{ kind: 'column', column: null, from: 'qc_score', to: 'quality' }, { kind: 'column', column: null, from: 'cell_type', to: 'type' }] },
+    ]),
+  };
+  assert.deepEqual(writtenObsKeys(renamedLater), ['quality', 'cellucid_highlight__QC__Doublets', 'label']);
   // The parser is the writers' key form the other way.
   assert.deepEqual(elementOfKey(inPlaceKey({ slot: 'raw.var', key: 'a/b', modality: 'rna' })), { slot: 'raw.var', key: 'a/b', modality: 'rna' });
   assert.equal(elementOfKey('X/data'), null);

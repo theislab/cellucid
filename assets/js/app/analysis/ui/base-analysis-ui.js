@@ -249,6 +249,9 @@ export class BaseAnalysisUI {
 
     // Modal reference
     this._modal = null;
+    // The plot panel of an analysis that draws a plot (its subclass makes it); null for one that draws none.
+    /** @type {ReturnType<typeof import('./components/plot-panel.js').createPlotPanel>|null} */
+    this._plotPanel = null;
 
     // Selected pages - UNIFIED across all analysis types
     this._selectedPages = [];
@@ -784,6 +787,16 @@ export class BaseAnalysisUI {
     if (this._selectedPages.length > 0 && this._currentConfig.dataSource.variable) {
       this._scheduleUpdate();
     }
+  }
+
+  /**
+   * The name its plot's image and table files are written under, without
+   * extension (its plot panel's, as its PNG, SVG and CSV buttons write
+   * them); null for an analysis that draws no plot.
+   * @returns {string|null}
+   */
+  plotFileName() {
+    return this._plotPanel?.fileName() ?? null;
   }
 
   /**

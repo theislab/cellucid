@@ -52,7 +52,12 @@
  * its values is answered here and nowhere else (the reader's
  * `setNotMadeHandler`): `make(id)` has it made by the maker the run
  * provides (`provide`), then mounts again. A move, a restore and a landing
- * never compute: only a read of the values does.
+ * never compute: only a read of the values does. Such a making is a
+ * session's work (its recipe may be written elsewhere): what it fetches, a
+ * link not seen in this tab or a file downloaded whole, is asked about as
+ * the run says (`provide`'s `asks`: by the dispatcher's one rule for
+ * origin `session`) before anything is requested; declined, the result
+ * stays not made and the read fails with the refusal.
  *
  * @module app/compute/computed-data
  */
@@ -232,7 +237,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   /** The makes under way, by result. @type {Map<string, Promise<void>>} */
   const making = new Map();
   /** What the run provides: who makes a result, and what a landed result shows. */
-  let provided = { make: null, lands: null };
+  let provided = { make: null, lands: null, asks: null };
   /** The heavy-work asker of the restore under way, for a result made inside it. */
   let heavyNow = null;
   /** The person's own field keys the reader was last told, as one text (null: none told to this dataset's reader). */
@@ -306,7 +311,8 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
   }
 
   function onNotMade(missing, { signal = null } = {}) {
-    return make(missing.id, { signal, slot: missing.slot, key: missing.key });
+    // Made because a read asked for it: asked what it fetches as the run says (`provide`'s `asks`).
+    return make(missing.id, { signal, slot: missing.slot, key: missing.key, ...(provided.asks?.(missing) ?? {}) });
   }
 
   /**
@@ -546,9 +552,15 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
    * browser. One make a result, whoever asks; then the mount is taken again,
    * so the reads that waited find it. `signal` is the asker's: stopped, it
    * waits no more, and the result is made all the same for whoever else
-   * waits and for the next read (the maker has its own Stop).
+   * waits and for the next read (the maker has its own Stop). `heavy`: what
+   * the maker asks its price with when it starts a make (an agent's
+   * `compute.make`, `ctx.heavy`); a move's own while one arrives.
+   * `confirmLink`: what it asks before it opens a link its recipe's
+   * reference names, `confirmWhole` before a file of it is downloaded whole
+   * (`compute.make`'s `ctx.confirmLink` and `ctx.confirm`, which ask an
+   * agent's making and a session's); none for a read's.
    */
-  function make(id, { signal = null, slot = null, key = null } = {}) {
+  function make(id, { signal = null, slot = null, key = null, heavy = null, confirmLink = null, confirmWhole = null } = {}) {
     const at = requireAdapter();
     let run = making.get(id);
     if (run === undefined) {
@@ -564,7 +576,7 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
             asked: mountedResult?.asked ?? null,
             // The recipes of every result it may need first: the mounted ones, and those mounted no more.
             recipeOf: other => indexOf(mounted).byId.get(other)?.recipe ?? mounted.inputs[other]?.recipe ?? value.inputs[other]?.recipe ?? null,
-          }, { heavy: heavyNow });
+          }, { heavy: heavy ?? heavyNow, confirmLink, confirmWhole });
           if (getAdapter() === at) await mountTo(mounted);
         } finally {
           making.delete(id);
@@ -619,12 +631,17 @@ export function createComputedData({ state, getAdapter, refreshView = () => {} }
      * key of each obs column it replaced, the colors each view showed its
      * categories in), and answers `{notes, shown}`: why an element asked to
      * be shown is not, and whether it was shown as asked.
+     * `asks(missing)`: what a making a read asks for (`{id, slot, key}`)
+     * asks before it opens a link and before a whole download
+     * (`{confirmLink, confirmWhole}`, `make`'s), each under the signal the
+     * making hands it (its own Stop's, not the read's: the read that
+     * stops waiting leaves the making to whoever else waits).
      *
-     * @param {{make?: Function|null, lands?: Function|null}} run
+     * @param {{make?: Function|null, lands?: Function|null, asks?: Function|null}} run
      */
-    provide({ make: maker = null, lands = null }) {
-      for (const each of [maker, lands]) if (each !== null && typeof each !== 'function') throw new TypeError('What the run provides is a function, or null.');
-      provided = { make: maker, lands };
+    provide({ make: maker = null, lands = null, asks = null }) {
+      for (const each of [maker, lands, asks]) if (each !== null && typeof each !== 'function') throw new TypeError('What the run provides is a function, or null.');
+      provided = { make: maker, lands, asks };
     },
     /**
      * A move arrives at `target`: it is the state's set from now on, and the

@@ -1,5 +1,5 @@
 /**
- * Two methods that use, between them, every part of a method's vocabulary
+ * Three methods that use, between them, every part of a method's vocabulary
  * (`defineMethod`), for the contracts that hold the registry to what it
  * promises before any method of the app uses a part:
  * `tests/compute-methods-contract.test.mjs` compares the parts they use
@@ -36,11 +36,18 @@
  * (`roomFor`) after its program refused the run, and lays a ladder's chain
  * out and shares it out by rung (`sweepChain`, `sweepSplit`).
  *
+ * `EXAMPLE_REFERENCE_SPEC`, a method that reads a dataset beside the one
+ * open (`REFERENCE_OPTIONS`): the reference's matrix, no option naming it,
+ * and its labeling an option of the reference's arrays chooses
+ * (`source: 'reference'`), its kernel streaming the reference's matrix.
+ *
  * Their kernels resolve and describe; they run nothing (no chain of theirs
- * is asked for here).
+ * is asked for here but the reference example's, which a price lays out).
  */
 import { notCountsOf } from '../../assets/js/app/compute/kernels/counts.js';
 import { LEIDEN_KERNEL } from '../../assets/js/app/compute/kernels/leiden.js';
+import { QC_METRICS_KERNEL } from '../../assets/js/app/compute/kernels/qc-metrics.js';
+import { REFERENCE_OPTIONS } from '../../assets/js/app/compute/methods/define-method.js';
 import { MATRIX_OPTION, SEED_OPTION } from '../../assets/js/app/compute/methods/shared.js';
 import { pythonFloatText } from '../../assets/js/utils/format-units.js';
 
@@ -276,6 +283,49 @@ export const EXAMPLE_LAYOUT_SPEC = Object.freeze({
   diagnostics: [],
   describe: () => 'Computed an example layout',
   code: params => `sc.tl.example_layout(adata, spread=${params.spread}, random_state=${params.random_state}${params.key_added ? `, key_added_ext=${JSON.stringify(params.key_added)}` : ''})`,
+  cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
+  differsFromReference: ['It is an example.'],
+});
+
+export const EXAMPLE_REFERENCE_SPEC = Object.freeze({
+  id: 'example-mapping',
+  family: 'clustering',
+  scanpy: 'tl.ingest',
+  title: 'example mapping',
+  does: 'an example of a method that reads a reference beside the dataset open',
+  writes: 'obs example_mapped',
+  tip: 'An example of a method that reads a reference beside the dataset open, for the contracts.',
+  options: [
+    MATRIX_OPTION,
+    ...REFERENCE_OPTIONS,
+    {
+      key: 'reference_labels', kind: 'labeling', source: 'reference', required: true, label: 'Reference labels', default: null, scanpy: 'obs',
+      means: 'An obs key of the reference: the labels carried over.',
+      help: 'The categorical field of the reference whose labels each cell of the dataset open is given.',
+    },
+  ],
+  inputs: [
+    { role: 'matrix', kind: 'expression', option: 'matrix' },
+    { role: 'reference_matrix', kind: 'expression', source: 'reference' },
+    { role: 'labels', kind: 'labeling', option: 'reference_labels', source: 'reference' },
+  ],
+  outputs: [{ role: 'total_counts', structure: 'obs.numbers', final: true }],
+  name: { form: 'set', keys: { total_counts: 'example_mapped' } },
+  // One pass over the reference's matrix: what a price of a share of the reference lays out.
+  kernel: {
+    ...QC_METRICS_KERNEL,
+    resolve: () => ({ params: { qc_vars: [], percent_top: [] }, seed: null, columns: {} }),
+    chain: (resolved, shape) => {
+      const chain = QC_METRICS_KERNEL.chain(resolved, shape);
+      return { ...chain, steps: chain.steps.map(step => ({ ...step, streams: { X: { matrix: 'reference_matrix', order: 'scopeRow' } } })) };
+    },
+  },
+  recorded: {},
+  summary: [{ key: 'cells', label: 'Cells', type: 'integer' }],
+  notes: () => [],
+  diagnostics: [],
+  describe: () => 'Computed an example mapping',
+  code: () => 'sc.tl.ingest(adata, reference, obs="labels")',
   cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
   differsFromReference: ['It is an example.'],
 });

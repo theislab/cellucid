@@ -16,6 +16,7 @@
  * wears the computed elements, and each row's walk is asked again after each
  * reading), and those called `session` and `anndata`.
  */
+import { SAMPLE_ORIGIN } from './origins.mjs';
 
 /**
  * The fixture of the latent-space methods' rows (neighbors, UMAP, Leiden):
@@ -208,6 +209,39 @@ export const QUALITY_RUNS = Object.freeze([
 ]);
 
 /**
+ * The fixture of reference mapping's rows: 400 cells of the quality
+ * fixture's planted model, with the stored twin of every element a mapping
+ * writes, scanpy's `tl.ingest` of them onto the reference
+ * (`scripts/generate-reference-fixtures.py`): `cell_type` (the labels
+ * carried) with `cell_type_confidence`, `X_pca` (the projection), `X_umap`
+ * (the placement) and `uns['ingest']`, beside `sample`, `condition` and
+ * `cluster`.
+ */
+export const REFERENCE_FIXTURE = 'compute-reference-first-class.h5ad';
+export const REFERENCE_CELLS = 400;
+
+/**
+ * The dataset the cells are mapped onto, named as a link a person gives:
+ * 400 other cells of the same model, with scanpy's principal components of
+ * their log-normalized values stored (`X_pca`, `varm['PCs']`, `uns['pca']`)
+ * and its UMAP (`X_umap`, `uns['umap']`).
+ */
+export const REFERENCE_LINK = `${SAMPLE_ORIGIN}/tests/browser/fixtures/compute-reference.h5ad`;
+
+/**
+ * The computations of the reference rows on their fixture: the reference's
+ * cell types carried and the cells placed on its UMAP, on its stored
+ * components (the file stores a twin of each key, so the set is numbered as
+ * one: `cell_type_2`, `cell_type_2_confidence`, `X_pca_2`, `X_umap_2`,
+ * `ingest_2`); then QC metrics, the result of another method that lands
+ * beside the mapping (the walk `markers`).
+ */
+export const REFERENCE_RUNS = Object.freeze([
+  { type: 'compute.ingest', params: { reference: REFERENCE_LINK, labels: 'cell_type', embedding: 'X_umap' } },
+  { type: 'compute.qc-metrics', params: {} },
+]);
+
+/**
  * Each fixture of the matrix: the cells it opens with, the computations that
  * make its computed twins, the categorical field its walks group by, and
  * whether a session of it is applied in R too (`r`; workflow 1's spec
@@ -221,6 +255,7 @@ export const FIRST_CLASS_FIXTURES = Object.freeze({
   [EMBEDDINGS_FIXTURE]: Object.freeze({ cells: EMBEDDINGS_CELLS, runs: EMBEDDINGS_RUNS, groups: 'cell_type', r: true }),
   [CLUSTERING_FIXTURE]: Object.freeze({ cells: CLUSTERING_CELLS, runs: CLUSTERING_RUNS, groups: 'cell_type', r: true }),
   [QUALITY_FIXTURE]: Object.freeze({ cells: QUALITY_CELLS, runs: QUALITY_RUNS, groups: 'cell_type', r: true }),
+  [REFERENCE_FIXTURE]: Object.freeze({ cells: REFERENCE_CELLS, runs: REFERENCE_RUNS, groups: 'sample', r: true }),
 });
 
 /** The walks of a column of an `obsm` element: a field of the cells. */
@@ -897,6 +932,79 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'highlight-cells', says: 'the cells it names are highlighted as a group of a page, as many as it names, and Undo takes the group back' },
       { id: 'result', says: 'the result that holds it lists it among its elements' },
       ...KEPT_WALKS,
+    ],
+  },
+  // Reference mapping's rows: the labels carried are a labeling as a clustering is, their confidence numbers of the
+  // cells, the projection a latent space, the placement an embedding, the record its own.
+  {
+    fixture: REFERENCE_FIXTURE,
+    structure: 'obs.labels',
+    run: 'compute.ingest',
+    stored: { slot: 'obs', key: 'cell_type' },
+    computed: { slot: 'obs', key: 'cell_type_2' },
+    // Its own mapping again by fewer neighbors carries other labels under its key.
+    again: { n_neighbors: 3 },
+    walks: [
+      { id: 'listed', says: 'it is a categorical field of the dataset' },
+      { id: 'counted', says: 'once it is read, the field list says as many categories as it has' },
+      { id: 'color', says: 'the view is colored by it, and its legend counts every cell once' },
+      { id: 'filter', says: 'hiding one of its categories hides that category\'s cells, and showing it brings them back' },
+      { id: 'rename', says: 'a category of it is renamed, and Undo takes the name back' },
+      { id: 'markers', says: 'Marker genes run on it: every one of its categories has its genes, and the run is out of date once other labels are carried under its key, not when another result lands' },
+      { id: 'composition', says: 'Composition runs on it as the field of cell types' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: REFERENCE_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.ingest',
+    stored: { slot: 'obs', key: 'cell_type_confidence' },
+    computed: { slot: 'obs', key: 'cell_type_2_confidence' },
+    walks: [
+      ...NUMBERS_WALKS,
+      { id: 'drawn', diagnostic: 'confidence', says: 'its Computed details draw each label\'s confidence over its cells, a row a label in a table' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: REFERENCE_FIXTURE,
+    structure: 'obsm.latent',
+    run: 'compute.ingest',
+    stored: { slot: 'obsm', key: 'X_pca', column: 3 },
+    computed: { slot: 'obsm', key: 'X_pca_2', column: 3 },
+    walks: [
+      ...COLUMN_WALKS,
+      { id: 'mapped-latent', says: 'it is mapped as the latent space' },
+      { id: 'neighbors', says: 'a method reads it: neighbors are computed in it' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: REFERENCE_FIXTURE,
+    structure: 'obsm.embedding',
+    run: 'compute.ingest',
+    stored: { slot: 'obsm', key: 'X_umap' },
+    computed: { slot: 'obsm', key: 'X_umap_2' },
+    walks: [
+      { id: 'enabled', says: 'it is an embedding the data mapping offers' },
+      { id: 'shown', says: 'a view shows it, every cell placed' },
+      { id: 'figure', says: 'the figure Export would download draws it' },
+      ...KEPT_WALKS,
+    ],
+  },
+  {
+    fixture: REFERENCE_FIXTURE,
+    structure: 'uns.record',
+    run: 'compute.ingest',
+    stored: { slot: 'uns', key: 'ingest' },
+    computed: { slot: 'uns', key: 'ingest_2' },
+    // No list of the page reads a mapping's record: the dataset reopened is saved again, and its copy holds it.
+    reopened: 'saved',
+    walks: [
+      { id: 'result', says: 'the result that holds it lists it among its elements' },
+      { id: 'drawn', diagnostic: 'placement', says: 'its Computed details draw where the cells land over the reference, a row a bin in a table' },
+      ...KEPT_WALKS.filter(walk => walk.id !== 'reread'),
     ],
   },
 ].map(row => Object.freeze({ fixture: FIRST_CLASS_FIXTURE, ...row, walks: Object.freeze(row.walks.map(walk => Object.freeze(walk))) })));

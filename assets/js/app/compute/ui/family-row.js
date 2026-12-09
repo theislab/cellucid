@@ -97,7 +97,10 @@ import {
   automaticEmbedding, embeddingCandidates, geneColumnCandidates, graphCandidates, labelingCandidates, latentCandidates, matrixCandidates, matrixRead, pseudotimeCandidates,
   otherDimensionEmbedding, resultCandidates,
 } from '../candidates.js';
-import { INPUT_KINDS, STATUS_TIP, methodTipKey } from '../methods/define-method.js';
+import { INPUT_KINDS, STATUS_TIP, methodTipKey, readsAnotherDataset } from '../methods/define-method.js';
+import { referenceStateOf } from '../reference-source.js';
+import { PRICED_ONCE_OPEN } from '../resolve.js';
+import { createReferenceField } from './reference-field.js';
 import { methodOf } from '../methods/index.js';
 import { resultName } from '../results.js';
 import { createDrawMode } from './gestures/draw-mode.js';
@@ -113,6 +116,9 @@ const COMPUTED_GROUP = 'Computed';
 
 /** The line of a form whose price failed (a read it needs could not be made): its sentence is behind the line's (i). */
 const UNPRICED_LINE = 'Could not price this run';
+
+/** The line of a form whose price waits for the reference it names to open: its run opens it, and prices it then. */
+const PRICED_ONCE_OPEN_LINE = 'Priced once open';
 
 /** "2nd", "3rd", "11th": a run's place in the queue. */
 function ordinal(place) {
@@ -450,9 +456,99 @@ export function labelingOrder(entry, candidates) {
 }
 
 /**
+ * The choices of the options of a reference's arrays (`source: 'reference'`)
+ * as the reference's own plan reads them (`reference-source.js`
+ * `referenceStateOf` over the lease the form holds), so its Automatic is
+ * what a run reads there: its latent spaces, embeddings, labelings and
+ * matrices.
+ *
+ * @param {Object} own - The reference's state
+ * @param {(entry: {key: string}) => {makes: object|null, none: string|null}|null} inputOf - The input an option names
+ */
+function referenceChoices(own, inputOf) {
+  const noneWords = entry => inputOf(entry)?.none ?? INPUT_KINDS[entry.kind].none ?? 'none found';
+  return Object.freeze({
+    arrayChoices(entry) {
+      const automatic = automaticLatentKey(own);
+      return {
+        automatic: automatic !== null ? `Automatic: ${automatic}` : inputOf(entry)?.makes ? 'Automatic: computes one' : 'Automatic: none found',
+        choices: latentCandidates(own).map(({ key, width }) => ({ value: key, label: `${key} · ${formatCountOf(width, 'column')}` })),
+      };
+    },
+    embeddingChoices() {
+      const automatic = automaticEmbedding(own);
+      return {
+        automatic: `Automatic: ${automatic?.key ?? 'none'}`,
+        reads: automatic?.key ?? null,
+        choices: embeddingCandidates(own).map(({ key, width }) => ({ value: key, label: `${key} · ${width}D` })),
+      };
+    },
+    labelingChoices(entry) {
+      const automatic = automaticLabelingKey(own, entry.automatic);
+      return {
+        automatic: automatic !== null ? `Automatic: ${automatic}` : `Automatic: ${noneWords(entry)}`,
+        reads: automatic,
+        choices: labelingCandidates(own).map(({ key }) => ({ value: key, label: key })),
+      };
+    },
+    matrixChoices(entry) {
+      const automatic = matrixRead(own, null, entry.automatic ?? 'counts');
+      return {
+        automatic: automatic === null ? 'Automatic: none' : `Automatic: ${expressionMatrixName(automatic.key)}${automatic.counts === false ? ' as stored' : ''}`,
+        choices: matrixCandidates(own).map(matrix => ({ value: matrix.key, label: `${expressionMatrixName(matrix.key)}${matrix.counts === true ? ' · counts' : ''}`, counts: matrix.counts })),
+      };
+    },
+  });
+}
+
+/** What the reference's options of a record name: the lease a form holds is of these (`reference.js` `resolve`). */
+const referenceNameOf = record => ({
+  reference: record.reference ?? null, reference_kind: record.reference_kind ?? 'any',
+  reference_cells: record.reference_cells ?? null, reference_modality: record.reference_modality ?? null,
+});
+
+/** How a name was found, said before the reference is open. */
+export const REFERENCE_KIND_WORDS = Object.freeze({ sample: 'A sample', 'my-datasets': `In ${PLACES.myDatasets.name}`, link: 'A link' });
+
+/**
+ * What the reference field says of the name it holds (`reference-field.js`): one line of words of a known length,
+ * so it stays on one line in the narrowest sidebar (the kind of name, the count of its cells once open, that it is
+ * not open), and the rest behind its (i): the reference's title, why it is not open and what to do.
+ * `tests/browser/compute-status-line.spec.mjs` lays out every line it can say at the narrowest sidebar.
+ *
+ * @param {{state: 'link'}|{state: 'opening', kind: keyof typeof REFERENCE_KIND_WORDS}|{state: 'open', title: string, cells: number}
+ *   |{state: 'kept', title: string, cells: number, named: boolean}|{state: 'not-open'|'pick', why: string}} said - `kept`:
+ *   the reference the page keeps open from the last mapping (`reference.js` `keepLast`), the one the form names or,
+ *   `named` false, while it names none
+ * @returns {{line: string, detail: string, tone: 'muted'|'danger'}}
+ */
+export function referenceStatus(said) {
+  switch (said.state) {
+    case 'link': return { line: `${REFERENCE_KIND_WORDS.link}: opened when it runs`, detail: 'A link is opened when the method runs, once its address is confirmed.', tone: 'muted' };
+    case 'opening': return { line: `${REFERENCE_KIND_WORDS[said.kind]}: opening…`, detail: 'It is read in this tab, beside the dataset open, and never shown.', tone: 'muted' };
+    case 'open': {
+      const cells = formatCountOf(said.cells, 'cell');
+      return { line: `Open · ${cells}`, detail: `${said.title}: ${cells}, open beside the dataset shown while this form names it.`, tone: 'muted' };
+    }
+    case 'kept': {
+      const cells = formatCountOf(said.cells, 'cell');
+      return {
+        line: said.named ? `Kept · ${cells}` : 'One kept open',
+        detail: `${said.title}: ${cells}, kept open in this tab since the last mapping onto it, so the next mapping onto it reads what was made there. Let go gives its memory back.`,
+        tone: 'muted',
+      };
+    }
+    case 'pick': return { line: 'Pick it to read it here', detail: said.why, tone: 'muted' };
+    default: return { line: 'Not open', detail: said.why, tone: 'danger' };
+  }
+}
+
+/**
  * @param {object} options
  * @param {{id: string, title: string, tip: string, methods: ReadonlyArray<any>}} options.family - Of `familiesWithMethods()`
- * @param {{queue: any, priceRun: Function, geneNames: Function, fileResultKeys: Function}} options.compute - Compute's handle (`../actions.js`)
+ * @param {{queue: any, priceRun: Function, geneNames: Function, fileResultKeys: Function, references?: Object|null}} options.compute -
+ *   Compute's handle (`../actions.js`); `references`: the page's references (`../reference.js`), which a form that
+ *   names one holds open while it does (null: the page reads none)
  * @param {{dispatch: Function}} options.actions
  * @param {any} options.state
  * @param {{subscribe: Function, value: Function}} options.computed - The computed data (`../computed-data.js`)
@@ -569,7 +665,106 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
     const automaticMatrix = () => (formOf.options.keys.includes('matrix') ? formOf.options.entry('matrix').automatic ?? 'counts' : 'counts');
     /** The matrix a record reads: the one it names, else the one Automatic reads. */
     const matrixOf = record => matrixRead(state, record.matrix ?? null, automaticMatrix())?.key ?? null;
+    /**
+     * The reference the form names, held open while it does (`reference.js` `acquire`): what its options of the
+     * reference choose among, and what the price reads (`actions.js` `priceRun` peeks it). A sample and a dataset of
+     * My datasets open from the form; a link opens when it runs (its address is confirmed there); a file of this
+     * computer the browser reads only once the person picks it says so, with Pick….
+     */
+    const references = compute.references ?? null;
+    let heldReference = { key: null, named: null, lease: null, choices: null, status: null, stop: null };
+    /** The dataset controls of the form shown: each says the status of the reference it names. */
+    const datasetControls = new Set();
+    /**
+     * What the field says: of the reference the form names, or of the one the page keeps open from the last mapping
+     * (`reference.js` `kept`) where the form names that one or none, with Let go.
+     */
+    const shownStatus = () => {
+      const kept = references?.kept?.() ?? null;
+      const named = heldReference.key !== null;
+      if (kept === null || (named && heldReference.named !== kept.key)) return heldReference.status;
+      return { ...referenceStatus({ state: 'kept', title: kept.title, cells: kept.cells, named }), letGo: { label: `Let go of ${kept.title}`, onClick: () => references.letGo() } };
+    };
+    const showReference = () => {
+      const status = shownStatus();
+      for (const control of datasetControls) control.setStatus(status);
+    };
+    const sayReference = status => {
+      heldReference.status = status;
+      showReference();
+    };
+    function releaseReference() {
+      heldReference.stop?.abort();
+      heldReference.lease?.release();
+      heldReference = { key: null, named: null, lease: null, choices: null, status: null, stop: null };
+    }
+    /** Hold the reference `record` names, letting go of one it no longer names. */
+    async function holdReference(record) {
+      const named = formOf !== null && readsAnotherDataset(formOf) ? referenceNameOf(record) : null;
+      const key = named === null || named.reference === null ? null : JSON.stringify(named);
+      if (key === heldReference.key) return;
+      releaseReference();
+      heldReference.key = key;
+      if (key === null || references === null) {
+        sayReference(null);
+        refreshContext();
+        return;
+      }
+      const stop = new AbortController();
+      heldReference.stop = stop;
+      const params = { ...named, type: formOf.action };
+      const still = () => !abort.signal.aborted && heldReference.key === key;
+      let resolved = null;
+      try {
+        let named;
+        ({ resolved, key: named } = await references.resolve(params));
+        if (!still()) return;
+        heldReference.named = named;
+        if (resolved.kind === 'link') {
+          sayReference(referenceStatus({ state: 'link' }));
+          return;
+        }
+        sayReference(referenceStatus({ state: 'opening', kind: resolved.kind }));
+        const lease = await references.acquire(params, { signal: stop.signal, origin: 'form', choose: null, waitOnPerson: null });
+        if (!still()) {
+          lease.release();
+          return;
+        }
+        heldReference.lease = lease;
+        heldReference.choices = referenceChoices(referenceStateOf(lease, state), inputOf);
+        sayReference(referenceStatus({ state: 'open', title: lease.title, cells: lease.description.nObs }));
+        // The price reads the reference now it is open (`actions.js` `priceRun`).
+        refreshPrice();
+      } catch (error) {
+        if (!still() || isCancellation(error)) return;
+        const local = resolved?.kind === 'my-datasets' && resolved.entry.source.kind === 'file' && error?.code === 'needs-person' ? resolved.entry : null;
+        sayReference({
+          ...referenceStatus({ state: local === null ? 'not-open' : 'pick', why: error?.message ?? String(error) }),
+          pick: local === null ? null : {
+            folder: local.storage?.layout === 'folder',
+            label: `Pick ${local.source.name}`,
+            // What the person picked is held for the tab; the form opens it again with it.
+            onFiles: files => references.hold(files, params).then(whileMounted(() => {
+              if (heldReference.key !== key) return;
+              heldReference.key = null;
+              void holdReference(draftOf(formOf));
+            }), error => reportActionFailure(error, { category: 'analysis' })),
+          },
+        });
+      }
+      refreshContext();
+    }
     const context = {
+      // The reference's own choices, while the form holds it open (`referenceChoices`).
+      get reference() {
+        return heldReference.choices;
+      },
+      createDatasetControl(entry, value, onChange) {
+        const control = createReferenceField({ entry, value, onChange });
+        datasetControls.add(control);
+        control.setStatus(shownStatus());
+        return { ...control, destroy: () => { datasetControls.delete(control); control.destroy(); } };
+      },
       // The matrix a record's `matrix` reads and whether it holds counts, as a run's plan reads it.
       matrixRead: (named, automatic = automaticMatrix()) => matrixRead(state, named, automatic),
       arrayChoices(entry) {
@@ -963,6 +1158,12 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           lastPrice = null;
           targetRow.hidden = true;
           if (pricedBefore) refreshContext();
+          if (error instanceof ActionRefused && error.code === PRICED_ONCE_OPEN) {
+            // Its reference is not open yet (a link opens when it runs; a sample while it opens): no refusal, Run stays.
+            setControlAvailability(run, null);
+            if (!showStatus()) say(PRICED_ONCE_OPEN_LINE, 'muted', error.message, []);
+            return;
+          }
           if (!(error instanceof ActionRefused)) {
             // A price that failed is no refusal: Run stays, and its own run says what fails then.
             setControlAvailability(run, null);
@@ -997,9 +1198,11 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           drafts.set(next.id, record);
           lastWord = null;
           markFormCell();
+          void holdReference(record);
           refreshPrice();
         },
       });
+      void holdReference(draftOf(next));
       formSlot.replaceChildren(form.root);
       drawMode?.destroy();
       drawMode = next.gestures.length === 0 ? null : createDrawMode({
@@ -1054,6 +1257,10 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
       refreshPrice();
     }) ?? (() => {});
     stops.push(stopExpression);
+    // The reference the page keeps from the last mapping, kept or let go: the field says so.
+    if (references?.onChanged !== undefined) stops.push(references.onChanged(change => {
+      if (change.state === 'kept' || change.state === 'let-go') showReference();
+    }));
     // The catalog says more of the data (whether each matrix holds counts, once its completion reads their values):
     // what Automatic reads and what is ruled out follow it, as the run's plan does (`candidates.js` `matrixRead`).
     stops.push(state.on?.('mapping:choices-changed', () => {
@@ -1109,6 +1316,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         abort.abort();
         priceSoon.cancel();
         pricing?.abort();
+        // The reference the form named is held no longer.
+        releaseReference();
         for (const stop of stops) stop();
         unfollow();
         // The form's pick ends with it; its cell is no longer marked; its drawing mode ends.

@@ -71,6 +71,12 @@ stored twins of doublets, layout quality, label purity, propagation,
 agreement, LISI and condition enrichment
 (`python scripts/generate-quality-fixtures.py`, in the compute-references
 environment).
+`compute-reference-first-class.h5ad` is the fixture of reference mapping's
+first-class rows (`tests/browser/compute-first-class-reference.spec.mjs`): 400
+cells mapped by scanpy's `tl.ingest` onto `compute-reference.h5ad` (400 other
+cells with scanpy's PCA and UMAP), which the rows name as a link
+(`python scripts/generate-reference-fixtures.py`, in the datasets
+environment).
 `data-mapping-full.expected.json` is what the browser must read from the full
 fixture -- each neighbor graph's edges or its refusal, every gene list's names
 and values, the outlier quantiles of every latent space and categorical field,

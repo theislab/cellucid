@@ -28,7 +28,7 @@
 
 import { PlotRegistry, BasePlot, COMMON_HOVER_STYLE, createMinimalPlotly, getPlotlyConfig } from '../plot-factory.js';
 import { PLOTLY_2D_SCATTER_TRACE_TYPE } from '../plotly-loader.js';
-import { getFiniteMinMax, isFiniteNumber, mean } from '../../shared/number-utils.js';
+import { getFiniteMinMax, isFiniteNumber } from '../../shared/number-utils.js';
 import { applyLegendPosition } from '../../shared/legend-utils.js';
 import { getPlotTheme } from '../../shared/plot-theme.js';
 import { generateCategoryColors } from '../../shared/color-utils.js';
@@ -39,6 +39,10 @@ import { fitToSize } from '../size-fit.js';
 import { POINT_LAYER, plottedWithPoints } from '../point-layer.js';
 import { scatterExtent } from '../point-layout.js';
 import { addReferenceLines, referenceLineTraces, requireReferenceLines } from '../reference-lines.js';
+import { regressionSums, scatterDensitySteps } from '../plotly-density-bins.js';
+import { finishEachInSlices, finishSteps } from '../../shared/concurrency-utils.js';
+import { getComputeManager } from '../../operations/compute-manager.js';
+import { OperationType } from '../../operations/operations.js';
 
 /** @typedef {import('../layout-engine.js').LayoutEngine} LayoutEngine */
 
@@ -179,6 +183,134 @@ function placeStatistics(stats, layout, legendEntries, viewport, legendIsAutomat
 /** The color scale of `colorValues`. */
 const COLOR_VALUES_SCALE = 'Viridis';
 
+/** The points drawn over a density, at most: a sample of the page's pairs. */
+const DENSITY_SAMPLE = 500;
+
+/**
+ * Values (over every page drawn as a density) from which the densities are
+ * made by an analysis worker; below it the page's thread makes them in
+ * slices (`scatterDensitySteps`).
+ */
+const DENSITY_WORKER_MIN_VALUES = 200_000;
+
+/**
+ * Densities already made, per page x-values array: what each was made for
+ * and the result. Page-data arrays are never edited once published, and the
+ * map holds them weakly.
+ * @type {WeakMap<ArrayLike<number>, Array<{request: Object, result: import('../plotly-density-bins.js').ScatterDensity}>>}
+ */
+const densityCache = new WeakMap();
+
+/**
+ * What a page's density is made of: its values, its axes, the fewest pairs
+ * drawn as a density, and its trend line's fit (the band's sums come with
+ * the grid).
+ */
+function densityRequest(pageResult, { logScaleX, logScaleY, densityThreshold }) {
+  const fitted = Number.isFinite(pageResult.slope) && Number.isFinite(pageResult.intercept);
+  return {
+    x: pageResult.xValues,
+    y: pageResult.yValues,
+    logX: logScaleX,
+    logY: logScaleY,
+    sampleSize: DENSITY_SAMPLE,
+    gridMinPairs: densityThreshold + 1,
+    fit: fitted ? { slope: pageResult.slope, intercept: pageResult.intercept } : null
+  };
+}
+
+function sameRequest(a, b) {
+  return a.x === b.x && a.y === b.y && a.logX === b.logX && a.logY === b.logY && a.sampleSize === b.sampleSize &&
+    a.gridMinPairs === b.gridMinPairs && Object.is(a.fit?.slope, b.fit?.slope) && Object.is(a.fit?.intercept, b.fit?.intercept);
+}
+
+function cachedDensity(request) {
+  return densityCache.get(request.x)?.find(entry => sameRequest(entry.request, request))?.result ?? null;
+}
+
+function keepDensity(request, result) {
+  if (cachedDensity(request) !== null) return;
+  const entries = densityCache.get(request.x) ?? [];
+  entries.push({ request, result });
+  densityCache.set(request.x, entries);
+}
+
+/** A page's density made whole on this thread (`ensureDensities` makes it beforehand). */
+function densityOf(request) {
+  const made = cachedDensity(request);
+  if (made !== null) return made;
+  const result = finishSteps(scatterDensitySteps(request.x, request.y, request));
+  keepDensity(request, result);
+  return result;
+}
+
+/** A page's values as an analysis worker takes them: a typed array, any value that is no finite number as NaN. */
+function workerValues(values) {
+  return ArrayBuffer.isView(values) ? values : Float64Array.from(values, value => (isFiniteNumber(value) ? value : NaN));
+}
+
+/**
+ * Make the densities of the pages drawn as one before the plot is drawn:
+ * the same `scatterDensitySteps` wherever they run, on an analysis worker
+ * for large pages, else on the page's thread in slices, handed back before
+ * the first and before the draw.
+ *
+ * @param {Object[]} requests - `densityRequest`s
+ * @param {AbortSignal|null} signal - Cancels the worker tasks and the slices
+ */
+async function ensureDensities(requests, signal) {
+  const wanted = requests.filter(request => cachedDensity(request) === null);
+  if (wanted.length === 0) return;
+  const total = wanted.reduce((sum, request) => sum + Math.min(request.x.length, request.y.length), 0);
+  if (total < DENSITY_WORKER_MIN_VALUES) {
+    const results = await finishEachInSlices(
+      wanted,
+      request => scatterDensitySteps(request.x, request.y, request),
+      { isDone: request => cachedDensity(request) !== null, signal }
+    );
+    wanted.forEach((request, index) => {
+      if (results[index] !== undefined) keepDensity(request, results[index]);
+    });
+    return;
+  }
+  const manager = getComputeManager();
+  await manager.init();
+  await Promise.all(wanted.map(async request => {
+    const { x, y, ...options } = request;
+    const result = await manager.execute(
+      OperationType.COMPUTE_SCATTER_DENSITY,
+      { x: workerValues(x), y: workerValues(y), ...options },
+      { transfer: false, signal }
+    );
+    keepDensity(request, result);
+  }));
+}
+
+/**
+ * Plotly's contour of a density grid: the grid its `histogram2dcontour`
+ * would bin of the page's pairs (`plotly-density-bins.js`), drawn with the
+ * same levels and colors.
+ */
+function densityTrace(grid, color, safePageName) {
+  return {
+    type: 'contour',
+    name: safePageName,
+    z: Array.from({ length: grid.rows }, (_, row) => grid.z.subarray(row * grid.columns, (row + 1) * grid.columns)),
+    // A log axis's bins are of the values' logarithms: their centres placed as values.
+    ...(grid.xCentres === null ? { x0: grid.x0, dx: grid.dx } : { x: Array.from(grid.xCentres) }),
+    ...(grid.yCentres === null ? { y0: grid.y0, dy: grid.dy } : { y: Array.from(grid.yCentres) }),
+    colorscale: [[0, 'rgba(255,255,255,0)'], [1, color]],
+    showscale: false,
+    contours: {
+      showlines: false
+    },
+    ncontours: 10,
+    // Every bin is a count: no gap to clip around, as a histogram's contour clips none.
+    connectgaps: true,
+    hoverinfo: 'none'
+  };
+}
+
 /**
  * The pairs of a page Plotly draws as SVG points: both values numbers, and
  * above 0 on a log axis, with each one's name (made safe for the hover box,
@@ -295,6 +427,8 @@ const scatterPlotDefinition = {
   name: 'Scatter plot',
   description: 'Correlation between two continuous variables',
   supportedTypes: ['correlation', 'continuous_pair'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a point is a cell.
+  marks: 'cells',
   supportedLayouts: ['overlay', 'side-by-side'],
 
   defaultOptions: {
@@ -363,9 +497,11 @@ const scatterPlotDefinition = {
    * @param {Object} options - Plot options
    * @param {HTMLElement} container - Container element
    * @param {LayoutEngine} layoutEngine - Layout engine instance
+   * @param {{signal?: AbortSignal|null}} [run] - `signal` (the drawing's run) cancels the work the densities are
+   *   made with; nothing partial is kept
    * @returns {Promise<Object>} Plotly figure reference
    */
-  async render(correlationData, options, container, layoutEngine) {
+  async render(correlationData, options, container, layoutEngine, run = {}) {
     const {
       showTrendline = true,
       showR2 = true,
@@ -417,9 +553,20 @@ const scatterPlotDefinition = {
     // layer draws every point.
     const totalPoints = pageResults.reduce((sum, pr) => sum + (pr.xValues?.length || 0), 0);
     const useDensity = !drawing.pointLayer && (showDensity || totalPoints > densityThreshold);
+    // A page of more pairs than the threshold, not colored by a category, is drawn as its density: made
+    // beforehand, off the page's thread, as are its pairs' count, range and sample.
+    const densityRequests = new Map();
+    if (useDensity) {
+      for (const pageResult of pageResults) {
+        if (!pageResult.xValues || !pageResult.yValues || hasCategoryColors(pageResult)) continue;
+        if (Math.min(pageResult.xValues.length, pageResult.yValues.length) <= densityThreshold) continue;
+        densityRequests.set(pageResult, densityRequest(pageResult, { logScaleX, logScaleY, densityThreshold }));
+      }
+      await ensureDensities([...densityRequests.values()], run.signal ?? null);
+    }
 
-    /** The trend line of a page whose fit the caller gave (`slope`, `intercept`), over `xRange`; its band from the pairs. */
-    const addTrend = (pageResult, xRange, pairsOf, color, safePageName) => {
+    /** The trend line of a page whose fit the caller gave (`slope`, `intercept`), over `xRange`; its band of `bandOf()`. */
+    const addTrend = (pageResult, xRange, bandOf, color, safePageName) => {
       if (!showTrendline || pageResult.slope === undefined) return;
       const [xMin, xMax] = xRange;
       traces.push({
@@ -437,8 +584,7 @@ const scatterPlotDefinition = {
         hoverinfo: 'none'
       });
       if (!showConfidenceInterval) return;
-      const { xData, yData } = pairsOf();
-      const { ciLower, ciUpper } = computeConfidenceBand(xData, yData, pageResult.slope, pageResult.intercept);
+      const { ciLower, ciUpper } = bandOf();
       const xPoints = [];
       const nPoints = 50;
       for (let j = 0; j <= nPoints; j++) {
@@ -507,13 +653,41 @@ const scatterPlotDefinition = {
       const names = Array.isArray(pageResult.pointNames) ? pageResult.pointNames : null;
       const colorSource = drawing.colorValues?.values ?? null;
 
-      if (drawing.pointLayer && !(pageResult.colorValues && pageResult.colorValues.length > 0 && pageResult.colorVariable)) {
+      if (drawing.pointLayer && !hasCategoryColors(pageResult)) {
         // Every point as one image from the page's values (`point-layer.js`): Plotly holds the axes' and colors' ranges.
         const extent = scatterExtent({ x: xVals, y: yVals, color: colorSource, logX: logScaleX, logY: logScaleY });
         if (extent.count === 0) continue;
         traces.push(pointLayerTrace({ pageResult, xVals, yVals, names, extent, colorValues: drawing.colorValues, color, safePageName, pointSize, pointOpacity, theme }));
-        addTrend(pageResult, extent.x, () => finitePairs(xVals, yVals, logScaleX, logScaleY, null, null), color, safePageName);
+        addTrend(pageResult, extent.x, () => {
+          const { xData, yData } = finitePairs(xVals, yVals, logScaleX, logScaleY, null, null);
+          return confidenceBand(xData, yData, pageResult);
+        }, color, safePageName);
         addStatistics(pageResult, extent.count, color, safePageName);
+        continue;
+      }
+
+      const request = densityRequests.get(pageResult);
+      const density = request === undefined ? null : densityOf(request);
+      if (density !== null && density.grid !== null) {
+        // The page's density, with a sample of its points over it.
+        traces.push(densityTrace(density.grid, color, safePageName));
+        traces.push({
+          type: PLOTLY_2D_SCATTER_TRACE_TYPE,
+          mode: 'markers',
+          name: safePageName,
+          x: Array.from(density.sample.x),
+          y: Array.from(density.sample.y),
+          showlegend: false,
+          marker: {
+            color: color,
+            size: pointSize * 0.8,
+            opacity: pointOpacity * 0.5,
+            line: { width: 0 }
+          },
+          hoverinfo: 'x+y'
+        });
+        addTrend(pageResult, [density.xMin, density.xMax], () => bandOfSums(density.fit, density.count, pageResult), color, safePageName);
+        addStatistics(pageResult, density.count, color, safePageName);
         continue;
       }
 
@@ -523,7 +697,7 @@ const scatterPlotDefinition = {
       if (xData.length === 0) continue;
 
       // Check if we have colorBy data
-      const hasColorBy = pageResult.colorValues && pageResult.colorValues.length > 0 && pageResult.colorVariable;
+      const hasColorBy = hasCategoryColors(pageResult);
       // Get aligned color data (must match xData/yData after filtering)
       let colorData = null;
       if (hasColorBy) {
@@ -539,48 +713,7 @@ const scatterPlotDefinition = {
         }
       }
 
-      if (useDensity && xData.length > densityThreshold && !hasColorBy) {
-        // Use density plot for large datasets (only when not coloring by category)
-            traces.push({
-          type: 'histogram2dcontour',
-          name: safePageName,
-          x: xData,
-          y: yData,
-          colorscale: [[0, 'rgba(255,255,255,0)'], [1, color]],
-          showscale: false,
-          contours: {
-            showlines: false
-          },
-          ncontours: 10,
-          hoverinfo: 'none'
-        });
-
-        // Add sparse SVG scatter points on top of the density layer.
-        const sampleSize = Math.min(500, xData.length);
-        const step = Math.max(1, Math.floor(xData.length / sampleSize));
-        const sampledX = [];
-        const sampledY = [];
-        for (let j = 0; j < xData.length; j += step) {
-          sampledX.push(xData[j]);
-          sampledY.push(yData[j]);
-        }
-
-        traces.push({
-          type: PLOTLY_2D_SCATTER_TRACE_TYPE,
-          mode: 'markers',
-          name: safePageName,
-          x: sampledX,
-          y: sampledY,
-          showlegend: false,
-          marker: {
-            color: color,
-            size: pointSize * 0.8,
-            opacity: pointOpacity * 0.5,
-            line: { width: 0 }
-          },
-          hoverinfo: 'x+y'
-        });
-      } else if (hasColorBy && colorData) {
+      if (hasColorBy && colorData) {
         // Color by categorical variable - create separate trace per category
         const categories = [...new Set(colorData)].filter(c => c != null).sort();
         const categoryColors = sharedCategoryColors;
@@ -644,7 +777,7 @@ const scatterPlotDefinition = {
       }
 
       const { min: xMin, max: xMax } = getFiniteMinMax(xData);
-      addTrend(pageResult, [xMin, xMax], () => ({ xData, yData }), color, safePageName);
+      addTrend(pageResult, [xMin, xMax], () => confidenceBand(xData, yData, pageResult), color, safePageName);
       addStatistics(pageResult, xData.length, color, safePageName);
     }
 
@@ -714,7 +847,7 @@ const scatterPlotDefinition = {
     addReferenceLines(layout, drawing.referenceLines);
     applyLegendPosition(layout, options.legendPosition);
     const legendEntries = traces
-      .filter(trace => trace.showlegend !== false && trace.type !== 'histogram2dcontour')
+      .filter(trace => trace.showlegend !== false && trace.type !== 'contour')
       .map(trace => trace.name);
     const legendShown = layout.showlegend;
     // The statistics are placed for the size the plot is drawn at, and again
@@ -844,40 +977,40 @@ function axisLabel(pageResult, axis) {
   return label;
 }
 
+/** Whether a page's points are colored by a category (`colorVariable`, one `colorValues` label a point). */
+function hasCategoryColors(pageResult) {
+  return Boolean(pageResult.colorValues && pageResult.colorValues.length > 0 && pageResult.colorVariable);
+}
+
+/** The t-value of a 95% interval with a large n. */
+const BAND_T = 1.96;
+
 /**
- * Compute the 95% confidence band of a linear regression
+ * The 95% confidence band of a page's trend line (its `slope` and
+ * `intercept`) from the sums of its `n` pairs (`regressionSums`): each end
+ * a function of x, NaN under three pairs.
  */
-function computeConfidenceBand(xData, yData, slope, intercept) {
-  const n = xData.length;
+function bandOfSums(sums, n, { slope, intercept }) {
   if (n < 3) {
     return {
       ciLower: () => NaN,
       ciUpper: () => NaN
     };
   }
-
-  const xMean = mean(xData);
-  const ssX = xData.reduce((a, b) => a + (b - xMean) * (b - xMean), 0);
-
+  const { xMean, ssX, sse } = sums;
   // Residual standard error
-  const yPred = xData.map(x => slope * x + intercept);
-  const residuals = yData.map((y, i) => y - yPred[i]);
-  const sse = residuals.reduce((a, b) => a + b * b, 0);
   const se = Math.sqrt(sse / (n - 2));
-
-  // The t-value of a 95% interval with a large n.
-  const tValue = 1.96;
-
+  const seY = x => se * Math.sqrt(1 / n + ((x - xMean) * (x - xMean)) / ssX);
   return {
-    ciLower: (x) => {
-      const seY = se * Math.sqrt(1/n + ((x - xMean) * (x - xMean)) / ssX);
-      return slope * x + intercept - tValue * seY;
-    },
-    ciUpper: (x) => {
-      const seY = se * Math.sqrt(1/n + ((x - xMean) * (x - xMean)) / ssX);
-      return slope * x + intercept + tValue * seY;
-    }
+    ciLower: x => slope * x + intercept - BAND_T * seY(x),
+    ciUpper: x => slope * x + intercept + BAND_T * seY(x)
   };
+}
+
+/** The 95% confidence band of a page's trend line over its pairs `xData`, `yData`. */
+function confidenceBand(xData, yData, pageResult) {
+  if (xData.length < 3) return bandOfSums(null, xData.length, pageResult);
+  return bandOfSums(regressionSums(xData, yData, pageResult), xData.length, pageResult);
 }
 
 // Register the plot type

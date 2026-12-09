@@ -22,6 +22,16 @@
  *   (`compute-validation-palantir-diffmap.test.mjs`: its eigenvalues and
  *   multiscale space on Pancreas, within the black box's spread over its
  *   seeds).
+ * - The weights of query cells on a reference (`query-weights.js`):
+ *   umap-learn's `transform` arithmetic (`ρ = 0`, `σ` from the second
+ *   neighbour, the floor from every distance's mean) written out in float64
+ *   here, within one float32 step, on planted lists of several widths;
+ *   cases by hand (`σ` in closed form, a neighbour at distance 0, a row all
+ *   at distance 0, the floor, a strength that underflows, a row that cannot
+ *   reach the target); the transform's graph the weights over 0 in the
+ *   lists' order behind the reference's empty rows; its refusals. That the
+ *   `umap` kernel's search moved to `umap-strength.js` with no byte of it
+ *   changed is the kernel's tests here and its examples' bytes.
  * - t-SNE's perplexity kernel, which reads a graph of distances: each
  *   cell's conditionals at the perplexity's entropy, by hand, far from every
  *   other cell included; the graph a run of the weights writes read as a
@@ -46,6 +56,7 @@ import { PERPLEXITY_FOUND, PERPLEXITY_FOUND_LENGTH, PERPLEXITY_SEARCHES, PERPLEX
 import { LISI } from '../assets/js/numerics/programs/lisi.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
+import { QUERY_WEIGHTS, exampleQueryLists } from '../assets/js/numerics/programs/query-weights.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
@@ -176,7 +187,8 @@ test('a row cut short is weighed by the neighbours it has, and a cell no list ho
 });
 
 test('the weights of what the approximate search writes, rows that are not finite included', () => {
-  for (const example of NEIGHBOR_SEARCH.examples) {
+  // A query example's lists point into the reference's rows, not its own: QUERY_WEIGHTS holds those (its own test).
+  for (const example of NEIGHBOR_SEARCH.examples.filter((example) => !(example.params.queries > 0))) {
     const lists = runInline(NEIGHBOR_SEARCH, { params: example.params, inputs: example.inputs(makeStream(1)), kernels: twin });
     if (lists.outputs.knnIndices.length === 0) continue;
     const { outputs, summary } = weightsOf(lists.outputs, example.params.k + 1);
@@ -184,6 +196,169 @@ test('the weights of what the approximate search writes, rows that are not finit
     assert.equal(summary.cells, lists.outputs.knnIndices.length / example.params.k);
     assert.equal(summary.listed, lists.outputs.knnIndices.filter(j => j >= 0).length);
   }
+});
+
+const queryWeightsOf = (inputs, k, references) => runInline(QUERY_WEIGHTS, { params: { k, references }, inputs, guard: true });
+
+/**
+ * umap-learn's weights of query cells, written out here in float64 from
+ * `UMAP.transform` (umap-learn 0.5.12): `smooth_knn_dist(dists, k,
+ * local_connectivity=0)`, so `ρ = 0`, the sum from the second column, the
+ * floor a thousandth of `np.mean(dists)` where `ρ` is 0, `σ` stored as
+ * float32; then `compute_membership_strengths(…, bipartite=True)`, 1 where
+ * `d − ρ ≤ 0`, else `exp(−(d − ρ) / σ)` in float32. A row holds its listed
+ * distances (not squared); umap-learn's rows are all full, and a shorter row
+ * here is summed over what it holds.
+ */
+function umapLearnTransformWeights(rows, k) {
+  let sum = 0;
+  let count = 0;
+  for (const row of rows) for (const d of row) {
+    sum += d;
+    count++;
+  }
+  const floor = 1e-3 * (count > 0 ? sum / count : 0);
+  const target = Math.log2(k);
+  return rows.map(row => {
+    let lo = 0;
+    let hi = Infinity;
+    let mid = 1;
+    for (let step = 0; step < 64; step++) {
+      let psum = 0;
+      for (let j = 1; j < row.length; j++) psum += row[j] > 0 ? Math.exp(-(row[j] / mid)) : 1;
+      if (Math.abs(psum - target) < 1e-5) break;
+      if (psum > target) {
+        hi = mid;
+        mid = (lo + hi) / 2;
+      } else {
+        lo = mid;
+        mid = hi === Infinity ? mid * 2 : (lo + hi) / 2;
+      }
+    }
+    let sigma = Math.fround(mid);
+    if (sigma < floor) sigma = Math.fround(floor);
+    return row.map(d => (d <= 0 ? 1 : Math.fround(Math.exp(-Math.fround(d / sigma)))));
+  });
+}
+
+/** The rows of a query's lists as their distances (not squared), each up to its first −1. */
+function distanceRows({ knnIndices, knnDistances }, k) {
+  const rows = [];
+  for (let row = 0; row < knnIndices.length; row += k) {
+    const distances = [];
+    for (let e = row; e < row + k && knnIndices[e] >= 0; e++) distances.push(Math.fround(Math.sqrt(knnDistances[e])));
+    rows.push(distances);
+  }
+  return rows;
+}
+
+/** The transform's graph holds the reference's empty rows, then each query row's weights over 0 in the lists' order, with their bits. */
+function assertTransformGraph(lists, k, references, { weights, indptr, indices, data }, what) {
+  const n = lists.knnIndices.length / k;
+  assert.equal(indptr.length, references + n + 1, `${what}: a row pointer a reference and a query cell, and the closing one`);
+  for (let i = 0; i <= references; i++) assert.equal(indptr[i], 0, `${what}: reference row ${i} is empty`);
+  let out = 0;
+  for (let q = 0; q < n; q++) {
+    assert.equal(indptr[references + q], out, `${what}: query row ${q} begins after the one before`);
+    for (let e = q * k; e < (q + 1) * k; e++) {
+      if (lists.knnIndices[e] < 0) {
+        assert.equal(weights[e], 0, `${what}: past the end of row ${q} the weight is 0`);
+        continue;
+      }
+      if (!(weights[e] > 0)) continue;
+      assert.equal(indices[out], lists.knnIndices[e], `${what}: entry ${out} is the neighbour of the lists`);
+      assert.ok(Object.is(data[out], weights[e]), `${what}: entry ${out} holds the weight's bits`);
+      out++;
+    }
+  }
+  assert.equal(indptr[references + n], out);
+  assert.equal(indices.length, out);
+  assert.equal(data.length, out);
+}
+
+test('the weights of query cells are umap-learn\'s transform arithmetic within one float32 step, and the graph the transform reads', () => {
+  const rng = makeStream(7);
+  let compared = 0;
+  for (const [k, references, queries, copies, fewer, empty] of [[1, 50, 80, 3, 0, 0], [2, 60, 90, 4, 0, 2], [5, 200, 300, 9, 6, 3], [15, 900, 700, 20, 9, 4], [30, 400, 250, 6, 5, 2], [12, 7, 40, 2, 0, 0]]) {
+    const lists = exampleQueryLists(rng, { references, queries, d: 5, k, copies, fewer, empty });
+    const what = `k ${k}, ${references} reference cells`;
+    const { outputs, summary } = queryWeightsOf(lists, k, references);
+    const expected = umapLearnTransformWeights(distanceRows(lists, k), k);
+    let most = 0;
+    expected.forEach((row, q) => row.forEach((w, c) => {
+      most = Math.max(most, float32Steps(outputs.weights[q * k + c], w));
+      compared++;
+    }));
+    assert.ok(most <= 1, `${what}: a weight is ${most} float32 steps from umap-learn's`);
+    assertTransformGraph(lists, k, references, outputs, what);
+    assert.equal(summary.cells, queries);
+    assert.equal(summary.listed, expected.reduce((total, row) => total + row.length, 0));
+    assert.equal(summary.entries, outputs.indices.length);
+    // Each weight is of (0, 1]: no neighbour of a query is nearer than distance 0.
+    for (const w of outputs.data) assert.ok(w > 0 && w <= 1);
+  }
+  assert.ok(compared > 19_000);
+});
+
+test('the weights of query cells by hand: sigma in closed form, a neighbour at distance 0, a row all at distance 0, the floor', () => {
+  // k = 3: the second and third neighbours at one distance d sum to log2(3) where 2·exp(−d/σ) = log2(3); the first, at
+  // distance a, weighs exp(−a/σ). A second query of the same distances behind a first one at 0 weighs 1 there.
+  const d = 2;
+  const sigma = d / Math.log(2 / Math.log2(3));
+  const lists = { knnIndices: Int32Array.of(0, 1, 2, 3, 1, 2), knnDistances: Float32Array.of(1, d * d, d * d, 0, d * d, d * d) };
+  const { outputs, summary } = queryWeightsOf(lists, 3, 4);
+  for (const [e, expected] of [[0, Math.exp(-1 / sigma)], [1, 0.5 * Math.log2(3)], [2, 0.5 * Math.log2(3)], [3, 1], [4, 0.5 * Math.log2(3)], [5, 0.5 * Math.log2(3)]]) {
+    assert.ok(Math.abs(outputs.weights[e] - expected) < 1e-5, `entry ${e}: ${outputs.weights[e]} is not ${expected}`);
+  }
+  assert.equal(outputs.weights[3], 1);
+  assert.equal(summary.meanDistance, (1 + 4 * d) / 6);
+  assert.equal(summary.cellsAtStepLimit, 0);
+
+  // Every neighbour at distance 0: each weight is 1 and no sigma is searched.
+  const copies = queryWeightsOf({ knnIndices: Int32Array.of(4, 5, 6), knnDistances: Float32Array.of(0, 0, 0) }, 3, 7);
+  assert.deepEqual([...copies.outputs.weights], [1, 1, 1]);
+  assert.equal(copies.summary.sigmaSteps, 0);
+  assert.deepEqual([...copies.outputs.indptr], [0, 0, 0, 0, 0, 0, 0, 0, 3]);
+
+  // The floor: a row whose sum reaches the target only at a tiny sigma takes a thousandth of every distance's mean.
+  // Its second neighbour at 0 weighs 1 and its third, at a distance t, makes 1 + exp(−t/σ) = log2(3) at σ = t / 0.536;
+  // beside a far row that makes the mean large, σ is the floor instead, and the third weighs exp(−t / floor).
+  const t = 1e-4;
+  const floored = queryWeightsOf({ knnIndices: Int32Array.of(0, 1, 2, 0, 1, 2), knnDistances: Float32Array.of(0, 0, t * t, 1e4, 1e4, 1e4) }, 3, 3);
+  const floor = Math.fround(1e-3 * floored.summary.meanDistance);
+  assert.ok(t / Math.log(1 / (Math.log2(3) - 1)) < floor, 'the search would land under the floor');
+  assert.equal(floored.outputs.weights[2], Math.fround(Math.exp(-Math.fround(Math.fround(t) / floor))));
+});
+
+test('the weights of query cells: a strength that underflows leaves the graph, a row that cannot reach the target runs out', () => {
+  // Three neighbours at distance 0 sum past log2(4) = 2 at any sigma: the search stops at its first sigma, 1, where the
+  // fourth, at 200, weighs exp(−200), which is 0 in float32: the weights keep it, the graph does not.
+  const far = queryWeightsOf({ knnIndices: Int32Array.of(0, 1, 2, 3), knnDistances: Float32Array.of(0, 0, 0, 200 * 200) }, 4, 5);
+  assert.deepEqual([...far.outputs.weights], [1, 1, 1, 0]);
+  assert.deepEqual([...far.outputs.indices], [0, 1, 2]);
+  assert.equal(far.summary.entries, 3);
+  assert.equal(far.summary.listed, 4);
+
+  // k = 2: the sum holds the second neighbour alone, under log2(2) = 1 at every finite sigma: the search doubles sigma
+  // until exp(−d/σ) is within its tolerance of 1, and every weight of the row is within it too.
+  const two = queryWeightsOf({ knnIndices: Int32Array.of(0, 1, 1, 0), knnDistances: Float32Array.of(1, 4, 9, 16) }, 2, 2);
+  for (const w of two.outputs.weights) assert.ok(w < 1 && 1 - w < 1e-5, `${w}`);
+  assert.equal(two.summary.cellsAtStepLimit, 0);
+
+  // A row cut short to one neighbour has an empty sum, which never reaches log2(3): its search runs out, doubling sigma
+  // each step, and its one weight is 1 in float32. A row with none has no entry.
+  const short = queryWeightsOf({ knnIndices: Int32Array.of(2, -1, -1, -1, -1, -1), knnDistances: Float32Array.of(9, Infinity, Infinity, Infinity, Infinity, Infinity) }, 3, 3);
+  assert.deepEqual([...short.outputs.indptr], [0, 0, 0, 0, 1, 1]);
+  assert.deepEqual([...short.outputs.weights], [1, 0, 0, 0, 0, 0]);
+  assert.equal(short.summary.cellsAtStepLimit, 1);
+});
+
+test('the weights of query cells refuse lists that are not of a reference\'s cells', () => {
+  const lists = { knnIndices: Int32Array.of(0, 3), knnDistances: Float32Array.of(1, 4) };
+  assert.throws(() => queryWeightsOf(lists, 2, 3), /name a cell past the reference's 3 cells/);
+  assert.throws(() => queryWeightsOf(lists, 0, 4), /k is 0/);
+  assert.throws(() => queryWeightsOf(lists, 2, -1), /references is -1/);
+  assert.throws(() => queryWeightsOf({ knnIndices: Int32Array.of(0, 1, 2), knnDistances: Float32Array.of(1, 1, 1) }, 2, 4), /not rows of 2/);
 });
 
 /** Every entry of a graph of weights or of distances has its mirror with the same bits, columns ascending, no diagonal. */
@@ -392,6 +567,13 @@ test('a share of the cells never costs more than a larger share', () => {
     const n = Math.round(cells * share);
     return costOf(NEIGHBOR_GRAPH_WEIGHTS, { kernel: 'perplexity', perplexity: 30 }, { neighborsIndptr: n + 1, neighborsIndices: n * 90, neighborsDistances: n * 90 });
   }), 'neighbor-graph-weights, perplexity');
+  // Reference mapping at Suo's split: a share of the query cells on the whole reference, and the query on a share of
+  // the reference.
+  assertCostsRise([0.1, 0.25, 0.5, 1].map(share => {
+    const n = Math.round(280_848 * share);
+    return costOf(QUERY_WEIGHTS, { k: 15, references: 281_099 }, { knnIndices: n * 15, knnDistances: n * 15 });
+  }), 'query-weights, a share of the query');
+  assertCostsRise([0.1, 0.25, 0.5, 1].map(share => costOf(QUERY_WEIGHTS, { k: 15, references: Math.round(281_099 * share) }, { knnIndices: 280_848 * 15, knnDistances: 280_848 * 15 })), 'query-weights, a share of the reference');
   assertCostsRise([0.1, 0.25, 0.5, 1].map(share => {
     const n = Math.round(cells * share);
     return costOf(LISI, { perplexity: 30, batchClasses: 25, labelClasses: 69 }, { neighborsIndptr: n + 1, neighborsIndices: n * 90, neighborsDistances: n * 90, batch: n, labels: n });

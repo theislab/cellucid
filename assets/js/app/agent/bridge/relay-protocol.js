@@ -144,19 +144,24 @@ export const RELAY_STATUS_TOOL = Object.freeze({
 
 /**
  * The MCP App the relay serves (MCP Apps, `ui://` resources): a card in the
- * chat with a picture of the person's view, Refresh and Open in Cellucid
+ * chat with every picture an agent takes, Refresh and Open in Cellucid
  * (`relay/view-app.js`). The tools whose results it shows: a picture of a
- * view, and a dataset opened (the card then draws the view itself). Their
- * results carry, in `_meta[VIEW_APP.meta]` (never shown to the model), the
- * dataset's name and the public link that opens it in Cellucid, when it has
- * one.
+ * view, a picture of a plot (an analysis's or a computed result's
+ * diagnostic), and a dataset opened (the card then draws the view itself).
+ * Refresh asks the tool that drew the card again, with the arguments it was
+ * called with, at the card's width. Their results carry, in
+ * `_meta[VIEW_APP.meta]` (never shown to the model), the dataset's name, the
+ * public link that opens it in Cellucid, when it has one, and the step of
+ * the person's history the picture is after.
  */
 export const VIEW_APP = Object.freeze({
   uri: 'ui://cellucid/view',
   mimeType: 'text/html;profile=mcp-app',
-  /** The tool the card draws the view with (Refresh, a dataset opened). */
+  /** The tool the card draws the view with (a view's Refresh, a dataset opened). */
   pictureTool: 'view_picture',
-  tools: Object.freeze(['view_picture', 'dataset_open']),
+  /** The tool the card draws a plot with: its result names what it is of (`of`). */
+  plotTool: 'analysis_picture',
+  tools: Object.freeze(['view_picture', 'analysis_picture', 'dataset_open']),
   meta: 'cellucid/view',
 });
 

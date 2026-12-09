@@ -13,17 +13,26 @@
  * - `compute.remove`: a result leaves the dataset, named by an element it
  *   wrote; one others were computed from is refused with their names
  *   unless they are to go too;
+ * - `compute.make`: a result's values made here from its recipe, as its
+ *   Make button has them made (`computed-data.js` `make`), asked as heavy
+ *   work with the run's own price; no step, the result being the step that
+ *   made it;
  * - `compute.list`, `compute.result`: the results and one result, as plain
  *   data, with the history's word on which are out of date and why, and a
  *   result's diagnostics' tables (`diagnostics.js`, the numbers its plots
- *   are drawn from); with `by`, each column of the cells it wrote by the
- *   categories of a field (`diagnostics.js` `tableBy`);
+ *   are drawn from) and the diagnostics it draws; with `by`, each column of
+ *   the cells it wrote by the categories of a field (`diagnostics.js`
+ *   `tableBy`);
  * - `compute.options`: every option of a method (`methods/index.js`
  *   `optionAnswers`), those its agent tool leaves out among them;
  * - `compute.price`: what a method would cost here, never a refusal for
  *   its size, and the stored latent spaces Automatic passed over, so an
  *   agent can name one instead of having them computed;
  * - `compute.cancel`: stop the running computation, or one that waits.
+ *
+ * A result's diagnostic is also a plot an agent names (`diagnosticTarget`,
+ * for `analysis.picture` and `analysis.export`): resolved here to its
+ * drawing, as its Computed details draw it.
  *
  * @module app/compute/actions
  */
@@ -34,10 +43,11 @@ import { ActionRefused } from '../actions/dispatcher.js';
 import { listNames, quoteName } from '../actions/targets/names.js';
 import { ELEMENT_SLOTS, geneAxisOfSlot, presentedRef, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
+import { wholeDownloadWhat } from '../../data/whole-download.js';
 import { readHandoff } from '../../numerics/engine/handoff.js';
 import { geneNamesColumn, labelingCandidates } from './candidates.js';
 import { indexOf } from './computed-value.js';
-import { diagnosticOf, diagnosticsOf, rankedGenes, tableBy } from './diagnostics.js';
+import { DIAGNOSTIC_BUILDERS, diagnosticFileName, diagnosticOf, diagnosticsOf, rankedGenes, tableBy } from './diagnostics.js';
 import { TARGET_SUM, outputsOf, referenceName, referenceOf, resolvedParams, withheldParams } from './methods/define-method.js';
 import { recipeRows } from './describe.js';
 import { createLanding, dispatchShowAction } from './landing.js';
@@ -50,6 +60,7 @@ import { createResolver } from './resolve.js';
 import { createResultReads, resultName } from './results.js';
 import { createComputeRun } from './run.js';
 import { createComputeSearch } from './search.js';
+import { referenceResultsOf } from './refs.js';
 import { STRUCTURES } from './structures.js';
 
 /**
@@ -95,14 +106,27 @@ function snakeElement(/** @type {ReturnType<typeof elementAbout>} */ said) {
  *   datasetKey: () => string,
  *   overlay?: {show: (element: {key: string, modality: string|null}, options: {signal: AbortSignal|null}) => Promise<void>}|null,
  *   makeJob?: (options: object) => import('../jobs/cancellable-job.js').CancellableJob,
+ *   references?: ReturnType<typeof import('./reference.js').createReferences>|null,
+ *   addressSeen?: (address: string) => Promise<boolean>,
+ *   onDatasetChange?: ((listener: () => void) => () => void)|null,
  * }} owners - `makeJob`: makes the running computation's job (a page without notifications gives its own); `getAdapter()`: the adapter of the dataset shown; `getHistory()`: its history; `datasetKey()`:
  *   what names the dataset shown in a result's recipe; `overlay`: what draws a graph of groups landed with Show (the
- *   PAGA graph's controls), null on a page that draws none
- * @returns {Readonly<{queue: object, priceRun: Function, search: ReturnType<typeof createComputeSearch>, results: Function, result: Function, diagnostic: Function, geneNames: Function,
+ *   PAGA graph's controls), null on a page that draws none; `references`: the datasets a method reads beside the one
+ *   open (`reference.js`; null: a method that reads one is refused); `addressSeen(address)`: whether the person has
+ *   seen an address in this tab (`seen-addresses.js`: what an agent may open a reference at without asking);
+ *   `onDatasetChange(listener)`: hears each dataset the page opens (its unsubscriber returned): the reference the page
+ *   keeps for a later mapping is let go once another dataset is open (`reference.js` `forDataset`)
+ * @returns {Readonly<{queue: object, priceRun: Function, search: ReturnType<typeof createComputeSearch>, results: Function, result: Function, diagnostic: Function,
+ *   diagnosticTarget: (params: {result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>}, options?: {meta?: object|null, type?: string})
+ *     => Promise<import('../reads/pictures.js').PlotTarget>, geneNames: Function,
  *   fileResultKeys: Function, showActions: Function, make: Function, reapplyMs: Function, remove: () => void}>}
  */
-export function installCompute({ actions, state, viewer, computed, getAdapter, getHistory, datasetKey, overlay = null, makeJob = undefined }) {
+export function installCompute({
+  actions, state, viewer, computed, getAdapter, getHistory, datasetKey, overlay = null, makeJob = undefined,
+  references = null, addressSeen = async () => false, onDatasetChange = null,
+}) {
   const queue = createComputeQueue(makeJob === undefined ? {} : { makeJob });
+  const leases = references;
   const reads = createResultReads({ computed, getHistory });
   const resolver = createResolver({ state, computed, getAdapter, datasetKey, stateOf: reads.stateOf });
   // An embedding or a neighbor graph a notebook pushes: stored and landed as a computed result is, and made
@@ -125,19 +149,51 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     })().catch(error => reportActionFailure(error, { category: 'analysis' }));
   }
 
-  const run = createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater });
+  /**
+   * What a making of a result asks before it opens its reference's link
+   * (`confirmLink`) and before a file of it is downloaded whole
+   * (`confirmWhole`), from `compute.make`'s questions (a dispatch's `ctx`,
+   * or `askersOf` for a read's making). The making hands each the signal it
+   * opens the reference under (`{signal}`), under which `askersOf`'s ask; a
+   * dispatch's asks under its own.
+   */
+  const makingAsks = ({ confirm, confirmLink }) => ({ confirmLink, confirmWhole: (download, asking) => confirm(`It ${wholeDownloadWhat(download)}.`, asking) });
+
+  const run = createComputeRun({
+    actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater,
+    references: leases, addressSeen, datasetKey, referenceResultsOf,
+  });
   // What the plot's gestures ask before they dispatch a step (`search.js`).
   const search = createComputeSearch({ queue, resolver, state, run });
-  computed.provide({ make: run.make, lands: landing.lands });
+  // A result made because a read asked for its values (a session opened: its recipe, maybe written elsewhere) asks
+  // what it fetches as a session's work, as its Make button does (`compute.make`, origin `session`).
+  computed.provide({
+    make: run.make, lands: landing.lands,
+    asks: ({ id, slot, key }) => makingAsks(actions.askersOf('compute.make', {
+      result: reads.rows().find(each => each.id === id)?.result ?? `${slot}/${key}`,
+    }, { origin: 'session' })),
+  });
 
   /**
    * What a run of `compute.<method>` would cost here (`price.js` `priceRun`).
    *
    * @param {string} type - `compute.<method>`
    * @param {Object} [params] - The options that are not at their default
-   * @param {{signal?: AbortSignal|null}} [options]
+   * @param {{signal?: AbortSignal|null, estimate?: boolean}} [options] - `estimate`: for the dispatcher's estimate,
+   *   null for a method whose reference is not open (its plan opens it, and asks about its download there)
    */
-  const priceRun = (type, params = {}, options = {}) => priceOf(resolver, type, params, options);
+  const priceRun = async (type, params = {}, { estimate = false, ...options } = {}) => {
+    const method = METHODS.find(each => each.action === type);
+    // A method that reads a reference is priced against it where it is open (a form naming it holds it): never opened for a price.
+    if (method === undefined || leases === null || !method.options.entries.some(entry => entry.kind === 'dataset')) return priceOf(resolver, type, params, options);
+    const lease = await leases.peek({ ...method.options.defaults(), ...params, type }).catch(() => null);
+    if (lease === null && estimate) return null;
+    try {
+      return await priceOf(resolver, type, params, { ...options, reference: lease });
+    } finally {
+      lease?.release();
+    }
+  };
 
   /**
    * One result with everything its details show, what it stands for named
@@ -182,6 +238,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
   }
 
   const removers = [pushes.provide(actions)];
+  // The reference kept for a later mapping is the open dataset's: another dataset open, it is let go.
+  if (leases !== null && onDatasetChange !== null) removers.push(onDatasetChange(() => leases.forDataset(datasetKey())));
   for (const method of METHODS) {
     const { handler, ...stages } = run.implementationOf(method);
     removers.push(actions.provide(method.action, (params, ctx) => handler(params, /** @type {any} */ (ctx)), stages));
@@ -191,8 +249,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
         const outputs = outputsOf(method, { ...method.options.defaults(), ...params });
         return { ms: landingMs(landingKindOf(method, outputs), outputs.length), bytes: null, what: `lands ${method.title} again` };
       }
-      const price = await priceRun(method.action, params, { signal });
-      return { ms: price.ms, bytes: price.downloadBytes, what: price.words };
+      const price = await priceRun(method.action, params, { signal, estimate: true });
+      return price === null ? null : { ms: price.ms, bytes: price.downloadBytes, what: price.words };
     }));
   }
 
@@ -205,6 +263,16 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     const ids = [row.id, ...row.dependants.map(dependant => indexOf(value).byKey.get(dependant).result.id)];
     const { removed } = await computed.remove(ids, { signal, heavy });
     return { removed: removed.length, results: [row.result, ...row.dependants].join(', ') };
+  }));
+
+  removers.push(actions.provide('compute.make', async ({ result: name }, { signal, heavy, confirm, confirmLink }) => {
+    const row = reads.row(name);
+    if (computed.statusOf(row.id)?.made === true) {
+      throw new ActionRefused(`${quoteName(row.result)} is already made: its values are in this browser.`, { code: 'already-made', type: 'compute.make' });
+    }
+    const started = performance.now();
+    await computed.make(row.id, { signal, heavy, ...makingAsks({ confirm, confirmLink }) });
+    return { result: row.result, made: true, seconds: (performance.now() - started) / 1000 };
   }));
 
   removers.push(actions.provide('compute.list', (params, { meta }) => ({
@@ -321,6 +389,80 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     if (found === undefined) throw new RangeError(`${quoteName(row.result)} draws no diagnostic '${id}'.`);
     return diagnosticOf(result, found, { ...diagnosticReads(result, method, signal), choice });
   }
+  /** The fields of the cells a result's groups are of: the labelings and the root's field its recipe names. */
+  function groupingFields(result, method) {
+    return method.inputs
+      .filter(input => input.kind === 'labeling' || input.kind === 'cell')
+      .map(input => result.recipe.inputs.find(each => each.role === input.role)?.key ?? null)
+      .filter(key => typeof key === 'string');
+  }
+
+  /**
+   * A computed result's diagnostic where an agent names it (`analysis.picture`,
+   * `analysis.export`), as a plot to draw (`app/reads/pictures.js`
+   * `PlotTarget`): what one of its marks stands for is its builder's, known
+   * before any value is read; its drawing is drawn as its Computed details
+   * draw it, with `pick` chosen above it. Refused, saying what to call, for a
+   * result that draws no diagnostic, a diagnostic it does not draw, values
+   * not in this browser (`compute.make`), and a pick it does not offer.
+   *
+   * @param {{result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>}} params
+   * @param {{meta?: object|null, type?: string}} [options] - `type`: the action asking, which its refusals name
+   * @returns {Promise<import('../reads/pictures.js').PlotTarget>}
+   */
+  async function diagnosticTarget({ result: name, diagnostic: id, pick = [] }, { meta = null, type = 'analysis.picture' } = {}) {
+    const row = reads.row(name, { withheld: meta?.summariesOnly === true });
+    const result = indexOf(computed.value()).byId.get(row.id);
+    const method = resultMethodOf(result.method);
+    const entries = diagnosticsOf(method, result.recipe.params);
+    if (entries.length === 0) {
+      throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic (compute_result reads its numbers).`, { code: 'no-plot', type });
+    }
+    const entry = id === undefined ? entries[0] : entries.find(each => each.id === id);
+    if (entry === undefined) {
+      throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic ${quoteName(id)}; it draws ${listNames(entries.map(each => each.id))}.`, { code: 'no-target', type });
+    }
+    const notMade = () => new ActionRefused(`${quoteName(row.result)}'s values are not in this browser: make them first (compute_make).`, { code: 'not-made', type });
+    if (computed.statusOf(result.id)?.made !== true) throw notMade();
+    return {
+      title: entry.title,
+      of: {
+        kind: 'diagnostic', result: row.result, method: method.id, diagnostic: entry.id, pick: [], fields: groupingFields(result, method),
+        label: `${entry.title} of ${row.result}`,
+      },
+      stale: row.stale,
+      reasons: row.staleReasons,
+      notes: row.stale ? [`Out of date: ${row.staleReasons.join(' ')}`] : [],
+      marks: DIAGNOSTIC_BUILDERS[entry.id].marks,
+      numbers: 'compute_result',
+      file: diagnosticFileName(row.result, entry.id),
+      drawing: async signal => {
+        const choice = Object.fromEntries(pick.map(each => [each.key, each.value]));
+        const drawn = await diagnosticOf(result, entry, { ...diagnosticReads(result, method, signal), choice });
+        if (drawn === null) throw notMade();
+        for (const { key, value } of pick) {
+          const offered = drawn.picks.find(each => each.key === key);
+          if (offered === undefined) {
+            throw new ActionRefused(drawn.picks.length === 0
+              ? `${entry.title} offers no pick; leave pick out.`
+              : `${entry.title} offers no pick ${quoteName(key)}; its picks are ${listNames(drawn.picks.map(each => each.key))}.`, { code: 'bad-params', type });
+          }
+          if (!offered.options.some(option => option.value === value)) {
+            throw new ActionRefused(`${quoteName(value)} is not one of ${entry.title}'s ${offered.label.toLowerCase()} choices; they are ${listNames(offered.options.map(option => option.value))}.`, { code: 'bad-params', type });
+          }
+        }
+        const offeredMore = drawn.picks.filter(each => each.options.length > 1)
+          .map(each => `Other picks of ${each.key}: ${listNames(each.options.map(option => option.value).filter(value => value !== each.value))}.`);
+        return {
+          drawing: drawn.plot,
+          notes: [...drawn.notes, ...offeredMore],
+          of: { pick: drawn.picks.map(each => ({ key: each.key, value: String(each.value) })) },
+          table: drawn.table,
+        };
+      },
+    };
+  }
+
 
   /**
    * The genes a result ranks first, at most `top`, with how many it ranks
@@ -426,6 +568,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
       result: all.result, method: all.method, state: all.state, recipe: all.recipe, elements: all.elementsAbout.map(snakeElement), summary: all.summary,
       genes: await genesOf(result, method, { top, component }),
       tables: await tablesOf(result, method, top),
+      diagnostics: all.diagnostics.map(each => ({ id: each.id, title: each.title })),
       ...(by === undefined ? {} : { by: await tablesBy(result, method, by, top, signal) }),
       notes: all.notes, reference: all.reference, reference_line: all.referenceLine, differs_from_reference: all.differsFromReference, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons,
     };
@@ -457,6 +600,8 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
   return Object.freeze({
     queue,
     priceRun,
+    /** The page's references (`reference.js`): the form opens the one it names, to offer its fields and price the run. */
+    references: leases,
     /** A search on the queue that answers numbers and makes no step (`search.js`): `search(type, params, asked)`, `price(…)`. */
     search,
     /** The mounted results as rows (`results.js`). */
@@ -465,14 +610,19 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     result: details,
     /** One diagnostic of a result: its plot, its table, its picks and notes (`diagnostics.js`); null while it is not made. */
     diagnostic,
+    /** A result's diagnostic where an agent names it, as a plot to draw (`analysis.picture`, `analysis.export`). */
+    diagnosticTarget,
     /** The names of one gene axis of a modality, as the data mapping names the genes there. */
     geneNames,
     /** The file's own set of the keys a `result` input reads, as a run finds it (`candidates.js` `storedResultKeys`); null for none. */
     fileResultKeys: (input, params) => resolver.fileResultKeys(input, params),
     /** The actions that show a row's elements (`landing.js`). */
     showActions: row => landing.showActions(row),
-    /** Have the mounted result `id` made now (its values are not in this browser). */
-    make: id => computed.make(id),
+    /**
+     * Have the mounted result `id` made now (its values are not in this browser), as its Make button does: the work
+     * of a recipe, maybe written elsewhere (a session's), so asked what it fetches (`compute.make`, origin `session`).
+     */
+    make: id => actions.dispatch('compute.make', { result: reads.rows().find(each => each.id === id).result }, { origin: 'session' }),
     /**
      * What applying a recorded step of `type` again in its place costs, in milliseconds: for a method's
      * action the landing of its result (it computes nothing there); null for any other action.
@@ -487,6 +637,7 @@ export function installCompute({ actions, state, viewer, computed, getAdapter, g
     },
     remove() {
       for (const remove of removers.splice(0)) remove();
+      leases?.letGo();
       computed.provide({ make: null, lands: null });
       run.close();
       queue.close();

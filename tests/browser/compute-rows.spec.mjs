@@ -96,7 +96,7 @@ import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
-import { WITH_VALUES, shared } from './helpers/compute-first-class-walks.mjs';
+import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { RSCRIPT, R_ENV, SKIP_R } from '../helpers/r-package.mjs';
 import { runChild } from '../helpers/sync-child.mjs';
@@ -2163,4 +2163,64 @@ test('an agent reads every trajectory result as numbers and sees it in a picture
   const seen = ['plain', 'diffmapSeen', 'dptSeen', 'fateSeen'].map(step => walked[step].images[0]);
   expect(new Set(seen).size).toBe(seen.length);
   expect(walked.graph.images[0]).not.toBe(walked.noGraph.images[0]);
+});
+
+test('a reference named by a link is priced once it opens: Run stays on, and the line says so; a sample opens, its line one short line and its title behind the (i)', async ({ page }, testInfo) => {
+  const { header, region } = await openRows(page, 'compute-rows-reference-link');
+  await header('reference').click();
+  const row = region('reference');
+  const name = row.getByRole('textbox', { name: 'Reference' });
+  const asked = [];
+  page.on('request', request => {
+    if (new URL(request.url()).hostname === 'reference.example') asked.push(request.url());
+  });
+  await name.fill('https://reference.example/atlas.zarr');
+  await name.press('Tab');
+  // The link is not opened from the form: its run opens it (and asks first), so its price waits for that. The field
+  // says so without a failure, and the row's line is no price and no refusal: a muted line with its reason behind
+  // the (i), Run on.
+  await expect(row.locator('.reference-field .status-line')).toHaveAttribute('data-tone', 'muted');
+  await expect(row.locator('.reference-field .status-line')).not.toBeEmpty();
+  const status = row.locator('.compute-status');
+  await expect(status).toHaveAttribute('data-tone', 'muted');
+  await expect(status).toHaveAttribute('title', /\S/);
+  await expect(row.locator('.compute-run')).toBeEnabled();
+  expect(asked, 'nothing of the link is read before its run').toEqual([]);
+  await look(page, testInfo, 'reference-link', 'reference');
+
+  // A sample opens from the form: its line is of a known length (its cells, never its title, which is unbounded) and
+  // stays on one line at either width; the title (the catalog's name of the sample) is behind the line's (i).
+  await name.fill('current-ui');
+  await name.press('Tab');
+  const line = row.locator('.reference-field .status-line');
+  await expect(row.locator('.reference-field .status-line-detail')).toContainText('current-ui:');
+  await expect(line).not.toContainText('current-ui');
+  await expect(line).toHaveAttribute('data-tone', 'muted');
+  await look(page, testInfo, 'reference-open', 'reference');
+  await row.getByRole('button', { name: 'About the reference named' }).click();
+  await expect(page.getByRole('dialog', { name: 'About the reference named' })).toBeVisible();
+  await look(page, testInfo, 'reference-open-detail', 'reference', { with: '.info-tooltip:not([hidden])' });
+  await page.keyboard.press('Escape');
+
+  // A mapping onto it ends (its reference shares no gene with this page's dataset, so the run's end is played as
+  // the run plays it, `run.js` `keepLease`): the page keeps the reference open for a next mapping, and the field says
+  // so, with Let go.
+  const openLine = await line.innerText();
+  const { id } = await act(page, 'dataset.summary');
+  await page.evaluate(async dataset => {
+    const { references } = window._cellucidCompute;
+    const lease = await references.acquire({ reference: 'current-ui', type: 'compute.ingest' }, { origin: 'user' });
+    references.keepLast(lease, { dataset });
+    lease.release();
+  }, String(id ?? ''));
+  const letGo = row.getByRole('button', { name: 'Let go of current-ui' });
+  await expect(letGo).toBeVisible();
+  await expect(line).not.toHaveText(openLine);
+  await expect(line).not.toContainText('current-ui');
+  await expect(row.locator('.reference-field .status-line-detail')).toContainText('current-ui:');
+  await look(page, testInfo, 'reference-kept', 'reference');
+  // Let go: the page holds it no more; the form, which names it, still does.
+  await letGo.click();
+  await expect(letGo).toBeHidden();
+  await expect(line).toHaveText(openLine);
 });

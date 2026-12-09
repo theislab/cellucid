@@ -52,7 +52,7 @@ function assertBits(actual, expected, label) {
 /** A run of the dendrogram alone on a labeling and a latent handed over, computed in this thread as the page computes it. */
 function dendrogramRun({ codes, categories, rows, width, groupby, rep, options = {} }) {
   const params = { ...DEFAULTS, ...options };
-  const shape = { cells: codes.length, width, labeling: { key: groupby, categories: categories.length } };
+  const shape = { cells: codes.length, width, labelings: { groups: { key: groupby, categories: categories.length } } };
   const resolved = DENDROGRAM_KERNEL.resolve(params, shape);
   const columns = resolved.columns.rep ?? null;
   const d = columns === null ? width : columns[1];
@@ -91,7 +91,7 @@ test('dendrogram is the method whose kernel this file validates', () => {
 });
 
 test('dendrogram: its recipe records the labeling, the columns read, the correlation and the linkage; its key is scanpy\'s', () => {
-  const shape = (labeling, width = 30) => ({ cells: 100, width, labeling });
+  const shape = (labeling, width = 30) => ({ cells: 100, width, labelings: { groups: labeling } });
   assert.deepEqual(DENDROGRAM_KERNEL.resolve(DEFAULTS, shape({ key: 'cell_type', categories: 8 })), {
     params: { groupby: 'cell_type', n_pcs: 30, cor_method: 'pearson', linkage_method: 'complete' }, seed: null, columns: {},
   });
@@ -102,17 +102,17 @@ test('dendrogram: its recipe records the labeling, the columns read, the correla
   assert.deepEqual(at('cell_type', {}, 2), { dendrogram: 'dendrogram_cell_type_2' });
   assert.deepEqual(at('cell_type', { key_added: 'by_type' }), { dendrogram: 'by_type' });
   assert.deepEqual(at('rna:cell_type'), { dendrogram: 'dendrogram_rna_cell_type' });
-  assert.throws(() => DENDROGRAM_KERNEL.resolve(DEFAULTS, { cells: 10, width: 4, labeling: null }), /groups of a labeling/);
+  assert.throws(() => DENDROGRAM_KERNEL.resolve(DEFAULTS, { cells: 10, width: 4, labelings: { groups: null } }), /groups of a labeling/);
 });
 
 test('dendrogram refuses in its words: more columns than the latent holds, one category, categories with no cell', () => {
   const sentence = (code, facts, read) => plainSentence(refusalSentence(METHOD, new KernelRefusal(code, facts), read));
-  assert.throws(() => DENDROGRAM_KERNEL.resolve({ ...DEFAULTS, n_pcs: 40 }, { cells: 10, width: 30, labeling: { key: 'a', categories: 3 } }), error => {
+  assert.throws(() => DENDROGRAM_KERNEL.resolve({ ...DEFAULTS, n_pcs: 40 }, { cells: 10, width: 30, labelings: { groups: { key: 'a', categories: 3 } } }), error => {
     assert.ok(error instanceof KernelRefusal && error.code === 'too-few-columns');
     assert.match(sentence(error.code, error.facts), /holds 30 columns, fewer than the 40 asked for/);
     return true;
   });
-  assert.throws(() => DENDROGRAM_KERNEL.resolve(DEFAULTS, { cells: 10, width: 3, labeling: { key: 'a', categories: 1 } }), error => error.code === 'one-group');
+  assert.throws(() => DENDROGRAM_KERNEL.resolve(DEFAULTS, { cells: 10, width: 3, labelings: { groups: { key: 'a', categories: 1 } } }), error => error.code === 'one-group');
   assert.match(sentence('one-group', { groups: 1 }), /two groups or more, and the labeling has 1 category/);
   // Found by the run's program by its code: named from the labeling's categories the run read, and how many there are.
   const read = { groups: { codes: { categories: ['T', 'B', 'NK', 'Mono', 'DC'] } } };

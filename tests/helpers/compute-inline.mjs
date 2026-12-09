@@ -56,9 +56,9 @@ export const SLOT_ENTRIES = 4096;
 function inlinePasses(entry) {
   const role = entry.method.inputs.find(input => input.kind === 'expression')?.role;
   if (role === undefined || entry.reuse) return {};
-  const { matrix } = entry.arrays[role];
   const passes = {};
-  for (const [key, { genes }] of passGenesOf(entry)) {
+  for (const [key, { genes, matrix: of }] of passGenesOf(entry)) {
+    const { matrix } = entry.arrays[of];
     const positions = genes === null ? null : entry.arrays[genes]?.positions ?? null;
     const selected = positions === null ? matrix.genes : positions.length;
     const cut = passPlan({ orientation: BY_CELLS, rows: matrix.rows, genes: selected, majorEntries: new Float64Array(grainsOf(matrix.rows)) });

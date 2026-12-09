@@ -19,6 +19,8 @@ import { makeHarness, makeIdentity } from './helpers/dataset-controls-harness.mj
 import { createCellsDomain } from '../assets/js/app/state/domains/cells.js';
 import { abortReason, cancelled, onAbort } from '../assets/js/utils/abort.js';
 import { outcomeOf } from './helpers/settles.mjs';
+import { waitingOnPerson } from './helpers/person-wait.mjs';
+import { SignInSteps } from '../assets/js/data/sources/auth/sign-in.js';
 
 const STOP = () => cancelled('user', 'The person stopped Claude.');
 
@@ -130,70 +132,115 @@ function element(extra = {}) {
   };
 }
 
-test('cells.open stopped while the cells are read ends at once, the reading cancelled; the history is free again', async () => {
+/**
+ * `cells.open` over the subsample control, the `cells` domain over it, and a history of one change (the theme), on the
+ * page's registries; `reopen` is the dataset controls' reading again. `close()` withdraws it all.
+ */
+async function cellsOpenPage(reopen) {
   const previous = { window: globalThis.window, Option: globalThis.Option };
   globalThis.window = { location: { href: 'https://www.cellucid.com/', search: '' }, history: { replaceState() {} } };
   globalThis.Option = class { constructor(text, value) { this.text = text; this.value = value; } };
-  try {
-    const { getActions, getStateDomains } = await import('../assets/js/app/actions/index.js');
-    const { initSubsampleControl } = await import('../assets/js/app/ui/modules/subsample-control.js');
-    const { createHistory } = await import('../assets/js/app/history/history.js');
-    const k = 40;
-    const subset = { nObs: 100, kept: Uint32Array.from({ length: k }, (_, i) => i * 2), spec: { method: 'uniform', nObs: 100, k, seed: 0, specVersion: 1 }, prioritySeed: 0, autoFit: null, reproduced: null };
-    const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
-      'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
-    const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, getMappingCandidates: () => null };
-    const log = [];
-    // The dataset controls' reading again: cancelled when its caller stops (`reopenOpenDataset`).
-    const reopen = (_cellSubset, { signal = null } = {}) => new Promise(resolve => {
-      log.push('reading');
-      onAbort(signal, () => { log.push('cancelled'); resolve({ shown: false, inPlace: false }); });
-    });
-    const control = initSubsampleControl({ dom, state, getCellSubset: () => subset, reopen });
-    // A page of fake domains, the cells domain over this control, and its history.
-    const page = { theme: 'light' };
-    const domains = getStateDomains();
-    // Withdrawn at the end: the page's registries are this file's (each test makes its own page on them).
-    const withdraw = [];
-    withdraw.push(domains.provide('cells', createCellsDomain({
-      openCells: {
-        subset: () => subset,
-        geneSample: () => null,
-        genesAsked: () => null,
-        setGenesAsked() {},
-        reopen: (request, how) => control.reopenKeeping(request, how),
-        readGenes: async () => null,
-      },
-    })));
-    withdraw.push(domains.provide('layout', { capture: () => page.theme, restore: value => { page.theme = value; } }));
-    for (const id of domains.missing()) withdraw.push(domains.provide(id, { capture: () => null, restore: () => {} }));
-    const actions = getActions();
-    withdraw.push(actions.provide('layout.theme.set', ({ theme }) => { page.theme = theme; return { theme }; }));
-    let t = 0;
-    const history = createHistory({
-      dispatcher: actions, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
-      newTrackerId: () => 't-00000000-0000-4000-8000-000000000001', now: () => ++t * 1000,
-    });
-    await history.startTracker();
-    await actions.dispatch('layout.theme.set', { theme: 'dark' });
-    const steps = history.active.steps.size;
-    const agent = { origin: 'agent', agent: 'Claude', turn: 'turn-cells' };
-    const opening = actions.dispatch('cells.open', { mode: 'all' }, agent);
-    while (!log.includes('reading')) await new Promise(resolve => setImmediate(resolve));
-    const reason = STOP();
-    assert.equal(actions.stop({ turn: agent.turn }, reason), 1);
-    const outcome = await outcomeOf(opening);
-    assert.equal(outcome.error, reason);
-    assert.deepEqual(log, ['reading', 'cancelled'], 'the reading was cancelled with the action');
-    assert.equal(history.active.steps.size, steps, 'no step');
-    // The history is free: a move runs.
-    await actions.dispatch('history.undo', {});
-    assert.equal(page.theme, 'light');
-    history.destroy();
-    control.destroy();
-    for (const remove of withdraw) remove();
-  } finally {
-    globalThis.window = previous.window;
-    globalThis.Option = previous.Option;
-  }
+  const { getActions, getStateDomains } = await import('../assets/js/app/actions/index.js');
+  const { initSubsampleControl } = await import('../assets/js/app/ui/modules/subsample-control.js');
+  const { createHistory } = await import('../assets/js/app/history/history.js');
+  const k = 40;
+  const subset = { nObs: 100, kept: Uint32Array.from({ length: k }, (_, i) => i * 2), spec: { method: 'uniform', nObs: 100, k, seed: 0, specVersion: 1 }, prioritySeed: 0, autoFit: null, reproduced: null };
+  let open = subset;
+  const dom = Object.fromEntries(['root', 'slider', 'percent', 'count', 'settings', 'method', 'seed', 'fieldRow',
+    'field', 'balanced', 'embeddingRow', 'embedding', 'actions', 'apply', 'notice', 'details', 'detailsList', 'openAll', 'copyLink', 'useBlocks'].map(key => [key, element()]));
+  const state = { pointCount: k, obsData: { fields: [] }, cellIdentity: { digest: '0123456789abcdef', n: k, kept: subset.kept, toOriginal: positions => positions }, getMappingCandidates: () => null };
+  const control = initSubsampleControl({
+    dom, state, getCellSubset: () => open,
+    reopen: async (cellSubset, how) => {
+      const read = await reopen(cellSubset, how);
+      if (read.shown) open = cellSubset.mode === 'all' ? { ...subset, kept: null, spec: null } : subset;
+      return read;
+    },
+  });
+  // A page of fake domains, the cells domain over this control, and its history.
+  const page = { theme: 'light' };
+  const domains = getStateDomains();
+  // Withdrawn at the end: the page's registries are this file's (each test makes its own page on them).
+  const withdraw = [];
+  withdraw.push(domains.provide('cells', createCellsDomain({
+    openCells: {
+      subset: () => open,
+      geneSample: () => null,
+      genesAsked: () => null,
+      setGenesAsked() {},
+      reopen: (request, how) => control.reopenKeeping(request, how),
+      readGenes: async () => null,
+    },
+  })));
+  withdraw.push(domains.provide('layout', { capture: () => page.theme, restore: value => { page.theme = value; } }));
+  for (const id of domains.missing()) withdraw.push(domains.provide(id, { capture: () => null, restore: () => {} }));
+  const actions = getActions();
+  withdraw.push(actions.provide('layout.theme.set', ({ theme }) => { page.theme = theme; return { theme }; }));
+  let t = 0;
+  const history = createHistory({
+    dispatcher: actions, domains, dataset: { id: 'd1', name: 'Demo', cellOrder: null },
+    newTrackerId: () => 't-00000000-0000-4000-8000-000000000001', now: () => ++t * 1000,
+  });
+  await history.startTracker();
+  await actions.dispatch('layout.theme.set', { theme: 'dark' });
+  return {
+    actions, history, page,
+    close() {
+      history.destroy();
+      control.destroy();
+      for (const remove of withdraw) remove();
+      globalThis.window = previous.window;
+      globalThis.Option = previous.Option;
+    },
+  };
+}
+
+test('cells.open stopped while the cells are read ends at once, the reading cancelled; the history is free again', async t => {
+  const log = [];
+  // The dataset controls' reading again: cancelled when its caller stops (`reopenOpenDataset`).
+  const { actions, history, page, close } = await cellsOpenPage((_cellSubset, { signal = null } = {}) => new Promise(resolve => {
+    log.push('reading');
+    onAbort(signal, () => { log.push('cancelled'); resolve({ shown: false, inPlace: false }); });
+  }));
+  t.after(close);
+  const steps = history.active.steps.size;
+  const agent = { origin: 'agent', agent: 'Claude', turn: 'turn-cells' };
+  const opening = actions.dispatch('cells.open', { mode: 'all' }, agent);
+  while (!log.includes('reading')) await new Promise(resolve => setImmediate(resolve));
+  const reason = STOP();
+  assert.equal(actions.stop({ turn: agent.turn }, reason), 1);
+  const outcome = await outcomeOf(opening);
+  assert.equal(outcome.error, reason);
+  assert.deepEqual(log, ['reading', 'cancelled'], 'the reading was cancelled with the action');
+  assert.equal(history.active.steps.size, steps, 'no step');
+  // The history is free: a move runs.
+  await actions.dispatch('history.undo', {});
+  assert.equal(page.theme, 'light');
+});
+
+test('a sign-in the cells\' reading again asks for is the wait on the person of the action reading them: cells.open, a history move', async t => {
+  const signIn = new SignInSteps();
+  // A link's file whose sign-in expired: the reading goes on once the person signs in again.
+  const { actions, history, close } = await cellsOpenPage(async () => {
+    await signIn.request({ account: 'google', kind: 'expired', text: 'Google sign-in expired.', action: 'Sign in again', act: async () => 'token' });
+    return { shown: true, inPlace: true };
+  });
+  t.after(close);
+  const answer = async moving => {
+    await actions.idle();
+    assert.equal(signIn.list().length, 1, `${moving}: idle resolved once the person was asked`);
+    assert.equal(waitingOnPerson(), true, `${moving}: the page waits on the person`);
+    signIn.run(signIn.list()[0].id);
+  };
+  const before = history.active.headId;
+  const opened = actions.dispatch('cells.open', { mode: 'all' }, { origin: 'agent', agent: 'Claude' });
+  await answer('cells.open');
+  await opened;
+  assert.notEqual(history.active.headId, before, 'the cells read again are a step');
+  // Undone, the cells the step before had open are read again: the move waits on the person as the action did.
+  const undone = actions.dispatch('history.undo', {}, { origin: 'agent', agent: 'Claude' });
+  await answer('history.undo');
+  await undone;
+  assert.equal(history.active.headId, before);
+  assert.equal(waitingOnPerson(), false);
 });

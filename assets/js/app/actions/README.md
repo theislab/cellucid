@@ -31,6 +31,9 @@ waits for), `setConfirmer` (asked of every change of an agent:
 is asked, which subscribers hear as `asking` and `answered`; every other answer an implementation
 awaits of the person, a dialog of the page's own, the browser's file picker or permission prompt, goes
 through `ctx.waitOnPerson(answer)`, so its dispatch waits for the person meanwhile, not for work: `idle`),
+`askersOf` (the `ctx.confirm` and `ctx.confirmLink` a dispatch of a type would have, by the same origin rule, for
+its work outside any dispatch: a result a read has made, as a session's work; each question under the
+signal of the work that asks it),
 `provideEstimate` (the time, bytes and
 one phrase an action of a type would take, from what the page measured: `analysis.run`,
 `cells.read-genes`, `cells.open`; and `requires`, the actions its run applies first, whose own

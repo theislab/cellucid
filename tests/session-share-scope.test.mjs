@@ -148,8 +148,8 @@ test('Current state only: the dataset as opened and one squashed step to what is
   assert.deepEqual(Object.keys(shownNow).sort(), Object.keys(shownThen).sort());
   // An analysis result's time is in its encoded payload (`analysis-result-codec.js`): compared once decoded.
   const docked = value => {
-    const { result, ...mode } = value.docked.modes.markers;
-    return { value: { ...value, docked: { ...value.docked, modes: { markers: mode } } }, result: { ...result, payload: readResultEnvelope(result, 'markers') } };
+    const { result, ...mode } = value.docked.modes.genesPanel;
+    return { value: { ...value, docked: { ...value.docked, modes: { genesPanel: mode } } }, result: { ...result, payload: readResultEnvelope(result, 'markers') } };
   };
   for (const [domain, hash] of Object.entries(shownThen)) {
     const then = session.values.get(hash);

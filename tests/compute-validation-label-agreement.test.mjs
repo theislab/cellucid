@@ -15,7 +15,7 @@ import test from 'node:test';
 
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { readCodes } from './helpers/dataset-folder.mjs';
-import { REFERENCE, elementAt, pancreas, runAlone, same, sizedOf } from './helpers/graph-tools-reference.mjs';
+import { REFERENCE, elementAt, pancreas, runAlone, same } from './helpers/graph-tools-reference.mjs';
 import { unpacked } from './helpers/numerics-fixtures.mjs';
 
 const AGREEMENT = methodOf('label-agreement');
@@ -33,7 +33,10 @@ test('labeling agreement against scikit-learn and scipy on Pancreas: ARI and NMI
     assert.deepEqual(referenceCategories, reference.reference_categories);
     for (const matching of ['one-to-one', 'majority']) {
       const what = `${reference.labels} against ${reference.reference}, ${matching}`;
-      const shape = { cells: REFERENCE.cells, sized: sizedOf(AGREEMENT, { cells: REFERENCE.cells }, { labels, reference: referenceCodes }) };
+      const shape = {
+        cells: REFERENCE.cells,
+        labelings: { labels: { key: reference.labels, categories: reference.categories.length }, reference: { key: reference.reference, categories: referenceCategories.length } },
+      };
       const { made } = runAlone(AGREEMENT, { labels: reference.labels, reference: reference.reference, matching }, shape, {
         labels: { key: reference.labels, parts: { codes: labels }, categories: reference.categories },
         reference: { key: reference.reference, parts: { codes: referenceCodes }, categories: referenceCategories },
@@ -68,7 +71,7 @@ test('labeling agreement against scikit-learn and scipy on Pancreas: ARI and NMI
 test('agreement of labelings no cell holds both of: the numbers finite, every flag missing, a note saying why', () => {
   const labels = Int32Array.of(0, -1, 1);
   const reference = Int32Array.of(-1, 0, -1);
-  const { made } = runAlone(AGREEMENT, { labels: 'a', reference: 'b' }, { cells: 3, sized: sizedOf(AGREEMENT, { cells: 3 }, { labels, reference }) }, {
+  const { made } = runAlone(AGREEMENT, { labels: 'a', reference: 'b' }, { cells: 3, labelings: { labels: { key: 'a', categories: 2 }, reference: { key: 'b', categories: 1 } } }, {
     labels: { key: 'a', parts: { codes: labels }, categories: ['x', 'y'] },
     reference: { key: 'b', parts: { codes: reference }, categories: ['u'] },
   });

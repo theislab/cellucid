@@ -24,6 +24,7 @@ import { plotlyBoxCalc } from '../assets/js/app/analysis/plots/plotly-box-statis
 import { plotlyViolinDensitySteps, plotlyViolinSteps } from '../assets/js/app/analysis/plots/plotly-violin-density.js';
 import { finishSteps } from '../assets/js/app/analysis/shared/concurrency-utils.js';
 import { histogramSamples } from '../assets/js/app/analysis/plots/plotly-histogram-bins.js';
+import { scatterDensity } from '../assets/js/app/analysis/plots/plotly-density-bins.js';
 import { densityCurveOrPlan } from '../assets/js/app/analysis/plots/density-curve.js';
 import { selectSorted } from '../assets/js/app/analysis/operations/math-utils.js';
 import { MultiVariableAnalysis } from '../assets/js/app/analysis/stats/multi-variable-analysis.js';
@@ -130,6 +131,15 @@ test('worker operations return what the calling thread computes', () => {
     assert.equal(none[answer], null, `${empty} of a page with no finite value`);
     assert.equal(none.finiteCount, 0);
   }
+  // A scatter page's density, sample and band sums, on linear and log axes.
+  for (const logX of [false, true]) {
+    const options = { logX, logY: false, sampleSize: 500, gridMinPairs: 1001, fit: { slope: 0.5, intercept: 1 } };
+    assert.deepEqual(
+      executeOperation(OperationType.COMPUTE_SCATTER_DENSITY, { x: a.subarray(0, 25_000), y: b, ...options }),
+      scatterDensity(a.subarray(0, 25_000), b, options)
+    );
+  }
+  assert.throws(() => executeOperation(OperationType.COMPUTE_SCATTER_DENSITY, { x: [1, 2], y: b, logX: false, logY: false, sampleSize: 500, gridMinPairs: 1, fit: null }), TypeError);
   const { finite, ...samples } = executeOperation(OperationType.COMPUTE_HISTOGRAM_SAMPLES, { pages: [a, b], nbins: 30 });
   assert.deepEqual(samples, histogramSamples([a, b], 30));
   assert.equal(finite.length, 2);

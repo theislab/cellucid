@@ -117,7 +117,7 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
-import { awaitWithSignal, cancellationKind, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { awaitWithSignal, cancellationKind, cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { KernelRefusal } from '../../numerics/refusal.js';
 import { upperFirst } from '../../utils/text-case.js';
@@ -136,11 +136,16 @@ import { elementsOf, refusalSentence, shownRung, stepTitle, summaryOf } from './
 import { METHODS, PUSHED_METHOD, methodOf, recipeOutcome } from './methods/index.js';
 import { notCountsSentence } from './methods/shared.js';
 import {
-  actionKindOf, chainOf, chainSplit, fillKindOf, landingKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
+  actionKindOf, chainOf, chainSplit, factsOfPass, fillKindOf, landingKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
   resultPartSlot, secondPartSteps, wholeChainOf,
 } from './price.js';
 import { shownElements } from './landing.js';
 import { planSignature, selectedGenes } from './resolve.js';
+import { referenceHolder } from './reference-source.js';
+import { readTargetOf } from '../../data/sources/link-read-targets.js';
+import { wholeDownloadWhat } from '../../data/whole-download.js';
+import { REFERENCE_OPTIONS, readsAnotherDataset } from './methods/define-method.js';
+import { formatBytes } from '../../utils/format-units.js';
 
 /** The method an action type is of, or null. */
 const methodOfAction = type => METHODS.find(method => method.action === type) ?? null;
@@ -169,10 +174,21 @@ function refusal(words, code, cause) {
  *   pushes: ReturnType<typeof import('./pushes.js').createPushes>,
  *   landing: ReturnType<typeof import('./landing.js').createLanding>,
  *   showLater: (id: string) => void,
+ *   references?: ReturnType<typeof import('./reference.js').createReferences>|null,
+ *   addressSeen?: (address: string) => Promise<boolean>,
+ *   datasetKey?: () => string,
+ *   referenceResultsOf?: (history: object|null) => string[],
  * }} owners - `pushes`: who stores an array a notebook pushed again (`make` hands a result of the method `pushed` to it);
- *   `showLater(id)`: shows the result `id` as its row's buttons do (what the notification of a run not shown offers)
+ *   `showLater(id)`: shows the result `id` as its row's buttons do (what the notification of a run not shown offers);
+ *   `references`: the leases of the datasets a method reads beside the open one (null: none can be read);
+ *   `addressSeen(address)`: whether the person has seen an address in this tab (`seen-addresses.js`);
+ *   `datasetKey()`: what names the dataset open (the holder of what it keeps made on a reference);
+ *   `referenceResultsOf(history)`: the results of other datasets the recipes of `history` read (`refs.js`)
  */
-export function createComputeRun({ actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater }) {
+export function createComputeRun({
+  actions, computed, queue, resolver, getAdapter, getHistory, pushes, landing, showLater,
+  references = null, addressSeen = async () => false, datasetKey = () => '', referenceResultsOf = () => [],
+}) {
   /**
    * The runs whose first action answered what it requires and whose ticket
    * is not ended: `{meta, signal, method, plans, ticket}`. The dispatches of
@@ -192,6 +208,28 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * so that a price counts it (`price.js` `noteAction`).
    */
   const actionTimes = new WeakMap();
+
+  /**
+   * Where a plan reads the input of source `which` (`MethodPlan.sources`):
+   * the reader of the dataset open, or the reference's (a plan of the
+   * reference, `source: 'reference'`, reads every input there), and the
+   * scope its cells were told as.
+   *
+   * @param {Object} plan
+   * @param {'open'|'reference'} [which]
+   * @returns {{adapter: Object|null, scope: string|null}}
+   */
+  const sourceOf = (plan, which = 'open') => {
+    if (which === 'open' && plan.source !== 'reference') return { adapter: getAdapter(), scope: plan.scope.digest };
+    const reference = plan.sources?.reference;
+    if (reference === undefined) throw new TypeError(`Method '${plan.method.id}': a plan of the reference names no source to read it from.`);
+    return { adapter: reference.adapter, scope: which === 'reference' ? reference.scope.digest : plan.scope.digest };
+  };
+  /** The reader a plan computes on, stores in and claims its result of. */
+  const adapterOf = plan => sourceOf(plan).adapter;
+
+  /** The lease of the reference each dispatch holds from its plan to its end, by its meta. */
+  const leases = new WeakMap();
 
   const runOfChain = chain => {
     if (chain === null) return null;
@@ -255,7 +293,6 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * sized by what it reads is told its sizes (`resolve.js` `sizedPlan`).
    */
   async function openEngine(held, plans, signal, owner, time) {
-    const adapter = getAdapter();
     const unsized = await sizedResults(held, plans[0], signal);
     const first = await resolver.sizedPlan(unsized, signal);
     if (first !== unsized) sized(time, first);
@@ -264,19 +301,21 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     const opened = await Promise.all(now.map(async plan => {
       const role = matrixRoleOf(plan);
       if (role === null) return { ...plan, reuse: false };
-      const path = matrixPath(/** @type {any} */ (plan.inputs[role]));
-      const genes = plan.facts.geneCount;
       /** @type {Record<string, Int32Array|null>} By gene selection read: its var positions (null: every gene). */
       const selected = {};
       for (const input of plan.method.inputs.filter(each => each.kind === 'genes')) {
         const read = plan.inputs[input.role];
-        selected[input.role] = read.key === null ? null : await selectedGenes(adapter, read, genes, signal);
+        // Its genes are the matrix's of its own dataset: the plan's own.
+        selected[input.role] = read.key === null ? null : await selectedGenes(sourceOf(plan, input.source).adapter, read, plan.facts.geneCount, signal);
       }
       // A gene list's genes, ascending: what a stream of its genes alone holds.
       for (const input of plan.method.inputs.filter(each => each.kind === 'geneList')) selected[input.role] = Int32Array.from(plan.inputs[input.role].positions).sort();
       const majors = {};
       for (const [key, pass] of passGenesOf(plan)) {
-        majors[key] = await adapter.matrixPassMajors(path, { scope: plan.scope.digest, genes: pass.genes === null ? null : selected[pass.genes], signal, owner });
+        // Each pass reads its matrix where it is: the dataset open's, or the reference's.
+        const from = sourceOf(plan, plan.inputs[pass.matrix]?.source);
+        if (factsOfPass(plan, pass.genes, pass.matrix) === null) continue;
+        majors[key] = await from.adapter.matrixPassMajors(matrixPath(/** @type {any} */ (plan.inputs[pass.matrix])), { scope: from.scope, genes: pass.genes === null ? null : selected[pass.genes], signal, owner });
       }
       // The selection's genes are what the chain is cut by: a plan made for another count is cut by these.
       const marked = Object.values(selected).find(positions => positions !== null);
@@ -337,7 +376,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     const sizedAbstractions = { ...abstractions };
     for (const [role, size] of Object.entries(abstractions)) {
       if (size !== null) continue;
-      const graph = await abstractionOf(getAdapter(), { id, key: read[1].keys[role], modality: read[1].resultModality ?? null }, signal);
+      const graph = await abstractionOf(sourceOf(plan, read[1].source).adapter, { id, key: read[1].keys[role], modality: read[1].resultModality ?? null }, signal);
       sizedAbstractions[role] = { groups: graph.n, edges: graph.connectivities.a.length, dimensions: graph.pos === null ? null : graph.pos.dimensions };
     }
     const result = { ...plan.shape.result, ...(plan.shape.result.widths === undefined ? {} : { widths: sizedWidths }), ...(plan.shape.result.abstractions === undefined ? {} : { abstractions: sizedAbstractions }) };
@@ -447,7 +486,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * @returns {Promise<{entry: Object, outputs: Map<number, Object>, summaries: Object[], filled: Object, made: Object, startedAt: number}>}
    */
   async function computeSteps(ticket, plan, signal, time) {
-    const adapter = getAdapter();
+    const adapter = adapterOf(plan);
     const { held } = ticket;
     const signature = planSignature(plan);
     // A result the page shows whose values are not in this browser; one the run made, and shows nowhere when it is
@@ -558,6 +597,8 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         for (const fill of entry.steps.fills.filter(each => each.step === at)) {
           const input = plan.inputs[fill.role];
           const kind = plan.method.inputs.find(each => each.role === fill.role)?.kind;
+          // Read where the input is: the dataset open, or the reference, at the cells its plan told it.
+          const from = sourceOf(plan, input.source);
           const answered = answer => {
             filled[fill.role] = { ...filled[fill.role], [fill.part]: answer };
             return answer;
@@ -569,9 +610,18 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           switch (kind) {
             case 'latent':
             case 'embedding':
-              inputs[fill.input] = (target, stop) => reading(target, stop, input.key, () => adapter.fillObsmRows(input.key, {
-                scope: plan.scope.digest, ...(input.columns === null ? {} : { columns: input.columns }), target, signal: stop, owner: ticket.owner,
-              }));
+              // The decomposition a latent space is of, beside its rows (`resolve.js` `decompositionOf`): its loadings, a
+              // row a gene.
+              if (fill.part === 'loadings') {
+                const { loadings } = input.decomposition;
+                inputs[fill.input] = (target, stop) => reading(target, stop, loadings.key, () => from.adapter.fillVarmRows(loadings.key, {
+                  modality: loadings.modality, axis: loadings.slot === 'raw.varm' ? 'raw' : 'var', target, signal: stop, owner: ticket.owner,
+                }));
+              } else {
+                inputs[fill.input] = (target, stop) => reading(target, stop, input.key, () => from.adapter.fillObsmRows(input.key, {
+                  scope: from.scope, ...(input.columns === null ? {} : { columns: input.columns }), target, signal: stop, owner: ticket.owner,
+                }));
+              }
               break;
             case 'graph': {
               let graph = graphs.get(fill.role);
@@ -587,7 +637,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
                   ticket.say(`Reading ${input.key}`);
                   const elements = Object.values(held.targets).reduce((sum, part) => sum + part.length, 0);
                   // A neighbors result's distances are read as the directed graph they are (`resolve.js`).
-                  return timed(kind, elements, () => adapter.fillGraph(input.key, { scope: plan.scope.digest, targets: held.targets, signal: stop, owner: ticket.owner, directed: input.directed === true }));
+                  return timed(kind, elements, () => from.adapter.fillGraph(input.key, { scope: from.scope, targets: held.targets, signal: stop, owner: ticket.owner, directed: input.directed === true }));
                 }).then(answered);
                 return held.filled;
               };
@@ -598,22 +648,22 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
             case 'categories':
               // No labeling read: every cell is in one group, and the kernel is handed none; no categories named: none.
               // A cell's field, and the named categories', are read as its codes, which the kernel finds them among.
-              inputs[fill.input] = input.key === null ? emptyFill : (target, stop) => reading(target, stop, input.key, () => adapter.fillObsValues(input.key, {
-                scope: plan.scope.digest, as: 'codes', target, signal: stop, owner: ticket.owner,
+              inputs[fill.input] = input.key === null ? emptyFill : (target, stop) => reading(target, stop, input.key, () => from.adapter.fillObsValues(input.key, {
+                scope: from.scope, as: 'codes', target, signal: stop, owner: ticket.owner,
               }));
               break;
             case 'pseudotime':
               if (fill.part === 'weights') {
                 // Each cell's weight in each lineage: the rows of the fates frame the pseudotime names (`resolve.js`).
                 const { weights } = plan.shape.pseudotime;
-                inputs[fill.input] = (target, stop) => reading(target, stop, weights, () => adapter.fillObsmRows(weights, { scope: plan.scope.digest, target, signal: stop, owner: ticket.owner }));
+                inputs[fill.input] = (target, stop) => reading(target, stop, weights, () => from.adapter.fillObsmRows(weights, { scope: from.scope, target, signal: stop, owner: ticket.owner }));
                 break;
               }
               // A pseudotime is read as its values: a cell with none holds NaN. A column of an obsm element is read as
               // that element's rows at its one column (`resolve.js` `obsmColumnRead`).
               inputs[fill.input] = (target, stop) => reading(target, stop, input.key, () => (input.slot === 'obsm'
-                ? adapter.fillObsmRows(input.key, { scope: plan.scope.digest, columns: input.columns, target, signal: stop, owner: ticket.owner })
-                : adapter.fillObsValues(input.key, { scope: plan.scope.digest, as: 'values', target, signal: stop, owner: ticket.owner })));
+                ? from.adapter.fillObsmRows(input.key, { scope: from.scope, columns: input.columns, target, signal: stop, owner: ticket.owner })
+                : from.adapter.fillObsValues(input.key, { scope: from.scope, as: 'values', target, signal: stop, owner: ticket.owner })));
               break;
             case 'genes':
               if (fill.part === 'positions') {
@@ -623,7 +673,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
                 break;
               }
               // Every gene read: the kernel is handed no column.
-              inputs[fill.input] = input.key === null ? emptyFill : (target, stop) => reading(target, stop, input.key, () => adapter.fillVarFlags(input.key, {
+              inputs[fill.input] = input.key === null ? emptyFill : (target, stop) => reading(target, stop, input.key, () => from.adapter.fillVarFlags(input.key, {
                 modality: input.modality, axis: geneAxisOfSlot(input.slot), target, signal: stop, owner: ticket.owner,
               }));
               break;
@@ -638,7 +688,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
               break;
             }
             case 'families':
-              inputs[fill.input] = (target, stop) => reading(target, stop, 'the gene names', () => adapter.fillGeneFamilies({
+              inputs[fill.input] = (target, stop) => reading(target, stop, 'the gene names', () => from.adapter.fillGeneFamilies({
                 modality: input.modality, axis: geneAxisOfSlot(input.slot), names: input.key, patterns: input.patterns, target, signal: stop, owner: ticket.owner,
               }));
               break;
@@ -649,12 +699,12 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
                 // its arrays from one read of it.
                 const { role } = read;
                 if (read.slot === 'obs') {
-                  inputs[fill.input] = (target, stop) => reading(target, stop, input.abstraction[role], () => adapter.fillObsValues(input.abstraction[role], {
-                    scope: plan.scope.digest, as: 'codes', target, signal: stop, owner: ticket.owner,
+                  inputs[fill.input] = (target, stop) => reading(target, stop, input.abstraction[role], () => from.adapter.fillObsValues(input.abstraction[role], {
+                    scope: from.scope, as: 'codes', target, signal: stop, owner: ticket.owner,
                   }));
                 } else {
-                  const from = { id: 'result' in input.from ? input.from.result : null, key: input.keys[role], modality: input.resultModality ?? null };
-                  inputs[fill.input] = (target, stop) => reading(target, stop, input.keys[role], () => fillAbstraction(adapter, from, fill.part, target, stop, records));
+                  const record = { id: 'result' in input.from ? input.from.result : null, key: input.keys[role], modality: input.resultModality ?? null };
+                  inputs[fill.input] = (target, stop) => reading(target, stop, input.keys[role], () => fillAbstraction(from.adapter, record, fill.part, target, stop, records));
                 }
                 break;
               }
@@ -667,9 +717,9 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
               }
               const slot = resultPartSlot(plan.method, fill.role, fill.part);
               inputs[fill.input] = (target, stop) => reading(target, stop, key, () => {
-                if (slot === 'obsm') return adapter.fillObsmRows(key, { scope: plan.scope.digest, target, signal: stop, owner: ticket.owner });
-                if (slot === 'uns') return fillUnsArray(adapter, key, input.resultModality ?? null, target, stop);
-                return adapter.fillObsValues(key, { scope: plan.scope.digest, as: 'values', target, signal: stop, owner: ticket.owner });
+                if (slot === 'obsm') return from.adapter.fillObsmRows(key, { scope: from.scope, target, signal: stop, owner: ticket.owner });
+                if (slot === 'uns') return fillUnsArray(from.adapter, key, input.resultModality ?? null, target, stop);
+                return from.adapter.fillObsValues(key, { scope: from.scope, as: 'values', target, signal: stop, owner: ticket.owner });
               });
               break;
             }
@@ -677,14 +727,15 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
               const path = matrixPath(input);
               const what = expressionMatrixName(matrixValue(/** @type {any} */ (input)));
               if (fill.part === 'order') {
-                inputs[fill.input] = (target, stop) => reading(target, stop, `the order of ${what}`, () => adapter.fillPassOrder(path, {
-                  scope: plan.scope.digest, target, signal: stop, owner: ticket.owner,
+                inputs[fill.input] = (target, stop) => reading(target, stop, `the order of ${what}`, () => from.adapter.fillPassOrder(path, {
+                  scope: from.scope, target, signal: stop, owner: ticket.owner,
                 }));
               } else if (fill.part === 'totals') {
-                // The cells' totals its values normalise by, from the obs field its recipe names.
-                const { key } = plan.resolved.params.totals;
-                inputs[fill.input] = (target, stop) => reading(target, stop, key, () => adapter.fillObsValues(key, {
-                  scope: plan.scope.digest, as: 'values', target, signal: stop, owner: ticket.owner,
+                // The cells' totals its values normalise by, from the obs field its recipe names: the reference's own for
+                // a matrix of the reference.
+                const { key } = input.source === 'reference' ? plan.resolved.params.reference_totals : plan.resolved.params.totals;
+                inputs[fill.input] = (target, stop) => reading(target, stop, key, () => from.adapter.fillObsValues(key, {
+                  scope: from.scope, as: 'values', target, signal: stop, owner: ticket.owner,
                 }));
               } else {
                 // The stream's blocks are its traversals of the cut's blocks.
@@ -693,8 +744,8 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
                 // Its traversals are the step's time (`kernel-run.js` `stepTime`), not a fill's.
                 inputs[fill.input] = (target, stop) => {
                   ticket.say(`Reading ${what}`);
-                  return streamed(() => adapter.streamMatrix(path, {
-                    scope: plan.scope.digest, genes: pass.genes, plan: pass.cut, traversals: blocks === 0 ? 1 : target.wire.blocks / blocks,
+                  return streamed(() => from.adapter.streamMatrix(path, {
+                    scope: from.scope, genes: pass.genes, plan: pass.cut, traversals: blocks === 0 ? 1 : target.wire.blocks / blocks,
                     storeKey: pass.storeKey, target, signal: stop, owner: ticket.owner,
                   })).then(answered);
                 };
@@ -769,7 +820,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * @returns {Promise<Object>} The result's record
    */
   async function storeResult(ticket, plan, write, context, { entry, made, startedAt }, signal, { time = null, rung = false } = {}) {
-    const adapter = getAdapter();
+    const adapter = adapterOf(plan);
     const { held } = ticket;
     const { chain, plans: opened } = held.engine;
     // Values it could not compute from: refused with what was read, and nothing lands.
@@ -905,7 +956,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * stored. Stopped or failed, what it wrote is taken back.
    */
   async function keptResult(ticket, plan, signal, index, time) {
-    const adapter = getAdapter();
+    const adapter = adapterOf(plan);
     if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'unavailable' });
     ticket.begin(index);
     throwIfAborted(signal);
@@ -948,7 +999,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
    * @returns {Promise<Map<string, Object>>} By rung id, its record
    */
   async function keptRungs(ticket, plan, rungs, signal, index, time) {
-    const adapter = getAdapter();
+    const adapter = adapterOf(plan);
     if (adapter === null) throw new ActionRefused('The dataset this was started on is no longer open.', { code: 'unavailable' });
     ticket.begin(index);
     throwIfAborted(signal);
@@ -1032,8 +1083,13 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   // -------------------------------------------------------------------------
   // The stages of a method's action
 
-  /** The ticket of a dispatch's prepare: its run's, or one of its own. */
-  function ticketOf(meta, plan) {
+  /**
+   * The ticket of a dispatch: its run's, or one of its own. A dispatch that
+   * reads a reference takes it in its plan, before the reference opens
+   * (`plan` null: joined unpriced, `method` the one asked), and is priced
+   * once planned.
+   */
+  function ticketOf(meta, plan, method = plan.method) {
     const run = runOfChain(meta.chain);
     if (run !== null) {
       if (run.ticket === null) {
@@ -1047,11 +1103,14 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       }
       return run.ticket;
     }
-    const price = priceOfPlans([plan]);
-    const ticket = queue.join({
-      key: null, kind: 'action', method: plan.method, origin: meta.origin, price,
-      steps: [{ method: plan.method.id, title: stepTitle(plan.method, plan.sweep), why: 'asked', ms: price.steps[0].ms, reuse: false }],
-    });
+    const price = plan === null ? null : priceOfPlans([plan]);
+    const steps = [{ method: method.id, title: stepTitle(method, plan?.sweep), why: /** @type {const} */ ('asked'), ms: price?.steps[0].ms ?? null, reuse: false }];
+    const held = alone.get(meta);
+    if (held !== undefined) {
+      if (price !== null) held.priced(price, steps);
+      return held;
+    }
+    const ticket = queue.join({ key: null, kind: 'action', method, origin: meta.origin, price, steps });
     alone.set(meta, ticket);
     return ticket;
   }
@@ -1166,8 +1225,143 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
     }).catch(() => {});
   }
 
+  // -------------------------------------------------------------------------
+  // The reference a method reads beside the dataset open
+
+  /**
+   * Open the reference `params` name for a dispatch (`reference.js`
+   * `acquire`), on the run's ticket (its Stop stops the opening), held
+   * until the dispatch ends (`releaseLease`): an address an agent names
+   * that the person has not seen in this tab is asked about first
+   * (`ctx.confirmLink`), before anything is requested, and a file its host
+   * serves only whole before its download starts (`ctx.confirm`, as the
+   * run's reads are asked about).
+   */
+  async function leaseFor(method, params, { signal, meta, confirm, confirmLink, waitOnPerson }, ticket) {
+    ticket.say('Opening the reference');
+    const lease = await openReference(method, params, {
+      signal: AbortSignal.any([signal, ticket.signal]), origin: meta.origin, confirmLink, waitOnPerson,
+      confirmWhole: download => confirm(`It ${wholeDownloadWhat(download)}.`),
+    });
+    ticket.say(null);
+    leases.set(meta, lease);
+    onAbort(signal, () => releaseLease(meta));
+    return lease;
+  }
+
+  /**
+   * Open the reference a method's `params` name (`reference.js` `acquire`):
+   * a link the person has not seen in this tab is asked about first
+   * (`confirmLink`, the dispatcher's, which asks an agent; none for the
+   * person's own making), before anything is requested. The one rule of a
+   * run and of a result made again from its recipe. A link is named by its
+   * public form (`keepsLinks`) and read through the link as this tab was
+   * given it, where it was (`readTargetOf`). A file its host serves only
+   * whole is asked about before it is downloaded (`confirmWhole`, null: the
+   * person's own opening, not asked); declined, the opening stops and the
+   * refusal is what the caller hears. Each question is handed the opening's
+   * `{signal}`: a question asked outside a dispatch (`askersOf`) ends with
+   * the opening, and a dispatch's own asks under the dispatch's.
+   */
+  async function openReference(method, params, { signal, origin, confirmLink, waitOnPerson, confirmWhole }) {
+    if (references === null) throw new ActionRefused(`${upperFirst(method.title)} reads a dataset beside the open one, and this page reads none.`, { code: 'unavailable', type: method.action });
+    const named = { ...params, reference: typeof params.reference === 'string' ? readTargetOf(params.reference) : params.reference, type: method.action };
+    const { resolved } = await references.resolve(named);
+    if (resolved.kind === 'link' && confirmLink !== null && !(await addressSeen(resolved.value))) await confirmLink(resolved.value, { signal });
+    let declined = null;
+    const asked = confirmWhole === null ? null : async download => {
+      try {
+        await confirmWhole(download, { signal });
+      } catch (error) {
+        if (isCancellation(error)) throw error;
+        // The opening ends as stopped, so what reads the file says no failure of it.
+        declined = error;
+        throw cancelled('user', 'The download was declined.', error);
+      }
+    };
+    try {
+      return await references.acquire(named, { signal, origin, waitOnPerson, choose: null, confirmWhole: asked });
+    } catch (error) {
+      throw declined ?? error;
+    }
+  }
+
+  /**
+   * The reference a dispatch read, kept open by the page for the dataset
+   * open (`reference.js` `keepLast`): a later mapping onto it reads the same
+   * reader, and the results made there first, wherever its store keeps them.
+   */
+  function keepLease(meta) {
+    const lease = leases.get(meta);
+    if (lease !== undefined) references?.keepLast(lease, { dataset: datasetKey() });
+  }
+
+  /** Let the reference a dispatch held go (once). */
+  function releaseLease(meta) {
+    const lease = leases.get(meta);
+    if (lease === undefined) return;
+    leases.delete(meta);
+    lease.release();
+  }
+
+  /**
+   * Ask the person before a run downloads what it reads of a reference over
+   * a link (`confirm: 'large-download'`, at its handler: its size is known
+   * once the reference is open): its reads of the reference's arrays and
+   * what it makes there first (`MethodPlan.inner`). A reference of this
+   * computer downloads nothing, nor one in this browser whole (its download
+   * was asked about before it started).
+   */
+  async function askReferenceDownload(plan, lease, confirm) {
+    if (lease.whole || (lease.link()?.latencyMs ?? null) === 0) return;
+    const inner = plan.inner ?? [];
+    const bytes = plan.sources.reference.readBytes + (inner.length === 0 ? 0 : priceOfPlans(inner).downloadBytes);
+    if (bytes > 0) await confirm(`It downloads about ${formatBytes(bytes)} of the reference ${lease.title} into this browser.`);
+  }
+
+  /**
+   * What a run makes on the reference first (`MethodPlan.inner`, in order):
+   * each found kept in the reference's store by its recipe, else computed
+   * there on the ticket and stored; each mounted on the reference's reader,
+   * where the plan that reads it reads it as a stored array. What they are
+   * is then held for the dataset open (`referenceHolder`), with what its
+   * history reads of the reference already, so a later mapping finds them.
+   */
+  async function innerResults(ticket, plan, signal, time) {
+    const inner = plan.inner ?? [];
+    if (inner.length === 0) return;
+    const { adapter, lease } = plan.sources.reference;
+    const side = resolver.referenceOf(lease);
+    for (const each of inner) {
+      throwIfAborted(signal);
+      if (side.computed.statusOf(each.id)?.made === true) continue;
+      const claim = await adapter.computedClaim(each.id);
+      let record = claim.record;
+      if (record === undefined) {
+        ticket.say(`${upperFirst(each.method.title)} of the reference`);
+        try {
+          record = await computeAndStore(ticket, { ...each, feeds: {} }, claim.write, signal, { time });
+        } catch (error) {
+          await adapter.computedAbort(claim.write).catch(() => {});
+          throw ended(error, each, signal);
+        } finally {
+          await closeEngine(ticket.held);
+        }
+      }
+      await side.computed.mount(mountedResult(each, record, { type: each.method.action, v: actions.catalog.get(each.method.action).version, params: each.params }), { signal });
+    }
+    ticket.held.forecast = [];
+    // Held for the dataset open: what this run made there and what its history reads there already, kept by this store.
+    const named = [];
+    for (const id of referenceResultsOf(getHistory())) if ((await adapter.computedRecord(id)) !== null) named.push(id);
+    const ids = [...new Set([...side.computed.ids(), ...named])].sort();
+    const scope = plan.sources.reference.scope.digest;
+    await adapter.computedRefer(referenceHolder(datasetKey()), ids, scope === null ? [] : [scope]);
+  }
+
   /** The implementation of `compute.<method>` (`dispatcher.provide`'s handler and stages). */
   function implementationOf(method) {
+    const reference = readsAnotherDataset(method);
     const version = actions.catalog.get(method.action).version;
     return {
       async requires(params, { signal, meta }) {
@@ -1192,18 +1386,30 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         return first.map(plan => ({ type: plan.method.action, params: plan.params }));
       },
 
-      async plan(params, { signal, meta }) {
+      async plan(params, ctx) {
+        const { signal, meta } = ctx;
         const time = actionTimes.get(meta);
         if (time !== undefined && time.needsFrom !== null) {
           apart(time, time.needsFrom);
           time.needsFrom = null;
         }
         settleScopes();
-        const plans = await resolver.runPlans(method, params, { signal, asIs: true });
+        // The reference it reads is opened now on the run's ticket (queued first: its row's Stop stops the opening),
+        // once its address is the person's to have seen, and held to the end.
+        const lease = reference ? await leaseFor(method, params, ctx, ticketOf(meta, null, method)) : null;
+        let plans;
+        try {
+          plans = await resolver.runPlans(method, params, { signal, asIs: true, reference: lease });
+          if (lease !== null) await askReferenceDownload(plans[plans.length - 1], lease, ctx.confirm);
+        } catch (error) {
+          releaseLease(meta);
+          throw error;
+        }
         for (const each of plans) sized(time ?? null, each);
         const plan = plans[plans.length - 1];
         const needs = plans.slice(0, -1).filter(each => !each.reuse);
         if (needs.length > 0) {
+          releaseLease(meta);
           // What it needs first was to be there by now (`requires`): it is refused, not computed here.
           throw new ActionRefused(`${upperFirst(method.title)} needs ${needs[0].method.title} first, and ${needs.length === 1 ? 'it is' : 'they are'} not there.`, { code: 'requirement-missing', type: method.action });
         }
@@ -1239,6 +1445,8 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
             apart(time, turnFrom);
             const index = stepOf(ticket, planned);
             ticket.passed(index);
+            // What it makes on the reference first, in its own place in the queue.
+            await working(ticket, innerResults(ticket, planned, both, time));
             if (planned.rungs === undefined) {
               const record = await working(ticket, keptResult(ticket, planned, both, index, time));
               return { results: [mountedResult(planned, record, planned.asked)], made: true };
@@ -1250,6 +1458,7 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
               made: true,
             };
           } catch (error) {
+            releaseLease(meta);
             // Its ticket ends with its dispatch (the events above); a run stopped while it waits has left already.
             throw both.aborted && !isCancellation(error) ? both.reason : error;
           }
@@ -1262,6 +1471,19 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
       },
 
       async handler(params, { planned, prepared, signal, heavy, meta }) {
+        try {
+          return await land(params, { planned, prepared, signal, heavy, meta });
+        } finally {
+          // Its results made: the page keeps the reference open for a later mapping, which reads what was made there.
+          keepLease(meta);
+          releaseLease(meta);
+        }
+      },
+    };
+
+    /** The handler's work: its results landed, and what it says of them. */
+    async function land(params, { planned, prepared, signal, heavy, meta }) {
+      {
         const startedAt = performance.now();
         const asked = params.show === true;
         const showing = asked && prepared.made && showsAtLanding(meta);
@@ -1308,8 +1530,8 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
           ...said,
           ...recipeOutcome(method, params, shared),
         };
-      },
-    };
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1318,45 +1540,80 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
   /**
    * Make the result `target.id` from its recipe (`computed-data.js`
    * `provide`): after the results it was computed from that are not here,
-   * in one run of the queue, or inside the run that reads it.
+   * in one run of the queue, or inside the run that reads it. `confirmLink`
+   * and `confirmWhole` ask before its reference's link is requested and
+   * before a file of it is downloaded whole (null: nothing asked).
    */
-  async function make(target, { heavy = null } = {}) {
+  async function make(target, { heavy = null, confirmLink = null, confirmWhole = null } = {}) {
     const within = inside.get(target.id) ?? null;
     // An array a notebook pushed is no method's to compute: it is stored again from the step that pushed it
     // (`pushes.js` `make`), which takes no turn in the queue.
     if (target.method === PUSHED_METHOD.id) return pushes.make(target, { signal: within?.signal ?? null });
-    const plans = await resolver.recipePlans(target, target.recipeOf, { signal: within?.signal ?? null });
-    // Its sizing is part of the making, which the run it is made inside counts as not its own.
-    for (const plan of plans) sized(null, plan);
     const method = methodOf(target.method);
-    if (within !== null) return makePlans(within, plans, within.signal, null);
-    const price = priceOfPlans(plans);
-    if (typeof heavy === 'function') await heavy({ ms: price.ms, bytes: price.downloadBytes, what: `computes ${method.title} again (${formatCountOf(price.cells, 'cell')})` });
-    const ticket = queue.join({
-      key: null, kind: 'make', method, origin: 'page', price,
-      steps: plans.map((plan, at) => ({ method: plan.method.id, title: plan.method.title, why: plan.why, ms: price.steps[at].ms, reuse: false })),
-    });
-    let host = null;
+    // A making that opens a reference takes its place in the queue first (its row's Stop stops the opening), priced
+    // once planned; one made inside a run opens it on that run's.
+    /** @type {ReturnType<typeof queue.join>|null} */
+    let ticket = null;
+    const joined = () => {
+      ticket ??= queue.join({ key: null, kind: 'make', method, origin: 'page', price: null, steps: [{ method: method.id, title: method.title, why: 'asked', ms: null }] });
+      return ticket;
+    };
+    // The reference each recipe that reads one names, opened for the making as a person's run opens it, and let go
+    // once it is made. A file its host serves only whole is asked about before it starts (`confirmWhole`).
+    const held = [];
+    const reference = async recipe => {
+      const named = Object.fromEntries(REFERENCE_OPTIONS.map(({ key }) => [key, recipe.params[key] ?? null]));
+      const on = within ?? joined();
+      on.say('Opening the reference');
+      const lease = await openReference(methodOf(recipe.method), named, {
+        signal: on.signal, origin: 'page', confirmLink, waitOnPerson: null,
+        confirmWhole,
+      });
+      on.say(null);
+      held.push(lease);
+      return lease;
+    };
     try {
-      host = await Promise.race([ticket.turn().then(() => null), new Promise(resolve => { waiting.set(target.id, resolve); })]);
-    } catch (error) {
+      let plans;
+      let price;
+      try {
+        plans = await resolver.recipePlans(target, target.recipeOf, { signal: within?.signal ?? null, reference });
+        // Its sizing is part of the making, which the run it is made inside counts as not its own.
+        for (const plan of plans) sized(null, plan);
+        if (within !== null) return await makePlans(within, plans, within.signal, null);
+        price = priceOfPlans(plans);
+        if (typeof heavy === 'function') await heavy({ ms: price.ms, bytes: price.downloadBytes, what: `computes ${method.title} again (${formatCountOf(price.cells, 'cell')})` });
+      } catch (error) {
+        ticket?.fail(error);
+        throw error;
+      }
+      const steps = plans.map((plan, at) => ({ method: plan.method.id, title: plan.method.title, why: plan.why, ms: price.steps[at].ms, reuse: false }));
+      if (ticket === null) ticket = queue.join({ key: null, kind: 'make', method, origin: 'page', price, steps });
+      else ticket.priced(price, steps);
+      let host = null;
+      try {
+        host = await Promise.race([ticket.turn().then(() => null), new Promise(resolve => { waiting.set(target.id, resolve); })]);
+      } catch (error) {
+        waiting.delete(target.id);
+        throw error;
+      }
       waiting.delete(target.id);
-      throw error;
+      if (host !== null) {
+        // A run that reads this result has its turn: it is made inside that run, and its own place is given up.
+        ticket.end('done');
+        return await makePlans(host, plans, host.signal, null);
+      }
+      try {
+        await working(ticket, makePlans(ticket, plans, ticket.signal, 0));
+        endTicket(ticket);
+      } catch (error) {
+        endTicket(ticket, error);
+        throw error;
+      }
+      return undefined;
+    } finally {
+      for (const lease of held) lease.release();
     }
-    waiting.delete(target.id);
-    if (host !== null) {
-      // A run that reads this result has its turn: it is made inside that run, and its own place is given up.
-      ticket.end('done');
-      return makePlans(host, plans, host.signal, null);
-    }
-    try {
-      await working(ticket, makePlans(ticket, plans, ticket.signal, 0));
-      endTicket(ticket);
-    } catch (error) {
-      endTicket(ticket, error);
-      throw error;
-    }
-    return undefined;
   }
 
   /**
@@ -1387,6 +1644,8 @@ export function createComputeRun({ actions, computed, queue, resolver, getAdapte
         writes.push(claim.write ?? null);
       }
       if (writes[writes.length - 1] === null) return;
+      // What a plan makes on its reference first (a basis the reference lacks), found kept there or made.
+      for (const plan of plans) await innerResults(ticket, plan, signal, null);
       // A kept result a plan that computes reads linked in the chain is computed again for it, and not stored again;
       // one it reads stored is read where it is kept.
       const computes = plans.map(() => false);

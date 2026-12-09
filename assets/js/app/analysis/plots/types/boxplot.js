@@ -113,6 +113,8 @@ const boxplotDefinition = {
   name: 'Box plot',
   description: 'Compare continuous value distributions across pages',
   supportedTypes: ['continuous'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a whisker's end and an outlier are single cells' values.
+  marks: 'cells',
   supportedLayouts: ['side-by-side', 'grouped', 'overlay'],
 
   defaultOptions: {

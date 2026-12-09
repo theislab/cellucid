@@ -38,14 +38,20 @@ const CONSTANT = why('constant markup');
 
 /** file → [why(…), …the sink lines it explains (trimmed), one per occurrence; another why(…), …] */
 const ALLOWED = Object.freeze({
+  'app/agent/chat/figure-card.js': [why('a figure\'s picture: a blob address this page made (figures.js createFigureStore)'),
+    'if (card.image.getAttribute(\'src\') !== image.url) card.image.src = image.url;'],
+  'app/agent/chat/figure-modal.js': [why('a figure\'s picture: a blob address this page made (the card\'s, or its own of the picture drawn larger)'),
+    'if (image !== null) picture.src = image.url;',
+    'picture.src = larger;'],
   'app/agent/chat/index.js': [why('the provider\'s own "Get a key" page (providers/*.js keyUrl, a constant)'),
     'dom.keyLink.href = chosen.keyUrl;'],
   'app/agent/chat/markdown.js': [why('an agent reply\'s link, only when http(s) (parseInline matches https?:// only)'),
     'link.href = run.href;'],
   'app/agent/presence/index.js': [CONSTANT,
     'header.innerHTML = \'<span class="disclosure-title">Details</span><span class="disclosure-chevron" aria-hidden="true"></span>\';'],
-  'app/analysis/plots/plotly-loader.js': [why('the app\'s own Plotly file'),
-    'script.src = versionedAssetUrl(\'external/plotly.min.js\');'],
+  'app/analysis/plots/plotly-loader.js': [why('the app\'s own Plotly file, and an image of a plot\'s own SVG, which Plotly serialized'),
+    'script.src = versionedAssetUrl(\'external/plotly.min.js\');',
+    'image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;'],
   'app/analysis/ui/analysis-types/composition-ui.js': [why('labels and values escaped (escapeHtml); the table\'s cells are formatted numbers and escaped names'),
     'container.innerHTML = `<table class="analysis-stats-table">${rows.map(([label, value]) => `<tr><td>${escapeHtml(label)}</td><td><strong>${escapeHtml(value)}</strong></td></tr>`).join(\'\')}</table>`;',
     'container.innerHTML = conditions.length < 2'],

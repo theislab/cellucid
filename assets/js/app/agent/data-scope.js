@@ -9,12 +9,16 @@
  * goes to its provider with the conversation. With the switch on for the
  * dataset shown, no tool result carries a value of a single cell, a
  * statistic that is one cell's own value (a minimum, a maximum, a median), a
- * picture, or a summary of a group an agent shaped by naming cells: the tool
- * call (`bridge/tool-call.js`) refuses or leaves them out
+ * picture that draws single cells, or a summary of a group an agent shaped
+ * by naming cells; a picture of a plot of groups is a summary, and is sent.
+ * The tool call (`bridge/tool-call.js`) refuses or leaves them out
  * (`bridge/data-guard.js`), for the chat bar and the connector alike, since
- * both run their calls there. It is not anonymization: a summary of a very
- * small group (a narrow range, a filter, a rare category) can still reveal
- * its cells' values, and the docs say so.
+ * both run their calls there. Every place that says what the switch keeps
+ * out says it in the words below (`SUMMARIES_ONLY_PICTURES_OUT`,
+ * `SUMMARIES_ONLY_PICTURED`): the settings and the notice, what an agent is
+ * told and its instructions, a turn's Sent line. It is not anonymization: a
+ * summary of a very small group (a narrow range, a filter, a rare category)
+ * can still reveal its cells' values, and the docs say so.
  *
  * The switch is the person's, never an action: no agent can turn it off.
  * It is kept by the dataset's identity (the id saved states and My datasets
@@ -50,8 +54,19 @@ export const SUMMARIES_ONLY_LABEL = 'Agents see names and summaries only';
 /** Where the person finds the switch again (the notice and the refusals say it). */
 export const SUMMARIES_ONLY_PLACE = 'Permissions… in the chat settings or Agents panel';
 
-/** What the switch keeps out, and what it does not do, in two sentences (the notice, the settings, the docs). */
-export const SUMMARIES_ONLY_CAVEAT = 'It keeps values of single cells, extremes (a minimum, a maximum, a median) and pictures out of what agents are sent. '
+/**
+ * The pictures the switch keeps out: those whose marks are single cells (the
+ * view, a scatter or a histogram of the cells), as the guard classes a picture
+ * by its marks (`bridge/data-guard.js` `picturesSent`).
+ */
+export const SUMMARIES_ONLY_PICTURES_OUT = 'pictures that draw single cells';
+
+/** What a picture the switch lets through shows: a plot whose every mark is a group (a bar a category, a dot a group and gene). */
+export const SUMMARIES_ONLY_PICTURED = 'a plot of groups';
+
+/** What the switch keeps out, and what it does not do, in three sentences (the settings, the docs). */
+export const SUMMARIES_ONLY_CAVEAT = `It keeps values of single cells, extremes (a minimum, a maximum, a median) and ${SUMMARIES_ONLY_PICTURES_OUT} out of what agents are sent. `
+  + `A picture of ${SUMMARIES_ONLY_PICTURED} is sent. `
   + 'It is not anonymization: a summary of a very small group can still reveal its cells\' values.';
 
 /** The key a dataset with no identity is kept under, for this page only. */

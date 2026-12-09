@@ -179,31 +179,33 @@ export function namesCells(definition) {
 }
 
 /**
- * `value` with every one cell its schema names by original position
- * (`x-cell`, at any depth) put to null, and the path of each that named a
- * cell pushed on `cleared`; the same value where nothing is.
+ * `value` with each one cell its schema names put through `visit`: one by
+ * original position (`x-cell`, at any depth), and one by its obs name (the
+ * name beside an `x-cell` form in a `oneOf`: `definitions/analysis.js`
+ * `CELL_OF_CATEGORY`). `visit({path, by, value})` answers whether that cell
+ * is put to null; the same value where none is.
  */
-function oneCellsCleared(schema, value, path, cleared) {
+function oneCellsVisited(schema, value, path, visit) {
   if (value === null || value === undefined || schema === null || typeof schema !== 'object') return value;
-  if (schema['x-cell'] === true) {
-    cleared.push(path);
-    return null;
-  }
+  // A position is an integer; whatever else the value is, it names no cell by position.
+  if (schema['x-cell'] === true) return Number.isInteger(value) && visit({ path, by: 'position', value }) ? null : value;
   if (Array.isArray(schema.oneOf)) {
+    // A name beside a position form: the cell of that name.
+    if (typeof value === 'string' && schema.oneOf.some(form => form?.['x-cell'] === true)) return visit({ path, by: 'name', value }) ? null : value;
     // The value is of one form: the first form that names a cell in it.
     for (const form of schema.oneOf) {
-      const found = [];
-      const out = oneCellsCleared(form, value, path, found);
-      if (found.length > 0) {
-        cleared.push(...found);
-        return out;
-      }
+      let named = false;
+      const out = oneCellsVisited(form, value, path, cell => {
+        named = true;
+        return visit(cell);
+      });
+      if (named) return out;
     }
   }
   if (Array.isArray(value)) {
     let out = value;
     value.forEach((item, index) => {
-      const next = oneCellsCleared(schema.items, item, `${path}[${index}]`, cleared);
+      const next = oneCellsVisited(schema.items, item, `${path}[${index}]`, visit);
       if (next !== item) {
         if (out === value) out = [...value];
         out[index] = next;
@@ -215,7 +217,7 @@ function oneCellsCleared(schema, value, path, cleared) {
   let out = value;
   for (const [key, inner] of Object.entries(schema.properties ?? {})) {
     if (!Object.hasOwn(value, key)) continue;
-    const next = oneCellsCleared(inner, value[key], path === '' ? key : `${path}.${key}`, cleared);
+    const next = oneCellsVisited(inner, value[key], path === '' ? key : `${path}.${key}`, visit);
     if (next !== value[key]) {
       if (out === value) out = { ...value };
       out[key] = next;
@@ -236,44 +238,74 @@ function holdsOneCell(schema) {
 const NAMES_ONE_CELL = new WeakMap();
 
 /**
- * An action's parameters as a replay on another dataset applies them: each
- * one cell named by its original position (`x-cell`: a root, beside the
- * category it is in) left out (null). Another dataset lists its cells in
- * its own order, so the position names another cell there; the step itself
- * stays portable, unlike one naming a list of cells (`namesCells`), since
- * the parameter's null has a meaning there (a root: the earliest cell of
- * its category, which travels beside it and is mapped as any category).
- * On the dataset it was recorded on the cell is kept (`history.js`
- * `replaySteps`).
+ * An action's parameters as a replay on another dataset applies them, for
+ * each one cell they name (a root, beside the category it is in):
+ *
+ * - by its original position (`x-cell`): left out (null). Another dataset
+ *   lists its cells in its own order, so the position names another cell
+ *   there;
+ * - by its obs name: kept where an open cell of the dataset shown has that
+ *   name (`cellsNamed`, the lookup a run makes of it), else left out.
+ *
+ * The step itself stays portable, unlike one naming a list of cells
+ * (`namesCells`), since the parameter's null has a meaning there (a root:
+ * the earliest cell of its category, which travels beside it and is mapped
+ * as any category). On the dataset it was recorded on the cell is kept
+ * (`history.js` `replaySteps`).
  *
  * @param {{params: object}} definition
  * @param {object} params - At this catalog's version
- * @returns {{params: object, cleared: string[]}} `cleared`: the path of each
- *   parameter that named a cell (`root.cell`), in schema order; empty, and
- *   `params` itself, when none did
+ * @param {{cellsNamed?: ((name: string, options: {signal: AbortSignal|null}) => Promise<ArrayLike<number>>)|null,
+ *   signal?: AbortSignal|null}} [options] - `cellsNamed`: the open cells of the dataset shown with that obs name (none
+ *   given: no cell has a name, every one named is left out)
+ * @returns {Promise<{params: object, cleared: Array<{path: string, by: 'position'|'name'}>}>} `cleared`: each
+ *   parameter that named a cell left out (`root.cell`), in schema order, and how it named it; empty, and `params`
+ *   itself, when none was
  */
-export function withoutCellsElsewhere(definition, params) {
+export async function withoutCellsElsewhere(definition, params, { cellsNamed = null, signal = null } = {}) {
   let named = NAMES_ONE_CELL.get(definition);
   if (named === undefined) {
     named = holdsOneCell(definition.params);
     NAMES_ONE_CELL.set(definition, named);
   }
   if (!named) return { params, cleared: [] };
+  const names = new Set();
+  oneCellsVisited(definition.params, params, '', cell => {
+    if (cell.by === 'name') names.add(cell.value);
+    return false;
+  });
+  const here = new Set();
+  for (const name of names) {
+    if (cellsNamed !== null && (await cellsNamed(name, { signal })).length > 0) here.add(name);
+  }
   const cleared = [];
-  return { params: oneCellsCleared(definition.params, params, '', cleared), cleared };
+  const out = oneCellsVisited(definition.params, params, '', cell => {
+    if (cell.by === 'name' && here.has(cell.value)) return false;
+    cleared.push({ path: cell.path, by: cell.by });
+    return true;
+  });
+  return { params: out, cleared };
 }
 
 /**
  * What a replay's report says of a step applied on another dataset without
- * the cells it named (`withoutCellsElsewhere`): which parameters, and why.
+ * the cells it named (`withoutCellsElsewhere`): which parameters, how each
+ * named its cell, and why it is left out.
  *
- * @param {string[]} cleared - Their paths
+ * @param {Array<{path: string, by: 'position'|'name'}>} cleared
  * @param {string|null} datasetName - The dataset the step was recorded on
  */
 export function cellsLeftOutNote(cleared, datasetName) {
   const where = datasetName === null ? 'the dataset it was recorded on' : `"${datasetName}"`;
-  const named = cleared.length === 1 ? cleared[0] : `${cleared.slice(0, -1).join(', ')} and ${cleared.at(-1)}`;
-  return `${named} named a cell of ${where} by its position, which is another cell here, so it was applied without ${cleared.length === 1 ? 'it' : 'them'} (null).`;
+  const listed = paths => (paths.length === 1 ? paths[0] : `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}`);
+  const why = { position: 'by its position, which is another cell here', name: 'by its name, which no open cell has here' };
+  const sentences = [];
+  for (const by of /** @type {const} */ (['position', 'name'])) {
+    const paths = cleared.filter(cell => cell.by === by).map(cell => cell.path);
+    if (paths.length === 0) continue;
+    sentences.push(`${listed(paths)} named a cell of ${where} ${why[by]}, so it was applied without ${paths.length === 1 ? 'it' : 'them'} (null).`);
+  }
+  return sentences.join(' ');
 }
 
 /** Whether a recorded step names an action a replay applies again (not the root, an outside change or a squashed step). */

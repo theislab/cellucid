@@ -332,6 +332,55 @@ test('an agent asks before a confirm action; a person does not', async () => {
   assert.deepEqual(asked, ['file.write', 'file.write']);
 });
 
+test('what an action fetches is asked by its origin alone, in a dispatch and in its work outside one: the person never, an agent always, a session\'s work too; outside one, under the signal of the work that asks', async () => {
+  const catalog = createActionCatalog([defineAction({
+    type: 'result.make', title: 'Make a result', summary: 'Make a result from its recipe.', group: 'Data',
+    params: { type: 'object', additionalProperties: false, required: ['result'], properties: { result: { type: 'string' } } },
+    touches: [], reads: [], effect: 'outside', opensLinks: true, confirm: 'large-download', confirmAt: 'handler',
+    acts: { one: 'result made', other: 'results made' }, describe: p => `Made ${p.result}`, code: p => `make(${JSON.stringify(p.result)})`,
+  })]);
+  const dispatcher = createActionDispatcher({ catalog });
+  dispatcher.provide('result.make', async (params, { confirm, confirmLink }) => {
+    await confirmLink('https://example.org/reference.h5ad');
+    await confirm('It downloads the whole file reference.h5ad.');
+  });
+  const asked = [];
+  // What is asked at the handler (an agent's start is asked too, as every change of its is), and under what signal.
+  const signals = [];
+  dispatcher.setConfirmer(({ meta, confirm, stage, signal }) => { if (stage === 'handler') { asked.push([meta.origin, confirm]); signals.push(signal); } return true; });
+  const origins = { user: {}, agent: { origin: 'agent', agent: 'Claude' }, session: { origin: 'session' }, replay: { origin: 'replay' } };
+  const askedBy = async ask => {
+    asked.length = 0;
+    signals.length = 0;
+    await ask();
+    return asked.map(([origin, confirm]) => `${origin} ${confirm}`);
+  };
+  for (const [name, meta] of Object.entries(origins)) {
+    const viaDispatch = await askedBy(() => dispatcher.dispatch('result.make', { result: 'obs/leiden' }, meta));
+    const work = new AbortController();
+    const outside = await askedBy(async () => {
+      const { confirm, confirmLink } = dispatcher.askersOf('result.make', { result: 'obs/leiden' }, meta);
+      await confirmLink('https://example.org/reference.h5ad', { signal: work.signal });
+      await confirm('It downloads the whole file reference.h5ad.', { signal: work.signal });
+    });
+    assert.deepEqual(outside, viaDispatch, `${name}: the same questions outside a dispatch`);
+    assert.deepEqual(viaDispatch, name === 'agent' || name === 'session' ? [`${name} unseen-link`, `${name} large-download`] : [], name);
+    assert.ok(signals.every(signal => signal === work.signal), `${name}: asked under the signal of the work that asks`);
+  }
+  const { confirmLink } = dispatcher.askersOf('result.make', { result: 'obs/leiden' }, origins.session);
+  // No work to stop it, no question: one nobody could stop would outlive whatever asked it.
+  await assert.rejects(confirmLink('https://example.org/x'), TypeError);
+  // The work stopped while the person is asked: the question ends with the work's cancellation.
+  dispatcher.setConfirmer(({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+  const work = new AbortController();
+  const pending = confirmLink('https://example.org/x', { signal: work.signal });
+  work.abort(cancelled('user', 'Stopped.'));
+  await assert.rejects(pending, error => isCancellation(error));
+  // Declined outside a dispatch: the refusal.
+  dispatcher.setConfirmer(() => false);
+  await assert.rejects(confirmLink('https://example.org/x', { signal: new AbortController().signal }), error => error instanceof ActionRefused && error.code === 'declined');
+});
+
 test('acting after an undo starts a branch; both branches stay and can be shown', async () => {
   const { page, dispatcher, history } = setup({ withHistoryActions: true });
   await history.startTracker();

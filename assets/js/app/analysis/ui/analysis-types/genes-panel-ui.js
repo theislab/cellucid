@@ -17,12 +17,12 @@
  * @module ui/analysis-types/genes-panel-ui
  */
 
-import { FormBasedAnalysisUI } from './base/form-based-analysis.js';
+import { FormBasedAnalysisUI, figureOf as resultFigureOf } from './base/form-based-analysis.js';
+import { payloadOf } from '../../plots/plot-picture.js';
 import { GenesPanelController } from '../../genes-panel/genes-panel-controller.js';
 import { markerMatrix } from '../../genes-panel/expression-matrix-builder.js';
 import { MARKER_DISPLAY_KEYS, markerDisplayOf, rankGroupGenes, selectMarkers } from '../../genes-panel/marker-selection.js';
 import { HoverContext } from '../components/hover-context.js';
-import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { downloadCSV } from '../../shared/analysis-utils.js';
 import { downloadBlob } from '../../../utils/download.js';
 import { geneNameColumns, toCSVCell } from '../../operations/csv-export.js';
@@ -45,6 +45,18 @@ import { describeValues } from '../../../../data/expression-transform.js';
 import { dendrogramOrderFact } from '../../shared/dendrogram-order.js';
 import { copyText } from '../../../utils/clipboard.js';
 import { loadAppCode } from '../../../app-code.js';
+
+/**
+ * The heatmap of a shown marker result (its means of the shown markers by
+ * group, ordered by the clustering it was built with); null when no gene
+ * passes the filters, which draws no plot.
+ *
+ * @param {{data: {matrix: Object|null}}} result - A shown result
+ * @returns {import('../../plots/plot-picture.js').FigureDrawing|null}
+ */
+function figureOf(result) {
+  return result.data.matrix === null ? null : resultFigureOf(/** @type {any} */ (result));
+}
 
 /** The description of a marker gene set, in a GMT file and to a notebook. */
 const MARKER_GENE_SET_DESCRIPTION = 'Cellucid marker genes';
@@ -633,13 +645,10 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
   async _renderModalPlot(container, { isCurrent = () => true, modal = this._modal, result = this._lastResult } = {}) {
     if (!result) return null;
     const slot = this._ensureModalPlotSlot(modal);
-    // The heatmap draws a result with no matrix as its empty state itself.
     await loadAppCode(() => import('../../plots/types/gene-heatmap.js'));
-    const plotDef = PlotRegistry.get(result.plotType);
-    if (!plotDef) throw new RangeError(`Unknown plot type: ${result.plotType}`);
-    const merged = PlotRegistry.mergeOptions(result.plotType, result.options || {});
+    const figure = this._figureOf(result);
     // No gene passes: the panel's own empty state, Relax filters included.
-    if (result.data.matrix === null) {
+    if (figure === null) {
       return slot.render({
         render: candidate => {
           candidate.replaceChildren(this._noGenesPass(result));
@@ -648,10 +657,12 @@ export class GenesPanelUI extends FormBasedAnalysisUI {
         onRendered: () => {}
       }, { isCurrent });
     }
-    return slot.render({
-      render: candidate => plotDef.render(result.data, merged, candidate, null),
-      onRendered: candidate => this._setupHoverContext(candidate, result)
-    }, { isCurrent });
+    return slot.render(payloadOf({ ...figure, onRendered: candidate => this._setupHoverContext(candidate, result) }), { isCurrent });
+  }
+
+  /** @override */
+  _figureOf(result) {
+    return figureOf(result);
   }
 
   /** Heatmap options; clustering ones re-cluster, the rest re-draw. */

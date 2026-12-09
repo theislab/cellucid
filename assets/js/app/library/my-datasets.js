@@ -277,7 +277,8 @@ function memoryStore() {
  * stand-in with its interface in tests). A store that cannot be opened (no
  * IndexedDB, or one the browser refuses this page) leaves the list in this
  * page's memory: `lasting` is false from then on. Writes run one at a time
- * in a page; nothing throws.
+ * in a page, and a list holds every write asked for before it; nothing
+ * throws.
  *
  * @param {{store?: import('../../utils/indexed-db-store.js').KeyValueStore|null, now?: () => number}} [options]
  */
@@ -316,6 +317,9 @@ export function createLibrary({ store = null, now = Date.now } = {}) {
   }
 
   async function list() {
+    // The writes already asked for are listed: the page records an opening without waiting for it (`reload.js`), and
+    // a list read at once still holds that dataset. A write asked for later is not waited for.
+    await queue;
     let entries;
     try {
       entries = await onStore(target => target.entries());

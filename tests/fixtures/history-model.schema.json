@@ -111,6 +111,13 @@
       "additionalProperties": false,
       "description": "One computed result an apply or a copy wrote into an object, recorded in uns['cellucid']['computed'] (JSON text: a list of these; misc / metadata in R).",
       "properties": {
+        "follows": {
+          "description": "Of those, each element by the categories of the labeling its result read (a graph of groups, each group's size), with that labeling: what every later apply holds it to, whether or not its step mounts the result.",
+          "items": {
+            "$ref": "#/$defs/FollowedLabeling"
+          },
+          "type": "array"
+        },
         "id": {
           "description": "The SHA-256 of its recipe.",
           "pattern": "^[0-9a-f]{64}$",
@@ -138,7 +145,8 @@
         "id",
         "method",
         "recipe",
-        "keys"
+        "keys",
+        "follows"
       ],
       "type": "object"
     },
@@ -975,6 +983,36 @@
         "normalize",
         "log1p",
         "target"
+      ],
+      "type": "object"
+    },
+    "FollowedLabeling": {
+      "additionalProperties": false,
+      "description": "The labeling an element of a computed result is by (its structure follows a labeling): the obs column and its categories, in order, as computed.",
+      "properties": {
+        "categories": {
+          "description": "That column's categories, in order, as computed.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "groups": {
+          "description": "The obs column it was computed by (of the element's modality for a modality's).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "key": {
+          "description": "The element, as AppliedComputed's keys name it (uns/paga, rna:uns/paga).",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "groups",
+        "categories"
       ],
       "type": "object"
     },

@@ -18,6 +18,7 @@ import {
 import { DOMAIN_IDS } from '../../assets/js/app/actions/domains.js';
 import { hashValue } from '../../assets/js/app/history/value-pool.js';
 import { validateDataMapping } from '../../assets/js/data/data-mapping.js';
+import { TRANSCRIPT_SCHEMA } from '../../assets/js/app/agent/chat/conversation.js';
 
 const MAPPING = validateDataMapping({
   kind: 'anndata',
@@ -151,7 +152,7 @@ export async function recordsHistory({ trackers: count = 1, now = (() => { let t
     },
     /** Keep a conversation (the chat bar's transcript shape). */
     chat(conversation, messages, { tree = active } = {}) {
-      tree.chats.set(conversation, { schema: 1, id: conversation, createdAt: 1, updatedAt: 2, summary: null, messages: structuredClone(messages) });
+      tree.chats.set(conversation, { schema: TRANSCRIPT_SCHEMA, id: conversation, createdAt: 1, updatedAt: 2, summary: null, figures: [], messages: structuredClone(messages) });
       notify({ kind: 'chat', tracker: tree.id, conversation });
     },
     /** A note on the tracker (an edit: `edited`, no step). */

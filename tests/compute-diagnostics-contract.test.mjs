@@ -8,7 +8,10 @@
  *   for every recipe of its method's parameter grid and every gene-selection
  *   flavour of the flavour table (with and without batches, by a number of
  *   genes and by the cut-offs), from reads that answer only the roles,
- *   inputs and summary keys it declares; it draws its declared axes.
+ *   inputs and summary keys it declares; it draws its declared axes, and
+ *   its marks are what it draws: cells exactly when its plot holds a value
+ *   of a single cell (a number of an element on the cells' axis, or of a
+ *   result it reads, as read), groups otherwise.
  * - Each table holds the result's own numbers: QC flags' thresholds are its
  *   record's (computed here by the method's kernel on the reference's
  *   metrics, per sample), QC metrics' medians and deviations are of its
@@ -132,6 +135,9 @@ function madeUpElement(method, role, params, random) {
       return columnRead(Float32Array.from({ length }, (_, at) => (at % 7 === 3 ? NaN : 1 + random() * 100)));
     case 'obs.counts':
       return { column: { kind: 'nullable-integer', values: Int32Array.from({ length }, () => Math.floor(random() * 50)), mask: Uint8Array.from({ length }, (_, at) => (at % 9 === 4 ? 1 : 0)) } };
+    case 'obs.labels':
+      // A labeling of three categories, a cell in none now and then.
+      return { column: { kind: 'categorical', codes: Int32Array.from({ length }, (_, at) => (at % 13 === 6 ? -1 : at % 3)), categories: ['t0', 't1', 't2'], ordered: false } };
     case 'obs.flags': case 'var.selection': case 'var.flags':
       return { column: { kind: 'booleans', values: Uint8Array.from({ length }, (_, at) => (at % 3 === 0 ? 1 : 0)) } };
     case 'uns.record':
@@ -144,9 +150,16 @@ function madeUpElement(method, role, params, random) {
     case 'uns.eigenvalues':
       // As the store hands back the array the kernel writes.
       return { value: { $array: Float64Array.of(1, 0.9, 0.5, 0.4, NaN), shape: [5] } };
-    case 'obsm.table':
+    case 'obsm.table': {
       // Palantir's fates: a row a cell, a column a fate, each row's fates summing to 1 (a cell of none: NaN).
-      return { frame: { values: Float32Array.from({ length: CELLS * 3 }, (_, at) => (Math.floor(at / 3) % 11 === 5 ? NaN : [0.6, 0.3, 0.1][at % 3])), shape: [CELLS, 3], columns: ['Alpha', 'Beta', 'Beta_2'] } };
+      const values = new Float32Array(CELLS * 3);
+      for (let cell = 0; cell < CELLS; cell++) {
+        const first = 0.2 + random() * 0.5;
+        const second = (1 - first) * random();
+        values.set(cell % 11 === 5 ? [NaN, NaN, NaN] : [first, second, 1 - first - second], cell * 3);
+      }
+      return { frame: { values, shape: [CELLS, 3], columns: ['Alpha', 'Beta', 'Beta_2'] } };
+    }
     case 'uns.abstraction':
       return { value: abstraction(['s0', 's1', 's2'], [[0, 1, 0.5], [1, 2, 0.25]], [[0, 1, 0.5], [1, 2, 0.25]]), labeling: { key: 'sample', categories: ['s0', 's1', 's2'] } };
     case 'uns.sizes':
@@ -197,6 +210,25 @@ const MADE_UP_RECORDS = Object.freeze({
       logFC: numbers(() => random() * 4 - 2), PValue: numbers(() => random()), SpatialFDR: numbers(h => (h % 4 === 0 ? 0.01 : 0.5)),
     };
   },
+  // Reference mapping's density: the reference's cells and the mapped ones on a grid of the embedding.
+  ingest: (params, random) => {
+    const grid = () => ({ $array: Uint32Array.from({ length: 64 * 64 }, () => Math.floor(random() * 4)), shape: [64, 64] });
+    return { params: {}, density: { reference: grid(), query: grid(), extent: Float64Array.of(-5, 5, -3, 7) } };
+  },
+});
+
+/**
+ * The values a mark of one cell takes in a plot drawn from a record that
+ * counts the cells in bins of their values (`uns.record`, by its method's
+ * id): a bin holding one cell, as a count and as a share of its side's cells
+ * (in float32, as a heatmap's matrix holds it, and float64, as its table).
+ * Such a mark stands for that cell's own place.
+ */
+const ONE_CELL_BINS = Object.freeze({
+  ingest: ({ value }) => [value.density.query, value.density.reference].flatMap(grid => {
+    const total = grid.$array.reduce((sum, count) => sum + count, 0);
+    return [1 / total, Math.fround(1 / total)];
+  }),
 });
 
 /**
@@ -229,6 +261,35 @@ function madeUpInputs(method, diagnostic, random) {
     else throw new TypeError(`A diagnostic reads an input of kind ${kind}, which this test makes nothing of: add it here.`);
   }
   return inputs;
+}
+
+/** Every finite number in a value (arrays, typed arrays and records, walked through). */
+function numbersIn(value, into = new Set()) {
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) into.add(value);
+  } else if (ArrayBuffer.isView(value) || Array.isArray(value)) {
+    for (const each of value) numbersIn(each, into);
+  } else if (value !== null && typeof value === 'object') {
+    for (const each of Object.values(value)) numbersIn(each, into);
+  }
+  return into;
+}
+
+/**
+ * The values of single cells a diagnostic is handed: its elements on the cells' axis, the columns of a result it
+ * reads, and the value a bin of one cell takes in a record that counts the cells by bins of their values.
+ */
+function cellValuesOf(method, elements, inputs) {
+  const values = new Set();
+  for (const [role, element] of Object.entries(elements)) {
+    const output = method.superset.find(each => each.role === role) ?? method.outputs.find(each => each.role === role);
+    if (['obs', 'obsm'].includes(STRUCTURES[output.structure].slot)) numbersIn(element.column?.values ?? element.frame?.values, values);
+    if (output.structure === 'uns.record' && Object.hasOwn(ONE_CELL_BINS, method.id)) numbersIn(ONE_CELL_BINS[method.id](element), values);
+  }
+  for (const [role, input] of Object.entries(inputs)) {
+    if (method.inputs.find(each => each.role === role).kind === 'result') numbersIn(input, values);
+  }
+  return values;
 }
 
 /** The recipes a diagnostic is drawn for: each method's grid, and for gene selection each flavour, batched or not, by a number or by cut-offs. */
@@ -264,9 +325,14 @@ test('every diagnostic of every recipe and flavour reads only what it declares a
         const made = entry => (entry.type === 'numbers' ? Array.from({ length: entry.length(params) }, () => random()) : entry.type === 'integer' ? 2 : 0.5);
         const result = resultOf(method.id, params, { summary: Object.fromEntries(method.summary.map(entry => [entry.key, made(entry)])) });
         const label = `${method.id} ${diagnostic.id} ${JSON.stringify(params)}`;
-        const { reads } = readsOf(method.id, diagnostic, elements, { params, inputs: madeUpInputs(method, diagnostic, random), names: Array.from({ length: GENES }, (_, at) => `G${at}`) });
-        const plot = (await diagnosticOf(result, diagnostic, reads))?.plot;
+        const inputs = madeUpInputs(method, diagnostic, random);
+        const { reads } = readsOf(method.id, diagnostic, elements, { params, inputs, names: Array.from({ length: GENES }, (_, at) => `G${at}`) });
+        const answer = await diagnosticOf(result, diagnostic, reads);
+        const plot = answer?.plot;
         assert.equal(plot?.plotType, diagnostic.plot, label);
+        const cellValues = cellValuesOf(method, elements, inputs);
+        const drawsACell = [...numbersIn(plot.pageData)].some(value => cellValues.has(value));
+        assert.equal(answer.marks, drawsACell ? 'cells' : 'groups', `${label}: what one mark of its plot stands for`);
         if (diagnostic.axes !== null) {
           const { x, y, log } = diagnostic.axes;
           for (const page of plot.pageData) {
@@ -324,7 +390,7 @@ test('QC flags: the thresholds table is the record\'s, the histogram the chosen 
   const asked = { ...FLAGS.options.defaults(), per_sample: true };
   /** QC flags per sample on `columns`: its record, its outlier flags, and its diagnostic drawn for a choice. */
   const flagsOn = columns => {
-    const shape = { cells: codes.length, labeling: { categories: SAMPLES.length }, result: { roles: Object.keys(columns) } };
+    const shape = { cells: codes.length, labelings: { groups: { categories: SAMPLES.length } }, result: { roles: Object.keys(columns) } };
     const resolved = FLAGS.kernel.resolve(asked, shape);
     const [made] = computeInline([{
       method: FLAGS, resolved, shape, keys: keysAt(FLAGS, { params: { ...asked, ...resolved.params } }).written,
@@ -659,7 +725,7 @@ test('PAGA: the connectivities of its record by the groups it ran on, the tree d
   const counted = exampleCounted(makeStream(5), { n: 400, groups: 6, neighbors: 7, ungrouped: 9, spare: 2 });
   const categories = ['g0', 'g1', 'g2', 'g3', 'g4', 'g5', 'none'];
   const params = { ...PAGA.options.defaults(), groups: 'clusters' };
-  const shape = { cells: counted.codes.length, entriesMost: counted.indices.length, labeling: { key: 'clusters', categories: categories.length }, distances: true };
+  const shape = { cells: counted.codes.length, entriesMost: counted.indices.length, labelings: { groups: { key: 'clusters', categories: categories.length } }, distances: true };
   const resolved = PAGA.kernel.resolve(params, shape);
   const [made] = computeInline([{
     method: PAGA, params, resolved, shape, keys: keysAt(PAGA, { params: { ...params, ...resolved.params } }).written,
@@ -718,7 +784,7 @@ test('the dendrogram: its groups\' correlations in the tree\'s leaf order with t
   const codes = Int32Array.from({ length: n }, (_, cell) => cell % categories.length);
   const values = Float32Array.from({ length: n * width }, (_, at) => codes[Math.floor(at / width)] * ((at % width) - 2) + rng.unit());
   const params = { ...DENDROGRAM.options.defaults(), groupby: 'clusters' };
-  const shape = { cells: n, width, labeling: { key: 'clusters', categories: categories.length } };
+  const shape = { cells: n, width, labelings: { groups: { key: 'clusters', categories: categories.length } } };
   const resolved = DENDROGRAM.kernel.resolve(params, shape);
   const keys = keysAt(DENDROGRAM, { params: { ...params, ...resolved.params } }).written;
   const [made] = computeInline([{

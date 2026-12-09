@@ -87,10 +87,17 @@ other route has a path of its own, so nothing collides with it. The wire between
 ## The view card (MCP Apps)
 
 `ui://cellucid/view` (`view-app.js`, MCP Apps specification 2026-01-26) is what a host that
-shows MCP Apps (Claude on the web and desktop, ChatGPT) draws beside two tools' results
+shows MCP Apps (Claude on the web and desktop, ChatGPT) draws beside three tools' results
 (`VIEW_APP.tools` in `relay-protocol.js`; their tools carry `_meta.ui.resourceUri`): a picture
-of the person's view (`view_picture`) and a dataset opened (`dataset_open`, for which the card
-asks for the picture itself). Refresh draws the view as it is now; Open in Cellucid opens the
+of the person's view (`view_picture`), a picture of a plot (`analysis_picture`: an analysis's
+plot or a computed result's diagnostic) and a dataset opened (`dataset_open`, for which the
+card asks for the view's picture itself). The card is headed by the plot's title, the view's
+name or the dataset's, and says which step of the person's history the picture is after.
+Refresh asks the tool that drew the card again with the arguments it was called with (the
+host's `ui/notifications/tool-input`), at the card's width: the same plot or view as it is now.
+The host names that tool in its context (`toolInfo`); from a host that does not, the call's
+arguments say it (a plot's picture names its target, a dataset opened its name, a view's
+picture neither: the first of the card's tools whose parameters take them). Open in Cellucid opens the
 dataset's public link (what Share gives, passed in the result's `_meta['cellucid/view']`, which
 hosts keep from the model), or Cellucid when there is none. It is one HTML document with its
 script and style inline, and declares no domain: it reaches nothing but its host, and no

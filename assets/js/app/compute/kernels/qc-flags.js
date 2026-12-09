@@ -51,8 +51,8 @@ export const THRESHOLD_ROLES = Object.freeze(Object.fromEntries(QC_FLAG_METRICS.
 /** The roles the mitochondrial flag reads besides. */
 const MT_INPUTS = Object.freeze({ 'total_counts_qc.mt': 'totalMt', 'pct_counts_qc.mt': 'pctMt' });
 
-/** The groups a run's thresholds are taken in (`shape.labeling`), or null: every cell together. */
-const groupsRead = shape => shape.labeling ?? null;
+/** The groups a run's thresholds are taken in (`shape.labelings.groups`), or null: every cell together. */
+const groupsRead = shape => shape.labelings.groups;
 
 /** Whether a recipe flags the mitochondrial fraction. */
 export const flagsMitochondria = params => params.mt_nmads !== null && params.mt_nmads !== undefined;
@@ -89,7 +89,7 @@ export const QC_FLAGS_KERNEL = Object.freeze({
 
   /**
    * @param {{nmads: number, mt_nmads: number|null, mt_percent: number, per_sample: boolean}} params - The method's options
-   * @param {{cells: number, labeling?: {categories: number}|null}} shape - `labeling`: the groups read (null: every cell
+   * @param {{cells: number, labelings: {groups: {categories: number}|null}}} shape - `labelings.groups`: the groups read (null: every cell
    *   together, where per sample is off or no sample field is found)
    * @returns {{params: Object, seed: null, columns: {}}}
    */
@@ -101,7 +101,7 @@ export const QC_FLAGS_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, labeling?: {categories: number}|null}} shape - `labeling`: the groups read (null:
+   * @param {{cells: number, labelings: {groups: {categories: number}|null}}} shape - `labelings.groups`: the groups read (null:
    *   every cell together), their categories counted before a run is sized (`resolve.js` `labelingCategories`)
    */
   chain(resolved, shape) {
@@ -204,7 +204,7 @@ function exampleRun({ total, logTotal, logGenes, top20, totalMt, pctMt, groupOf 
   const parts = { total_counts: total, log1p_total_counts: logTotal, log1p_n_genes_by_counts: logGenes, 'pct_counts_in_top.20': top20 };
   if (totalMt.length > 0) Object.assign(parts, { 'total_counts_qc.mt': totalMt, 'pct_counts_qc.mt': pctMt });
   return {
-    shape: { cells: total.length, labeling: samples === null ? null : { categories: samples.length }, result: { roles: Object.keys(parts) } },
+    shape: { cells: total.length, labelings: { groups: samples === null ? null : { categories: samples.length } }, result: { roles: Object.keys(parts) } },
     inputs: {
       metrics: { key: 'total_counts', parts },
       groups: samples === null

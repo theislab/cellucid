@@ -14,18 +14,25 @@
  *   height, scale, radius, rgb: [r, g, b], alpha}`, answered `{blob,
  *   positions}`;
  * - a scatter's markers from their values, which Plotly never holds:
- *   `{id, kind: 'scatter', x, y, color, colorScale, rgb, alpha,
- *   xAxis, yAxis, width, height, scale, radius}`, answered `{blob, index}`
- *   (the hover's `hoverIndex`): each marker at Plotly's pixel
- *   (`axisToPixels`) in Plotly's color of its value (`plotlyScaleColor`, or
- *   `rgb`), at its alpha times `alpha`.
+ *   `{id, kind: 'scatter', x, y, color, colorScale, rgb, alpha, opacity,
+ *   size, sizing, line, xAxis, yAxis, width, height, scale, radius}`,
+ *   answered `{blob, index}` (the hover's `hoverIndex`, with the largest
+ *   radius drawn): each marker at Plotly's pixel (`axisToPixels`) in Plotly's
+ *   color of its value (`plotlyScaleColor`, or `rgb`) at its alpha times
+ *   `alpha`, the marker at `opacity`. Markers of one size without an outline
+ *   (`size` and `line` null) are discs of `radius`; markers of their own sizes
+ *   (`size`, `sizing`: `plotlyBubbleRadius`) or with an outline (`line`:
+ *   `{width, rgb, alpha}`) are drawn as Plotly's SVG marker is: its fill, its
+ *   outline over the fill centred on the circle, and the two at the marker's
+ *   opacity, each covering a pixel by the share of the pixel's width its
+ *   centre lies inside the edge (the coverage of an edge a pixel wide).
  *
  * @module plots/point-raster-worker
  */
 
 /* eslint-env worker */
 
-import { axisToPixels, hoverIndex, layoutPoints, plotlyScaleColor } from './point-layout.js';
+import { axisToPixels, hoverIndex, layoutPoints, plotlyBubbleRadius, plotlyScaleColor } from './point-layout.js';
 
 const SUBPIXEL = 8;
 const SAMPLES = 8;
@@ -202,13 +209,83 @@ function rasterizeColoredPoints({ xs, ys, colorIndex, palette, width, height, sc
   return { width: w, height: h, pixels };
 }
 
+/** The share of a pixel a disc's edge at `edge` covers, for a pixel centre `distance` from the disc's centre. */
+const edgeCoverage = (edge, distance) => Math.min(1, Math.max(0, edge - distance + 0.5));
+
+/**
+ * Markers of their own radii, with an outline or none, drawn one over another
+ * in order as Plotly's SVG markers are (module overview): each marker's fill
+ * in `palette[colorIndex[i]]` (`[r, g, b, alpha]`), its outline over it, and
+ * the marker composed source-over at `opacity`.
+ *
+ * @param {{xs: Float64Array, ys: Float64Array, radii: Float64Array, colorIndex: Uint32Array, palette: number[][],
+ *   line: {width: number, rgb: number[], alpha: number}|null, opacity: number, width: number, height: number,
+ *   scale: number}} request - Positions and radii in CSS pixels
+ * @returns {{width: number, height: number, pixels: Uint8ClampedArray}} Straight RGBA
+ */
+export function rasterizeMarkers({ xs, ys, radii, colorIndex, palette, line, opacity, width, height, scale }) {
+  const w = Math.max(1, Math.ceil(width * scale));
+  const h = Math.max(1, Math.ceil(height * scale));
+  const red = new Float32Array(w * h);
+  const green = new Float32Array(w * h);
+  const blue = new Float32Array(w * h);
+  // The light passing in double precision: a marker alone at its opacity is that opacity's 8-bit alpha, as the
+  // engine composes it.
+  const transmit = new Float64Array(w * h).fill(1);
+  const halfLine = line === null ? 0 : (line.width * scale) / 2;
+  const [lr, lg, lb] = line === null ? [0, 0, 0] : line.rgb;
+  const lineAlpha = line === null ? 0 : line.alpha;
+  for (let i = 0; i < xs.length; i++) {
+    const cx = xs[i] * scale;
+    const cy = ys[i] * scale;
+    const radius = radii[i] * scale;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !(radius > 0)) continue;
+    const [r, g, b, fillAlpha] = palette[colorIndex[i]];
+    const outer = radius + halfLine;
+    const y0 = Math.max(0, Math.floor(cy - outer - 1));
+    const y1 = Math.min(h, Math.ceil(cy + outer + 1));
+    const x0 = Math.max(0, Math.floor(cx - outer - 1));
+    const x1 = Math.min(w, Math.ceil(cx + outer + 1));
+    for (let py = y0; py < y1; py++) {
+      const dy = py + 0.5 - cy;
+      const row = py * w;
+      for (let px = x0; px < x1; px++) {
+        const dx = px + 0.5 - cx;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        const fill = edgeCoverage(radius, distance) * fillAlpha;
+        const stroke = halfLine > 0 ? (edgeCoverage(radius + halfLine, distance) - edgeCoverage(radius - halfLine, distance)) * lineAlpha : 0;
+        // The marker's own pixel: its outline over its fill.
+        const markerAlpha = stroke + fill * (1 - stroke);
+        if (!(markerAlpha > 0)) continue;
+        const a = opacity * markerAlpha;
+        const keep = 1 - a;
+        const at = row + px;
+        red[at] = red[at] * keep + opacity * (lr * stroke + r * fill * (1 - stroke));
+        green[at] = green[at] * keep + opacity * (lg * stroke + g * fill * (1 - stroke));
+        blue[at] = blue[at] * keep + opacity * (lb * stroke + b * fill * (1 - stroke));
+        transmit[at] *= keep;
+      }
+    }
+  }
+  const pixels = new Uint8ClampedArray(w * h * 4);
+  for (let p = 0, q = 0; p < transmit.length; p++, q += 4) {
+    const a = 1 - transmit[p];
+    if (a <= 0) continue;
+    pixels[q] = Math.round(red[p] / a);
+    pixels[q + 1] = Math.round(green[p] / a);
+    pixels[q + 2] = Math.round(blue[p] / a);
+    pixels[q + 3] = Math.round(a * 255);
+  }
+  return { width: w, height: h, pixels };
+}
+
 /**
  * A scatter's markers from their values: laid out at Plotly's pixels,
  * colored as Plotly colors them, drawn in order.
  *
  * @param {Object} request - `scatter` (module overview)
  */
-function rasterizeValues({ x, y, color, colorScale, rgb, alpha, xAxis, yAxis, width, height, scale, radius }) {
+function rasterizeValues({ x, y, color, colorScale, rgb, alpha, opacity, size, sizing, line, xAxis, yAxis, width, height, scale, radius }) {
   const toX = axisToPixels(xAxis);
   const toY = axisToPixels(yAxis);
   const length = Math.min(x.length, y.length);
@@ -227,12 +304,23 @@ function rasterizeValues({ x, y, color, colorScale, rgb, alpha, xAxis, yAxis, wi
     let at = paletteOf.get(key);
     if (at === undefined) {
       at = palette.length;
-      palette.push([r, g, b, a * alpha]);
+      palette.push([r, g, b, size === null && line === null ? a * alpha * opacity : a * alpha]);
       paletteOf.set(key, at);
     }
     colorIndex[i] = at;
   }
-  return { image: rasterizeColoredPoints({ xs, ys, colorIndex, palette, width, height, scale, radius }), index: hoverIndex(xs, ys, width, height) };
+  const index = hoverIndex(xs, ys, width, height);
+  if (size === null && line === null) {
+    return { image: rasterizeColoredPoints({ xs, ys, colorIndex, palette, width, height, scale, radius }), index: { ...index, largest: radius } };
+  }
+  // Each marker's radius as Plotly draws it: of its own size, or the trace's, to two decimals.
+  const radii = new Float64Array(length);
+  let largest = 0;
+  for (let i = 0; i < length; i++) {
+    radii[i] = size === null ? radius : Math.round(plotlyBubbleRadius(size[i], sizing) * 100) / 100;
+    if (radii[i] > largest) largest = radii[i];
+  }
+  return { image: rasterizeMarkers({ xs, ys, radii, colorIndex, palette, line, opacity, width, height, scale }), index: { ...index, largest } };
 }
 
 if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typeof window === 'undefined') {

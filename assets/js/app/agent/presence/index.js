@@ -36,7 +36,7 @@
 
 import { actorLabel, createAgentActivity, outsideText, turnKey } from './activity.js';
 import { outsideActOf } from '../../actions/catalog.js';
-import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_CAVEAT, agentDataStore, dataScopeNow, subscribeDataScope } from '../data-scope.js';
+import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_CAVEAT, SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT, agentDataStore, dataScopeNow, subscribeDataScope } from '../data-scope.js';
 import { undoAgentTurn } from '../history-link.js';
 import { askHowToUndoTurn } from '../undo-turn-question.js';
 import {
@@ -548,8 +548,8 @@ export function initAgentPresence({
     const text = doc.createElement('p');
     text.className = 'agent-notice-text';
     text.textContent = 'That is names, counts and summaries, and, when an agent asks, values of cells and pictures of the plot. '
-      + 'The dataset\'s files stay in this browser. Names and summaries only keeps values, extremes and pictures out; it is not anonymization '
-      + '(Permissions… changes it later).';
+      + `The dataset's files stay in this browser. Names and summaries only keeps values, extremes and ${SUMMARIES_ONLY_PICTURES_OUT} out `
+      + `(a picture of ${SUMMARIES_ONLY_PICTURED} is sent); it is not anonymization (Permissions… changes it later).`;
     const actionsRow = doc.createElement('div');
     actionsRow.className = 'agent-notice-actions';
     const { label } = summariesSwitch(id, signal, { className: 'agent-notice-switch', answersNotice: false });

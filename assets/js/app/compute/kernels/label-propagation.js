@@ -11,7 +11,7 @@
  * What `resolve`, `chain`, `elements` and `summary` answer is said in
  * `./neighbors.js`.
  *
- * - **The labeling** is the one the plan resolved (`shape.labeling`: its
+ * - **The labeling** is the one the plan resolved (`shape.labelings.labels`: its
  *   key, written into the recipe as `labels`; how many categories it has).
  * - **Its categories with no label** (`unlabeled`: "Unknown" and the like,
  *   placed by the plan on that field, `shape.categories`): their cells are
@@ -39,9 +39,9 @@ import { LABEL_SPREADING } from '../../../numerics/programs/label-spreading.js';
 /** scikit-learn's `LabelSpreading` stop: its `tol` and `max_iter`, every recipe alike. */
 export const SPREADING = Object.freeze({ tol: 1e-3, maxIter: 30 });
 
-/** The labeling a plan reads (`shape.labeling`), or a refusal: a run carries one labeling over. */
+/** The labeling a plan reads (`shape.labelings.labels`), or a refusal: a run carries one labeling over. */
 function labelingOf(shape) {
-  const labeling = shape.labeling ?? null;
+  const labeling = shape.labelings.labels;
   if (labeling === null) throw new KernelRefusal('no-labels');
   return labeling;
 }
@@ -92,7 +92,7 @@ export const LABEL_PROPAGATION_KERNEL = Object.freeze({
   /**
    * @param {{alpha: number, keep_labels: boolean, unlabeled: {field: string, categories: string[]}|null}} params - The
    *   method's options
-   * @param {{cells: number, entriesMost?: number|null, labeling?: {key: string, categories: number|null}|null,
+   * @param {{cells: number, entriesMost?: number|null, labelings: {labels: {key: string, categories: number|null}|null},
    *   categories?: {field: string, categories: string[], codes: number[], cells: number[]}|null}} shape - The labeling read, and the
    *   categories with no label placed on it
    * @returns {{params: Object, seed: null, columns: {}}}
@@ -113,7 +113,7 @@ export const LABEL_PROPAGATION_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, entriesMost?: number|null, labeling?: {key: string, categories: number|null}|null,
+   * @param {{cells: number, entriesMost?: number|null, labelings: {labels: {key: string, categories: number|null}|null},
    *   categories?: {field: string, categories: string[], codes: number[], cells: number[]}|null}} shape
    */
   chain(resolved, shape) {
@@ -211,7 +211,7 @@ function exampleRun(rng, { n, classes, share, alone, unlabeled = null }) {
     cells: unlabeled.map(code => codes.filter(each => each === code).length), all: categories,
   };
   return {
-    shape: { cells: n, entriesMost: graph.indices.length, labeling: { key: 'cell_type', categories: classes }, categories: placed },
+    shape: { cells: n, entriesMost: graph.indices.length, labelings: { labels: { key: 'cell_type', categories: classes } }, categories: placed },
     inputs: {
       graph: { key: 'connectivities', parts: { indptr: graph.indptr, indices: graph.indices, data: graph.data } },
       labels: { key: 'cell_type', parts: { codes }, answers: { codes: { categories } } },

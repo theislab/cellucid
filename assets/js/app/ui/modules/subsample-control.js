@@ -47,6 +47,7 @@ import { readDataSourceUrlParameters } from '../../url-state.js';
 import { SUBSAMPLE_URL_PARAMETERS, linkedSubsampleSpec, subsampleLink } from '../../subsample-url.js';
 import { identityField } from '../../utils/field-roles.js';
 import { onAbort, throwIfAborted } from '../../../utils/abort.js';
+import { claimWaitsOnPerson } from '../../../utils/person-wait.js';
 import { getActions } from '../../actions/index.js';
 import { shownMsPerCell } from '../../../data/opening-cost.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
@@ -714,9 +715,11 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
    * shown is back, or, when a newer `cells.open` replaces it meanwhile, once
    * the cells are open: the control is the person's again as soon as they
    * are (a share chosen by mistake is changed at once), and the newer
-   * reading supersedes the restoring, whose notes are then not said.
+   * reading supersedes the restoring, whose notes are then not said. What
+   * the reading asks the person meanwhile is its wait on them
+   * (`ctx.waitOnPerson`, `utils/person-wait.js`).
    */
-  async function openCellsAction(params, { signal, heavy = null }) {
+  async function openCellsAction(params, { signal, heavy = null, waitOnPerson }) {
     const subset = getCellSubset();
     if (subset === null) {
       throw new ActionRefused('The dataset shown cannot be read again with other cells.', { code: 'unavailable' });
@@ -742,6 +745,8 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
     throwIfAborted(signal);
     busy = true;
     render();
+    // What reading the cells again asks the person (a sign-in window) is this action's wait on them.
+    const unclaim = claimWaitsOnPerson(() => waitOnPerson);
     try {
       // Stopped while the cells are read, the reading is canceled (the cells open before stay).
       const { shown, failure = null, restoring } = await reopenKeeping(exact, { heavy, signal });
@@ -763,6 +768,7 @@ export function initSubsampleControl({ dom, state, getCellSubset, reopen, notify
       // read now rather than by a later read (`prepareCellTotals`).
       if (!signal.aborted) await state.prepareCellTotals?.({ signal, heavy });
     } finally {
+      unclaim();
       if (busy) {
         busy = false;
         refresh();

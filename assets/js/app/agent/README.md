@@ -15,7 +15,7 @@ foot of the plot that holds the presence and the chat bar (`dock.js`, `index.js`
 | `index.js` | `initAgents`: the dock, the presence, the chat bar and the share choice (from `ui/core/ui-coordinator.js`) |
 | `dock.js` | where the dock sits: the presented area's foot, above the selection bar; publishes `--agent-dock-block-size` |
 | `presence/` | the dispatcher's confirmer (the person's permissions, the confirm card) and the activity line, for every agent |
-| `chat/` | the chat bar: conversation, agent turn, context rule, keys, transcript, export, suggestions, share choice |
+| `chat/` | the chat bar: conversation, agent turn, context rule, keys, transcript, export, suggestions, share choice; the figures a reply shows (`figures.js`, `figure-card.js`, `figure-modal.js`, `figure-image.js`) |
 | `providers/` | one module per model provider behind one contract (`contract.js`) |
 | `settings-told.js` | the person's settings (permissions, the dataset's data switch, what History leaves out) in the words every agent is told |
 | `history-link.js` | the one module that knows both a chat and the history: a turn's steps, a message to its step, a step to its message; Undo turn, which asks the person through the caller's `ask` |
@@ -52,7 +52,7 @@ and removes connections, forgets the browser).
   `permissionFor`).
 - The chat and the history know each other only through `history-link.js`.
 - The agents' model (the bridge, the providers, and the modules their calls read: `chat/ask.js`,
-  `chat/conversation.js`, `chat/selection.js`, `connect/model.js`, `data-scope.js`, `history-link.js`,
+  `chat/conversation.js`, `chat/figures.js`, `chat/selection.js`, `connect/model.js`, `data-scope.js`, `history-link.js`,
   `instructions.js`, `presence/activity.js`, `presence/permissions.js`, `settings-told.js`) is below
   the interface and imports none of its views (`tests/module-layers-contract.test.mjs`).
 - Either way in works alone and both work at once; a failure of one leaves the other working and
@@ -67,7 +67,9 @@ and removes connections, forgets the browser).
   is the person's, never an action; with it on, the one tool call (`bridge/tool-call.js`, so the
   chat and the connector alike) refuses what `bridge/data-guard.js` classifies as cell-level, and
   every action that answers with data is classified there (`tests/agent-data-guard.test.mjs`). It
-  is not anonymization (`SUMMARIES_ONLY_CAVEAT`). What it refuses, withholds and says is developer
+  is not anonymization (`SUMMARIES_ONLY_CAVEAT`). What it keeps out (pictures that draw single cells)
+  and lets through (a picture of a plot of groups) is said in one set of words, `data-scope.js`'s, by
+  the settings, the notice, what an agent is told, its instructions and a turn's Sent line. What it refuses, withholds and says is developer
   doc 32, "What agents are sent of the data"
   (`cellucid-python/docs/user_guide/web_app/p_developer_docs/32_agents_in_the_tab.md`).
   What is said in words is said for the reader: a step by `stepAsSent`, the

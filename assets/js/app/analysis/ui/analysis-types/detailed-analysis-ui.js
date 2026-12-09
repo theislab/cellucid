@@ -90,10 +90,12 @@ function requireSavedPlotOptions(entries) {
 /**
  * The drawing of a committed view (`DetailedAnalysisUI._committedView`): its
  * plot type with its options, over the pages it read; the value label rides
- * with the committed plot for its CSV.
+ * with the committed plot for its CSV. The preview, the expanded view and a
+ * picture of the analysis draw it.
  * @param {{config: Object, pageData: Object[], layoutEngine: Object}} committed
+ * @returns {import('../../plots/plot-picture.js').FigureDrawing}
  */
-function drawingOf({ config, pageData, layoutEngine }) {
+function figureOf({ config, pageData, layoutEngine }) {
   return {
     plotType: config.plotType,
     pageData,
@@ -785,7 +787,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
       const previewPlotDiv = await this._plotPanel.render({
         host: this._previewContainer,
         isCurrent: () => this._isCurrentAnalysisRequest(requestId),
-        drawing: { ...drawingOf({ config, pageData, layoutEngine }), run: { signal: job.signal } }
+        drawing: { ...figureOf({ config, pageData, layoutEngine }), run: { signal: job.signal } }
       });
       if (previewPlotDiv === null) return;
 
@@ -841,7 +843,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     ) {
       return false;
     }
-    const candidate = await this._plotPanel.paint('expanded', drawingOf(committed), {
+    const candidate = await this._plotPanel.paint('expanded', figureOf(committed), {
       isCurrent: () => (
         this._isCurrentAnalysisRequest(requestId) &&
         this._modal === modal
@@ -984,6 +986,17 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     }
   }
 
+  /**
+   * The plot of the committed view (a picture of this analysis,
+   * `analysis.picture`); null when nothing is drawn. Its size is its plot
+   * type's to lay out.
+   * @param {{width: number, height: number}} _size - In CSS px
+   * @returns {import('../../plots/plot-picture.js').FigureDrawing|null}
+   */
+  figure(_size) {
+    return this._committedView === null ? null : figureOf(this._committedView);
+  }
+
   async _openExpandedView() {
     const committed = this._committedView;
     if (committed === null) return;
@@ -1021,7 +1034,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
       if (!PlotRegistry.get(config.plotType)) {
         throw new RangeError(`Unknown plot type: ${config.plotType}`);
       }
-      const candidate = await this._plotPanel.paint('expanded', drawingOf(committed), {
+      const candidate = await this._plotPanel.paint('expanded', figureOf(committed), {
         isCurrent: () => (
           !this._isDestroyed &&
           this._modal === modal &&

@@ -28,6 +28,9 @@ import { fitToSize } from './size-fit.js';
 import { textHeight, textWidth } from './text-measure.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
 import { isCancellation } from '../../../utils/abort.js';
+import { categoryCountsSteps, hasCategoryCounts } from '../shared/category-counts.js';
+import { finishEachInSlices } from '../shared/concurrency-utils.js';
+import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 
 /** A horizontal legend entry: its marker, and the room after its text, in px. */
 const LEGEND_ENTRY_CHROME = 46;
@@ -81,6 +84,65 @@ export class PlotFactory {
   // ===========================================================================
 
   /**
+   * Count the labels of a categorical plot's pages before its draw
+   * (`countsCategories` on its definition: the bar, pie and heatmap plots), in
+   * slices of the page's thread, so the draw reads kept counts
+   * (`shared/category-counts.js`). A page the data layer published comes with
+   * its counts; one made otherwise (a picture's own pages) is counted here
+   * once, and never in the draw's frame.
+   *
+   * @param {Object} definition
+   * @param {Object[]} pageData
+   */
+  static async countCategoriesBeforeDraw(definition, pageData) {
+    if (definition.countsCategories !== true || !Array.isArray(pageData)) return;
+    const uncounted = [...new Set(pageData.map(page => page?.values)
+      .filter(values => values != null && typeof values.length === 'number' && !hasCategoryCounts(values)))];
+    if (uncounted.length > 0) await finishEachInSlices(uncounted, categoryCountsSteps, { isDone: hasCategoryCounts });
+  }
+
+  /**
+   * Give a plot the margins Plotly's automatic margins come to, before its
+   * draw. Plotly finds the room its axes' labels and its legend push for
+   * only once it has drawn the whole plot, and then draws it all again in
+   * those margins: a plot of many traces (the composition bars' cell types)
+   * spends most of its draw on the second pass, and so does the copy an image
+   * is taken of. A plot type whose draw is that heavy gives a light figure of
+   * the same axes (`marginFigure` on its definition: a trace or two, no
+   * legend); it is drawn off the page at the plot's size and its margins are
+   * the plot's (the top the larger of the two, for the legend above). The
+   * plot then draws once, in the margins it would have come to: the same
+   * picture. Were the light figure's margins short of the plot's, Plotly
+   * would still push them out and draw again, as it does without them.
+   *
+   * @param {Object} Plotly
+   * @param {Object} definition
+   * @param {Object[]} traces
+   * @param {Object} layout - Given its margins
+   * @param {{width: number, height: number}} viewport
+   * @param {Object} config
+   */
+  static async settleMargins(Plotly, definition, traces, layout, viewport, config) {
+    if (typeof definition.marginFigure !== 'function' || !(viewport.width > 0) || !(viewport.height > 0)) return;
+    const light = definition.marginFigure(traces, layout);
+    if (light === null) return;
+    const host = document.createElement('div');
+    host.style.cssText = `position: fixed; left: -100000px; top: 0; width: ${viewport.width}px; height: ${viewport.height}px; contain: strict;`;
+    host.setAttribute('aria-hidden', 'true');
+    document.body.append(host);
+    try {
+      await Plotly.newPlot(host, light.traces, { ...layout, showlegend: false, ...light.layout }, config);
+      const { l, r, t, b } = host._fullLayout._size;
+      layout.margin = { ...layout.margin, l, r, b, t: Math.max(layout.margin?.t ?? 0, t) };
+    } finally {
+      Plotly.purge(host);
+      host.remove();
+    }
+    // The light figure's draw is a task of its own, the plot's another.
+    await yieldToMacrotask();
+  }
+
+  /**
    * Standard render pipeline for all plot types
    *
    * Usage:
@@ -102,6 +164,7 @@ export class PlotFactory {
    * @returns {Promise<Object>} Plotly figure reference
    */
   static async render({ definition, pageData, options, container, layoutEngine }) {
+    await PlotFactory.countCategoriesBeforeDraw(definition, pageData);
     // A plot type may lay itself out for the size it is drawn at (`viewport`),
     // and is laid out again whenever that size changes (`size-fit.js`).
     const viewport = viewportOf(container);
@@ -113,10 +176,14 @@ export class PlotFactory {
     applyLegendPosition(layout, options?.legendPosition);
     PlotFactory.fitLegendAbove(layout, traces, viewport, options?.legendPosition);
     const config = getPlotlyConfig();
+    // The figure is built in one task and drawn in the next: a large one (a dot plot of many groups and genes, with
+    // their hover texts) and its draw would otherwise hold the page's thread as one.
+    await yieldToMacrotask();
 
     let figure;
     try {
       const Plotly = await createMinimalPlotly();
+      await PlotFactory.settleMargins(Plotly, definition, traces, layout, viewport, config);
       figure = await plottedWithPoints(container, () => Plotly.newPlot(container, traces, layout, config));
     } catch (err) {
       // A cancellation (the page left while Plotly loaded) is no failure: it is passed on as it is.
@@ -139,6 +206,7 @@ export class PlotFactory {
    * @returns {Promise<Object>} Updated Plotly figure
   */
   static async update({ definition, figure, pageData, options, layoutEngine }) {
+    await PlotFactory.countCategoriesBeforeDraw(definition, pageData);
     const viewport = viewportOf(figure);
     const traces = definition.buildTraces(pageData, options, layoutEngine, viewport);
     const layout = PlotFactory.layoutForTraces(definition, traces, pageData, options, layoutEngine, viewport);
@@ -147,6 +215,7 @@ export class PlotFactory {
     PlotFactory.fitLegendAbove(layout, traces, viewport, options?.legendPosition);
     const Plotly = await createMinimalPlotly();
     const config = getPlotlyConfig();
+    await PlotFactory.settleMargins(Plotly, definition, traces, layout, viewport, config);
 
     // Plotly.react can render blank when switching trace types (notably between
     // WebGL and non-WebGL heatmaps). Select a clean render before execution when
@@ -351,7 +420,8 @@ export class PlotFactory {
    * traces publish one per observation, so repeats are collapsed. An axis that
    * already selected its own ticks is answered with that selection — values and
    * displayed text both — so a label it deliberately shortened stays shortened
-   * when this thins the selection further.
+   * when this thins the selection further; one in an order of its own
+   * (`categoryarray`) with its categories in that order.
    *
    * @param {Object[]} traces
    * @param {'x'|'y'} coordinate
@@ -371,6 +441,10 @@ export class PlotFactory {
         return null;
       }
       return { values, text };
+    }
+    // An axis in an order of its own (`categoryarray`) is drawn in that order, not the traces'.
+    if (axis.categoryorder === 'array' && Array.isArray(axis.categoryarray) && axis.categoryarray.every(value => typeof value === 'string')) {
+      return { values: axis.categoryarray, text: axis.categoryarray };
     }
 
     let best = null;
@@ -692,9 +766,12 @@ export class PlotFactory {
     // obs/var field name from the dataset, so escape it before display.
     const safeVariableName = escapeHtml(variableName);
 
+    // The pages' axis is of their names, numbers or not: Plotly makes an axis whose names are all numbers a
+    // linear one, and the pages would stand at those numbers.
     if (isVertical) {
       layout.xaxis = {
         title: '',
+        type: 'category',
         automargin: true,
         showgrid: false
       };
@@ -715,6 +792,7 @@ export class PlotFactory {
       };
       layout.yaxis = {
         title: '',
+        type: 'category',
         automargin: true,
         showgrid: false
       };
@@ -772,9 +850,12 @@ export class PlotFactory {
     const { orientation = 'vertical', logScale = false, normalize = false } = options;
     const axisLabel = normalize ? 'Percentage (%)' : 'Count';
 
+    // The categories' axis is of their names, numbers or not (clusters "0", "1", …): Plotly makes an axis whose
+    // names are all numbers a linear one, and the bars would stand at those numbers, not in their order.
     if (orientation === 'vertical') {
       layout.xaxis = {
         title: '',
+        type: 'category',
         tickangle: categories.length > 8 ? -45 : 0,
         automargin: true
       };
@@ -789,6 +870,7 @@ export class PlotFactory {
       };
       layout.yaxis = {
         title: '',
+        type: 'category',
         automargin: true
       };
       layout.margin = { l: 100, r: 20, t: 30, b: 50 };

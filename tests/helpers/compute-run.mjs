@@ -141,15 +141,23 @@ export function passAction(method) {
  * Install `method`'s action on a compute page (`compute-page.mjs`, whose
  * `extra` holds `passAction(method)`): the page's own run (`run.js`), on
  * the page's queue and reader, with a resolver of the page. Its step is
- * dispatched with every option (`act(params)`).
+ * dispatched with every option (`act(params)`). `references`,
+ * `addressSeen`: what a method that reads a reference opens it with
+ * (`run.js`; `compute-page.mjs` `referencesOf`) and the addresses the
+ * person has seen.
  *
+ * @param {Object} page
+ * @param {Object} method
+ * @param {string} datasetKey
+ * @param {{references?: Object|null, addressSeen?: (address: string) => Promise<boolean>}} [reading]
  * @returns {{act: (params?: Object, options?: Object) => Promise<Object>, run: ReturnType<typeof createComputeRun>}}
  */
-export function installPassMethod(page, method, datasetKey) {
+export function installPassMethod(page, method, datasetKey, { references = null, addressSeen = undefined } = {}) {
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => datasetKey, stateOf: () => 'ready' });
   const run = createComputeRun({
     actions: page.dispatcher, computed: page.computed, queue: page.compute.queue, resolver, getAdapter: () => page.adapter, getHistory: () => page.history,
     pushes: null, landing: { attention: () => null, undisturbed: () => true }, showLater: () => {},
+    references, addressSeen, datasetKey: () => datasetKey,
   });
   const { handler, ...stages } = run.implementationOf(method);
   const remove = page.dispatcher.provide(method.action, (params, ctx) => handler(params, /** @type {any} */ (ctx)), stages);

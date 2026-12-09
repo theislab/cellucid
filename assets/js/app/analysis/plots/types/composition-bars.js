@@ -22,12 +22,16 @@ import { escapeHtml } from '../../../utils/dom-utils.js';
 import compositionStrips from './composition-strips.js';
 
 const showsStrips = (data, options) => options.view === 'strips' && data.strips !== null;
+/** Whether the bars stand under their conditions: the bar axis is then of two levels, a condition and a bar. */
+const groupedBars = data => data.bars.some(bar => bar.group !== '');
 
 const compositionBarsDefinition = {
   id: 'composition-bars',
   name: 'Composition bars',
   description: 'Cell-type proportions per sample or condition, as stacked bars',
   supportedTypes: ['composition'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a bar is a cell type's share, a point a sample's.
+  marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: true,
 
@@ -53,8 +57,7 @@ const compositionBarsDefinition = {
     if (barCount === 0 || data.types.length === 0) return [];
     // A bar's axis position: its condition and its own label, so bars of one
     // condition sit together under it.
-    const grouped = data.bars.some(bar => bar.group !== '');
-    const x = grouped
+    const x = groupedBars(data)
       ? [data.bars.map(bar => escapeHtml(bar.group)), data.bars.map(bar => escapeHtml(bar.label))]
       : data.bars.map(bar => escapeHtml(bar.label));
     return data.types.map((type, typeIndex) => {
@@ -73,6 +76,18 @@ const compositionBarsDefinition = {
     });
   },
 
+  /**
+   * The light figure Plotly's automatic margins are read from before the
+   * bars are drawn (`PlotFactory.settleMargins`): the same bar axis and one
+   * bar a sample of its total, so the same value axis.
+   */
+  marginFigure(traces) {
+    if (traces.length === 0 || traces.some(trace => trace.type !== 'bar')) return null;
+    const totals = new Array(traces[0].y.length).fill(0);
+    for (const trace of traces) trace.y.forEach((value, bar) => { totals[bar] += value; });
+    return { traces: [{ type: 'bar', x: traces[0].x, y: totals, showlegend: false, hoverinfo: 'skip' }], layout: {} };
+  },
+
   buildLayout(composition, options) {
     if (showsStrips(composition, options)) return compositionStrips.buildLayout(composition.strips);
     const data = composition.bars;
@@ -81,7 +96,10 @@ const compositionBarsDefinition = {
     layout.barmode = 'stack';
     layout.bargap = 0.15;
     const many = data.bars.length > 12;
+    // The bars by their labels, numbers or not (samples "1", "2", …): Plotly makes an axis whose names are all
+    // numbers a linear one, and the bars would stand at those numbers.
     layout.xaxis = {
+      type: groupedBars(data) ? 'multicategory' : 'category',
       automargin: true,
       tickangle: data.bars.length > 8 ? -90 : 0,
       tickfont: { family: theme.fontFamily, size: many ? 8 : 10, color: theme.text }

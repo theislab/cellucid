@@ -83,7 +83,7 @@ import { CellRows } from '../assets/js/data/anndata/views/cell-subset.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { configureDecodePool, decodePoolStats } from '../assets/js/formats/io/decode-pool.js';
 import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
-import { mapping, minimalAnnData, openReader, sparse } from './helpers/anndata-store.mjs';
+import { dense, mapping, minimalAnnData, openReader, sparse } from './helpers/anndata-store.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
 import { createNodeDecodeWorker } from './helpers/node-decode-worker.mjs';
 import { EXPECTED, bitsOf, openFixture, readerOf, scopeOf, target, unpacked } from './helpers/compute-reads.mjs';
@@ -334,6 +334,20 @@ for (const file of ['own-order.h5ad', 'priority.zarr.zip', 'mudata.h5mu']) {
     await assert.rejects(call('varFlagCount', 'absent', { modality }), /does not exist/);
   });
 }
+
+test('a varm array is handed whole, a row a gene, in the type the array takes; one of another shape, or none, is refused', async t => {
+  const loadings = Float32Array.from({ length: 4 * 3 }, (_, at) => (at % 5) - 2.5 + at / 7);
+  const { reader } = await openReader(minimalAnnData({ nObs: 2, genes: ['a', 'b', 'c', 'd'], extra: { varm: mapping({ PCs: dense(loadings, [4, 3]) }) } }));
+  t.after(() => reader.close());
+  const signal = new AbortController().signal;
+  for (const type of ['f64', 'f32']) {
+    const given = target(type, 12, 3);
+    assert.deepEqual(await computeReads.fillVarmRows(reader, 'PCs', { target: given.handoff, signal }), { rows: 4, columns: 3 });
+    assert.deepEqual(Array.from(await given.taken()), Array.from(loadings), `as ${type}`);
+  }
+  await assert.rejects(computeReads.fillVarmRows(reader, 'PCs', { target: target('f64', 12, 4).handoff, signal }), /fills 4 rows of 3/);
+  await assert.rejects(computeReads.fillVarmRows(reader, 'absent', { target: target('f64', 12, 3).handoff, signal }), /varm\['absent'\] is no dense array/);
+});
 
 test('the cells a modality measured are mudata\'s, and a modality that measured every cell names none', async t => {
   const { call, expected } = await openFixture(t, 'mudata.h5mu');

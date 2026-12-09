@@ -278,6 +278,15 @@ test('a worker\'s part of the working set (a graph it builds) is counted by the 
   connection.disconnect();
   assert.equal(workingSetBytes(), 0);
   worker.resetMemoryModel();
+  // A reader that is not the shown dataset's (a reference) is named apart, against the same allowance.
+  const reference = connectMemoryWorker({ postMessage() {} }, { label: 'reference' });
+  reference.receive({ working: { arrays: MiB }, held: { adapterCache: 2 * MiB } });
+  assert.deepEqual(Object.keys(memoryReport().workingSet).filter(part => part.endsWith(': arrays')).map(part => part.split('-')[0]), ['reference']);
+  assert.deepEqual(Object.values(memoryReport().workerHeld), [{ adapterCache: 2 * MiB }]);
+  assert.equal(workingSetBytes(), MiB);
+  reference.disconnect();
+  assert.deepEqual(memoryReport().workerHeld, {});
+  assert.throws(() => connectMemoryWorker({ postMessage() {} }, { label: 'Reference 1' }), TypeError);
 });
 
 test('the browser\'s own measurement of an isolated page is advice: only a byte count moves the model, and nothing it does reaches whoever sets the open cells', async t => {

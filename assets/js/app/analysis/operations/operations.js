@@ -32,6 +32,7 @@ export const OperationType = {
   COMPUTE_STATISTICAL_TESTS: 'COMPUTE_STATISTICAL_TESTS',
   COMPUTE_ORDER_STATISTICS: 'COMPUTE_ORDER_STATISTICS',
   COMPUTE_HISTOGRAM_SAMPLES: 'COMPUTE_HISTOGRAM_SAMPLES',
+  COMPUTE_SCATTER_DENSITY: 'COMPUTE_SCATTER_DENSITY',
   COMPUTE_DENSITY_PLAN: 'COMPUTE_DENSITY_PLAN',
   COMPUTE_PAIRWISE_DISTANCES: 'COMPUTE_PAIRWISE_DISTANCES',
   COMPUTE_AGGLOMERATION: 'COMPUTE_AGGLOMERATION',
@@ -169,6 +170,14 @@ const Operations = {
     id: OperationType.COMPUTE_HISTOGRAM_SAMPLES,
     name: 'Compute Histogram Samples',
     description: 'Shared histogram bins and each page\'s representative sample',
+    workerCapable: true,
+    cpuCapable: true
+  },
+
+  [OperationType.COMPUTE_SCATTER_DENSITY]: {
+    id: OperationType.COMPUTE_SCATTER_DENSITY,
+    name: 'Compute Scatter Density',
+    description: 'A scatter page\'s density grid, the sample drawn over it and its trend line\'s band sums',
     workerCapable: true,
     cpuCapable: true
   },

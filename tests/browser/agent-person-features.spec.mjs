@@ -96,6 +96,32 @@ test.describe('agent: what a person does', () => {
       await expect(page.locator('.history-tour-bar')).toHaveCount(0);
       expect(resultJson((await callTool(page, 'history_tour_stop', {})).text)).toEqual({ stopped: false, head });
 
+      // Recording paused with a change: the tour first asks the paused card, as the panel's Tour does. While the
+      // person reads it the agent's call waits on them, not on work: the page is idle.
+      await page.evaluate(async field => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        await window._cellucidHistories.current().setRecording(false);
+        await getActions().dispatch('color.by', { field });
+      }, CELL_TYPE);
+      await queueReplies(page, [{ calls: [{ name: 'history_tour_start', args: {} }] }, { text: 'Done with history_tour_start.' }]);
+      await send(page, 'Please history_tour_start');
+      // The paused card: the app's question dialog, open.
+      const pausedCard = page.locator('dialog.confirm-dialog[open]');
+      await expect(pausedCard).toBeVisible();
+      // The page settles with the card still asking: a call that waited on work would hold idle() until it closes.
+      await page.evaluate(async () => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        await getActions().idle();
+      });
+      await expect(pausedCard, 'the call waits on the person while the card asks').toBeVisible();
+      await page.getByRole('button', { name: 'Discard and go' }).click();
+      await waitForTurnEnd(page);
+      const paused = await lastResult(page, 'history_tour_start');
+      expect(paused.isError, paused.text).toBe(false);
+      expect(resultJson(paused.text)).toMatchObject({ returns_to: head });
+      expect(resultJson((await callTool(page, 'history_tour_stop', {})).text)).toEqual({ stopped: true, head });
+      await page.evaluate(() => window._cellucidHistories.current().setRecording(true));
+
       const text = await callTool(page, 'history_report', { as: 'text' });
       const asText = resultJson(text.text);
       expect(asText).toMatchObject({ as: 'text', file: null, steps: tour.steps, pictures: 0 });

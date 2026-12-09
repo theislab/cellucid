@@ -77,7 +77,9 @@
  *   fetch an address its parameters name (`opensLinks`: a dataset's link)
  *   asks, by its implementation and before anything is requested, about an
  *   address the person has not seen in this tab (`ctx.confirmLink(address)`,
- *   the kind `unseen-link`). Any other answer an implementation awaits
+ *   the kind `unseen-link`); a link it keeps (`keepsLinks`) is put into its
+ *   public form before anything reads its parameters, so no access key is
+ *   recorded (`data/sources/link-read-targets.js`). Any other answer an implementation awaits
  *   of the person (a dialog of the page's own, the browser's file picker
  *   or permission prompt) it awaits through `ctx.waitOnPerson(answer)`, so
  *   its dispatch waits for the person meanwhile, as one the confirmer asks
@@ -119,10 +121,14 @@
 import { withDefaults } from './schema.js';
 import { MARKED_QUOTE, plainSentence } from './targets/names.js';
 import { isSteplessEffect } from './catalog.js';
-import { awaitWithSignal, cancel, cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { awaitWithSignal, cancel, cancelled, isAbortSignal, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { whileWaitingOnPerson } from '../../utils/person-wait.js';
+import { keptLinkOf } from '../../data/sources/link-read-targets.js';
+
+/** What a session's work is asked about beside what it publishes: what it fetches (`confirmIfNeeded`). */
+const FETCH_QUESTIONS = new Set(['unseen-link', 'large-download']);
 
 export const ACTION_ORIGINS = Object.freeze([
   'user', 'agent', 'host', 'session', 'replay', 'startup',
@@ -459,10 +465,13 @@ export function createActionDispatcher({ catalog }) {
     const askedNow = definition.confirm !== null && (definition.confirmAt === 'handler') === atHandler;
     // `kind`: a question the implementation asks of its own (an unseen link), not the definition's `confirm`.
     const confirm = kind ?? (askedNow ? definition.confirm : null);
-    // Only an agent is asked about every change; any other origin that is
-    // not a click in the page (a notebook, and a session, a replay or the
-    // start, which never publish) is asked before it publishes.
-    if (meta.origin !== 'agent' && confirm !== 'publishes') return null;
+    // Only an agent is asked about every change. A session's work (a result
+    // made from a recipe written elsewhere) is no choice of the person's of
+    // what this tab fetches: it is asked what it fetches (an address not
+    // seen in this tab, a download) and what it publishes. Any other origin
+    // that is not a click in the page (a notebook, a replay or the start,
+    // which never publish) is asked before it publishes.
+    if (meta.origin !== 'agent' && confirm !== 'publishes' && !(meta.origin === 'session' && FETCH_QUESTIONS.has(confirm))) return null;
     if (confirmer === null) {
       if (confirm === null) return null;
       throw new ActionRefused(
@@ -600,6 +609,17 @@ export function createActionDispatcher({ catalog }) {
   }
 
   /**
+   * The parameters with each link the action keeps in its public form
+   * (`keepsLinks`): what its step, recipe, label and code line are made of.
+   */
+  function linksKept(definition, params) {
+    if (definition.keepsLinks.length === 0) return params;
+    const kept = { ...params };
+    for (const key of definition.keepsLinks) if (typeof kept[key] === 'string') kept[key] = keptLinkOf(kept[key]);
+    return kept;
+  }
+
+  /**
    * Apply one action.
    * @param {string} type
    * @param {object} params
@@ -623,7 +643,7 @@ export function createActionDispatcher({ catalog }) {
     if (retired !== null) throw retired;
     const definition = catalog.check(type, params);
     const exactMeta = requireMeta(meta, chained);
-    const exactParams = withDefaults(definition.params, params);
+    const exactParams = linksKept(definition, withDefaults(definition.params, params));
     const implementation = implementations.get(type);
     if (implementation === undefined) {
       throw new ActionRefused(`"${definition.title}" is not available on this page yet`, {
@@ -1044,6 +1064,35 @@ export function createActionDispatcher({ catalog }) {
       return () => { if (implementations.get(type) === implementation) implementations.delete(type); };
     },
     provided: type => implementations.has(type),
+    /**
+     * The questions an action of `type` asks at its handler (`ctx.confirm`,
+     * `ctx.confirmLink`), for its work that runs outside any dispatch of it
+     * (a result made because a read asked for its values: `compute.make`'s
+     * work as a session's): asked, or not, by the same rule as a dispatch
+     * of `type` with `params` and `meta` (`confirmIfNeeded`), so who is
+     * asked is decided by its origin alone. Each question is asked under the
+     * signal of the work that asks it (`{signal}`, given with each: that
+     * work stopped, the question ends), there being no dispatch whose signal
+     * it could take. Each rejects with the refusal when declined.
+     * @param {string} type
+     * @param {object} params
+     * @param {{origin?: string}} meta
+     * @returns {{confirm: (detail: string|null, asking: {signal: AbortSignal}) => Promise<unknown>, confirmLink: (address: string, asking: {signal: AbortSignal}) => Promise<unknown>}}
+     */
+    askersOf(type, params, meta) {
+      const definition = catalog.check(type, params);
+      const exactMeta = requireMeta(meta);
+      const exactParams = linksKept(definition, withDefaults(definition.params, params));
+      // Its own work record: the person's answer is awaited by whoever awaits the question, no dispatch.
+      const work = { definition, meta: exactMeta, controller: null, asking: 0, preparing: false, requiring: null, planned: null };
+      const asked = asker => (question, asking) => {
+        if (!isAbortSignal(asking?.signal)) {
+          return Promise.reject(new TypeError('A question asked outside a dispatch is asked under the signal of the work that asks it ({signal})'));
+        }
+        return asker(definition, exactParams, exactMeta, asking.signal, work)(question);
+      };
+      return Object.freeze({ confirm: asked(askerFor), confirmLink: asked(linkAskerFor) });
+    },
     /**
      * What an action of `type` would do, estimated by the owner of its
      * state from what this page measured (`{ms, bytes, what}`: the time it

@@ -12,13 +12,13 @@
  * `resolve`, `chain`, `elements` and `summary` answer is said in
  * `./neighbors.js`.
  *
- * **Sized by what it reads** (`sizedBy`): the table holds a row a category
- * of the labeling and a column a category of the reference up to the last
- * one a cell holds (each labeling's largest code), so the chain's buffers
- * are known once both labelings' codes are; categories past it hold no cell
- * and match nothing, which the record says of them. Until then a price takes
- * each labeling at `√cells` categories, about what a clustering of them
- * gives.
+ * **Sized by its labelings' categories** (`shape.labelings`, by role): the
+ * table holds a row a category of the labeling and a column a category of
+ * the reference; a category no cell of the scope holds is a row or a column
+ * of zeros, which the scores and the matching leave out (the program reads
+ * the categories present) and the record says matches nothing. A labeling a
+ * step of the same run makes is taken at `√cells` categories, about what a
+ * clustering of them gives, until it is stored.
  *
  * @module app/compute/kernels/label-agreement
  */
@@ -26,59 +26,22 @@
 import { shapeOf } from '../../../numerics/program.js';
 import { LABEL_AGREEMENT, MATCHINGS } from '../../../numerics/programs/label-agreement.js';
 
-/**
- * What sizing a run takes a cell on the page before this page measured one
- * (`sizedBy.measured`): both labelings' codes copied for the scope's cells
- * and each one's largest found, one typed pass each (developer doc 40,
- * labeling agreement; Chromium at Suo).
- */
-const SIZING_CELL_NS = 6;
-
-/** The categories of each labeling a run is laid out for: up to each one's last held (`shape.sized`), else an estimate. */
+/** The categories of each labeling a run is laid out for: its categories (`shape.labelings`), else an estimate. */
 function classesOf(shape) {
-  if (shape.sized !== null && shape.sized !== undefined) return shape.sized;
+  const { labels, reference } = shape.labelings;
   const estimate = Math.max(1, Math.round(Math.sqrt(shape.cells)));
-  return { classes: estimate, referenceClasses: estimate };
+  return { classes: labels?.categories ?? estimate, referenceClasses: reference?.categories ?? estimate };
 }
 
 /** The program's own parameters from a recipe's and the categories laid out. */
 const programParams = (params, { classes, referenceClasses }) => ({ classes, referenceClasses, matching: MATCHINGS.indexOf(params.matching) });
 
-/** One more than the largest code of a labeling (−1 for none): the categories up to the last a cell holds. */
-function heldCategories(codes) {
-  let largest = -1;
-  for (let cell = 0; cell < codes.length; cell++) if (codes[cell] > largest) largest = codes[cell];
-  return largest + 1;
-}
-
 export const LABEL_AGREEMENT_KERNEL = Object.freeze({
   programs: Object.freeze([LABEL_AGREEMENT]),
 
   /**
-   * The inputs whose values size the chain (both labelings' codes), and the
-   * categories each holds up to its last (module overview), in one step.
-   */
-  sizedBy: Object.freeze({
-    roles: Object.freeze(['labels', 'reference']),
-    /**
-     * @param {{cells: number}} shape
-     * @param {{labels: Int32Array|null, reference: Int32Array|null}} read - In the scope's order
-     * @returns {Generator<undefined, {classes: number, referenceClasses: number}, void>}
-     */
-    *sizes(shape, read) {
-      const classes = heldCategories(read.labels ?? new Int32Array(0));
-      yield;
-      return { classes, referenceClasses: heldCategories(read.reference ?? new Int32Array(0)) };
-    },
-    /** How a sizing is priced (`price.js` `sizingMs`): one series, its time a cell before one is measured. */
-    measured() {
-      return { series: 'codes', cellNs: SIZING_CELL_NS };
-    },
-  }),
-
-  /**
    * @param {{labels: string, reference: string, matching: string}} params - The method's options
-   * @param {{cells: number, sized?: {classes: number, referenceClasses: number}|null}} shape
+   * @param {{cells: number, labelings: {labels: {categories: number|null}|null, reference: {categories: number|null}|null}}} shape
    * @returns {{params: Object, seed: null, columns: {}}}
    */
   resolve(params, shape) {
@@ -90,7 +53,7 @@ export const LABEL_AGREEMENT_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, sized?: {classes: number, referenceClasses: number}|null}} shape
+   * @param {{cells: number, labelings: {labels: {categories: number|null}|null, reference: {categories: number|null}|null}}} shape
    */
   chain(resolved, shape) {
     const n = shape.cells;
@@ -109,8 +72,8 @@ export const LABEL_AGREEMENT_KERNEL = Object.freeze({
    * Each cell's flag (masked where it lacks either label), and the record:
    * the scores, the matching, each category of the labeling with its match
    * ("" for none), the cells that agree and the table, by both labelings'
-   * categories as the run read them (a category past the last a cell holds
-   * a row or a column of zeros).
+   * categories as the run read them (a category no cell holds a row or a
+   * column of zeros).
    *
    * @param {{resolved: {params: Object}, arrays: Record<string, Record<string, any>>, read: Record<string, Int32Array|Uint8Array>,
    *   filled: Record<string, Record<string, any>>, summaries: Array<Record<string, number>>}} made
@@ -189,7 +152,7 @@ function exampleRun(rng, { n, classes, held, referenceClasses, missing = true })
   const labels = Int32Array.from({ length: n }, (_, cell) => (missing && cell % 13 === 9 ? -1 : rng.below(5) === 0 ? rng.below(held) : (cell % referenceClasses) % held));
   const names = (count, prefix) => Array.from({ length: count }, (_, code) => `${prefix}${code}`);
   return {
-    shape: { cells: n, sized: { classes: heldCategories(labels), referenceClasses: heldCategories(reference) } },
+    shape: { cells: n, labelings: { labels: { key: 'leiden', categories: classes }, reference: { key: 'cell_type', categories: referenceClasses } } },
     inputs: {
       labels: { key: 'leiden', parts: { codes: labels }, answers: { codes: { categories: names(classes, 'c') } } },
       reference: { key: 'cell_type', parts: { codes: reference }, answers: { codes: { categories: names(referenceClasses, 'type ') } } },

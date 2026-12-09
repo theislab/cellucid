@@ -8,11 +8,12 @@
  * position (data coordinates compared with `Object.is`, and the SVG path's
  * pixel translation equal to the axis `c2p` of the layer's position), the same
  * hovered point and hover text, an image in each points group instead of
- * paths, and that image in an SVG export. The volcano's genes and a scatter
- * plot that asks for the layer (`pointLayer`, colored on a scale) are drawn
- * from their values, which Plotly never holds: each is painted where and in
- * the color Plotly's SVG point of the same value is, and hovered as Plotly
- * hovers it (`helpers/point-layer-held.mjs`); a reference line's hover answers
+ * paths, and that image in an SVG export. The volcano's genes, a scatter
+ * plot that asks for the layer (`pointLayer`, colored on a scale) and the dot
+ * plot's dots (each of its own size, outlined) are drawn from their values,
+ * which Plotly never holds: each is painted where and in the color Plotly's
+ * SVG point of the same value is, at its size, and hovered as Plotly hovers it
+ * (`helpers/point-layer-held.mjs`); a reference line's hover answers
  * along its whole length, on a log axis and over a histogram's bars. A plot
  * whose point images cannot be drawn (their worker fails) fails its render
  * saying why, leaves no rejection unhandled (Plotly is never handed one), and
@@ -241,6 +242,57 @@ test('the volcano paints every gene from its values where and in the color Plotl
     const after = await held('threshold change');
     const failures = [...before.failures, ...after.failures];
     if (after.href === before.href) failures.push('the point image was not redrawn after the colors changed');
+    for (const div of divs) { Plotly.purge(div); div.remove(); }
+    return { failures };
+  });
+  expect(report.failures).toEqual([]);
+});
+
+test('the dot plot paints every dot at its own size, in the color and with the outline Plotly would, and hovers it as Plotly would', async ({ page }) => {
+  test.setTimeout(120_000);
+  await openPlotHarness(page);
+  const report = await page.evaluate(async () => {
+    const dotplot = (await import('/assets/js/app/analysis/plots/types/dotplot.js')).default;
+    const { createMinimalPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plot-base.js');
+    const { heldToPlotly } = await import('/tests/browser/helpers/point-layer-held.mjs');
+    const { getPlotTheme } = await import('/assets/js/app/analysis/shared/plot-theme.js');
+    const Plotly = await createMinimalPlotly();
+    await document.fonts.load(`10px ${getPlotTheme().fontFamily}`);
+    let state = 31;
+    const random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+    const genes = Array.from({ length: 14 }, (_, i) => `Gene${i}`);
+    const groups = Array.from({ length: 9 }, (_, i) => `Group ${i}`);
+    const n = genes.length * groups.length;
+    // Fractions from none to all; colors on the scale, a few with none.
+    const fraction = Float64Array.from({ length: n }, (_, i) => (i % 17 === 0 ? 0 : random()));
+    const color = Float64Array.from({ length: n }, (_, i) => (i % 19 === 0 ? Number.NaN : random() * 3 - 1));
+    const data = {
+      genes, geneSets: [{ name: 'genes', start: 0, end: genes.length }], groups, cellCounts: groups.map(() => 500),
+      measured: new Uint32Array(n).fill(500), color, fraction, mean: Float64Array.from(color, value => value + 2),
+      colorLabel: 'Mean expression', colorMap: 'Reds', maxDotSize: 'auto', cellSizePx: 40, layout: 'dot',
+      bins: 0, range: new Float64Array(0), density: new Float64Array(0), swap: false, showSingleSetName: true,
+    };
+    const host = document.getElementById('plot-host');
+    const divs = [0, 1].map(() => {
+      const div = document.createElement('div');
+      div.style.cssText = 'width:760px;height:560px;display:inline-block';
+      host.appendChild(div);
+      return div;
+    });
+    const [mine, theirs] = divs;
+    await dotplot.render(data, {}, mine);
+    // The dots as Plotly's own trace: every position, size, color and text at its place.
+    const { _cellucidPointLayer, _cellucidPoints, ...dots } = mine.data[0];
+    await Plotly.newPlot(theirs, [{ ...dots, x: Array.from(_cellucidPoints.x), y: Array.from(_cellucidPoints.y) }, ...mine.data.slice(1)],
+      structuredClone(mine.layout), getPlotlyConfig());
+    const { failures } = await heldToPlotly({
+      Plotly, mine, theirs, random, label: 'dot plot',
+      valueIndexOf: at => at,
+      names: (text, i) => text.includes(genes[Math.floor(i / groups.length)]) && text.includes(groups[i % groups.length]),
+    });
     for (const div of divs) { Plotly.purge(div); div.remove(); }
     return { failures };
   });

@@ -45,6 +45,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { methodAction } from '../assets/js/app/actions/definitions/compute.js';
 import { runChain } from '../assets/js/app/compute/chain.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { createLanding, shownElements } from '../assets/js/app/compute/landing.js';
@@ -66,6 +67,7 @@ import { SLAB_BYTES } from '../assets/js/data/anndata/values.js';
 import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { SLOT_ENTRIES, passPlan } from '../assets/js/numerics/pass/cuts.js';
 import { KRYLOV_STEPS } from '../assets/js/numerics/programs/pca-krylov.js';
+import { USUAL_GENES } from '../assets/js/numerics/programs/hvg-flavors.js';
 import { loadPrograms } from '../assets/js/numerics/programs/index.js';
 import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
@@ -74,11 +76,11 @@ import { array, sparse } from './helpers/anndata-store.mjs';
 import { memoryAllowanceBytes, memoryReport, onMemoryChange, setWorkingSet } from '../assets/js/data/memory-budget.js';
 import { awaitWithSignal, isCancellation } from '../assets/js/utils/abort.js';
 import {
-  DATASET_KEY, GROUPS, LATENT, heard, idOf, keptIds, loadFieldsOf, openComputePage, palantirPricedTightest, plantedDataset, plantedLatent, readElement, stepsOf,
+  DATASET_KEY, GROUPS, LATENT, heard, idOf, keptIds, loadFieldsOf, openComputePage, palantirPricedTightest, plantedDataset, plantedLatent, readElement, referencesOf, stepsOf,
 } from './helpers/compute-page.mjs';
 import { PASS_GENES, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts } from './helpers/compute-counts.mjs';
-import { TOTALS_METHOD, runOnLatent } from './helpers/compute-run.mjs';
-import { EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { TOTALS_METHOD, installPassMethod, runOnLatent } from './helpers/compute-run.mjs';
+import { EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 import { closesSettled } from './helpers/engine-events.mjs';
 import { standStillClock } from './helpers/page-clock.mjs';
 import { until } from './helpers/until.mjs';
@@ -1140,7 +1142,7 @@ test('a plan reads every kind of input: the mapped matrix, every cell together, 
     assert.deepEqual(last.feeds, { metrics: { method: 1, output: 'labels' } }, 'read where the run makes it');
     assert.deepEqual(last.shape, {
       cells: page.n, expression: { genes: 2, selected: 2, entries: 3 * page.n, orientation: 'cells', holdsCounts: false, varAxis: 'var' },
-      target_sum: 10_000, totals: { source: 'summed' }, log1p: null, labeling: null, genesSelected: 2, families: 1, result: { roles: ['labels'] },
+      target_sum: 10_000, totals: { source: 'summed' }, log1p: null, labelings: { groups: null }, genesSelected: 2, families: 1, result: { roles: ['labels'] },
       // The root as a category's earliest cell, found when it runs; the pseudotime of no lineages.
       cell: { field: 'cell_type', category: GROUPS[0], code: 0, cells: page.n / GROUPS.length, row: -1 }, categories: null,
       pseudotime: { key: `${LATENT.key}[0]`, lineages: null, weights: null },
@@ -1189,7 +1191,7 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   assert.deepEqual(own.recipe.inputs.find(input => input.role === 'graph').directed, true);
   assert.equal(own.shape.distances, true);
   // The groups left to Automatic are a clustering by its name; a field named is read; the sizes follow its key.
-  assert.deepEqual(own.shape.labeling, { key: 'leiden', categories: 2 });
+  assert.deepEqual(own.shape.labelings.groups, { key: 'leiden', categories: 2 });
   assert.deepEqual(own.keys, { paga: 'paga', sizes: 'leiden_sizes' });
   assert.deepEqual((await plan({ groups: 'cell_type' }))[0].keys, { paga: 'paga', sizes: 'cell_type_sizes' });
   assert.equal((await plan({ groups: 'cell_type' }))[0].recipe.params.groups, 'cell_type');
@@ -1200,7 +1202,7 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   assert.deepEqual(symmetric.inputs.graph, { slot: 'obsp', key: 'connectivities', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false });
   assert.equal(symmetric.shape.distances, false);
   assert.equal(symmetric.recipe.params.counted, 'symmetric');
-  assert.deepEqual(symmetric.shape.labeling, { key: 'cell_type', categories: GROUPS.length }, 'no clustering by its name: the first categorical field');
+  assert.deepEqual(symmetric.shape.labelings.groups, { key: 'cell_type', categories: GROUPS.length }, 'no clustering by its name: the first categorical field');
 
   // No graph and no field to group the cells by: one neighbors run, the clusters of its graph, PAGA by them on its distances.
   const bare = await openComputePage(t, { dataset: { categorical: false } });
@@ -1211,13 +1213,29 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   assert.deepEqual(made.feeds, { graph: { method: 0, output: 'distances' }, groups: { method: 1, output: 'labels' } });
   assert.deepEqual(made.inputs.graph, { slot: 'obsp', key: neighbors.keys.distances, modality: null, from: { result: neighbors.id }, columns: null, directed: true, ownRows: false });
   // Its categories are known once Leiden is stored: the plan made then is another step, read from what was stored.
-  assert.deepEqual(made.shape.labeling, { key: 'leiden', categories: null });
-  assert.notEqual(planSignature({ ...made, shape: { ...made.shape, labeling: { key: 'leiden', categories: 5 } } }), planSignature(made));
+  assert.deepEqual(made.shape.labelings.groups, { key: 'leiden', categories: null });
+  assert.notEqual(planSignature({ ...made, shape: { ...made.shape, labelings: { groups: { key: 'leiden', categories: 5 } } } }), planSignature(made));
 
   // A computed neighbors result: its own distances.
   const result = await bare.act('compute.neighbors', {});
   const [after] = (await pagaPlans(bare)()).slice(-1);
   assert.deepEqual(after.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { result: result.result }, columns: null, directed: true, ownRows: true });
+});
+
+test('a method that reads two labelings is told each by its role, and its plan is another once either one\'s categories change', async t => {
+  const page = await openComputePage(t, { dataset: { labels: true } });
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const agreement = methodOf('label-agreement');
+  const [plan] = await resolver.runPlans(agreement, { ...agreement.options.defaults(), labels: 'leiden', reference: 'cell_type' }, { pricing: true });
+  assert.deepEqual(plan.shape.labelings, { labels: { key: 'leiden', categories: 2 }, reference: { key: 'cell_type', categories: GROUPS.length } });
+  // Its chain is laid out by both: a row a category of the labeling, a column a category of the reference.
+  const { params } = agreement.kernel.chain(plan.resolved, plan.shape).steps[0];
+  assert.deepEqual([params.classes, params.referenceClasses], [2, GROUPS.length]);
+  // A forecast step is taken by the plan made at its turn only where both labelings' categories are the same.
+  for (const role of ['labels', 'reference']) {
+    const other = { ...plan, shape: { ...plan.shape, labelings: { ...plan.shape.labelings, [role]: { ...plan.shape.labelings[role], categories: 9 } } } };
+    assert.notEqual(planSignature(other), planSignature(plan), `the ${role}' categories`);
+  }
 });
 
 test('a plan reads a labeling named or by its name, a result named or found, and refuses what is not there naming what is', async t => {
@@ -1228,7 +1246,7 @@ test('a plan reads a labeling named or by its name, a result named or found, and
   assert.equal(own.method.id, 'example-set');
   assert.deepEqual(own.inputs.metrics, { slot: 'obs', key: 'leiden', modality: null, from: { file: DATASET_KEY }, columns: null, keys: { labels: 'leiden' }, resultModality: null, ownRows: false });
   assert.deepEqual(own.inputs.groups, { slot: 'obs', key: 'cell_type', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false });
-  assert.deepEqual(own.shape.labeling, { key: 'cell_type', categories: 4 });
+  assert.deepEqual(own.shape.labelings.groups, { key: 'cell_type', categories: 4 });
   // A field whose categories are not known yet (its values not read) is read for them before the plan sizes a run.
   const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
   const { categories, categoryCount } = field;
@@ -1245,7 +1263,7 @@ test('a plan reads a labeling named or by its name, a result named or found, and
   const [unread] = await plan({ groupby: 'cell_type' }, { pricing: true });
   page.state.ensureFieldLoaded = load;
   assert.deepEqual(loaded, ['cell_type']);
-  assert.deepEqual(unread.shape.labeling, { key: 'cell_type', categories: 4 });
+  assert.deepEqual(unread.shape.labelings.groups, { key: 'cell_type', categories: 4 });
   await assert.rejects(plan({ groupby: 'absent' }, { pricing: true }), /There is no obs field "absent".*"cell_type"/);
   await assert.rejects(plan({ mask: 'hv' }, { pricing: true }), /There is no gene column "hv" in var/);
   await assert.rejects(plan({ matrix: 'raw' }, { pricing: true }), /no expression matrix "raw"; its matrices are "X"/);
@@ -1572,6 +1590,27 @@ test('a run\'s chain stops before a plan whose pass reads a gene selection an ea
   assert.deepEqual(chainSplit([plan(reader), plan(plain, { rep: { method: 0, output: 'latent' } })]).later, []);
 });
 
+test('a pass over a gene selection an earlier plan of the run makes is priced over the genes it marks at most, of a gene-major matrix whose genes holding an entry outnumber them', async t => {
+  // Every gene holds an entry, and there are more of them than the gene selection PCA makes first marks.
+  const n = 40;
+  const G = USUAL_GENES + 100;
+  const indptr = [0];
+  const indices = [];
+  const data = [];
+  for (let gene = 0; gene < G; gene++) {
+    for (let cell = gene % 3; cell < n; cell += 3) {
+      indices.push(cell);
+      data.push(1 + ((cell + gene) % 4));
+    }
+    indptr.push(indices.length);
+  }
+  const X = sparse({ format: 'csc', indptr: Int32Array.from(indptr), indices: Int32Array.from(indices), data: Float32Array.from(data), shape: [n, G] });
+  const page = await openComputePage(t, { dataset: { n, X, genes: Array.from({ length: G }, (_, gene) => `GENE${gene}`) } });
+  const price = await page.compute.priceRun('compute.pca', {});
+  assert.deepEqual(price.steps.map(step => [step.method, step.why]), [['highly-variable-genes', 'needs'], ['pca', 'asked']]);
+  assert.ok(price.ms > 0, `priced: ${price.ms} ms`);
+});
+
 test('a latent a step of the run makes is read through a copy by neighbors, which permute it, and by a UMAP that reads fewer of its columns', () => {
   const neighbors = methodOf('neighbors');
   const umap = methodOf('umap');
@@ -1735,4 +1774,43 @@ test('a form needs a root before a price is asked, then a pseudotime where the d
   assert.deepEqual(order({ automatic: 'sample' }), ['donor', 'sample_ID', 'batch', 'cell_type', 'leiden']);
   assert.deepEqual(order({ explicitNone: { label: 'One sample', means: 'the cells are one sample' } }), order({ automatic: 'sample' }));
   assert.deepEqual(order({ automatic: 'cluster' }), ['cell_type', 'batch', 'leiden', 'sample_ID', 'donor']);
+});
+
+test('a method that reads a reference opens it at its plan: a link an agent names that the person has not seen asked about once, before anything is requested; its download asked about once its size is known; let go when refused', async t => {
+  const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
+  const address = 'https://reference.example/atlas.zarr';
+  const references = referencesOf(t, { [address]: { dataset: { n: 120 }, link: { latencyMs: 40, bytesPerMs: 1000, backgroundConcurrency: 4, protocol: 'h2' } } });
+  const page = await openComputePage(t, { extra: [methodAction(method)] });
+  const seen = new Set();
+  const mapping = installPassMethod(page, method, DATASET_KEY, { references, addressSeen: async text => seen.has(text) });
+  t.after(() => mapping.remove());
+  const questions = [];
+  const answers = { 'unseen-link': false, 'large-download': false };
+  page.dispatcher.setConfirmer(question => {
+    if (question.stage === 'start') return true;
+    questions.push([question.confirm, references.acquired.length]);
+    return answers[question.confirm];
+  });
+  const agent = { origin: 'agent', agent: 'Claude' };
+  const params = { reference: address, reference_labels: 'cell_type' };
+  const declined = error => error instanceof ActionRefused && error.code === 'declined';
+  // Declined: the address is never requested.
+  await assert.rejects(mapping.act(params, agent), declined);
+  assert.deepEqual(questions, [['unseen-link', 0]]);
+  // Allowed: asked once, then opened, its download asked about with what it reads; declined there, it is let go.
+  questions.length = 0;
+  answers['unseen-link'] = true;
+  await assert.rejects(mapping.act(params, agent), declined);
+  assert.deepEqual(questions, [['unseen-link', 0], ['large-download', 1]]);
+  const [{ options, lease }] = references.acquired;
+  assert.equal(options.origin, 'agent');
+  assert.equal(typeof options.waitOnPerson, 'function');
+  assert.equal(options.choose, null);
+  assert.equal(lease.released, true);
+  // An address the person has seen in this tab is not asked about; its download still is.
+  questions.length = 0;
+  seen.add(address);
+  await assert.rejects(mapping.act(params, agent), declined);
+  assert.deepEqual(questions, [['large-download', 2]]);
+  assert.ok(references.acquired.every(each => each.lease.released));
 });

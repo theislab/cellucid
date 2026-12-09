@@ -77,6 +77,10 @@ const barplotDefinition = {
   name: 'Bar plot',
   description: 'Compare categorical distributions across pages',
   supportedTypes: ['categorical'],
+  // Its pages' labels are counted before the draw (`PlotFactory.countCategoriesBeforeDraw`).
+  countsCategories: true,
+  // What one mark stands for (`plot-picture.js` `marksOf`): a bar is a category's count of cells.
+  marks: 'groups',
   supportedLayouts: ['side-by-side', 'grouped', 'stacked', 'overlay'],
 
   defaultOptions: {

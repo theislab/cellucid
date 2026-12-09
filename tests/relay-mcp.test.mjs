@@ -12,6 +12,7 @@ import worker, { RelayApproval, RelayPairing } from '../relay/worker.js';
 import { RELAY_BUNDLE } from '../relay/generated/bundle.js';
 import { resultDataText } from '../assets/js/app/agent/bridge/relay-protocol.js';
 import { TAB_CALL_WAIT_MS, TAB_RECONNECT_WAIT_MS } from '../relay/pairing.js';
+import { viewAppListing } from '../relay/view-app.js';
 import { installWorkersRuntime, relayEnvironment } from './helpers/relay-runtime.mjs';
 import {
   APP_ORIGIN,
@@ -91,10 +92,10 @@ test('the view card is an MCP App: listed, read as HTML with its wishes to the h
   const { env, token } = await connected();
   const view = RELAY_BUNDLE.protocol.viewApp;
   const listed = await rpc(env, token, { jsonrpc: '2.0', id: 1, method: 'resources/list' });
-  assert.deepEqual(listed.body.result.resources, [{
-    uri: 'ui://cellucid/view', name: 'cellucid-view', title: 'Cellucid view',
-    description: 'A picture of the person\'s Cellucid view, with Refresh and Open in Cellucid.', mimeType: 'text/html;profile=mcp-app',
-  }]);
+  assert.deepEqual(listed.body.result.resources, [viewAppListing()]);
+  assert.deepEqual(listed.body.result.resources.map(({ uri, name, mimeType }) => ({ uri, name, mimeType })), [
+    { uri: 'ui://cellucid/view', name: 'cellucid-view', mimeType: 'text/html;profile=mcp-app' },
+  ]);
   assert.deepEqual((await rpc(env, token, { jsonrpc: '2.0', id: 2, method: 'resources/templates/list' })).body.result, { resourceTemplates: [] });
   const read = (await rpc(env, token, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: view.uri } })).body.result;
   assert.equal(read.contents.length, 1);

@@ -19,15 +19,19 @@ import { CancellableJob } from '../../assets/js/app/jobs/cancellable-job.js';
 import { forgetMeasured } from '../../assets/js/app/compute/price.js';
 import { indexOf } from '../../assets/js/app/compute/computed-value.js';
 import { getNotificationCenter } from '../../assets/js/app/notification-center.js';
+import { referenceCellsRequestOf } from '../../assets/js/app/compute/reference.js';
 import { createComputedDomain } from '../../assets/js/app/state/domains/computed.js';
 import { forgetGangWorkers } from '../../assets/js/app/worker-pool/frame-watch.js';
 import { forgetKernelRuns } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { getWorkerPool } from '../../assets/js/app/worker-pool/worker-pool.js';
+import { AnnDataReaderClient } from '../../assets/js/data/anndata-reader-client.js';
+import { BaseAnnDataAdapter } from '../../assets/js/data/base-anndata-adapter.js';
 import { categoricalStorageForCount } from '../../assets/js/data/categorical-storage-contract.js';
 import { createCellIdentity } from '../../assets/js/data/cell-identity.js';
 import { keptCatalog } from '../../assets/js/data/kept/catalog.js';
 import { memoryReport, resetMemoryModel, setWorkingSet } from '../../assets/js/data/memory-budget.js';
 import { holdMachine } from '../../assets/js/utils/machine.js';
+import { publicLink } from '../../assets/js/formats/io/link-credentials.js';
 import { makePage } from '../history-fake-page.mjs';
 import { annData, array, categorical, dense, group, mapping, minimalAnnData, sparse, stringFrame } from './anndata-store.mjs';
 import { openComputedPage } from './computed-page.mjs';
@@ -222,10 +226,11 @@ export function adtMeasured(n, count) {
  *   starting view is applied)
  * @returns {Promise<Object>} The computed page, with `dispatcher`, `history`, `compute`, `act` (an action's
  *   outcome), `step` (the step it made), `fake` (the fake page the history's other domains are held by,
- *   `history-fake-page.mjs`: what a toy action of a test changes) and `offers` (what each finished run's
- *   notification offered: `{message, label, run}`)
+ *   `history-fake-page.mjs`: what a toy action of a test changes), `offers` (what each finished run's
+ *   notification offered: `{message, label, run}`) and `openDataset(key)` (the data source says another dataset,
+ *   named `key`, is open: what Compute hears of it)
  */
-export async function openComputePage(t, { isolated = true, extra = [], provide = () => {}, dataset = {}, source = null, pool = undefined, owners = {}, started = true } = {}) {
+export async function openComputePage(t, { isolated = true, extra = [], provide = () => {}, dataset = {}, source = null, pool = undefined, owners = {}, started = true, references = null, addressSeen = undefined } = {}) {
   installPoolWorkers(t);
   const before = Object.getOwnPropertyDescriptor(globalThis, 'crossOriginIsolated');
   Object.defineProperty(globalThis, 'crossOriginIsolated', { configurable: true, value: isolated });
@@ -253,6 +258,9 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
   let history = null;
   let compute = null;
   const offers = [];
+  // What names the dataset open, and who hears another opened (`openDataset`), as the page's data source tells them.
+  let datasetKey = DATASET_KEY;
+  const datasetListeners = new Set();
   const made = await makePage({
     pool,
     started,
@@ -262,7 +270,11 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
     provide: dispatcher => {
       compute = installCompute({
         actions: dispatcher, state: page.state, viewer, computed: page.computed,
-        getAdapter: () => page.adapter, getHistory: () => history, datasetKey: () => DATASET_KEY,
+        getAdapter: () => page.adapter, getHistory: () => history, datasetKey: () => datasetKey, references, addressSeen,
+        onDatasetChange: listener => {
+          datasetListeners.add(listener);
+          return () => datasetListeners.delete(listener);
+        },
         // A page without a document shows no notification: the job is the product's, told to show none. What a
         // finished run's notification offers (a result that was not shown: Show) is kept for a test to press, and
         // answered with its card's id, as the cards answer.
@@ -285,7 +297,12 @@ export async function openComputePage(t, { isolated = true, extra = [], provide 
     if (before === undefined) delete globalThis.crossOriginIsolated;
     else Object.defineProperty(globalThis, 'crossOriginIsolated', before);
   });
-  return { ...page, fake: made.page, dispatcher: made.dispatcher, history, compute, offers, viewer, act: made.act, step: made.step };
+  /** The page's data source says the dataset `key` names is open now (its listeners told). */
+  const openDataset = key => {
+    datasetKey = key;
+    for (const listener of datasetListeners) listener();
+  };
+  return { ...page, fake: made.page, dispatcher: made.dispatcher, history, compute, offers, viewer, act: made.act, step: made.step, openDataset };
 }
 
 /**
@@ -381,3 +398,137 @@ export const readElement = (page, id, slot, key, modality = null) => page.adapte
 
 /** The id of the mounted result that wrote the element `name` (`slot/key`). */
 export const idOf = (page, name) => indexOf(page.computed.value()).byKey.get(name).result.id;
+
+/** The link a reader measures of a file of this machine (`AnnDataReaderClient.linkMeasurement`). */
+export const LOCAL_LINK = Object.freeze({ latencyMs: 0, bytesPerMs: null, backgroundConcurrency: 1, protocol: null });
+
+/**
+ * A planted dataset open as a reference is (`app/compute/reference.js`): in
+ * a reader of its own at the share of its cells `cells` asks
+ * (`reference_cells`), held by one holder of the lease's shape. `link`: what
+ * its reader measured of its link (`LOCAL_LINK`: a file of this machine).
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{dataset?: object, source?: object|null, cells?: number|null, key?: string, title?: string, link?: object|null}} [options] -
+ *   `source`: a dataset of its own (a folder a person picked) instead of the planted one
+ * @returns {Promise<Object>} The holder, with `opened`: how many holders were handed out
+ */
+export async function openReferenceLease(t, { dataset = {}, source = null, cells = null, key = 'sample:planted', title = 'Planted reference', link = LOCAL_LINK } = {}) {
+  const client = new AnnDataReaderClient();
+  t.after(() => client.close());
+  await client.open(source ?? plantedDataset(dataset), { reference: { cellSubset: referenceCellsRequestOf(cells) } });
+  const adapter = new BaseAnnDataAdapter(client);
+  await adapter.initialize({ firstView: false });
+  let released = false;
+  return {
+    key: `${key}|cells:${cells ?? 'all'}|modality:auto`,
+    identity: Object.freeze({ id: key, version: null, persists: true }),
+    digest: `digest-of-${key}`,
+    title,
+    description: Object.freeze({ nObs: client.nObs }),
+    adapter,
+    client,
+    link: () => link,
+    scopeOf: async subset => client.defineScope(subset),
+    release() { released = true; },
+    get released() { return released; },
+  };
+}
+
+/**
+ * References of planted datasets as a run takes them (`createReferences`'
+ * `resolve`, `acquire`, `peek`): each name a planted dataset (`datasets`,
+ * by the name `reference` gives; with `link`, one over a link), opened at
+ * the share its params ask, and each acquired with what it was asked
+ * (`acquired`). As `createReferences` holds them: the holders of one
+ * reference share its reader while any holds it, and the page keeps the last
+ * one a run mapped onto (`keepLast`, `letGo`, `forDataset`, `kept`), let go
+ * when another is opened; once no one holds it, the next acquire opens it
+ * again (`opened` counts the openings).
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Record<string, {dataset?: object, source?: object|null, link?: object|null}>} datasets - `source`: a dataset of
+ *   its own (a folder a person picked) instead of the planted one
+ */
+export function referencesOf(t, datasets) {
+  /** Each acquired: `{params, options, lease}`. */
+  const acquired = [];
+  const kindOf = name => (datasets[name]?.link === undefined ? 'sample' : 'link');
+  // A link is keyed and titled by its public form, as `createReferences` keys it.
+  const where = name => `${kindOf(name)}:${kindOf(name) === 'link' ? publicLink(name) : name}`;
+  const resolve = async params => {
+    if (datasets[params.reference] === undefined) throw new Error(`No planted reference is named ${params.reference}.`);
+    const kind = kindOf(params.reference);
+    return { resolved: { kind, value: params.reference }, key: `${where(params.reference)}|cells:${params.reference_cells ?? 'all'}|modality:auto` };
+  };
+  const open = params => openReferenceLease(t, {
+    dataset: datasets[params.reference].dataset ?? {}, source: datasets[params.reference].source ?? null, cells: params.reference_cells ?? null, key: where(params.reference),
+    title: kindOf(params.reference) === 'link' ? publicLink(params.reference) : params.reference, link: datasets[params.reference].link ?? LOCAL_LINK,
+  });
+  /** Each reference open, by its key: its opening and how many hold it. */
+  const readers = new Map();
+  let opened = 0;
+  /** A holder of the reader of `key`, released on its own; the last release lets the reader go. */
+  const holderOn = async (key, reader) => {
+    reader.holders += 1;
+    const lease = await reader.lease;
+    let released = false;
+    return {
+      ...lease,
+      release() {
+        if (released) return;
+        released = true;
+        reader.holders -= 1;
+        if (reader.holders === 0 && readers.get(key) === reader) readers.delete(key);
+      },
+      get released() { return released; },
+    };
+  };
+  /** The page's hold on the last reference a run mapped onto: `{lease, dataset}`. */
+  let kept = null;
+  const letGo = () => {
+    const before = kept;
+    kept = null;
+    before?.lease.release();
+  };
+  const holderOf = async params => {
+    const { key } = await resolve(params);
+    let reader = readers.get(key);
+    if (reader === undefined) {
+      if (kept !== null && kept.lease.key !== key) letGo();
+      reader = { lease: open(params), holders: 0 };
+      opened += 1;
+      readers.set(key, reader);
+    }
+    return holderOn(key, reader);
+  };
+  return {
+    acquired,
+    resolve,
+    get opened() { return opened; },
+    async acquire(params, options = {}) {
+      const lease = await holderOf(params);
+      acquired.push({ params, options, lease });
+      return lease;
+    },
+    async peek(params) {
+      const { key } = await resolve(params);
+      const reader = readers.get(key);
+      return reader === undefined ? null : holderOn(key, reader);
+    },
+    async keepLast(lease, { dataset }) {
+      if (lease.released || (kept !== null && kept.lease.key === lease.key && kept.dataset === dataset)) return;
+      const reader = readers.get(lease.key);
+      if (reader === undefined) return;
+      const before = kept;
+      kept = { lease: await holderOn(lease.key, reader), dataset };
+      before?.lease.release();
+    },
+    letGo,
+    forDataset(dataset) {
+      if (kept !== null && kept.dataset !== dataset) letGo();
+    },
+    kept: () => (kept === null ? null : { key: kept.lease.key, title: kept.lease.title, cells: kept.lease.description.nObs }),
+    onChanged: () => () => {},
+  };
+}

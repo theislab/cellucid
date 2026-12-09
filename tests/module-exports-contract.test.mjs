@@ -32,11 +32,13 @@ import { readModuleExports } from './helpers/module-exports.mjs';
 
 /**
  * The exports the application does not import, each with why it is
- * exported all the same: a worker's task called by name, and the seams
- * through which a Node contract test resets or reads a module's own state
- * between its cases, where no instance a test makes can own that state
- * without the application passing one it has no use for. A stale entry (now
- * imported by the application, or no longer exported) fails too.
+ * exported all the same: a worker's task called by name, a value the
+ * Python and R packages read from the web app to compare their own with,
+ * and the seams through which a Node contract test resets or reads a
+ * module's own state between its cases, where no instance a test makes can
+ * own that state without the application passing one it has no use for. A
+ * stale entry (now imported by the application, or no longer exported)
+ * fails too.
  */
 const NOT_IMPORTED = Object.freeze([
   {
@@ -44,6 +46,13 @@ const NOT_IMPORTED = Object.freeze([
     name: 'encodeChunk',
     reason: 'a decode worker\'s task: the worker imports the module by its URL and calls the function by the name its '
       + 'caller sends (`data/anndata/write/pool-encoder.js`)',
+  },
+  {
+    module: 'assets/js/app/history/value-parts.js',
+    name: 'ARRAY_TYPES',
+    reason: "the typed arrays a session's value may hold, which the Python and R session readers must hold the same of: "
+      + "their tests read this list through Node and compare (cellucid-python `tests/test_sessions.py`, cellucid-r "
+      + '`tests/testthat/test-session-layout.R`)',
   },
   {
     module: 'assets/js/analytics/schema.js',

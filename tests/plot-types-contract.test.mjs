@@ -69,8 +69,9 @@ test('a histogram with reference lines draws a dashed line and its hover at each
 test('a scatter plot with its drawing options off draws as before', async () => {
   assert.deepEqual(figureJson(await scatterFigure([scatterPage(40)], { pointLayer: false, curves: [], referenceLines: [] })), BEFORE.scatter);
   assert.deepEqual(figureJson(await scatterFigure([scatterPage(1200)], { pointLayer: false, curves: [], referenceLines: [] })), BEFORE.scatterDense);
-  // Past the density threshold, density contours over a sample, as always.
-  assert.deepEqual(BEFORE.scatterDense.traces.map(trace => trace.type), ['histogram2dcontour', 'scatter']);
+  // Past the density threshold, the density over a sample: a contour of the grid Plotly's histogram2dcontour bins
+  // (tests/browser/analysis-scatter-density-identity.spec.mjs draws the two and compares them).
+  assert.deepEqual(BEFORE.scatterDense.traces.map(trace => trace.type), ['contour', 'scatter']);
 });
 
 test('the point layer is handed every value of a large page as it is, Plotly only the range of each axis and each point\'s name', async () => {

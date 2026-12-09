@@ -23,6 +23,8 @@ import { TRANSCODED_DIRECTORY } from '../assets/js/data/anndata/transcode/space.
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { blobByteSource, bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { referenceTransferKey } from '../assets/js/data/anndata-reader-client.js';
+import { getTransferLog } from '../assets/js/data/transfer-log.js';
 import { createLocks, opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 
 const archive = await openZipArchive(createByteReader(bytesByteSource(new Uint8Array(readFileSync(new URL('./fixtures/rds/corpus.zip', import.meta.url))), { name: 'corpus.zip' })));
@@ -67,14 +69,24 @@ const directories = root => {
   }
 };
 
-test('a file its host serves only whole is downloaded into storage once, said up front, then opened from there', async t => {
+/** A Transfers entry under `key` for the test, and a reading of it now. */
+function entryUnder(t, key) {
+  const transfers = getTransferLog();
+  const entry = transfers.begin({ key, label: key, why: 'the test', mode: 'download' });
+  t.after(() => transfers.finish(entry));
+  return () => transfers.entries().find(each => each.key === key);
+}
+
+test('a file its host serves only whole is downloaded into storage once, said up front, counted in its Transfers entry, then opened from there', async t => {
   const disk = withStorage(t);
   const served = wholeOnlyHost(t, RDS);
+  const page = entryUnder(t, resource('atlas.h5ad').url);
   const steps = [];
   const notes = [];
   const opening = { step: text => steps.push(text), notice: text => notes.push(text) };
   const file = await wholeFileOf(resource('atlas.h5ad'), { format: 'h5ad', opening });
   assert.equal(served.requests, 1);
+  assert.deepEqual([page().bytes, page().requests], [RDS.length, 1], 'counted under its URL: the page\'s entry');
   assert.deepEqual(new Uint8Array(await file.downloaded.arrayBuffer()), RDS);
   assert.equal(file.size, RDS.length);
   assert.deepEqual(file.identity, resource('atlas.h5ad').identity, 'read under the remote file\'s identity');
@@ -115,6 +127,17 @@ test('an R object its host serves only whole keeps its store, not its download, 
   });
   assert.equal(reads.bytes, 0);
   assert.equal(reopened.conversion.reused, true);
+});
+
+test('a download a reader counts under a key of its own (a reference\'s) counts there, never in the page\'s entry of the same file', async t => {
+  withStorage(t);
+  wholeOnlyHost(t, RDS);
+  const { url } = resource('shared.h5ad');
+  const page = entryUnder(t, url);
+  const reference = entryUnder(t, referenceTransferKey(url));
+  await wholeFileOf(resource('shared.h5ad'), { format: 'h5ad', transferKey: referenceTransferKey(url) });
+  assert.deepEqual([reference().bytes, reference().requests], [RDS.length, 1]);
+  assert.deepEqual([page().bytes, page().requests], [0, 0]);
 });
 
 test('what was kept is found without downloading, and nothing is downloaded when nothing was kept', async t => {

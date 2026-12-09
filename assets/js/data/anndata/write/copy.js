@@ -220,11 +220,11 @@ export async function writeAnnDataCopy(source, sink, { changes = {}, dataset = n
       obsChanges,
       varChanges: checked.var,
       varAxis: checked.varAxis,
-      uns: { values: checked.uns, cellucid: checked.cellucid },
+      uns: { values: checked.uns, cellucid: checked.cellucid, renamed: renamesOf(checked.obs), record: sourceCellucid },
       prefixCounts: context.levels,
     });
   } else {
-    await copyMuData(root, modalities, nObs, context, { obsChanges, changes: checked });
+    await copyMuData(root, modalities, nObs, context, { obsChanges, changes: checked, record: sourceCellucid });
   }
   const archive = await writer.finish();
   context.done = context.total;
@@ -391,6 +391,11 @@ function valuesBelow(node, mudataRoot = null) {
     total += valuesBelow(node.get(key));
   }
   return total;
+}
+
+/** The obs columns the changes rename (`ColumnChange.from`), each old name to its new one. */
+function renamesOf(columns) {
+  return new Map(columns.filter(change => change.from !== undefined).map(change => [change.from, change.name]));
 }
 
 /**
@@ -621,31 +626,108 @@ async function copyFrame(frame, path, context, { role, changes, relative, anndat
   writer.group(path, { ...attrs, _index: indexKey, 'column-order': written });
 }
 
-/** `uns`, with its keys and those of `uns['cellucid']` changed. */
-async function copyUns(node, path, context, { values, cellucid }) {
+/**
+ * `uns`, with its keys and those of `uns['cellucid']` changed, and the obs
+ * columns the copy renames (`renamed`, each old name to its new one) renamed
+ * in the records of `uns['cellucid']` that name a column
+ * (`copyCellucidRecord`; `record`: the source's `uns['cellucid']` as plain
+ * values).
+ */
+async function copyUns(node, path, context, { values, cellucid, renamed = NO_RENAMES, record = null }) {
   const { writer } = context;
   const anndata = { isExpression: () => false, prefix: '' };
   writer.group(path, node === null ? encoding('dict', '0.1.0') : attributesOf(node, context));
+  const source = node !== null && isGroup(node.get('cellucid')) ? node.get('cellucid') : null;
+  const rewritten = cellucid !== null || (source !== null && renamed.size > 0);
   const keys = node === null ? [] : node.keys();
   for (const key of keys) {
     throwIfAborted(context.signal);
     if (Object.hasOwn(values, key)) continue;
-    if (key === 'cellucid' && cellucid !== null) continue;
+    if (key === 'cellucid' && rewritten) continue;
     await copyNode(node.get(key), `${path}/${key}`, `uns/${key}`, context, anndata);
   }
   for (const [key, value] of Object.entries(values)) {
     if (value !== null && value !== undefined) await writer.unsValue(`${path}/${key}`, value);
   }
-  if (cellucid === null) return;
-  const source = node !== null && isGroup(node.get('cellucid')) ? node.get('cellucid') : null;
+  if (!rewritten) return;
+  const given = cellucid ?? {};
   writer.group(`${path}/cellucid`, source === null ? encoding('dict', '0.1.0') : attributesOf(source, context));
   for (const key of source === null ? [] : source.keys()) {
-    if (Object.hasOwn(cellucid, key)) continue;
-    await copyNode(source.get(key), `${path}/cellucid/${key}`, `uns/cellucid/${key}`, context, anndata);
+    if (Object.hasOwn(given, key)) continue;
+    await copyCellucidRecord(source.get(key), key, `${path}/cellucid/${key}`, context, { renamed, record });
   }
-  for (const [key, value] of Object.entries(cellucid)) {
+  for (const [key, value] of Object.entries(given)) {
     if (value !== null && value !== undefined) await writer.unsValue(`${path}/cellucid/${key}`, value);
   }
+}
+
+/** No obs column renamed. */
+const NO_RENAMES = new Map();
+
+/**
+ * One record of `uns['cellucid']` as stored, with the obs columns the copy
+ * renames renamed where the record names one, so the copy's record names
+ * each column as the copy holds it: the launch defaults' `obsKeys` (each in
+ * its place), each `totalCounts` record's `field` (an AnnData's one, a
+ * MuData's by modality), and the children of `outlierQuantiles.fields` and of
+ * `pulled`, which are named by their column (each moved to the new name, its
+ * values as stored). The plan writes `computed` with the new names
+ * (`app/history/exports/anndata-copy.js`); `history_applied` is the log of
+ * each apply, what it wrote and what it renamed, kept as written. A record
+ * that names no renamed column is copied as stored.
+ *
+ * @param {Object} node - The record as stored
+ * @param {string} key - Its key in `uns['cellucid']`
+ * @param {string} path - Where the copy writes it
+ * @param {Object} context
+ * @param {{renamed: ReadonlyMap<string, string>, record: Object|null}} rename - The renames; the source's
+ *   `uns['cellucid']` as plain values (`readUnsCellucid`), what a text naming a column is read from
+ */
+async function copyCellucidRecord(node, key, path, context, { renamed, record }) {
+  const { writer } = context;
+  const anndata = { isExpression: () => false, prefix: '' };
+  const relative = `uns/cellucid/${key}`;
+  const nameOf = name => renamed.get(name) ?? name;
+  const named = value => (Array.isArray(value) ? value.some(name => renamed.has(name)) : renamed.has(value));
+  /** A group whose `texts` name columns (`value`: the group as plain values), each written with the new names. */
+  const withTexts = async (group, at, rel, value, texts) => {
+    writer.group(at, attributesOf(group, context));
+    for (const child of group.keys()) {
+      const text = texts.includes(child) ? value?.[child] : undefined;
+      if (typeof text === 'string' && named(text)) await writer.string(`${at}/${child}`, nameOf(text));
+      else if (Array.isArray(text) && text.every(name => typeof name === 'string') && named(text)) await writer.stringArray(`${at}/${child}`, text.map(nameOf));
+      else await copyNode(group.get(child), `${at}/${child}`, `${rel}/${child}`, context, anndata);
+    }
+  };
+  /** A group whose children are named by their column: each under the column's new name. */
+  const byColumn = async (group, at, rel) => {
+    writer.group(at, attributesOf(group, context));
+    for (const child of group.keys()) await copyNode(group.get(child), `${at}/${nameOf(child)}`, `${rel}/${child}`, context, anndata);
+  };
+  if (renamed.size === 0 || !isGroup(node)) return copyNode(node, path, relative, context, anndata);
+  const value = record?.[key];
+  if (key === 'defaults') return withTexts(node, path, relative, value, ['obsKeys']);
+  if (key === 'pulled') return byColumn(node, path, relative);
+  if (key === 'outlierQuantiles') {
+    writer.group(path, attributesOf(node, context));
+    for (const child of node.keys()) {
+      if (child === 'fields' && isGroup(node.get(child))) await byColumn(node.get(child), `${path}/${child}`, `${relative}/${child}`);
+      else await copyNode(node.get(child), `${path}/${child}`, `${relative}/${child}`, context, anndata);
+    }
+    return true;
+  }
+  if (key === 'totalCounts') {
+    // An AnnData's `{field, over}`, or a MuData's such record by modality.
+    if (node.has('field')) return withTexts(node, path, relative, value, ['field']);
+    writer.group(path, attributesOf(node, context));
+    for (const modality of node.keys()) {
+      const each = node.get(modality);
+      if (isGroup(each)) await withTexts(each, `${path}/${modality}`, `${relative}/${modality}`, value?.[modality], ['field']);
+      else await copyNode(each, `${path}/${modality}`, `${relative}/${modality}`, context, anndata);
+    }
+    return true;
+  }
+  return copyNode(node, path, relative, context, anndata);
 }
 
 /** The values of a source read as the dtype written (`valueArrayOf`), converted only when the store hands another type. */
@@ -834,14 +916,14 @@ async function copyArray(node, path, relative, context, anndata) {
  * A Cellucid-ready MuData from a root presenting several modalities
  * (specification §5).
  */
-async function copyMuData(root, modalities, nObs, context, { obsChanges, changes }) {
+async function copyMuData(root, modalities, nObs, context, { obsChanges, changes, record }) {
   const { writer, readOptions } = context;
   const names = modalities.map(modality => modality.name);
   const placed = key => names.some(name => key.startsWith(`${name}:`));
   const rootContext = { group: root, prefix: '', nRows: nObs, isExpression: () => false, prefixCounts: null };
   writer.group('', { ...encoding('MuData', '0.1.0'), axis: 0 });
 
-  await copyUns(root.get('uns'), 'uns', context, { values: changes.uns, cellucid: changes.cellucid });
+  await copyUns(root.get('uns'), 'uns', context, { values: changes.uns, cellucid: changes.cellucid, renamed: renamesOf(changes.obs), record });
   await copyFrame(root.get('obs'), 'obs', context, { role: 'cell', changes: obsChanges, relative: 'obs', anndata: rootContext, skipColumn: placed });
   // What the view placed from the modalities (`<modality>:<key>`) is each modality's own, kept under `mod/`.
   const left = ['obs', 'obsm', 'obsp'].flatMap(element => {

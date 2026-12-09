@@ -33,6 +33,11 @@
  *   and the call made again.
  * - Calls run one after the other, in the order the model made them: two
  *   changes never race, and each result is the state after it.
+ * - **Figures.** A picture a tool returns is numbered by the conversation
+ *   (`figures`, `figures.js` `takeFigure`: its recipe kept, its image held),
+ *   and the model is told its id after the result's content, so its reply
+ *   can show it (`![…](figure:f3)`); the result's own content is what any
+ *   agent receives.
  * - **A question with choices** (`ask.js`, the chat's own tool): the call
  *   is answered at once and the turn ends after that reply's calls; the
  *   person's answer is their next message.
@@ -209,15 +214,18 @@ function stoppedResult(call, toolIndex) {
  *   win?: object|null,
  *   random?: () => number,
  *   scopeOf?: () => {summariesOnly: boolean},
+ *   figures?: {before: () => Record<string, string>|null,
+ *     take: (call: {definition: object|null, args: object, result: object, before: Record<string, string>|null}) => Promise<{id: string, note: string}|null>}|null,
  * }} options - `lastUsage`: the prompt the conversation's last call reported, after how many
- *   model messages (the context estimate's starting point; null before the first call)
+ *   model messages (the context estimate's starting point; null before the first call); `figures`:
+ *   the state shown as a call begins (`before`) and the numbering of a picture it returned (`take`)
  * @returns {Promise<{ended: 'end'|'asked'|'stopped'|'error'|'refusal'|'max-tokens'|'empty'|'budget', error?: Error,
  *   usage: {input: number, output: number, cacheRead: number, cacheWrite: number, calls: number},
  *   lastUsage: {input: number, count: number}|null}>} `usage`: every call of the turn (`usageOf`)
  */
 export async function runAgentTurn({
   conversation, provider, key, model, effort = null, cacheLength = '5m', budget = null, system, tools, toolIndex, actions, turn, signal, onChange,
-  lastUsage = null, win = globalThis.window ?? null, random = Math.random, scopeOf = dataScopeNow,
+  lastUsage = null, win = globalThis.window ?? null, random = Math.random, scopeOf = dataScopeNow, figures = null,
 }) {
   const userIndex = conversation.messages.findLastIndex(message => message.role === 'user' && message.turn === turn);
   if (userIndex === -1) throw new RangeError('A turn begins with the person\'s message in the conversation');
@@ -433,7 +441,9 @@ export async function runAgentTurn({
         }
         const title = toolIndex.get(call.name)?.title ?? call.name;
         setStatus({ phase: 'tool', tool: title });
-        const { result, step, summariesOnly, code } = await runToolCall({
+        // The state shown as the call begins: a picture drawn while it moved keeps none (`figures.js`).
+        const before = figures?.before() ?? null;
+        const { result, definition, step, summariesOnly, code } = await runToolCall({
           actions, tools: toolIndex, name: call.name, args: call.args, agent, turn, signal,
           // The chat is the connection: a permission granted "in this chat" holds for its calls.
           connection: { id: conversation.id, kind: 'chat' }, scopeOf,
@@ -443,8 +453,12 @@ export async function runAgentTurn({
             turnLabel: turnLabelOf(conversation.messages[userIndex].text),
           },
         });
+        // A picture: numbered, and its id told after the result (never inside it).
+        const figure = figures === null ? null : await figures.take({ definition, args: call.args ?? {}, result, before });
         answered({
-          id: call.id, name: call.name, title, content: result.content, isError: result.isError, step,
+          id: call.id, name: call.name, title, isError: result.isError, step,
+          content: figure === null ? result.content : [...result.content, { type: 'text', text: figure.note }],
+          ...(figure === null ? {} : { figure: figure.id }),
           // Made under the dataset's switch: sent again as it is, and the turn's Sent line can say so.
           ...(summariesOnly ? { summariesOnly: true } : {}),
           // Why the action refused, as its code (kept with the chat, never sent: the model reads the sentence).

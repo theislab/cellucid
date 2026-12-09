@@ -29,7 +29,7 @@ test('label propagation is the method whose kernel this file validates', () => {
 
 test('label propagation: its recipe records the labeling, the categories read as no label, alpha and scikit-learn\'s stop; its keys follow the labeling', () => {
   const shape = {
-    cells: 200, entriesMost: 1800, labeling: { key: 'cell_type', categories: 4 },
+    cells: 200, entriesMost: 1800, labelings: { labels: { key: 'cell_type', categories: 4 } },
     categories: { field: 'cell_type', categories: ['Unknown'], codes: [3], cells: [20], all: ['T', 'B', 'NK', 'Unknown'] },
   };
   const asked = { ...PROPAGATION.options.defaults(), labels: 'cell_type', unlabeled: { field: 'cell_type', categories: ['Unknown'] } };
@@ -45,7 +45,7 @@ test('label propagation: its recipe records the labeling, the categories read as
     assert.match(plainSentence(refusalSentence(PROPAGATION, error)), /are of "sample", and the labels carried over are "cell_type"/);
     return true;
   });
-  assert.throws(() => PROPAGATION.kernel.resolve(asked, { ...shape, labeling: null }), error => error.code === 'no-labels');
+  assert.throws(() => PROPAGATION.kernel.resolve(asked, { ...shape, labelings: { labels: null } }), error => error.code === 'no-labels');
 });
 
 test('label propagation against scikit-learn\'s LabelSpreading on Pancreas: the steps, each reached cell\'s label and confidence, the labels given kept', async t => {
@@ -56,7 +56,7 @@ test('label propagation against scikit-learn\'s LabelSpreading on Pancreas: the 
   const { categories } = reference;
   const unlabeledCode = categories.indexOf(reference.unlabeled);
   const placed = { field: reference.labels, categories: [reference.unlabeled], codes: [unlabeledCode], cells: [codes.filter(code => code === unlabeledCode).length], all: categories };
-  const shape = { cells: REFERENCE.cells, entriesMost: data.entries, labeling: { key: reference.labels, categories: categories.length }, categories: placed };
+  const shape = { cells: REFERENCE.cells, entriesMost: data.entries, labelings: { labels: { key: reference.labels, categories: categories.length } }, categories: placed };
   const inputs = {
     labels: { key: reference.labels, parts: { codes }, categories },
     unlabeled: { key: reference.labels, parts: { codes } },

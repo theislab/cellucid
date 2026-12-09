@@ -274,6 +274,42 @@ function servedSource(serverUrl, url, resource, dataset, sourceType) {
 }
 
 /**
+ * What the reader opens for one served store, as every opening of it uses
+ * it: the page's ({@link openServedAnnData}) and a reference's
+ * (`remote-source.js` `readerSourceOfServer`, `app/compute/reference.js`).
+ * It is read in place, under the server's dataset id and name, with the
+ * launch defaults the server states (`defaults`), which override the
+ * store's own; nothing of it is downloaded whole (a server serves ranges).
+ *
+ * @param {{serverUrl: string, dataset: {id: string, name: string, anndata: Object}, sourceType: string}} options -
+ *   `dataset`: a validated catalog entry
+ * @returns {import('./anndata-reader-client.js').ReaderSource}
+ */
+export function servedReaderSource({ serverUrl, dataset, sourceType }) {
+  const { file, defaults } = dataset.anndata;
+  const { url, resource } = servedResource(serverUrl, dataset, sourceType);
+  return Object.freeze({
+    source: Object.freeze(servedSource(serverUrl, url, resource, dataset, sourceType)),
+    expect: Object.freeze({ format: file.kind, layout: file.layout }),
+    fromLink: false,
+    datasetId: dataset.id,
+    defaultDatasetId: null,
+    title: dataset.name,
+    attribution: Object.freeze({ name: dataset.name, url, filename: file.name }),
+    transfer: Object.freeze({
+      key: url,
+      why: file.layout === 'folder'
+        ? 'reading on demand: only the chunks each view needs'
+        : 'reading on demand: only what each view needs',
+      mode: 'in-place',
+      total: file.size,
+    }),
+    resources: Object.freeze([]),
+    defaults,
+  });
+}
+
+/**
  * What the dataset list shows about one served store, read from its metadata
  * and `uns` alone (`describeAnnDataStore`), without opening it as the
  * dataset: `{id, name, description, stats: {n_cells, n_genes}}` under the
@@ -292,12 +328,10 @@ function servedSource(serverUrl, url, resource, dataset, sourceType) {
  *   stats: Readonly<{n_cells: number, n_genes: number}>}>>}
  */
 export async function describeServedAnnData({ serverUrl, dataset, sourceType, signal = null }) {
-  const { file } = dataset.anndata;
-  const { url, resource } = servedResource(serverUrl, dataset, sourceType);
+  const read = servedReaderSource({ serverUrl, dataset, sourceType });
   const client = new AnnDataReaderClient();
   try {
-    const source = servedSource(serverUrl, url, resource, dataset, sourceType);
-    const described = await client.describe(source, { signal, expect: { format: file.kind, layout: file.layout } });
+    const described = await client.describe(read.source, { signal, expect: read.expect });
     const own = requireCellucidFileMetadata(described.cellucid, sourceType);
     return Object.freeze({
       id: dataset.id,
@@ -325,32 +359,24 @@ export async function describeServedAnnData({ serverUrl, dataset, sourceType, si
  * @returns {Promise<{source: Object, metadata: Object, release: () => void}>}
  */
 export async function openServedAnnData({ serverUrl, dataset, sourceType }) {
-  const { file, defaults } = dataset.anndata;
-  const { url, resource } = servedResource(serverUrl, dataset, sourceType);
-  const transfer = getTransferLog().begin({
-    key: url,
-    label: dataset.name,
-    why: file.layout === 'folder'
-      ? 'reading on demand: only the chunks each view needs'
-      : 'reading on demand: only what each view needs',
-    total: file.size,
-  });
+  const read = servedReaderSource({ serverUrl, dataset, sourceType });
+  const transfer = getTransferLog().begin({ ...read.transfer, label: read.title });
   const source = createAnnDataFileSource();
   const options = {
-    datasetId: dataset.id,
-    name: dataset.name,
+    datasetId: read.datasetId,
+    name: read.title,
     description: '',
-    source: { name: dataset.name, url, filename: file.name },
-    defaults,
-    expect: { format: file.kind, layout: file.layout },
+    source: read.attribution,
+    defaults: read.defaults,
+    expect: read.expect,
   };
   try {
-    if (file.files !== null) {
-      await source.loadRemoteFileSet(servedFileSet(serverUrl, url, dataset, sourceType), options);
-    } else if (file.layout === 'folder') {
-      await source.loadRemoteFolder({ url, name: file.name, keptParts: false }, options);
+    if (read.source.files instanceof Map) {
+      await source.loadRemoteFileSet(read.source, options);
+    } else if (read.source.file === undefined) {
+      await source.loadRemoteFolder(read.source, options);
     } else {
-      await source.loadFile(resource, options);
+      await source.loadFile(read.source.file, options);
     }
     const metadata = await source.getMetadata(dataset.id);
     if (metadata.id !== dataset.id || metadata.name !== dataset.name) {

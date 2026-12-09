@@ -47,7 +47,7 @@ import { hostPaceNow } from './host-link-memory.js';
 import { realmHosts } from '../formats/io/hosts.js';
 import { formatBytes, formatDuration, formatRemaining } from '../utils/format-units.js';
 import { createDeadline } from '../utils/deadline.js';
-import { onWaitingOnPerson, whileWaitingOnPerson } from '../utils/person-wait.js';
+import { awaitPerson, onWaitingOnPerson } from '../utils/person-wait.js';
 import { afterWelcome } from '../utils/startup-sequence.js';
 import { STARTUP_STEP_DEADLINE_MS, onStartupStepDeadline } from '../utils/startup-step-deadline.js';
 import { isCancellation, cancelled, onAbort } from '../utils/abort.js';
@@ -427,9 +427,10 @@ export class OpeningProgress {
       // The file holds several objects (an `.rda` of several Seurat
       // objects): the opening waits for the person to pick one, shown with
       // its options; Cancel stops it as any opening. A wait on the person
-      // (`utils/person-wait.js`), asked once the welcome is closed: nothing
-      // is put on top of it (`utils/startup-sequence.js`).
-      choose: ({ question, options }) => whileWaitingOnPerson(afterWelcome().then(() => new Promise((resolve, reject) => {
+      // (`utils/person-wait.js`: the dispatch's whose action opens it, where
+      // one claims it), asked once the welcome is closed: nothing is put on
+      // top of it (`utils/startup-sequence.js`).
+      choose: ({ question, options }) => awaitPerson(afterWelcome().then(() => new Promise((resolve, reject) => {
         if (opening.state !== 'running') {
           reject(openingCancelledError(holder.title));
           return;

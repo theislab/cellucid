@@ -237,7 +237,6 @@ const INLINE_ALLOWLIST = {
   'app/analysis/plots/types/pieplot.js:Math.min 3': ['UI', 'Columns of a multi-page plot grid; more pages take more rows.'],
   'app/analysis/plots/types/pieplot.js:max: 20': ['UI', CONTROL_RANGE],
   'app/analysis/plots/types/pieplot.js:maxCategories: 10': ['UI', 'Slices a pie draws before it groups the rest into one "Other" slice, which keeps their total.'],
-  'app/analysis/plots/types/scatterplot.js:Math.min 500': ['UI', 'Points drawn as SVG marks over the density layer, which itself draws every cell.'],
   'app/analysis/plots/types/scatterplot.js:max: 12': ['UI', CONTROL_RANGE],
   'app/analysis/plots/types/violinplot.js:max: 10': ['UI', CONTROL_RANGE],
   'app/analysis/plots/types/violinplot.js:max: 100': ['UI', CONTROL_RANGE],

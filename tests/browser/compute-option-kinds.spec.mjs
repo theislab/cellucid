@@ -345,6 +345,7 @@ test('every option kind the schema knows is drawn as a control a person can reac
       cellOf: () => ({ open: false, categoryIn: () => null }), cellName: async () => null, cellsNamed: async () => [],
       pickCell: () => ({ cancel() {} }), pickCellUnavailable: () => null,
       createVariableControl: () => { const root = document.createElement('div'); root.append(document.createElement('select')); return { root, set() {} }; },
+      createDatasetControl: () => { const root = document.createElement('div'); root.append(document.createElement('input')); return { root, set() {}, markInvalid() {}, focus() {}, destroy() {} }; },
       ...Object.fromEntries(Object.values(DATA_CHOICES).map(call => [call, () => ({ automatic: 'Automatic', choices: [] })])),
     };
     const form = renderOptionsForm({ schema, value: schema.defaults(), context });

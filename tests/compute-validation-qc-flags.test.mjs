@@ -62,7 +62,7 @@ const SCANPY_METRICS = Object.freeze({
 function flagsRun(metrics, { options = {}, codes = null } = {}) {
   const n = metrics.total_counts.length;
   const asked = { ...FLAGS.options.defaults(), per_sample: codes !== null, ...options };
-  const shape = { cells: n, labeling: codes === null ? null : { categories: SAMPLES.length }, result: { roles: Object.keys(metrics) } };
+  const shape = { cells: n, labelings: { groups: codes === null ? null : { categories: SAMPLES.length } }, result: { roles: Object.keys(metrics) } };
   const resolved = FLAGS.kernel.resolve(asked, shape);
   const [made] = computeInline([{
     method: FLAGS, resolved, shape, keys: keysAt(FLAGS, { params: { ...asked, ...resolved.params } }).written,
@@ -227,7 +227,7 @@ function chainOn(matrix, genes, { codes = null } = {}) {
   const qcResolved = QC.kernel.resolve(qcAsked, qcShape);
   const bits = Uint8Array.from(genes, name => qcResolved.params.qc_vars.reduce((marks, family, at) => marks | (GENE_FAMILIES[QC_FAMILY_KEYS[family]].pattern.test(name) ? 1 << at : 0), 0));
   const asked = { ...FLAGS.options.defaults(), per_sample: codes !== null };
-  const shape = { cells: matrix.rows, labeling: codes === null ? null : { categories: SAMPLES.length }, result: { roles: [] } };
+  const shape = { cells: matrix.rows, labelings: { groups: codes === null ? null : { categories: SAMPLES.length } }, result: { roles: [] } };
   const resolved = FLAGS.kernel.resolve(asked, shape);
   return computeInline([
     {
@@ -271,18 +271,18 @@ test('qc-flags on the synthetic Cell Ranger file, after its QC metrics as one ru
 
 test('qc-flags: its recipe and keys; per sample as the run takes it; no mitochondrial flag without its deviations; what it reads of QC metrics', () => {
   const defaults = FLAGS.options.defaults();
-  const resolved = FLAGS.kernel.resolve(defaults, { cells: 10, labeling: { categories: 3 } });
+  const resolved = FLAGS.kernel.resolve(defaults, { cells: 10, labelings: { groups: { categories: 3 } } });
   assert.deepEqual(resolved.params, { nmads: 5, mt_nmads: 3, per_sample: true, mt_percent: 8 });
   assert.match(FLAGS.code(resolvedParams(FLAGS, { ...defaults, groupby: 'donor' }, resolved.params)), /groupby\(adata\.obs\["donor"\], observed=True\)/);
   // Asked per sample on cells no sample field groups, the thresholds are every cell's together: its recipe and its
   // scanpy line are those of per sample off, so the two are one result.
-  const together = FLAGS.kernel.resolve(defaults, { cells: 10, labeling: null });
-  assert.deepEqual(together.params, FLAGS.kernel.resolve({ ...defaults, per_sample: false }, { cells: 10, labeling: null }).params);
+  const together = FLAGS.kernel.resolve(defaults, { cells: 10, labelings: { groups: null } });
+  assert.deepEqual(together.params, FLAGS.kernel.resolve({ ...defaults, per_sample: false }, { cells: 10, labelings: { groups: null } }).params);
   assert.equal(together.params.per_sample, false);
   assert.doesNotMatch(FLAGS.code(resolvedParams(FLAGS, defaults, together.params)), /groupby/);
   assert.deepEqual(keysAt(FLAGS, { params: { ...defaults, ...resolved.params } }).written, { outlier: 'outlier', mt_outlier: 'mt_outlier', thresholds: 'outlier_thresholds' });
   assert.deepEqual(Object.values(keysAt(FLAGS, { params: { ...defaults, ...resolved.params }, number: 2 }).written), ['outlier_2', 'mt_outlier_2', 'outlier_thresholds_2']);
-  const without = FLAGS.kernel.resolve({ ...defaults, mt_nmads: null }, { cells: 10, labeling: { categories: 3 } });
+  const without = FLAGS.kernel.resolve({ ...defaults, mt_nmads: null }, { cells: 10, labelings: { groups: { categories: 3 } } });
   assert.deepEqual(without.params, { nmads: 5, mt_nmads: null, per_sample: true }, 'a cut-off with no flag is no part of the recipe');
   assert.deepEqual(outputsOf(FLAGS, { ...defaults, ...without.params }).map(output => output.role), ['outlier', 'thresholds']);
   assert.deepEqual(metricsRead(without.params).required, ['total_counts', 'log1p_total_counts', 'log1p_n_genes_by_counts', 'pct_counts_in_top.20']);

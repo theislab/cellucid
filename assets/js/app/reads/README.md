@@ -8,7 +8,10 @@ and a picture of a view (`views.js`), and where cells sit in a view with cameras
 own perspective until the group is centered and fills the share of the frame asked for), and where
 each category's cells are heading along a vector field (`vector-field.js`, `vector-field.summary`:
 mean speed, alignment, direction, and the categories each one's arrows lead into, over the k
-nearest cells in the view's embedding). A picture with `source: "screen"` is the view's pane of the
+nearest cells in the view's embedding), and a picture of a plot (`pictures.js`, `analysis.picture`:
+an analysis's plot where a read names it, or a computed result's diagnostic, drawn from its drawing
+by the plots' picture engine, open window or not; the analyses, Compute and the engine are handed
+in by `app/main.js`, so nothing here imports the interface). A view's picture with `source: "screen"` is the view's pane of the
 viewer's canvas, overlays included. Names resolve as every action's do (`app/actions/targets/`:
 a field by `{source, key}`, a gene by its exact name, a view `"live"` or `"View N"`).
 
@@ -25,6 +28,9 @@ and `ui/modules/layout-actions.js`, the analyses' by `analysis/actions.js`.
   (`ActionRefused`), never an internal error.
 - The picture is the figure export's own renderer (`figure-export-engine.js` `renderFigure`):
   the same snapshot and drawing as a PNG download, returned instead of downloaded.
+- A plot's picture is the plot panel's PNG of its drawing at that size
+  (`analysis/plots/plot-picture.js` `pictureOfDrawing`). Under names and summaries only, a plot
+  whose marks are single cells is refused before it is drawn.
 
-**Tests:** `tests/actions-settings-layout-analysis.test.mjs`,
+**Tests:** `tests/actions-settings-layout-analysis.test.mjs`, `tests/analysis-picture-contract.test.mjs`,
 `tests/browser/actions-settings-layout-analysis.spec.mjs`.

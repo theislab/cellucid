@@ -15,8 +15,8 @@
  *   credentialed request (`/oauth/claim`) with this browser's tab secret.
  * - The status line follows the link: offline, retrying, back.
  * - A tool call through the relay runs as the agent: a dataset opened by
- *   name, a refusal naming what exists, a picture as image content with the
- *   card's metadata.
+ *   name, a refusal naming what exists, a picture of the view and one of a
+ *   plot, each as image content with the card's metadata.
  * - A phone's width: the panel and the dialog fit without scrolling sideways.
  */
 import { expect, test } from './helpers/test.mjs';
@@ -175,7 +175,7 @@ test('the status line follows the link: offline and retrying, then back by itsel
   expect(errors).toEqual([]);
 });
 
-test('a tool call through the relay runs as the agent: a dataset opened by name, a refusal, a picture', async ({ page }) => {
+test('a tool call through the relay runs as the agent: a dataset opened by name, a refusal, pictures of the view and of a plot', async ({ page }) => {
   const errors = await observePage(page);
   const relay = await playRelay(page);
   await page.addInitScript(key => localStorage.setItem(key, 'B'.repeat(43)), SECRET_KEY);
@@ -225,7 +225,8 @@ test('a tool call through the relay runs as the agent: a dataset opened by name,
   // A field the cells are not colored by: the dataset opens colored by its first coloring
   // (`app/first-coloring.js`), and coloring by that again would be no step.
   const shownField = await page.evaluate(() => window._cellucidState.getActiveField()?.key ?? null);
-  const field = resultJson((await callTool(page, relay, 'fields_list', { kind: 'categorical' })).result.content[0].text).fields.find(each => each.key !== shownField);
+  const categorical = resultJson((await callTool(page, relay, 'fields_list', { kind: 'categorical' })).result.content[0].text).fields;
+  const field = categorical.find(each => each.key !== shownField);
   const colored = await callTool(page, relay, 'color_by', { field: { source: 'obs', key: field.key } });
   const stepId = resultJson(colored.result.content[0].text).step.id;
   expect(colored.result._meta).toBeUndefined();
@@ -242,6 +243,26 @@ test('a tool call through the relay runs as the agent: a dataset opened by name,
   // The card's picture says which step it is after.
   const after = await callTool(page, relay, 'view_picture', { width: 320, height: 240, legend: false });
   expect(after.result._meta['cellucid/view'].step).toEqual({ id: stepId, label: step.label });
+
+  // A plot's picture: a composition run as the agent (one categorical field's shares in each category of
+  // another), then its plot at the size asked, with the card's metadata.
+  const samples = categorical.find(each => each.key !== field.key);
+  const composition = { cellTypes: field.key, samples: samples.key, condition: '' };
+  expect((await callTool(page, relay, 'analysis_composition_set', { options: composition, show: true })).result.isError).toBe(false);
+  expect((await callTool(page, relay, 'analysis_run', { analysis: 'composition' })).result.isError).toBe(false);
+  const plot = await callTool(page, relay, 'analysis_picture', { analysis: 'composition', width: 400, height: 300 });
+  expect(plot.result.isError, plot.result.content[0].text).toBe(false);
+  expect(plot.result.content.map(item => item.type)).toEqual(['text', 'image']);
+  expect(plot.result.content[1].mimeType).toBe('image/png');
+  const png = Buffer.from(plot.result.content[1].data, 'base64');
+  // The PNG's own header (IHDR) holds the size drawn.
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([400, 300]);
+  const plotBody = resultJson(plot.result.content[0].text);
+  expect(plotBody).toMatchObject({
+    png: { image: 1, mimeType: 'image/png' }, width: 400, height: 300, of: { kind: 'analysis', analysis: 'composition', in: 'panel' }, stale: false,
+  });
+  expect(plotBody.title.length).toBeGreaterThan(0);
+  expect(plot.result._meta['cellucid/view']).toMatchObject({ dataset: TRAJECTORY.name });
   expect(errors).toEqual([]);
 });
 

@@ -313,6 +313,21 @@ export class LocalDemoDataSource {
   }
 
   /**
+   * What the reader opens for one sample (`AnnDataCatalog.readerSourceOf`):
+   * a reference a computation reads beside the shown dataset opens a sample
+   * from the same catalog generation the list shows.
+   *
+   * @param {string} datasetId
+   * @param {{signal?: AbortSignal|null, opening?: Object|null,
+   *   counting?: import('./anndata-reader-client.js').TransferCounting|null}} [options] - As
+   *   `AnnDataCatalog.readerSourceOf`
+   * @returns {Promise<import('./anndata-reader-client.js').ReaderSource>}
+   */
+  async readerSourceOf(datasetId, { signal = null, opening = null, counting = null } = {}) {
+    return (await this._loadCatalog()).readerSourceOf(datasetId, { signal, opening, counting });
+  }
+
+  /**
    * @param {string} datasetId
    * @returns {Promise<boolean>}
    */

@@ -8,6 +8,13 @@
  * in a new tab and only when it is http(s); anything not understood is shown
  * as the text it is.
  *
+ * **Figures.** A line that is only `![what it shows](figure:f3)` is a
+ * figure block: the picture the conversation numbered f3 (`figures.js`),
+ * drawn by the renderer's `figure` hook as its card (`figure-card.js`).
+ * The hook answers null for an id the conversation did not give, and the
+ * line is then its text. No other image address is read (an `![…](https://…)`
+ * stays text): nothing a reply writes loads anything.
+ *
  * `parseMarkdown` is pure (tests); `renderMarkdown` builds the elements;
  * `createMarkdownStream` keeps a reply being streamed drawn, redrawing only
  * the blocks that changed (the last one, as it grows): the same elements
@@ -23,6 +30,8 @@ const NUMBERED = /^(\s*)(\d{1,9})[.)]\s+(.*)$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const TABLE_DIVIDER = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+/** A figure line: `![caption](figure:fN)` alone on its line (a caption of one line, at most 300 characters). */
+const FIGURE = /^!\[([^\]\n]{0,300})\]\(figure:(f[1-9][0-9]{0,5})\)$/;
 
 function cellsOf(line) {
   let text = line.trim();
@@ -32,7 +41,8 @@ function cellsOf(line) {
 }
 
 /**
- * A reply as blocks: `{type: 'paragraph'|'heading'|'list'|'code'|'quote'|'table'|'rule', ...}`.
+ * A reply as blocks: `{type: 'paragraph'|'heading'|'list'|'code'|'quote'|'table'|'rule'|'figure', ...}`
+ * (a figure: `{type: 'figure', id, caption, text, line}`, `text` its line as written, `line` its number from 0).
  * @param {string} text
  */
 export function parseMarkdown(text) {
@@ -54,6 +64,8 @@ export function parseMarkdown(text) {
       continue;
     }
     if (line.trim() === '') { flush(); continue; }
+    const figure = line.trim().match(FIGURE);
+    if (figure) { flush(); blocks.push({ type: 'figure', id: figure[2], caption: figure[1], text: line.trim(), line: i }); continue; }
     const heading = line.match(HEADING);
     if (heading) { flush(); blocks.push({ type: 'heading', level: heading[1].length, text: heading[2] }); continue; }
     if (RULE.test(line)) { flush(); blocks.push({ type: 'rule' }); continue; }
@@ -108,9 +120,10 @@ export function parseMarkdown(text) {
 /**
  * One inline run. Underscores mark emphasis only at a word's edge, never
  * inside one (`snake__case__name`, `window.__xss`), single or double, as
- * CommonMark reads them; asterisks may (`**bold**er`).
+ * CommonMark reads them; asterisks may (`**bold**er`). An image's Markdown
+ * (`![…](…)`) is no link: it stays text.
  */
-const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([\s\S]+?)\*\*|(?<![\w_])__(?!\s)([\s\S]+?)(?<!\s)__(?![\w_])|(?<![\w*])\*(?!\s)([\s\S]+?)(?<!\s)\*(?![\w*])|(?<![\w_])_(?!\s)([\s\S]+?)(?<!\s)_(?![\w_])|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/;
+const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([\s\S]+?)\*\*|(?<![\w_])__(?!\s)([\s\S]+?)(?<!\s)__(?![\w_])|(?<![\w*])\*(?!\s)([\s\S]+?)(?<!\s)\*(?![\w*])|(?<![\w_])_(?!\s)([\s\S]+?)(?<!\s)_(?![\w_])|(?<!!)\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/;
 
 /**
  * Inline Markdown as runs: `{text}`, `{code}`, `{strong: runs}`, `{em: runs}`, `{link, href}`.
@@ -179,24 +192,34 @@ export function renderInlineMarkdown(doc, text) {
 }
 
 /**
- * A reply as elements (a fragment), text nodes only.
+ * The card of a figure block (`figure-card.js`), or null for an id the
+ * conversation did not give.
+ * @typedef {(id: string, caption: string) => HTMLElement|null} FigureHook
+ */
+
+/**
+ * A reply as elements (a fragment), text nodes only; a figure line as its
+ * card (`figure`), else as its text.
  * @param {Document} doc
  * @param {string} text
+ * @param {{figure?: FigureHook|null}} [options]
  */
-export function renderMarkdown(doc, text) {
+export function renderMarkdown(doc, text, { figure = null } = {}) {
   const fragment = doc.createDocumentFragment();
-  for (const block of parseMarkdown(text)) fragment.appendChild(blockElement(doc, block));
+  for (const block of parseMarkdown(text)) fragment.appendChild(blockElement(doc, block, figure));
   return fragment;
 }
 
 /**
  * A reply being streamed into `container`: `update(text)` with the whole
  * text so far draws it as `renderMarkdown` would, keeping the element of
- * every block that did not change (all but the last, while it grows).
+ * every block that did not change (all but the last, while it grows): a
+ * figure's card is made once.
  * @param {Document} doc
  * @param {HTMLElement} container
+ * @param {{figure?: FigureHook|null}} [options]
  */
-export function createMarkdownStream(doc, container) {
+export function createMarkdownStream(doc, container, { figure = null } = {}) {
   /** The blocks drawn, in order: {key, element}. */
   let drawn = [];
   return Object.freeze({
@@ -204,7 +227,7 @@ export function createMarkdownStream(doc, container) {
       const blocks = parseMarkdown(text);
       const next = blocks.map((block, index) => {
         const key = JSON.stringify(block);
-        return drawn[index]?.key === key ? drawn[index] : { key, element: blockElement(doc, block) };
+        return drawn[index]?.key === key ? drawn[index] : { key, element: blockElement(doc, block, figure) };
       });
       next.forEach(({ element }, index) => {
         if (container.children[index] !== element) container.insertBefore(element, container.children[index] ?? null);
@@ -221,8 +244,15 @@ export function createMarkdownStream(doc, container) {
 }
 
 /** One block (`parseMarkdown`) as its element. */
-function blockElement(doc, block) {
+function blockElement(doc, block, figure = null) {
   switch (block.type) {
+    case 'figure': {
+      const card = figure?.(block.id, block.caption) ?? null;
+      if (card !== null) return card;
+      const p = doc.createElement('p');
+      p.textContent = block.text;
+      return p;
+    }
     case 'heading': {
       const p = doc.createElement('p');
       p.className = 'agent-md-heading';

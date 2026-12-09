@@ -49,9 +49,17 @@
  * - **What is sent** (`../data-scope.js`): the model is told the dataset's
  *   switch with the person's message when it changes; the tool call refuses
  *   and leaves out what the switch keeps out.
+ * - **Figures** (`figures.js`, `figure-card.js`): a picture a tool returns
+ *   is numbered by the conversation and kept as its recipe; a reply shows
+ *   it as a card where it writes `![…](figure:f3)`. The images are held in
+ *   memory for the conversation shown and let go when another is shown or
+ *   the chat closes; a card draws its picture again, by the same read, while
+ *   the state it showed is the state shown. Exported (a ZIP of the Markdown
+ *   and the pictures) and in a session file with its conversations, a
+ *   figure is carried as its picture (`figure-image.js`).
  * - **For the person:** suggestions made from the dataset shown, Edit (a
  *   message back in the field), Try again, Copy an answer, Export the chat
- *   (Markdown), each turn's tokens and what left this browser (Sent), a
+ *   (Markdown; with its figures' pictures, a ZIP), each turn's tokens and what left this browser (Sent), a
  *   token budget per chat (none unless set), their own instructions for
  *   agents, and `/` to open the chat from anywhere on the page.
  *
@@ -67,7 +75,11 @@ import { setControlAvailability } from '../../utils/control-availability.js';
 import { createKeyStore } from './keys.js';
 import { effortKey, readChatPreferences, writeChatPreferences } from './preferences.js';
 import { createTranscriptView, sentText, tokensText, workingTextOf } from './transcript-view.js';
-import { conversationMarkdown, turnNoteOf } from './export.js';
+import { createFigureStore, takeFigure } from './figures.js';
+import { createFigureCards } from './figure-card.js';
+import { conversationArchive, conversationMarkdown, shownFigures, turnNoteOf } from './export.js';
+import { createFigurePictures } from './figure-image.js';
+import { provideFigurePictures } from '../../session/session-figures.js';
 import { readSuggestionFacts, suggestionsFor } from './suggestions.js';
 import { ASK_TOOL, pendingQuestion } from './ask.js';
 import { createSelectionSource, sameSelection, selectionLabel, selectionTitle } from './selection.js';
@@ -92,7 +104,7 @@ import { notices } from '../../../utils/notices.js';
 import { pageVersion } from '../../utils/page-version.js';
 import { ICONS, createIconButton } from '../../ui/components/controls.js';
 import { watchEdits } from '../../ui/components/edits.js';
-import { cancel } from '../../../utils/abort.js';
+import { cancel, isCancellation, throwIfAborted } from '../../../utils/abort.js';
 import { formatCount } from '../../../utils/format-units.js';
 import { provideShortcut } from '../../ui/onboarding/keyboard-shortcuts.js';
 import { noteSeenAddressesIn } from '../../ui/modules/seen-addresses.js';
@@ -117,16 +129,18 @@ const MODEL_DEFAULT = '';
  *   providers?: ReadonlyArray<object>,
  *   keys?: ReturnType<typeof createKeyStore>,
  *   history?: {current: () => object|null, subscribe: (listener: () => void) => () => void},
+ *   computed: {subscribe: (listener: () => void) => () => void},
  *   selection?: ReturnType<typeof createSelectionSource>,
  *   dataScope?: {now: () => {summariesOnly: boolean}},
  *   opensAsSide?: () => boolean,
  *   win?: Window,
- * }} options - `selection`: the person's highlighted cells (`selection.js`); `dataScope`: what
+ * }} options - `computed`: the page's computed data (`compute/computed-data.js`), which says
+ *   after every mount; `selection`: the person's highlighted cells (`selection.js`); `dataScope`: what
  *   agents may be sent of the dataset shown (`../data-scope.js`); `opensAsSide`: whether the
  *   open chat is the dock's side panel on this window (`../dock.js`), else the bar over the plot
  */
 export function initAgentChat({
-  dom, actions, presence,
+  dom, actions, presence, computed,
   providers = providersForPage(),
   keys = createKeyStore(),
   history = { current: getCurrentHistory, subscribe: subscribeCurrentHistory },
@@ -169,6 +183,12 @@ export function initAgentChat({
   /** The turn running: {turn, controller, status, streaming, detach, asking}. */
   let running = null;
   let open = preferences.open;
+  /**
+   * Whether the chat shows its turns itself now (presence's `shownElsewhere`). Made here, not in a turn: presence
+   * keeps it after the turn ends (its Undo turn), and a closure made in a turn shares that turn's scope, so it would
+   * keep the turn's conversation after the chat has left it.
+   */
+  const chatShown = () => open;
   /** A camera path plays (`setFilmPlaying`), and whether the person opened the chat during it. */
   let filmPlaying = false;
   let keptForFilm = false;
@@ -199,8 +219,24 @@ export function initAgentChat({
     return bound !== null && bound.history === history.current() && bound.history.active?.id === bound.trackerId ? bound.history.active : null;
   }
 
+  /** The images of the figures this page holds (`figures.js`). */
+  const figureStore = createFigureStore();
+  /** The figure cards of the conversation shown, against the history shown. */
+  const cards = createFigureCards({
+    log: dom.log, actions, store: figureStore, win,
+    current: () => ({ conversation, history: history.current() }),
+  });
+  /** The figures' pictures as files carry them: the chat's export, and every session file the page writes. */
+  const figurePictures = createFigurePictures({
+    store: figureStore, actions, history: () => history.current(), shown: () => conversation.id,
+  });
+  const unprovideFigurePictures = provideFigurePictures(figurePictures.picturesOf);
+  // A mount may bring the values a diagnostic's card waits for: the page made them (a restore, an overlay, a Make).
+  const unsubscribeComputed = computed.subscribe(() => cards.valuesMounted());
+
   const view = createTranscriptView({
     log: dom.log,
+    figure: (id, caption) => cards.card(id, caption),
     onUndoTurn: turn => void undoTurn(turn),
     onSuggestion: text => {
       dom.input.value = text;
@@ -582,11 +618,46 @@ export function initAgentChat({
     else dom.provider.focus({ preventScroll: true });
   }
 
-  function exportChat() {
-    if (conversation.messages.length === 0) return;
-    const version = pageVersion(doc);
-    const text = conversationMarkdown(conversation, { dataset: watched?.dataset?.name ?? null, version, toolIndex });
-    downloadBlob(new Blob([text], { type: 'text/markdown' }), `cellucid-chat-${fileTimestamp()}.md`);
+  /** The export under way (its Stop), one at a time. */
+  let exporting = null;
+
+  /**
+   * Export the conversation shown: its Markdown, and with the pictures of
+   * the figures its replies show, a ZIP (`export.js`). A figure the page
+   * does not hold is drawn again; one of a step no longer shown is drawn at
+   * its step (not while a turn acts on the history), behind a progress card
+   * with Cancel.
+   */
+  async function exportChat() {
+    if (conversation.messages.length === 0 || exporting !== null) return;
+    const exported = conversation;
+    const job = new AbortController();
+    exporting = job;
+    const figures = shownFigures(exported);
+    const progress = figures.length === 0 ? null : notices.progress('Exporting the chat…', 0, {
+      category: 'download', onCancel: () => cancel(job, 'user', 'Exporting the chat was canceled.'),
+    });
+    try {
+      const pictures = figures.length === 0 ? new Map() : await figurePictures.exportPictures(exported.id, figures, {
+        showSteps: running === null, signal: job.signal,
+        onProgress: (done, total) => notices.updateProgress(progress, Math.round((100 * done) / total)),
+      });
+      const markdown = conversationMarkdown(exported, { dataset: watched?.dataset?.name ?? null, version: pageVersion(doc), toolIndex, pictures });
+      const { blob, fileName } = await conversationArchive(markdown, pictures, `cellucid-chat-${fileTimestamp()}`);
+      // Stopped after its last picture: nothing is handed to the browser.
+      throwIfAborted(job.signal);
+      downloadBlob(blob, fileName);
+      if (progress !== null) notices.complete(progress, `Exported the chat: ${fileName}`, { announce: true });
+    } catch (error) {
+      if (isCancellation(error) || job.signal.aborted) {
+        if (progress !== null) notices.dismiss(progress);
+        return;
+      }
+      if (progress !== null) notices.fail(progress, `Exporting the chat failed: ${sayFailure(error)}`);
+      else notices.error(`Exporting the chat failed: ${sayFailure(error)}`, { category: 'download' });
+    } finally {
+      if (exporting === job) exporting = null;
+    }
   }
 
   // ---------------------------------------------------------------- Saving
@@ -607,8 +678,11 @@ export function initAgentChat({
   }
 
   function show(next) {
+    // The images of the conversation left go with it (a card draws its picture again when it is shown again).
+    if (next !== conversation) figureStore.release(conversation.id);
     conversation = next;
     lastUsage = null;
+    cards.reset();
     view.reset();
     render();
     turnsChanged();
@@ -691,9 +765,12 @@ export function initAgentChat({
         stepsCache = null;
         renderLog();
       }
+      // What a card shows may be the state shown again, or no longer: another step, tracker or dataset.
+      cards.refresh();
     });
     followTracker();
     render();
+    cards.refresh();
   }
 
   // ------------------------------------------------------------------ Turns
@@ -775,7 +852,7 @@ export function initAgentChat({
       turn,
       connection: { id: conversation.id, kind: 'chat' },
       stop: () => cancel(turnController, 'user', `The person stopped ${chosen.agent}.`),
-      shownElsewhere: () => open,
+      shownElsewhere: chatShown,
     });
     render();
     let result;
@@ -789,6 +866,15 @@ export function initAgentChat({
       result = await runAgentTurn({
         conversation, provider: chosen, key: keyOf(chosen), model, effort, cacheLength, budget, system, tools, toolIndex, actions, turn,
         signal: turnController.signal, lastUsage, win,
+        // A picture is numbered in the conversation of the turn, against the history it was drawn in.
+        figures: {
+          before: () => history.current()?.shownHashes() ?? null,
+          take: call => takeFigure({
+            ...call, conversation: turnConversation, history: history.current(),
+            // A turn that goes on after its conversation was left (stopped on the way) keeps no image of it.
+            store: turnConversation === conversation ? figureStore : null,
+          }),
+        },
         onChange: change => {
           if (running?.turn !== turn) return;
           if (change.kind === 'status') {
@@ -1074,6 +1160,11 @@ export function initAgentChat({
       unwatch();
       withdrawChatKey();
       controller.abort();
+      unsubscribeComputed();
+      cards.destroy();
+      if (exporting !== null) cancel(exporting, 'closed', 'Cellucid closed.');
+      unprovideFigurePictures();
+      figureStore.clear();
       view.destroy();
     },
   });

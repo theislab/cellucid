@@ -260,7 +260,8 @@ test('an option that names a column of the cells, an embedding or a graph says s
         assert.deepEqual(finds(null), [], where);
         assert.deepEqual(replayed(value), entry.kind === 'cell' ? { field: probe('group'), category: 'A', cell: 3 } : { field: probe('group'), categories: ['A'] }, where);
         named++;
-      } else if (entry.kind === 'latent' || entry.kind === 'graph') {
+      } else if ((entry.kind === 'latent' || entry.kind === 'graph') && entry.source !== 'reference') {
+        // An array of another dataset (a reference's) names nothing of the dataset a step replays on.
         const slot = entry.kind === 'latent' ? 'obsm' : 'obsp';
         assert.deepEqual(finds(probe('array')), [{ slot, key: probe('array') }], where);
         named++;
@@ -311,13 +312,15 @@ const TRAJECTORY = defineOptions({
 /**
  * What the open data says of a root and of terminal states: `clusters` with
  * Ductal (cells 0 to 3) and Alpha (4, 5); cell 6 has no category; cell 7 is
- * not open. Each call answers a reason, or null.
+ * not open; the one obs name it knows is cell 1's, `AAACCTG-1`. Each call
+ * answers a reason, or null.
  */
 const TRAJECTORY_CONTEXT = Object.freeze({
   cellRefusal: (value, record) => {
     if (value.field !== 'clusters') return 'no-field';
     if (!['Ductal', 'Alpha'].includes(value.category)) return 'no-category';
     if (value.cell === null) return record.cells === 'visible' && value.category === 'Alpha' ? 'category-outside-scope' : null;
+    if (typeof value.cell === 'string') return value.cell === 'AAACCTG-1' ? (value.category === 'Ductal' ? null : 'other-category') : 'no-such-name';
     if (value.cell === 7) return 'not-open';
     if (value.cell === 6) return 'no-category-of-cell';
     return (value.cell <= 3 ? 'Ductal' : 'Alpha') === value.category ? null : 'other-category';
@@ -342,7 +345,7 @@ test('one cell: {field, category, cell}, cell null for the earliest; one form, k
   for (const shape of [
     'Ductal', [], { field: 'clusters' }, { category: 'Ductal' }, { field: '', category: 'Ductal' },
     { field: 'clusters', category: 'Ductal', cell: -1 }, { field: 'clusters', category: 'Ductal', cell: 1.5 },
-    { field: 'clusters', category: 'Ductal', cell: '2' }, { field: 'clusters', category: 'Ductal', cell: 2, cells: [2] },
+    { field: 'clusters', category: 'Ductal', cell: '' }, { field: 'clusters', category: 'Ductal', cell: 2, cells: [2] },
   ]) {
     assert.notEqual(TRAJECTORY.refuse('root', shape, draft), null, JSON.stringify(shape));
   }
@@ -351,6 +354,10 @@ test('one cell: {field, category, cell}, cell null for the earliest; one form, k
     return reason === null ? null : reason.slice(reason.indexOf(': ') + 2);
   };
   assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 1 }), null);
+  // A cell named by its obs name is a cell too: the context places the name.
+  assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 'AAACCTG-1' }), null);
+  assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 'AAACCTG-9' }), 'no-such-name');
+  assert.equal(TRAJECTORY.normalize({ ...draft, root: { field: 'clusters', category: 'Ductal', cell: 'AAACCTG-1' } }, TRAJECTORY_CONTEXT).root.cell, 'AAACCTG-1');
   assert.equal(refused({ field: 'leiden', category: 'Ductal', cell: null }), 'no-field');
   assert.equal(refused({ field: 'clusters', category: 'Beta', cell: null }), 'no-category');
   assert.equal(refused({ field: 'clusters', category: 'Ductal', cell: 7 }), 'not-open');
@@ -430,6 +437,7 @@ test('a cell and categories in words: each form its own, never a raw value', () 
     describeValue(root, null),
     describeValue(root, { field: 'clusters', category: 'Ductal', cell: null }),
     describeValue(root, { field: 'clusters', category: 'Ductal', cell: 1834 }),
+    describeValue(root, { field: 'clusters', category: 'Ductal', cell: 'AAACCTG-1' }),
     describeValue(terminal, null),
     describeValue(terminal, { field: 'clusters', categories: ['Alpha', 'Beta'] }),
   ];
@@ -448,6 +456,8 @@ test('the action parameters of a cell and of categories: what a replay maps, and
   const params = { root: { field: 'clusters', category: 'Ductal', cell: 12 }, terminal: { field: 'cell_type', categories: ['Alpha', 'Beta'] } };
   assert.equal(schemaProblem(definition.params, params), null);
   assert.equal(schemaProblem(definition.params, { root: { field: 'clusters', category: 'Ductal' } }), null, 'cell may be left out');
+  assert.equal(schemaProblem(definition.params, { root: { field: 'clusters', category: 'Ductal', cell: 'AAACCTG-1' } }), null, 'or named by its obs name');
+  assert.notEqual(schemaProblem(definition.params, { root: { field: 'clusters', category: 'Ductal', cell: '' } }), null);
   assert.equal(schemaProblem(definition.params, { root: null, terminal: null }), null);
   assert.notEqual(schemaProblem(definition.params, { root: { field: 'clusters', category: 'Ductal', cell: -1 } }), null);
   assert.notEqual(schemaProblem(definition.params, { terminal: { field: 'clusters', categories: [] } }), null);
@@ -459,6 +469,39 @@ test('the action parameters of a cell and of categories: what a replay maps, and
     mapCategory: (field, label) => `${field}:${label}`,
   });
   assert.deepEqual(mapped, { root: { field: 'leiden', category: 'clusters:Ductal', cell: 12 }, terminal: { field: 'annotation', categories: ['cell_type:Alpha', 'cell_type:Beta'] } });
+});
+
+test('a dataset is named as Open names one and refused as the context says; an option of the reference\'s arrays is held to the reference\'s context, not the open dataset\'s', () => {
+  const schema = defineOptions({
+    id: 'reference-kinds',
+    groups: [],
+    options: [
+      { key: 'reference', kind: 'dataset', label: 'Reference', tip: 'compute-cells', group: 'essentials', default: null, required: true },
+      { key: 'labels', kind: 'labeling', source: 'reference', required: true, label: 'Reference labels', tip: 'compute-cells', group: 'essentials', default: null },
+      { key: 'groups', kind: 'labeling', automatic: 'none', label: 'Groups', tip: 'compute-cells', group: 'essentials', default: null },
+    ],
+  });
+  const context = {
+    datasetRefusal: name => (name === 'pancreas' ? null : 'no-such-dataset'),
+    labelingRefusal: key => (key === 'leiden' ? null : 'not-of-the-open-dataset'),
+    reference: { labelingRefusal: key => (key === 'cell_type' ? null : 'not-of-the-reference') },
+  };
+  const record = { reference: 'pancreas', labels: 'cell_type', groups: 'leiden' };
+  assert.deepEqual(schema.validate(record, context).errors, []);
+  assert.match(schema.validate({ ...record, reference: null }, context).errors[0], /^Reference is needed/);
+  for (const name of ['', ' pancreas', 3, ['pancreas']]) assert.notEqual(schema.refuse('reference', name, record), null, JSON.stringify(name));
+  assert.match(schema.refuse('reference', 'lung', record, context), /no-such-dataset$/);
+  // Each option is held to its own dataset's arrays.
+  assert.match(schema.refuse('labels', 'leiden', record, context), /not-of-the-reference$/);
+  assert.match(schema.refuse('groups', 'cell_type', record, context), /not-of-the-open-dataset$/);
+  // Before a reference is open there is nothing to hold its arrays to.
+  assert.equal(schema.refuse('labels', 'anything', record, { ...context, reference: undefined }), null);
+  assert.equal(describeValue(schema.entry('reference'), null), 'Not chosen');
+  assert.equal(describeValue(schema.entry('reference'), 'pancreas'), 'pancreas');
+  // Only the kinds of an array say whose they are; the reference's dataset is chosen by its name alone.
+  const declare = entry => defineOptions({ id: 'x', groups: [], options: [{ key: 'k', label: 'K', tip: 'compute-cells', group: 'essentials', default: null, ...entry }] });
+  assert.throws(() => declare({ kind: 'dataset', source: 'reference' }), TypeError);
+  assert.throws(() => declare({ kind: 'labeling', automatic: 'none', source: 'open' }), TypeError);
 });
 
 // ---------------------------------------------------------------------------

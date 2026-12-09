@@ -141,6 +141,25 @@ test('a categorical y axis is thinned by height, not by width', () => {
   assert.equal(layout.yaxis.tickvals.at(-1), rows.at(-1));
 });
 
+test('an axis in an order of its own is thinned in that order, not the order the points first name them', () => {
+  const types = Array.from({ length: 40 }, (_, index) => `Type ${index}`);
+  // The points name the types in another order than the axis draws them.
+  const points = [...types].reverse().flatMap(type => [type, type]);
+  const layout = {
+    margin: { l: 10, r: 10, t: 20, b: 10 },
+    xaxis: { type: 'category', categoryorder: 'array', categoryarray: [...types], tickfont: { size: 10 } },
+  };
+
+  PlotFactory.fitCategoricalTickLabels(layout, [{ type: 'box', x: points, y: points.map((_, i) => i) }], SIDEBAR);
+
+  assert.equal(layout.xaxis.tickmode, 'array');
+  assert.ok(layout.xaxis.tickvals.length < types.length);
+  assert.equal(layout.xaxis.tickvals[0], types[0], 'the axis\'s first category is named');
+  assert.equal(layout.xaxis.tickvals.at(-1), types.at(-1), 'and its last');
+  const places = layout.xaxis.tickvals.map(value => types.indexOf(value));
+  assert.deepEqual(places, [...places].sort((a, b) => a - b), 'the names kept run along the axis in its order');
+});
+
 test('repeated categories are counted once', () => {
   // Box and violin traces publish one x per observation, not one per category.
   const observations = [];

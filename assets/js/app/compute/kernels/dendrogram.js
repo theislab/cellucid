@@ -8,7 +8,7 @@
  * again. Its words are in `../methods/dendrogram.js`. What `resolve`,
  * `chain`, `elements` and `summary` answer is said in `./neighbors.js`.
  *
- * - **The groups** are the labeling the plan resolved (`shape.labeling`: its
+ * - **The groups** are the labeling the plan resolved (`shape.labelings.groups`: its
  *   key, written into the recipe as `groupby`, so the name scanpy derives
  *   from it, `dendrogram_<groupby>`, follows the recipe; and its categories,
  *   every one a group). A labeling a step of the same run makes has
@@ -43,10 +43,10 @@ import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
  * clustering a neighbor graph gives): such a run plans the dendrogram again
  * once they are known, so no run takes it.
  *
- * @param {{cells: number, labeling: {categories: number|null}}} shape
+ * @param {{cells: number, labelings: {groups: {categories: number|null}}}} shape
  */
 function groupsOf(shape) {
-  return shape.labeling.categories ?? Math.max(2, Math.round(Math.sqrt(shape.cells)));
+  return shape.labelings.groups.categories ?? Math.max(2, Math.round(Math.sqrt(shape.cells)));
 }
 
 /** The program's own parameters from a recipe's (`resolve`) and the groups. */
@@ -61,7 +61,7 @@ function programParams(resolved, groups) {
  * dendrogram; and how the chain takes the latent.
  *
  * @param {{params: Object}} resolved
- * @param {{cells: number, labeling: {categories: number|null}}} shape
+ * @param {{cells: number, labelings: {groups: {categories: number|null}}}} shape
  * @param {{rep?: {width: number|null}}} fed
  */
 function stepsOf(resolved, shape, fed) {
@@ -88,13 +88,13 @@ export const DENDROGRAM_KERNEL = Object.freeze({
 
   /**
    * @param {{n_pcs: number|null, cor_method: string, linkage_method: string}} params - The method's options
-   * @param {{cells: number, width: number, labeling: {key: string, categories: number|null}}} shape - The cells of the
-   *   scope, the columns the latent stores, and the labeling read (`resolve.js`)
+   * @param {{cells: number, width: number, labelings: {groups: {key: string, categories: number|null}|null}}} shape - The
+   *   cells of the scope, the columns the latent stores, and the labeling read (`resolve.js`)
    * @returns {{params: Object, seed: null, columns: {rep?: [number, number]}}}
    */
   resolve(params, shape) {
-    const { labeling } = shape;
-    if (labeling === null || labeling === undefined || typeof labeling.key !== 'string') throw new TypeError('A dendrogram is of the groups of a labeling, and the plan names none.');
+    const labeling = shape.labelings.groups;
+    if (labeling === null || typeof labeling.key !== 'string') throw new TypeError('A dendrogram is of the groups of a labeling, and the plan names none.');
     const { n_pcs = null, cor_method, linkage_method } = params;
     if (n_pcs !== null && n_pcs > shape.width) throw new KernelRefusal('too-few-columns', { columns: shape.width, asked: n_pcs });
     if (labeling.categories !== null && labeling.categories < 2) throw new KernelRefusal('one-group', { groups: labeling.categories });
@@ -111,7 +111,7 @@ export const DENDROGRAM_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, labeling: {categories: number|null}}} shape
+   * @param {{cells: number, labelings: {groups: {categories: number|null}}}} shape
    * @param {{rep?: {width: number|null}}} [fed] - The latent space a step of the run makes, with its columns
    */
   chain(resolved, shape, fed = {}) {
@@ -189,7 +189,7 @@ export const DENDROGRAM_KERNEL = Object.freeze({
       name: 'a latent of 300 cells in 4 groups, Pearson and complete linkage',
       params: {},
       run: rng => ({
-        shape: { cells: 300, width: 6, labeling: { key: 'clusters', categories: 4 } },
+        shape: { cells: 300, width: 6, labelings: { groups: { key: 'clusters', categories: 4 } } },
         inputs: {
           rep: { key: 'X_pca', parts: { values: exampleLatent(rng, 300, 6) } },
           groups: { key: 'clusters', parts: { codes: Int32Array.from({ length: 300 }, (_, cell) => cell % 4) }, answers: { codes: { categories: ['a', 'b', 'c', 'd'] } } },
@@ -200,7 +200,7 @@ export const DENDROGRAM_KERNEL = Object.freeze({
       name: 'the first 3 of 6 columns, Kendall and average linkage, cells of no group',
       params: { n_pcs: 3, cor_method: 'kendall', linkage_method: 'average' },
       run: rng => ({
-        shape: { cells: 240, width: 6, labeling: { key: 'cell_type', categories: 3 } },
+        shape: { cells: 240, width: 6, labelings: { groups: { key: 'cell_type', categories: 3 } } },
         inputs: {
           rep: { key: 'X_scvi', parts: { values: exampleLatent(rng, 240, 6) } },
           groups: { key: 'cell_type', parts: { codes: Int32Array.from({ length: 240 }, (_, cell) => (cell % 9 === 0 ? -1 : cell % 3)) }, answers: { codes: { categories: ['x', 'y', 'z'] } } },

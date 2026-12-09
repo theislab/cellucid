@@ -22,6 +22,7 @@ import { scatterExtent } from '../point-layout.js';
 import { niceNumbers } from '../../../../utils/nice-ticks.js';
 import { formatSignificant } from '../../../../utils/format-units.js';
 import { log10 } from '../../../../numerics/det-math.js';
+import { yieldToMacrotask } from '../../../../utils/yield-macrotask.js';
 
 /**
  * Precomputed, columnar volcano-plot data for a single DE result set.
@@ -961,6 +962,8 @@ const volcanoPlotDefinition = {
   name: 'Volcano plot',
   description: 'Differential expression visualization showing fold change vs significance',
   supportedTypes: ['differential'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a point is a gene's test between two groups.
+  marks: 'groups',
   supportedLayouts: ['single'],
 
   defaultOptions: {
@@ -1011,6 +1014,8 @@ const volcanoPlotDefinition = {
     const viewport = requireVolcanoViewport(container);
     const Plotly = await createMinimalPlotly();
     const figure = buildVolcanoFigure(deResults, options, viewport);
+    // Built in one task, drawn in the next: the genes' figure and its draw would otherwise hold the page as one.
+    await yieldToMacrotask();
     const plot = await plottedWithPoints(container, () => Plotly.newPlot(container, figure.traces, figure.layout, figure.config));
     // Its bands are laid out for this size, and again for each new one.
     return fitToSize(plot, () => this.update(plot, deResults, options));

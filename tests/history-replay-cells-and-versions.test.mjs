@@ -26,14 +26,18 @@ import { createDomainRegistry } from '../assets/js/app/actions/domains.js';
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import { historyActions } from '../assets/js/app/actions/definitions/history.js';
 import { createHistory } from '../assets/js/app/history/history.js';
-import { namesCells, replayPlanOf, withoutCellsElsewhere } from '../assets/js/app/history/replay.js';
+import { cellsLeftOutNote, namesCells, replayPlanOf, withoutCellsElsewhere } from '../assets/js/app/history/replay.js';
 import { assertActionSchema } from '../assets/js/app/actions/schema.js';
 import { CATEGORY_LABEL, OBS_FIELD_KEY } from '../assets/js/app/actions/definitions/params.js';
+import { CELL_OF_CATEGORY } from '../assets/js/app/actions/definitions/analysis.js';
 
-/** A root as an option of kind `cell` is a parameter (`definitions/analysis.js`): a field, a category, one cell. */
+/**
+ * A root as an option of kind `cell` is a parameter (`definitions/analysis.js`): a field, a category, one cell by its
+ * original position or its obs name.
+ */
 const ROOT = {
   type: ['object', 'null'], additionalProperties: false, required: ['field', 'category'],
-  properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: { type: ['integer', 'null'], minimum: 0, 'x-cell': true } },
+  properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: CELL_OF_CATEGORY.properties.cell },
 };
 
 const VALUES_ONLY = 'It was built as one value per cell, so it is not applied again by name.';
@@ -73,8 +77,11 @@ const DEFINITIONS = [
 
 let trackers = 0;
 
-/** A dataset's page: three domains, the three actions. */
-function page({ id, name = id }, { withHistoryActions = false } = {}) {
+/**
+ * A dataset's page: three domains, the three actions; `names`: the obs names of its open cells, in order (`cellsNamed`:
+ * a lookup of its own in their place).
+ */
+function page({ id, name = id, names = [], cellsNamed = null }, { withHistoryActions = false } = {}) {
   const state = { highlights: { cells: [] }, colors: { by: null }, overlays: { column: null } };
   const domains = createDomainRegistry();
   domains.provide('highlights', { capture: () => ({ cells: [...state.highlights.cells] }), restore: value => { state.highlights = { cells: [...value.cells] }; } });
@@ -91,6 +98,7 @@ function page({ id, name = id }, { withHistoryActions = false } = {}) {
   const history = createHistory({
     dispatcher, domains, dataset: { id, name, cellOrder: null },
     newTrackerId: () => `t-00000000-0000-4000-8000-${String(++trackers).padStart(12, '0')}`, now: () => ++t,
+    cellsNamed: cellsNamed ?? (async cellName => names.flatMap((each, at) => (each === cellName ? [at] : []))),
   });
   return { state, dispatcher, history, calls };
 }
@@ -195,26 +203,43 @@ test('x-cell annotates one integer from 0, or null: a cell by its original posit
   }
 });
 
-test('one cell beside its category: the step is portable, and only the cell is left out elsewhere', () => {
+test('one cell beside its category: the step is portable; elsewhere a cell named by position is left out, one named by its obs name kept where a cell has it', async () => {
   const definition = createActionCatalog(DEFINITIONS).get('order.from');
   assert.equal(namesCells(definition), false, 'a root is no list of cells: the step replays anywhere');
   const params = {
     root: { field: 'clusters', category: 'Ductal', cell: 1834 },
-    also: [{ field: 'clusters', category: 'Alpha', cell: null }, { field: 'clusters', category: 'Beta', cell: 0 }],
+    also: [
+      { field: 'clusters', category: 'Alpha', cell: null }, { field: 'clusters', category: 'Beta', cell: 0 },
+      { field: 'clusters', category: 'Gamma', cell: 'AGCTTGAAGGTGATAT' }, { field: 'clusters', category: 'Delta', cell: 'TTTGGTTCAGCGTTCG' },
+    ],
   };
-  const { params: elsewhere, cleared } = withoutCellsElsewhere(definition, params);
+  // The dataset shown has a cell named as the third root, none named as the fourth.
+  const asked = [];
+  const cellsNamed = async (cellName, { signal }) => {
+    asked.push([cellName, signal]);
+    return cellName === 'AGCTTGAAGGTGATAT' ? [12] : [];
+  };
+  const stop = new AbortController();
+  const { params: elsewhere, cleared } = await withoutCellsElsewhere(definition, params, { cellsNamed, signal: stop.signal });
   assert.deepEqual(elsewhere, {
     root: { field: 'clusters', category: 'Ductal', cell: null },
-    also: [{ field: 'clusters', category: 'Alpha', cell: null }, { field: 'clusters', category: 'Beta', cell: null }],
+    also: [
+      { field: 'clusters', category: 'Alpha', cell: null }, { field: 'clusters', category: 'Beta', cell: null },
+      { field: 'clusters', category: 'Gamma', cell: 'AGCTTGAAGGTGATAT' }, { field: 'clusters', category: 'Delta', cell: null },
+    ],
   });
-  assert.deepEqual(cleared, ['root.cell', 'also[1].cell'], 'a cell already left to its category is no cell named');
+  assert.deepEqual(cleared, [{ path: 'root.cell', by: 'position' }, { path: 'also[1].cell', by: 'position' }, { path: 'also[3].cell', by: 'name' }],
+    'a cell already left to its category is no cell named; a name a cell here has is kept');
+  assert.deepEqual(asked, [['AGCTTGAAGGTGATAT', stop.signal], ['TTTGGTTCAGCGTTCG', stop.signal]], 'each name looked up once, under the replay\'s signal');
   assert.deepEqual(params.root.cell, 1834, 'the recorded parameters are not changed');
+  // No lookup given: no cell has a name here, so every name is left out.
+  assert.deepEqual((await withoutCellsElsewhere(definition, { root: { field: 'clusters', category: 'Ductal', cell: 'AGCTTGAAGGTGATAT' } })).cleared, [{ path: 'root.cell', by: 'name' }]);
   // Nothing named: the same parameters, nothing cleared.
   const earliest = { root: { field: 'clusters', category: 'Ductal', cell: null } };
-  assert.deepEqual(withoutCellsElsewhere(definition, earliest), { params: earliest, cleared: [] });
+  assert.deepEqual(await withoutCellsElsewhere(definition, earliest, { cellsNamed }), { params: earliest, cleared: [] });
   const plain = createActionCatalog(DEFINITIONS).get('color.by');
   const color = { field: 'leiden' };
-  assert.equal(withoutCellsElsewhere(plain, color).params, color);
+  assert.equal((await withoutCellsElsewhere(plain, color)).params, color);
 });
 
 test('a root replays on another dataset from the earliest cell of its category, mapped, with a note; on its own it keeps its cell', async () => {
@@ -246,4 +271,30 @@ test('a root replays on another dataset from the earliest cell of its category, 
   const same = await a2.history.replay(plan);
   assert.deepEqual(same.report.map(entry => [entry.outcome, entry.note]), [['applied', null]]);
   assert.deepEqual(a2.calls, [['order.from', { root: { field: 'clusters', category: 'Ductal', cell: 3 } }]]);
+
+  // A root named by its obs name: kept on another dataset where an open cell has that name, nothing noted; left out
+  // where none has it, the note saying it was named by its name, not by a position.
+  const n = page({ id: 'dataset-n', name: 'Named', names: ['AAAC', 'GGTA'] });
+  await n.history.startTracker({ name: 'By name' });
+  await n.dispatcher.dispatch('order.from', { root: { field: 'clusters', category: 'Ductal', cell: 'GGTA' } });
+  const byName = replayPlanOf(n.history.snapshot());
+  const has = page({ id: 'dataset-has', names: ['TTTT', 'GGTA'] });
+  await has.history.startTracker({ name: 'Mine' });
+  const kept = await has.history.replay(byName);
+  assert.deepEqual(kept.report.map(entry => [entry.outcome, entry.note]), [['applied', null]]);
+  assert.deepEqual(has.calls, [['order.from', { root: { field: 'clusters', category: 'Ductal', cell: 'GGTA' } }]]);
+  const lacks = page({ id: 'dataset-lacks', names: ['TTTT'] });
+  await lacks.history.startTracker({ name: 'Mine' });
+  const left = await lacks.history.replay(byName);
+  assert.deepEqual(left.report.map(entry => entry.outcome), ['applied']);
+  assert.deepEqual(lacks.calls, [['order.from', { root: { field: 'clusters', category: 'Ductal', cell: null } }]]);
+  assert.equal(left.report[0].note, cellsLeftOutNote([{ path: 'root.cell', by: 'name' }], 'Named'));
+  assert.notEqual(left.report[0].note, cellsLeftOutNote([{ path: 'root.cell', by: 'position' }], 'Named'), 'a name is said as a name');
+
+  // A lookup that fails (the reader gone) is that step's answer: kept, flagged with why, never applied; the replay goes on.
+  const failing = page({ id: 'dataset-failing', cellsNamed: async () => { throw new Error('The dataset was closed.'); } });
+  await failing.history.startTracker({ name: 'Mine' });
+  const failed = await failing.history.replay(byName);
+  assert.deepEqual(failed.report.map(entry => [entry.outcome, entry.reason]), [['unmatched', 'The dataset was closed.']]);
+  assert.deepEqual(failing.calls, []);
 });

@@ -519,17 +519,23 @@ test('a catalog on GitHub opens an entry as a link to it does: read at the commi
   });
   undoLater(t, () => owner.close());
   const [file, folder] = owner.catalog.datasets;
-  const listed = await owner._readerSource(file, null, { listing: true });
+  const listed = (await owner.readerSourceOf(file.id, { listing: true })).source;
   assert.ok(asked.every(address => !address.startsWith('api.github.com')), 'a listing asks no provider');
   assert.equal(listed.file.identity.key, `url:${encodeURIComponent(file.url)}`);
   asked.length = 0;
-  const opened = await owner._readerSource(file, null);
+  const read = await owner.readerSourceOf(file.id);
+  // What a reader opens it with, as the catalog's own opening does: under the catalog's id, counted in Transfers by its link.
+  assert.equal(read.datasetId, 'atlas');
+  assert.equal(read.fromLink, true);
+  assert.deepEqual(read.expect, file.form);
+  assert.equal(read.transfer.key, file.url);
+  const opened = read.source;
   const { default: github } = await import('../assets/js/data/sources/providers/github.js');
   const linked = await github.open('lab/atlases/catalog/atlas.h5ad');
   assert.deepEqual(opened.file.identity, linked.file.resource.identity, 'the identity of a gh: link to the same file');
   assert.equal(opened.file.identity.version, `commit:${commit}`, 'a version that names its content: kept across visits');
   assert.equal(opened.file.url, `https://raw.githubusercontent.com/lab/atlases/${commit}/catalog/atlas.h5ad`);
-  const store = await owner._readerSource(folder, null);
+  const store = (await owner.readerSourceOf(folder.id)).source;
   assert.equal(store.version, `commit:${folderCommit}`);
   assert.equal(store.url, `https://raw.githubusercontent.com/lab/atlases/${folderCommit}/catalog/atlas.zarr/`);
   assert.equal(typeof store.key, 'string');

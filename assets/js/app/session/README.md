@@ -10,8 +10,10 @@ where the dataset opens from (`dataset-source-record.js`), the cells and genes i
 (`cell-subset-record.js`), what wrote the file (`app-stamp.js`: the Cellucid version, the catalog's
 digest, each action's parameter shape), the closed-schema assertions every owner validates with
 (`schema-contract.js`); the analysis results a shared file left out, run again once it is
-open (`recompute-results.js`); and what a reading of the same dataset with other cells keeps
-(`view-carry.js`, every state domain but the cells, through the domains' owners).
+open (`recompute-results.js`); what a reading of the same dataset with other cells keeps
+(`view-carry.js`, every state domain but the cells, through the domains' owners); and the
+pictures of the chat's figures a file carries (`session-figures.js`: given by the chat when a file
+is written, held in memory once a file brings them).
 
 **Entry points:** `createSessionSerializer({state, dataSourceManager, getHistory, dispatcher,
 onLoaded})` (`index.js`): `createSessionBundle`, `restoreFromBlob`,
@@ -49,6 +51,7 @@ skeleton plus the typed arrays it names (`app/history/value-parts.js`).
 | `values/<priority>/<k>` | `values` | eager: the values the active head shows; lazy: every other value a step or a journal patch refers to | `{<hash>: <skeleton>}` |
 | `journal/<n>` | `journal` | lazy | the n-th tracker's journal (`JournalEntry` records: Recently deleted and changed), written only when included |
 | `chat/<n>/<m>` | `chat` | lazy | one conversation of the n-th tracker, written only when included |
+| `figure/<n>/<m>/<figure>` | `figure` | lazy | the picture of one figure of that conversation, the encoded image's bytes (`FIGURE_IMAGE_TYPES`: `image/jpeg`), written with the conversations (below) |
 
 **Computed results.** `manifest.computed` is there when the file names a computed result (a file
 without it names none: every file written before computed results existed, and every file of a
@@ -75,7 +78,7 @@ a key the file's own results present (`verifySessionFingerprint`'s `computed`), 
 leaves out the obs columns they present.
 
 **Order.** Every eager chunk comes before any lazy one, and within each priority the kinds come in
-the order of the table (`steps`, `parts`, `array`, `values`, `journal`, `chat`). A file of steps only
+the order of the table (`steps`, `parts`, `array`, `values`, `journal`, `chat`, `figure`). A file of steps only
 holds no `values` chunk; any other holds at least one eager one.
 
 **Bounded pieces.** `steps`, `parts` and `values` chunks are JSON cut where their text passes 16 MiB
@@ -105,6 +108,22 @@ skeleton and given joined by `readRest` (`params`).
 
 No chunk holds a picture of a step: a picture is drawn from the live view when
 someone asks for one (the printable report, an agent's `view.picture`) and never kept.
+
+**Figures' pictures.** A conversation keeps the pictures its agent showed as figures, each as its
+recipe (`agent/chat/figures.js`: the read that drew it and the state it showed, in the transcript's
+`figures`). A file that holds conversations carries beside them the picture of each figure the page
+can give without showing another step (`session-figures.js` `figurePicturesOf`, provided by the
+chat): the one it holds, or one drawn again while the figure is live; any other travels as its
+recipe alone. A picture is one `figure` chunk (keys `tracker`, `conversation`, `figure`,
+`mimeType`), a JPEG at quality 0.85 on the colour it stood on (`agent/chat/figure-image.js`
+`encodeFigure`: every engine encodes it; its bytes differ by engine, as a picture is not a result).
+Its conversation is a `chat` chunk of the file (of that tracker), the figure is one of its
+transcript's `figures`, each once, and its bytes start as its type's do; else the file is refused,
+in the web app, Python and R alike. A file's pictures are held in memory for the history it was
+opened into (`keepReceivedFigures`), shown on a card the recipient cannot draw again, never stored:
+a reload keeps the conversations and not their pictures. Nothing caps them: the share dialog says
+their count and size. A `results: 'recompute'` share or one of intermediates does not touch them:
+a picture is what its author saw.
 
 The manifest also carries the dataset fingerprint (below), where the dataset opens from
 (`source`; null when the share keeps the dataset's name only), the cells and genes it was saved on
@@ -200,7 +219,7 @@ journal, times, source}`) is what the file holds:
 - `times: 'dates'` rounds every time down to its UTC day, `'none'` writes every time as null: the
   records' times, the times values hold (a user field's `createdAt`, an analysis result's
   `computedAt`; each such value is written under its own hash, `share-scope.js` `VALUE_TIMES`) and
-  a conversation's own times;
+  a conversation's own times (with when each of its figures was drawn);
 - `chats: false` leaves out the conversations and what turns say of them (`conversation`,
   `message`); every value a step names, what it read included, is written under the same rules;
 - `source: 'name'` writes `source: null`.
@@ -216,7 +235,8 @@ combine ("0+2", `state/domains/field-overlays.js`); no other key is read.
 
 Every manifest chunk has exactly `id`, `kind`, `priority`, `codec`, `storedBytes`,
 `uncompressedBytes` and its kind's own keys (`steps`, `journal`: `tracker`; `array`: `digest`,
-`encoding`; `chat`: `tracker`, `conversation`; `parts`, `values`: none). Unknown, missing, duplicate,
+`encoding`; `chat`: `tracker`, `conversation`; `figure`: `tracker`, `conversation`, `figure`,
+`mimeType`; `parts`, `values`: none). Unknown, missing, duplicate,
 unreferenced, reordered or dishonestly described chunks, a value, an array or a part no step refers to and a step referring to a value the file lacks are rejected before success.
 
 ## Loading

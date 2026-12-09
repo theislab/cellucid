@@ -1213,7 +1213,7 @@ test('2D correlation and volcano plots preselect the cross-browser SVG scatter r
     );
 
     assert.ok(
-      captured.some(trace => trace.type === 'histogram2dcontour'),
+      captured.some(trace => trace.type === 'contour'),
       'the explicit large-correlation density layer must remain present',
     );
     const cartesianTraces = captured.filter(trace =>

@@ -330,7 +330,7 @@ test('density curves are bit-identical to the double computation and computed on
   }
 });
 
-test('a density, a histogram, a box and a violin computed in slices are the whole run, to the bit; a cancelled run stops at a pause', async () => {
+test('a density, a histogram, a scatter\'s density, a category count, a box and a violin computed in slices are the whole run, to the bit; a cancelled run stops at a pause', async () => {
   const { densitySteps, densityCurveOrPlan } = await import('../assets/js/app/analysis/plots/density-curve.js');
   const { histogramSampleSteps, histogramSamples } = await import('../assets/js/app/analysis/plots/plotly-histogram-bins.js');
   const { plotlyBoxCalc, plotlyBoxCalcSteps } = await import('../assets/js/app/analysis/plots/plotly-box-statistics.js');
@@ -366,6 +366,26 @@ test('a density, a histogram, a box and a violin computed in slices are the whol
   const slicedHistogram = await finishStepsInSlices(histogramSampleSteps([distinct, tabulated], 30), { yieldIfSliceSpent: pauseEveryStep });
   assert.ok(pauses > 1, 'the histogram pauses');
   assert.deepEqual(slicedHistogram, histogramSamples([distinct, tabulated], 30));
+  const { scatterDensity, scatterDensitySteps } = await import('../assets/js/app/analysis/plots/plotly-density-bins.js');
+  // A categorical page's labels counted in slices are the counts of one pass, in first-occurrence order, and kept.
+  const { categoryCounts, categoryCountsSteps, hasCategoryCounts } = await import('../assets/js/app/analysis/shared/category-counts.js');
+  const labels = Array.from(tabulated, v => `T${Math.round(v * 3) % 41}`);
+  const recounted = new Map();
+  for (const label of labels) recounted.set(label, (recounted.get(label) ?? 0) + 1);
+  assert.equal(hasCategoryCounts(labels), false);
+  pauses = 0;
+  const counted = await finishStepsInSlices(categoryCountsSteps(labels), { yieldIfSliceSpent: pauseEveryStep });
+  assert.ok(pauses > 0, 'the count pauses');
+  assert.deepEqual([...counted], [...recounted]);
+  assert.ok(hasCategoryCounts(labels) && categoryCounts(labels) === counted, 'the count is kept');
+  const along = tabulated.map(v => v * 0.4 + random());
+  for (const logX of [false, true]) {
+    const options = { logX, logY: false, sampleSize: 500, gridMinPairs: 1001, fit: { slope: 0.4, intercept: 2 } };
+    pauses = 0;
+    const slicedDensity = await finishStepsInSlices(scatterDensitySteps(tabulated, along, options), { yieldIfSliceSpent: pauseEveryStep });
+    assert.ok(pauses > 2, 'the scatter density pauses');
+    assert.deepEqual(slicedDensity, scatterDensity(tabulated, along, options));
+  }
   // A box and a violin: over every value, and over a few hundred runs of
   // equal values (the violin's windowed kernel), signed zeros among them.
   const signedZeros = tabulated.map((v, i) => (i % 9 === 0 ? -0 : v));

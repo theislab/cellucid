@@ -15,6 +15,8 @@ const PLOTLY_LINE_SPACING = 1.3;
 
 /** @type {CanvasRenderingContext2D|null} */
 let context = null;
+/** The font the context was last given: setting a font parses it, a cost every measured label would pay. */
+let contextFont = '';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 /** The one hidden SVG label `lineBoxHeight` measures with. @type {SVGTextElement|null} */
@@ -29,7 +31,11 @@ let svgLabel = null;
  */
 export function textWidth(text, { size, family, weight = 'normal' }) {
   context ??= document.createElement('canvas').getContext('2d');
-  context.font = `${weight} ${size}px ${family}`;
+  const font = `${weight} ${size}px ${family}`;
+  if (font !== contextFont) {
+    context.font = font;
+    contextFont = font;
+  }
   return context.measureText(text).width;
 }
 

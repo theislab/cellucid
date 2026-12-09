@@ -485,7 +485,7 @@ test('the copies at the tips of the clusterings and of the cut hold their result
   }
 });
 
-test('the copy at the tip of the quality checks holds their results as the shared expected values say: a call left missing where a sample found no threshold, each record, the index cells by name; a result the session carries as its recipe alone is left out and said', async t => {
+test('the copy at the tip of the quality checks holds their results as the shared expected values say: a call left missing where a sample found no threshold, each record, the index cells by name, the cells mapped onto a reference; a result the session carries as its recipe alone is left out and said', async t => {
   const computedRows = rows => rows.filter(row => row.kind === 'computed').map(({ kind, name, status, cells, note }) => ({ kind, name, status, cells, note }));
   // On a fresh dataset every row of the tip is written but the dendrogram, which is of the groups the cut refined.
   const refined = new Map(computedRows(expected.apply.follows.find(entry => entry.name === 'groups refined').rows).map(row => [row.name, row]));
@@ -499,7 +499,7 @@ test('the copy at the tip of the quality checks holds their results as the share
   t.after(() => copy.root.close?.());
   await copy.root.load();
   const own = at.value.results.filter(result => result.elements.every(element => !cutTip.has(`${element.slot}/${element.key}`)));
-  assert.deepEqual(own.map(result => result.method), ['scrublet', 'layout-quality', 'layout-quality', 'label-purity', 'label-propagation', 'label-agreement', 'batch-mixing', 'condition-enrichment']);
+  assert.deepEqual(own.map(result => result.method), ['scrublet', 'layout-quality', 'layout-quality', 'label-purity', 'label-propagation', 'label-agreement', 'batch-mixing', 'condition-enrichment', 'ingest']);
   const structures = new Set();
   for (const result of own) {
     const { carried } = expected.computed.results.find(each => each.id === result.id);
@@ -517,7 +517,7 @@ test('the copy at the tip of the quality checks holds their results as the share
       structures.add(element.structure);
     }
   }
-  assert.deepEqual([...structures].sort(), ['obs.flags', 'obs.labels', 'obs.numbers', 'uns.cells', 'uns.record']);
+  assert.deepEqual([...structures].sort(), ['obs.flags', 'obs.labels', 'obs.numbers', 'obsm.embedding', 'obsm.latent', 'uns.cells', 'uns.record']);
   assert.deepEqual(own.filter(result => !expected.computed.results.find(each => each.id === result.id).carried).map(result => result.recipe.inputs.find(input => input.role === 'compared')?.key), [null],
     'the one result carried as its recipe alone is the layout read with no second one');
   // The sample of six cells found no threshold: its cells have a score and no call, written as a nullable boolean.

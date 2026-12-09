@@ -27,7 +27,7 @@ import { toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { optionValuesWords } from '../assets/js/app/analysis/options/option-schema.js';
 import { METHODS, METHOD_FAMILIES, methodOf, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import {
-  ADVANCED_GROUP, INPUT_KINDS, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
+  ADVANCED_GROUP, INPUT_KINDS, follower, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import { LANDINGS, OUTSIDE_RULES, STRUCTURES, STRUCTURE_ENCODINGS } from '../assets/js/app/compute/structures.js';
 import { upperFirst } from '../assets/js/utils/text-case.js';
@@ -74,11 +74,77 @@ const otherDimension = ({ dims }) => (dims === 2 ? { key: 'X_umap_3d', dims: 3 }
  * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>}} method
  * @param {Object} asked
  * @param {{key: string, dims: number}} [layout]
+ * @param {'open'|'reference'} [source] - The dataset whose inputs they are: the one open, or the reference
  * @returns {Record<string, {key: string, dims: number}|null>}
  */
-export function embeddingsRead(method, asked, layout = STATED_LAYOUT) {
-  return Object.fromEntries(method.inputs.filter(input => input.kind === 'embedding')
+export function embeddingsRead(method, asked, layout = STATED_LAYOUT, source = 'open') {
+  return Object.fromEntries(method.inputs.filter(input => input.kind === 'embedding' && (input.source ?? 'open') === source)
     .map((input, at) => [input.role, asked[input.option] === false ? null : at === 0 ? layout : otherDimension(layout)]));
+}
+
+/** The labeling a stated shape groups the cells by: a batch field of two. */
+const STATED_LABELING = Object.freeze({ key: 'clusters', categories: 2 });
+
+/**
+ * The labelings a plan of `method` reads at the options `asked`, by its
+ * inputs' roles (`shape.labelings`): `labeling` for each, none for one whose
+ * option says none (`false`) or is hidden at `asked`. What the method
+ * contract and the data guard's checks hand a kernel too.
+ *
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>, options: {isVisible: Function}}} method
+ * @param {Object} asked
+ * @param {{key: string, categories: number|null}} [labeling]
+ * @param {'open'|'reference'} [source] - The dataset whose inputs they are: the one open, or the reference
+ * @returns {Record<string, {key: string, categories: number|null}|null>}
+ */
+export function labelingsRead(method, asked, labeling = STATED_LABELING, source = 'open') {
+  return Object.fromEntries(method.inputs.filter(input => input.kind === 'labeling' && (input.source ?? 'open') === source)
+    .map(input => [input.role, asked[input.option] === false || !method.options.isVisible(input.option, asked) ? null : labeling]));
+}
+
+/** The decomposition a stated reference's latent space is of: scanpy's PCA of every gene, its record keeping no means. */
+const STATED_DECOMPOSITION = Object.freeze({ key: 'PCs', origin: 'stored', zeroCenter: true, scale: false, values: null, rows: null, latent: true, mean: false, std: false });
+
+/** Each method's usual recipes and every recipe, each resolved once (`usualRecipes`, `recipesOf`). */
+const usualOf = new Map();
+const recipesByMethod = new Map();
+
+/** The genes of a stated shape by their ids, one list for every shape of a count. */
+const statedGenes = (() => {
+  const held = new Map();
+  return count => held.get(count) ?? held.set(count, Object.freeze(Array.from({ length: count }, (_, gene) => `GENE${gene}`))).get(count);
+})();
+
+/**
+ * What a plan of a method that reads another dataset hands its kernel of
+ * the two datasets (`resolve.js`), beside `shape`, the dataset open's: the
+ * genes of each by their ids (`shape.genes`, the same genes on both), and
+ * the reference (`shape.reference`): of `shape`'s size, each embedding and
+ * labeling it reads there (`embeddingsRead`, `labelingsRead`), and the
+ * decomposition each latent space it reads there is of, of the latent's
+ * columns and its loadings of the same genes (`STATED_DECOMPOSITION`).
+ * Nothing for a method that reads one
+ * dataset.
+ *
+ * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null, source: string}>, options: Object}} method
+ * @param {Object} asked
+ * @param {{cells: number, width?: number, target_sum: number, totals: Object, expression: {genes: number, holdsCounts: boolean|null}}} shape
+ * @param {{labeling?: Object|null}} [read] - The labeling each labeling input reads (`labelingsRead`)
+ * @returns {Object}
+ */
+export function referenceRead(method, asked, shape, { labeling = STATED_LABELING } = {}) {
+  if (!method.options.entries.some(entry => entry.kind === 'dataset')) return {};
+  const genes = { ids: statedGenes(shape.expression.genes), names: null };
+  const decompositions = Object.fromEntries(method.inputs.filter(input => input.kind === 'latent' && input.source === 'reference')
+    .map(input => [input.role, { ...STATED_DECOMPOSITION, components: shape.width ?? STATED_LATENT, genes }]));
+  return {
+    genes,
+    reference: {
+      cells: shape.cells, target_sum: shape.target_sum, totals: shape.totals, expression: shape.expression, genes,
+      embeddings: embeddingsRead(method, asked, STATED_LAYOUT, 'reference'), labelings: labelingsRead(method, asked, labeling, 'reference'),
+      decompositions, curve: null,
+    },
+  };
 }
 
 /**
@@ -86,19 +152,22 @@ export function embeddingsRead(method, asked, layout = STATED_LAYOUT) {
  * a matrix by cells, every gene selected, normalised to 10,000 by totals
  * summed from it, a latent space, each embedding `method` reads at `asked`
  * (`embeddingsRead`; their rows not read: no sizes), a graph with its
- * distances, and a batch field of two, read as the groups too.
+ * distances, and each labeling it reads a batch field of two
+ * (`labelingsRead`); of a method that reads another dataset, that dataset
+ * (`referenceRead`).
  *
  * @param {{holdsCounts: boolean}} stated - Of `STATED_SHAPES`
  * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>}} method
  * @param {Object} asked
  */
 export function statedShape({ holdsCounts }, method, asked) {
-  return {
+  const shape = {
     cells: STATED_CELLS, width: STATED_LATENT, embeddings: embeddingsRead(method, asked), sized: null, entriesMost: STATED_CELLS * 15, distances: true,
-    labeling: { key: 'clusters', categories: 2 }, log1p: null,
+    labelings: labelingsRead(method, asked), log1p: null,
     target_sum: 10_000, totals: { source: 'summed' }, genesSelected: STATED_GENES,
     expression: { genes: STATED_GENES, selected: STATED_GENES, entries: STATED_CELLS * 2_000, orientation: 'cells', holdsCounts, varAxis: 'var' },
   };
+  return { ...shape, ...referenceRead(method, asked, shape) };
 }
 
 /**
@@ -132,6 +201,11 @@ export function recipeAt(method, asked, shape) {
  * at the first point of its grid that names one (`parameterGrid`).
  */
 function usualRecipes(method) {
+  let usual = usualOf.get(method);
+  if (usual === undefined) usualOf.set(method, (usual = Object.freeze(usualRecipesResolved(method))));
+  return usual;
+}
+function usualRecipesResolved(method) {
   const recipesAt = asked => STATED_SHAPES.flatMap(stated => {
     const params = recipeAt(method, asked, statedShape(stated, method, asked));
     return params === null ? [] : [{ stated, params, words: referenceWords(method, params) }];
@@ -168,16 +242,23 @@ function optionRows(method, entries) {
 
 const OPTION_HEAD = ['| Option | In the form | Default | Values | Where | What it does |', '|---|---|---|---|---|---|'];
 
-/** Every recipe of a method on the stated shapes where a run is not refused: its usual ones, then each of its options' grid. */
-function* recipesOf(method) {
+/**
+ * Every recipe of a method on the stated shapes where a run is not refused: its usual ones, then each of its options'
+ * grid. Resolved once a method: what it stands for and the names of its references read the same recipes.
+ */
+function recipesOf(method) {
+  let recipes = recipesByMethod.get(method);
+  if (recipes !== undefined) return recipes;
   const defaults = method.options.defaults();
-  for (const { params } of usualRecipes(method)) yield { asked: defaults, params };
+  recipes = usualRecipes(method).map(({ params }) => ({ asked: defaults, params }));
   for (const asked of parameterGrid(method)) {
     for (const stated of STATED_SHAPES) {
       const params = recipeAt(method, asked, statedShape(stated, method, asked));
-      if (params !== null) yield { asked, params };
+      if (params !== null) recipes.push({ asked, params });
     }
   }
+  recipesByMethod.set(method, (recipes = Object.freeze(recipes)));
+  return recipes;
 }
 
 /**
@@ -201,7 +282,7 @@ function standsFor(method) {
 
 /** The names of what a method's recipes stand for, each once, the usual first: `scanpy`, `scry and scanpy`. */
 function referenceNames(method) {
-  const names = [...new Set(Array.from(recipesOf(method), ({ params }) => referenceName(referenceOf(method, params))))];
+  const names = [...new Set(recipesOf(method).map(({ params }) => referenceName(referenceOf(method, params))))];
   return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 }
 
@@ -239,7 +320,13 @@ function keysInWords(method) {
   const keys = { ...superset, ...renamed };
   const options = Object.fromEntries(method.options.keys.map(key => [key, `<${key}>`]));
   const derived = family => (method.name.form === 'set' && typeof method.name.keys[family]?.from === 'function' ? method.name.keys[family] : null);
-  return { said, keyOf: output => derived(output.family)?.from(options) ?? keys[output.role] };
+  const keyOf = output => {
+    // A key that follows another output's is said as that one's, with its ending.
+    const key = method.name.form === 'set' ? method.name.keys[output.family] : null;
+    if (follower(key)) return `${keyOf(method.outputs.find(other => other.role === key.follows))}${key.ending}`;
+    return derived(output.family)?.from(options) ?? keys[output.role];
+  };
+  return { said, keyOf };
 }
 
 function methodSection(method) {
@@ -261,11 +348,13 @@ function methodSection(method) {
     '**Reads**',
     '',
     ...method.inputs.map(input => {
-      const named = input.option === null
-        ? `the one the ${INPUT_KINDS[method.inputs.find(other => other.role === input.from).kind].words} was made from`
-        : `named by ${code(input.option)}`;
-      const of = input.of === null ? '' : ` of ${methodOf(input.of).title}`;
-      const made = input.makes === null ? '' : `; when the dataset has none, ${methodOf(input.makes.method).title} ${input.kind === 'result' ? 'is' : 'are'} computed first (its ${code(input.makes.output)}), with the same ${input.makes.pass.map(code).join(', ')}`;
+      // Named by an option, the one another input was made from, or (the reference's matrix) the one Automatic reads.
+      const named = input.option !== null ? `named by ${code(input.option)}`
+        : input.from !== null ? `the one the ${INPUT_KINDS[method.inputs.find(other => other.role === input.from).kind].words} was made from`
+          : 'the one Automatic reads';
+      const of = `${input.of === null ? '' : ` of ${methodOf(input.of).title}`}${input.source === 'reference' ? ' of the reference' : ''}`;
+      const passed = input.makes === null || input.makes.pass.length === 0 ? '' : `, with the same ${input.makes.pass.map(code).join(', ')}`;
+      const made = input.makes === null ? '' : `; when the dataset has none, ${methodOf(input.makes.method).title} ${input.kind === 'result' ? 'is' : 'are'} computed first (its ${code(input.makes.output)})${passed}`;
       const every = input.orAll ? '; with none and nothing to compute it from, every gene' : '';
       return `- ${upperFirst(INPUT_KINDS[input.kind].words)}${of}${input.slot === null ? '' : ` (${code(input.slot)})`}: ${named}${made}${every}.`;
     }),

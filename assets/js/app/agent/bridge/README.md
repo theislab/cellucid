@@ -84,8 +84,8 @@ the person sees on their own screen now.
   PNG), and one larger than a chat takes (`RESULT_IMAGE_MAX_SIDE`, `RESULT_IMAGE_MAX_BYTES`)
   is left out with a sentence.
 - The results of the view card's tools (`VIEW_APP.tools`) carry `_meta['cellucid/view']`:
-  the dataset's name, its public link (`datasetLink`), the version; hosts keep `_meta` from
-  the model.
+  the dataset's name, its public link (`datasetLink`), the version and the step the history
+  stands at (`step`), which the card shows; hosts keep `_meta` from the model.
 
 **Tests:** `tests/agent-relay-client.test.mjs`, `tests/agent-bridge.test.mjs`,
 `tests/agent-data-guard.test.mjs`, `tests/agent-calls.test.mjs`, `tests/mcp-tools-document-contract.test.mjs`,

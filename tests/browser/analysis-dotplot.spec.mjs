@@ -228,9 +228,10 @@ test('dot plot: gene sets with brackets and a gene not found said on its line, d
 });
 
 /**
- * The drawn names of a dot plot: the genes across (tick labels) and the
- * groups down (annotations), each with its box on the page, and whether any
- * two of a kind overlap.
+ * The drawn names of a dot plot: the genes across and the groups down (each
+ * axis's tick labels) that are shown (not hidden by Plotly, inside the plot's
+ * own box), each with its box on the page, and whether any two of a kind
+ * overlap.
  */
 function drawnNames(plot, groups) {
   return plot.evaluate((element, names) => {
@@ -238,9 +239,16 @@ function drawnNames(plot, groups) {
       const rect = node.getBoundingClientRect();
       return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
     };
-    const across = [...element.querySelectorAll('.xtick text')].map(node => ({ text: node.textContent, ...box(node) }));
-    const down = [...element.querySelectorAll('.annotation-text')]
-      .filter(node => names.includes(node.textContent))
+    const plot = element.getBoundingClientRect();
+    const shown = node => {
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) > 0 && rect.width > 0 &&
+        rect.left >= plot.left && rect.right <= plot.right && rect.top >= plot.top && rect.bottom <= plot.bottom;
+    };
+    const across = [...element.querySelectorAll('.xtick text')].filter(shown).map(node => ({ text: node.textContent, ...box(node) }));
+    const down = [...element.querySelectorAll('.ytick text')]
+      .filter(node => names.includes(node.textContent) && shown(node))
       .map(node => ({ text: node.textContent, ...box(node) }));
     const overlapping = (list, start, end) => {
       const sorted = [...list].sort((a, b) => a[start] - b[start]);
@@ -257,8 +265,8 @@ function drawnNames(plot, groups) {
 
 test('every gene and group is named without one name on another, in the panel and the expanded view', async ({ page }) => {
   const errors = observeProductErrors(page);
-  // 64 groups with long names: more rows than either view is tall.
-  const groups = Array.from({ length: 64 }, (_, index) => `Cluster ${String(index).padStart(2, '0')} progenitor`);
+  // Suo's 69 groups, with long names: more rows than either view is tall.
+  const groups = Array.from({ length: 69 }, (_, index) => `Cluster ${String(index).padStart(2, '0')} progenitor`);
   const panel = await openDotplot(page, groups);
   await page.evaluate(() => window._comparisonModule.openAnalysis('dotplot', {
     options: { groupBy: 'cluster', geneSets: [{ name: 'Set 1', genes: ['CD3E', 'CD8A', 'MS4A1', 'CD79A', 'LYZ', 'NKG7'] }] },
@@ -268,7 +276,8 @@ test('every gene and group is named without one name on another, in the panel an
   await expect(preview).toBeVisible();
   const shown = await drawnNames(preview, groups);
   expect(shown.across).toEqual(GENES);
-  expect(shown.down).toHaveLength(groups.length);
+  // Every row named, in order, at the preview's size: the smallest the dot plot is drawn at.
+  expect(shown.down).toEqual(groups);
   expect(shown.acrossOverlapping).toEqual([]);
   expect(shown.downOverlapping).toEqual([]);
 
@@ -279,7 +288,7 @@ test('every gene and group is named without one name on another, in the panel an
   await expect(full).toBeVisible();
   const expanded = await drawnNames(full, groups);
   expect(expanded.across).toEqual(GENES);
-  expect(expanded.down).toHaveLength(groups.length);
+  expect(expanded.down).toEqual(groups);
   expect(expanded.downOverlapping).toEqual([]);
   // The window is shorter than the rows need: its plot section scrolls.
   const section = await modal.locator('.analysis-modal-plot-section').evaluate(element => ({

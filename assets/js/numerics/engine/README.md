@@ -524,7 +524,14 @@ Both neighbour programs give these outputs, and the same summary:
 `neighborProgramFor(cells)` (`../programs/neighbor-search.js`) says which
 one searches a latent of a size, `neighborSearchParams` the approximate
 search's parameters (the columns searched `kappa`, the columns a round joins
-`join`, the trees). A row with a value that is not finite is no cell: its
+`join`, the trees). With `queries` (a count of the latent's last rows), both
+programs search those rows against the rows before them, the reference:
+`knnIndices` and `knnDistances` are then `queries × kQuery` (`k` of the exact
+search), reference cells in the reference's own order, and the summary's
+`cells` and `nonFinite` count the query rows, `references` and
+`referencesNonFinite` the reference's. `neighborProgramFor(cells, queries)`
+says which program searches them, `querySearchParams` the approximate search's
+parameters (the reference's own, and the walk's `kappaQuery` and `epsilon`). A row with a value that is not finite is no cell: its
 own row is empty and no row lists it (`summary.nonFinite` counts them). A
 cell of the approximate search can have fewer than k entries where its lists
 met fewer cells. The summary's `recallMean` and `recallP1` are the mean and
@@ -533,6 +540,10 @@ of a cell's true neighbours its row holds; `distanceRatioMean` and
 `distanceRatioMost` are the mean and the largest, over the same cells, of the
 sum of a row's distances over the sum of its true neighbours' (1: the row is
 as near as the truth, whichever cells it holds).
+
+A search of queries writes the same two buffers for the query rows, a row of
+`kQuery` reference cells: `query-weights.js` weighs them as umap-learn's
+transform does, and `label-vote.js` votes over them.
 
 ### The graph: what the neighbour weights write, what the layout, the clustering and the locality order read
 
@@ -578,9 +589,12 @@ its declared length; `ordered-graph` reads the graph and `perm`, `inv`, and
 
 | Program | Parameters | Other inputs | Output | Summary |
 | --- | --- | --- | --- | --- |
-| `umap-layout` | `dim` (2 or 3), `epochs`, `a`, `b` (`umapCurve(spread, minDist)`), `alpha` (the learning rate the epochs start at), `gamma`, `negatives`, `seed` | `start` (`f32`, n·dim: `latent-start`, `spectral-start` or `paga-start` makes it; each dimension stretched to [0, 10]) | `positions` (`f32`, n·dim; NaN for a row of the start that is not finite) | `vertices`, `placed`, `nonFinite`, `epochs`, `firings`, `weightMost` |
+| `umap-layout` | `dim` (2 or 3), `epochs`, `a`, `b` (`umapCurve(spread, minDist)`), `alpha` (the learning rate the epochs start at), `gamma`, `negatives`, `seed`; `mode` (`'layout'`, the default, or `'transform'`) and `fixed` (a transform's fixed vertices, its first rows) | `start` (`f32`; a layout's n·dim: `latent-start`, `spectral-start` or `paga-start` makes it, each dimension stretched to [0, 10]; a transform's fixed·dim: the embedding's own positions, kept as they are). A transform's graph: its fixed vertices' rows empty, each new vertex's row its entries to fixed vertices (an entry to a new vertex counts for nothing), in an order the caller fixes | `positions` (`f32`, n·dim; NaN for a row with no place; a transform's fixed rows the start's bytes) | a layout's `vertices`, `placed`, `nonFinite`; a transform's `vertices`, `placed`, `nonFinite` of its new vertices, and `fixed`, `fixedNonFinite`; both `epochs`, `firings`, `weightMost` |
 | `forceatlas2` | `dim` (2 or 3), `iterations`, `scaling` (k_r), `gravity` (k_g), `tolerance` (τ), `theta`, `levels`, `leafPoints` (`TREE_LEVELS[dim]`, `TREE_LEAF_POINTS`) | `start` (`f32`, n·dim: `latent-start`, `spectral-start` or `paga-start`, in its own units) | `positions` (`f32`, n·dim; NaN for a row with no place), `movement` (`f64`, one an iteration) | `vertices`, `placed`, `nonFinite`, `iterations`, `movement`, `speed`, `visits` |
 | `leiden` | `resolutions` (one or more), `iterations`, `randomness`, `seed`, `subset` (whether the input of that name says which vertices are clustered) | `selfWeight` (`f32`, n, or none: the graph's diagonal), `subset` (`i32`: vertices, ascending) | `labels` (`i32`, one a vertex of the scope for each resolution in turn: 0, 1, … by falling size; −1 for a vertex with no edge inside the scope) | `vertices`, `iterations`, `resolutions`, `edgeless`, and for resolution i `clusters<i>`, `quality<i>` |
+
+A transform's new vertex is placed from its own entries and the fixed vertices
+alone: no new vertex moves another.
 
 A resolution's clusters are the same alone and in a ladder, and a subset's
 are those of the subgraph it induces.

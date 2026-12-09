@@ -207,47 +207,50 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
         browser: [chromium, firefox, webkit]
-        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
+        shard: ["1/13", "2/13", "3/13", "4/13", "5/13", "6/13", "7/13", "8/13", "9/13", "10/13", "11/13", "12/13", "13/13"]
         exclude:
           - os: windows-latest
             browser: webkit
         include:
           - os: macos-latest
             browser: webkit
-            shard: "1/12"
+            shard: "1/13"
           - os: macos-latest
             browser: webkit
-            shard: "2/12"
+            shard: "2/13"
           - os: macos-latest
             browser: webkit
-            shard: "3/12"
+            shard: "3/13"
           - os: macos-latest
             browser: webkit
-            shard: "4/12"
+            shard: "4/13"
           - os: macos-latest
             browser: webkit
-            shard: "5/12"
+            shard: "5/13"
           - os: macos-latest
             browser: webkit
-            shard: "6/12"
+            shard: "6/13"
           - os: macos-latest
             browser: webkit
-            shard: "7/12"
+            shard: "7/13"
           - os: macos-latest
             browser: webkit
-            shard: "8/12"
+            shard: "8/13"
           - os: macos-latest
             browser: webkit
-            shard: "9/12"
+            shard: "9/13"
           - os: macos-latest
             browser: webkit
-            shard: "10/12"
+            shard: "10/13"
           - os: macos-latest
             browser: webkit
-            shard: "11/12"
+            shard: "11/13"
           - os: macos-latest
             browser: webkit
-            shard: "12/12"
+            shard: "12/13"
+          - os: macos-latest
+            browser: webkit
+            shard: "13/13"
 
     # The control walk runs in the `control-walk` job below, not in these
     # shards (`playwright.config.mjs`, `CELLUCID_CONTROL_WALK`).
@@ -336,7 +339,7 @@ jobs:
       # about one of those choices sets its own. See the web developer docs,
       # "Testing, CI and release process".
       - name: Record the WebGL2 runtime through the Linux display server
-        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/12'
+        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/13'
         run: >-
           xvfb-run --auto-servernum --
           npm run test:browser --
@@ -345,7 +348,7 @@ jobs:
           tests/browser/webgl2-runtime.spec.mjs
 
       - name: Record the WebGL2 runtime
-        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/12'
+        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/13'
         run: >-
           npm run test:browser --
           --project=${{ matrix.browser }}
@@ -548,7 +551,13 @@ jobs:
   # no interpreter, so the browser shards above never run them. The walk of
   # `compute-workflow-counts` runs in those shards too; only its last part
   # (scanpy reading its copy, both packages applying its session) needs both
-  # interpreters, so it runs whole only here. Every spec that opens a sample
+  # interpreters, so it runs whole only here. So do the first-class walks
+  # (`compute-first-class*`), which ask for R through the helper they share
+  # (`helpers/compute-first-class-walks.mjs`), and the specs that hand Python
+  # or R what they wrote (`anndata-copy`, `history-anndata-copy`,
+  # `compute-rows`, through `helpers/anndata-copy-python.mjs` and
+  # `helpers/r-package.mjs`): the contract follows each spec's imports to what
+  # asks. Every spec that opens a sample
   # of the datasets' catalog (`helpers/datasets-host.mjs` `skipWithoutSample`:
   # the workflow walks, the first-class embeddings, the long day, the obsm
   # columns) runs here too, and this job checks every such sample out of
@@ -640,6 +649,8 @@ jobs:
             anndata/suo.zarr/
             anndata/he.cellucid-session
             anndata/he.zarr/
+            anndata/garcia.cellucid-session
+            anndata/garcia.zarr/
             anndata/pbmc10k.cellucid-session
             anndata/pbmc10k_v3_filtered_feature_bc_matrix.h5
           sparse-checkout-cone-mode: false
@@ -709,12 +720,21 @@ jobs:
           tests/browser/compute-first-class-embeddings.spec.mjs
           tests/browser/compute-first-class-clustering.spec.mjs
           tests/browser/compute-first-class-quality.spec.mjs
+          tests/browser/compute-first-class-reference.spec.mjs
+          tests/browser/compute-first-class.spec.mjs
+          tests/browser/compute-first-class-prepare.spec.mjs
+          tests/browser/compute-first-class-trajectory.spec.mjs
+          tests/browser/anndata-copy.spec.mjs
+          tests/browser/history-anndata-copy.spec.mjs
+          tests/browser/compute-rows.spec.mjs
           tests/browser/compute-long-day.spec.mjs
           tests/browser/obsm-column-fields.spec.mjs
           tests/browser/anndata-in-place.spec.mjs
           tests/browser/compute-gestures.spec.mjs
+          tests/browser/compute-ingest.spec.mjs
           tests/browser/analysis-signature-run.spec.mjs
           tests/browser/compute-quality.spec.mjs
+          tests/browser/agent-workflow4.spec.mjs
 
       - name: Run the viewer specs that open Suo at full size against the real packages
         if: matrix.part == 'suo'
@@ -723,14 +743,24 @@ jobs:
           npm run test:browser --
           --project=${{ matrix.browser }}
           tests/browser/compute-scale.spec.mjs
+          tests/browser/analysis-picture.spec.mjs
           tests/browser/compute-never-blocking.spec.mjs
           tests/browser/compute-clustering-suo.spec.mjs
           tests/browser/compute-workflow-refine.spec.mjs
 
-      - name: Run the contract test of Python reading the web app's copies
+      # Every contract that asks for Python or R (`helpers/anndata-copy-python.mjs`,
+      # `helpers/r-package.mjs`), which the Node job runs without them.
+      - name: Run the contract tests that read the web app's files with Python and R
         if: matrix.part == 'packages'
         timeout-minutes: 10
-        run: node --test tests/anndata-copy-cross-language.test.mjs
+        run: >-
+          node --test
+          tests/anndata-copy-cross-language.test.mjs
+          tests/anndata-copy-contract.test.mjs
+          tests/computed-copy-contract.test.mjs
+          tests/nullable-text-contract.test.mjs
+          tests/round-trip-contract.test.mjs
+          tests/written-columns-shown-cross-language.test.mjs
 
       - name: Run the contract test of Python and R reading the folders a save into them wrote
         if: matrix.part == 'packages'

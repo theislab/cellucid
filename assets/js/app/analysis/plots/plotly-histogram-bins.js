@@ -35,6 +35,19 @@ import { finishSteps } from '../shared/concurrency-utils.js';
 /** Plotly `Lib.findBin` rounding tolerance for explicit bins. */
 const FIND_BIN_ROUNDING = 1e-9;
 
+/**
+ * The bin Plotly assigns `value` to among bins from `start` of width `size`
+ * (`Lib.findBin` of `{start, size}` bins): negative or past the last for a
+ * value outside them.
+ *
+ * @param {number} value
+ * @param {number} start
+ * @param {number} size
+ */
+export function plotlyFindBin(value, start, size) {
+  return Math.floor((value - start) / size + FIND_BIN_ROUNDING);
+}
+
 /** Bins counted in flat arrays; the histogram draws at most 100. */
 const DIRECT_BINS = 1024;
 
@@ -69,7 +82,7 @@ function* plotlyHistogramSampleSteps(values, bins) {
     const to = Math.min(values.length, from + HISTOGRAM_STEP);
     for (let i = from; i < to; i++) {
       const value = values[i];
-      const bin = Math.floor((value - start) / size + FIND_BIN_ROUNDING);
+      const bin = plotlyFindBin(value, start, size);
       if (bin >= 0 && bin < DIRECT_BINS) {
         if (count[bin] === 0) {
           first[bin] = value;

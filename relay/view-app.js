@@ -1,15 +1,21 @@
 /**
  * The view card (MCP Apps, `ui://cellucid/view`): what Claude and ChatGPT
- * draw in the chat beside a picture of the person's view or a dataset
- * opened (`VIEW_APP.tools` of the protocol bundle).
+ * draw in the chat beside every picture an agent takes and a dataset opened
+ * (`VIEW_APP.tools` of the protocol bundle).
  *
- * A picture is a result, not data: the card shows the image the tab drew
- * (`view_picture`), and for a dataset opened it asks the tab for one
- * itself (a tool call the host passes to the relay, as the model's are).
- * It says which step of the person's history the picture is after
- * (`_meta['cellucid/view'].step`). Refresh draws the view as it is now;
- * Open in Cellucid opens the dataset's
- * public link (`_meta['cellucid/view'].link`, what Share gives), or
+ * A picture is a result, not data: the card shows the image the tab drew (a
+ * view's, `view_picture`; a plot's, `analysis_picture`), and for a dataset
+ * opened it asks the tab for a picture of the view itself (a tool call the
+ * host passes to the relay, as the model's are). It is headed by what the
+ * picture is (a plot's title, a view's name, else the dataset's) and says
+ * which step of the person's history the picture is after
+ * (`_meta['cellucid/view'].step`). Refresh asks the tool that drew it again,
+ * with the arguments it was called with (`ui/notifications/tool-input`), at
+ * the card's width: the plot or the view as it is now. Which tool that is,
+ * the host says in its context (`toolInfo`); from a host that does not, the
+ * call's arguments say it (a plot's picture names its target, a dataset
+ * opened its name, a view's picture neither). Open in Cellucid opens the
+ * dataset's public link (`_meta['cellucid/view'].link`, what Share gives), or
  * Cellucid itself when the dataset has none. No dataset bytes reach the
  * card or the relay: it needs no network of its own, so its resource
  * declares no domain and the host's default policy (nothing but itself)
@@ -29,6 +35,32 @@ import { RELAY_BUNDLE } from './generated/bundle.js';
 export const VIEW_APP_PROTOCOL = '2026-01-26';
 
 const VIEW = RELAY_BUNDLE.protocol.viewApp;
+
+/**
+ * A view's picture in the card: the height of the box the view's plot fits
+ * in, per unit of the card's width (the plot keeps the view's own shape
+ * inside it, the legend beside).
+ */
+const VIEW_SHAPE = 0.62;
+
+/**
+ * A plot's picture is drawn at the size asked: its shape is the call's
+ * width and height, each the tool's default when the call left it out.
+ */
+const PLOT_SIZE = (() => {
+  const sides = RELAY_BUNDLE.tools.find(tool => tool.name === VIEW.plotTool).inputSchema.properties;
+  return { width: sides.width.default, height: sides.height.default };
+})();
+
+/**
+ * The parameters of each tool the card is drawn for (from the bundled tool
+ * list): which it takes, which it requires. From a host that does not name
+ * the tool, the card knows it by the call's arguments.
+ */
+const TOOL_PARAMS = Object.fromEntries(VIEW.tools.map(name => {
+  const schema = RELAY_BUNDLE.tools.find(tool => tool.name === name).inputSchema;
+  return [name, { takes: Object.keys(schema.properties ?? {}), requires: schema.required ?? [] }];
+}));
 
 const STYLE = `:root { color-scheme: light dark; font-family: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
   --cv-fg: var(--color-text-primary, CanvasText); --cv-muted: var(--color-text-secondary, GrayText);
@@ -59,7 +91,12 @@ function script() {
   const constants = JSON.stringify({
     protocol: VIEW_APP_PROTOCOL,
     meta: VIEW.meta,
+    tools: VIEW.tools,
     pictureTool: VIEW.pictureTool,
+    plotTool: VIEW.plotTool,
+    viewShape: VIEW_SHAPE,
+    plotSize: PLOT_SIZE,
+    toolParams: TOOL_PARAMS,
     data: RELAY_BUNDLE.protocol.resultData,
     appOrigin: RELAY_BUNDLE.appOrigin,
     version: RELAY_BUNDLE.appVersion,
@@ -80,6 +117,13 @@ function script() {
   let step = null;
   let ready = false;
   let drawing = false;
+  // The tool the host says this card is for (its context's toolInfo), and the arguments it was called with.
+  let hostTool = null;
+  let input = {};
+  // What Refresh asks again: the picture tool and its arguments (width and height are the card's).
+  let call = { tool: C.pictureTool, arguments: { legend: true } };
+  // The heading the result gave (a plot's title, a view's name), the dataset's name when it gave none.
+  let heading = null;
 
   const send = message => window.parent.postMessage(message, '*');
   const notify = (method, params) => send({ jsonrpc: '2.0', method, params });
@@ -89,6 +133,9 @@ function script() {
     return new Promise((resolve, reject) => waiting.set(id, { resolve, reject }));
   }
   const say = text => { status.textContent = text; sizeChanged(); };
+  const isPlot = () => call.tool === C.plotTool;
+  const noun = () => (isPlot() ? 'plot' : 'view');
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
   function sizeChanged() {
     if (!ready) return;
@@ -97,19 +144,42 @@ function script() {
   }
 
   function applyContext(context) {
-    if (context === null || typeof context !== 'object') return;
+    if (!isObject(context)) return;
     if (context.theme === 'light' || context.theme === 'dark') document.documentElement.dataset.theme = context.theme;
     const variables = context.styles && context.styles.variables;
-    if (variables && typeof variables === 'object') {
+    if (isObject(variables)) {
       for (const [name, value] of Object.entries(variables)) {
         if (/^--[a-z0-9-]+$/.test(name) && typeof value === 'string') document.documentElement.style.setProperty(name, value);
       }
     }
+    const tool = isObject(context.toolInfo) && isObject(context.toolInfo.tool) ? context.toolInfo.tool.name : null;
+    if (C.tools.includes(tool)) hostTool = tool;
   }
 
   function textOf(result) {
     const item = Array.isArray(result && result.content) ? result.content.find(each => each && each.type === 'text') : null;
     return item ? String(item.text) : '';
+  }
+
+  function imageOf(result) {
+    return Array.isArray(result && result.content) ? result.content.find(each => each && each.type === 'image') || null : null;
+  }
+
+  // The result's JSON is its data, between the data tags (Cellucid's own sentences follow them).
+  function dataOf(result) {
+    const text = textOf(result);
+    const end = text.indexOf(C.data.close);
+    try { return text.startsWith(C.data.open) && end !== -1 ? JSON.parse(text.slice(C.data.open.length, end)) : null; } catch { return null; }
+  }
+
+  // Cellucid's sentence for a picture left out of the result (larger than a chat takes).
+  function leftOutOf(result) {
+    const found = textOf(result).match(/\\[Cellucid: [^\\]]*\\]/);
+    return found ? found[0].slice(1, -1) : null;
+  }
+
+  function showTitle() {
+    title.textContent = heading || dataset || 'Cellucid';
   }
 
   function learn(result) {
@@ -118,7 +188,7 @@ function script() {
     dataset = typeof meta.dataset === 'string' && meta.dataset ? meta.dataset : null;
     link = typeof meta.link === 'string' && /^https:\\/\\//.test(meta.link) ? meta.link : null;
     step = meta.step && typeof meta.step.label === 'string' && typeof meta.step.id === 'string' ? meta.step : null;
-    title.textContent = dataset || 'Cellucid';
+    showTitle();
     openButton.textContent = link ? 'Open in Cellucid' : 'Open Cellucid';
   }
 
@@ -132,55 +202,68 @@ function script() {
     canvas.getContext('2d').drawImage(bitmap, 0, 0);
     bitmap.close();
     canvas.hidden = false;
-    canvas.setAttribute('aria-label', 'The Cellucid view' + (dataset ? ' of ' + dataset : ''));
+    canvas.setAttribute('aria-label', (isPlot() ? heading || 'A Cellucid plot' : 'The Cellucid view') + (dataset ? ' of ' + dataset : ''));
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    say('The view at ' + time + (step ? ', after step ' + step.id + ': ' + step.label : '') + '. Refresh draws it as it is now.');
+    say('The ' + noun() + ' at ' + time + (step ? ', after step ' + step.id + ': ' + step.label : '') + '. Refresh draws it as it is now.');
   }
 
-  async function show(result) {
-    learn(result);
-    if (result && result.isError) {
-      say(textOf(result) || 'Cellucid could not answer.');
-      return;
-    }
-    const image = Array.isArray(result && result.content) ? result.content.find(each => each && each.type === 'image') : null;
-    let parsed = null;
-    // The result's JSON is its data, between the data tags (Cellucid's own sentences follow them).
-    const text = textOf(result);
-    const end = text.indexOf(C.data.close);
-    try { parsed = text.startsWith(C.data.open) && end !== -1 ? JSON.parse(text.slice(C.data.open.length, end)) : null; } catch { parsed = null; }
-    notes.textContent = parsed && Array.isArray(parsed.notes) && parsed.notes.length > 0 ? parsed.notes.join(' ') : '';
+  // The first of the card's tools whose parameters take these arguments: a plot's picture names its
+  // target (an analysis or a result), a dataset opened its name, a view's picture neither.
+  function toolTaking(args) {
+    const keys = Object.keys(args);
+    return C.tools.find(name => keys.every(key => C.toolParams[name].takes.includes(key))
+      && C.toolParams[name].requires.every(key => keys.includes(key))) || null;
+  }
+
+  // A picture tool's result: its heading, its notes, and its image or why it has none.
+  async function present(result) {
+    const data = dataOf(result);
+    notes.textContent = data && Array.isArray(data.notes) && data.notes.length > 0 ? data.notes.join(' ') : '';
+    const named = data && (isPlot() ? data.title : data.label);
+    heading = typeof named === 'string' && named ? named : null;
+    showTitle();
+    const image = imageOf(result);
     if (image) {
       await draw(image);
       return;
     }
-    const leftOut = textOf(result).match(/\\[Cellucid: [^\\]]*\\]/);
-    if (leftOut) {
-      say(leftOut[0].slice(1, -1));
-      return;
-    }
-    // A dataset opened: draw its view.
-    await refresh();
+    const leftOut = leftOutOf(result);
+    say(leftOut || 'The ' + noun() + ' came back without a picture.');
   }
 
+  async function show(result) {
+    learn(result);
+    // The tool that drew this card: as its host names it, else as the call's arguments say.
+    const tool = hostTool || toolTaking(input);
+    const picture = tool === C.plotTool || tool === C.pictureTool;
+    // Refresh asks a picture tool again as it was called; a dataset opened is drawn as its view.
+    call = picture ? { tool, arguments: input } : { tool: C.pictureTool, arguments: { legend: true } };
+    if (result && result.isError) {
+      say(textOf(result) || 'Cellucid could not answer.');
+      return;
+    }
+    if (picture) await present(result);
+    else await refresh();
+  }
+
+  // Refresh: the same tool with the same arguments, at the card's width. A plot keeps the shape it
+  // was asked at (its picture is the size asked); a view's plot keeps the view's own shape inside
+  // any box, so the card asks its own.
   async function refresh() {
     if (drawing) return;
     drawing = true;
     refreshButton.disabled = true;
-    say('Drawing the view…');
+    say('Drawing the ' + noun() + '…');
     const width = Math.max(240, Math.round(document.querySelector('main').clientWidth));
-    const height = Math.round(width * 0.62);
+    const asked = side => (Number.isInteger(call.arguments[side]) ? call.arguments[side] : C.plotSize[side]);
+    const height = Math.round(width * (isPlot() ? asked('height') / asked('width') : C.viewShape));
     try {
-      const result = await request('tools/call', { name: C.pictureTool, arguments: { width, height, legend: true } });
+      const result = await request('tools/call', { name: call.tool, arguments: { ...call.arguments, width, height } });
       learn(result);
-      if (result && result.isError) say(textOf(result) || 'The view could not be drawn.');
-      else {
-        const image = (result.content || []).find(each => each && each.type === 'image');
-        if (image) await draw(image);
-        else say('The view came back without a picture.');
-      }
+      if (result && result.isError) say(textOf(result) || 'The ' + noun() + ' could not be drawn.');
+      else await present(result);
     } catch (error) {
-      say('The view could not be drawn: ' + (error && error.message ? error.message : 'the chat refused the call') + '.');
+      say('The ' + noun() + ' could not be drawn: ' + (error && error.message ? error.message : 'the chat refused the call') + '.');
     } finally {
       drawing = false;
       refreshButton.disabled = false;
@@ -193,6 +276,9 @@ function script() {
 
   function handle(message) {
     switch (message.method) {
+      case 'ui/notifications/tool-input':
+        input = message.params && isObject(message.params.arguments) ? message.params.arguments : {};
+        return;
       case 'ui/notifications/tool-result':
         show(message.params).catch(error => say('The result could not be shown: ' + error.message));
         return;
@@ -206,7 +292,6 @@ function script() {
       case 'ping':
         answer(message, {});
         return;
-      case 'ui/notifications/tool-input':
       case 'ui/notifications/tool-input-partial':
         return;
       default:
@@ -284,7 +369,7 @@ export function viewAppListing() {
     uri: VIEW.uri,
     name: 'cellucid-view',
     title: 'Cellucid view',
-    description: 'A picture of the person\'s Cellucid view, with Refresh and Open in Cellucid.',
+    description: 'A picture of the person\'s Cellucid view or of a plot, with Refresh and Open in Cellucid.',
     mimeType: VIEW.mimeType,
   };
 }

@@ -6,7 +6,8 @@
  * is drawn: the `PlotlyRenderSlot` of the preview and of the expanded view,
  * the expanded view itself (made on Expand, closed and torn down here), the
  * Expand button, Plotly loaded on the first draw only, the image exports at
- * 1200 × 800 from the plot committed in the open view (else the preview), the
+ * the image file size (`plotly-loader.js` `IMAGE_FILE_SIZE`) from the plot
+ * committed in the open view (else the preview), the
  * CSV of the owner's table, and the teardown order: a closing view waits for
  * its running draw before its plot is purged, and `destroy` waits for every
  * close still running. Once a fill has drawn the view, whichever drew it, a
@@ -29,21 +30,18 @@
  */
 
 import { createAnalysisModal, openModal, closeModal, createExpandButton, offerPanes } from './index.js';
-import { loadPlotly, downloadImage } from '../../plots/plotly-loader.js';
+import { IMAGE_FILE_SIZE, loadPlotly, imageOf } from '../../plots/plotly-loader.js';
+import { payloadOf } from '../../plots/plot-picture.js';
 import { downloadCSV } from '../../shared/analysis-utils.js';
-import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { PlotlyRenderSlot } from '../../shared/plotly-render-slot.js';
 import { failureDetails, sayFailure } from '../../../../utils/errors.js';
+import { downloadBlob } from '../../../utils/download.js';
 
-/** The size of an exported image, in px: the plot laid out again at it. */
-const EXPORT_WIDTH = 1200;
-const EXPORT_HEIGHT = 800;
 
 /**
- * @typedef {{plotType: string, pageData: unknown, options?: Object, layoutEngine?: Object|null,
- *   run?: Object, onRendered?: Function, valueLabel?: string}} FigureDrawing
- * @typedef {{render: (candidate: HTMLElement) => unknown, onRendered?: Function}} OwnDrawing
- * @typedef {FigureDrawing|OwnDrawing} PlotDrawing
+ * @typedef {import('../../plots/plot-picture.js').FigureDrawing} FigureDrawing
+ * @typedef {import('../../plots/plot-picture.js').OwnDrawing} OwnDrawing
+ * @typedef {import('../../plots/plot-picture.js').PlotDrawing} PlotDrawing
  * @typedef {HTMLElement & {_plotContainer: HTMLElement, _body: HTMLElement, _title: HTMLElement,
  *   _optionsContent: HTMLElement, _statsContent: HTMLElement, _annotationsContent: HTMLElement}} ExpandedView
  */
@@ -96,37 +94,6 @@ function combineErrors(errors, message) {
   if (present.length === 0) return null;
   if (present.length === 1) return present[0];
   return new AggregateError(present, message);
-}
-
-/**
- * A drawing as a slot's payload: a registered plot type rendered with its
- * merged options, once Plotly is loaded.
- * @param {PlotDrawing} drawing
- */
-function payloadOf(drawing) {
-  if (drawing === null || typeof drawing !== 'object' || Array.isArray(drawing)) {
-    throw new TypeError('A plot drawing must be an object');
-  }
-  if ('render' in drawing && typeof drawing.render === 'function') {
-    return { render: drawing.render, ...(drawing.onRendered === undefined ? {} : { onRendered: drawing.onRendered }) };
-  }
-  const figure = /** @type {FigureDrawing} */ (drawing);
-  const { plotType } = figure;
-  if (typeof plotType !== 'string' || plotType.length === 0) {
-    throw new TypeError('A plot drawing names its plot type');
-  }
-  const definition = PlotRegistry.get(plotType);
-  if (!definition) throw new RangeError(`Unknown analysis plot type: ${plotType}`);
-  const options = PlotRegistry.mergeOptions(plotType, figure.options ?? {});
-  return {
-    pageData: figure.pageData,
-    ...(figure.valueLabel === undefined ? {} : { valueLabel: figure.valueLabel }),
-    ...(figure.onRendered === undefined ? {} : { onRendered: figure.onRendered }),
-    render: async candidate => {
-      await loadPlotly();
-      return definition.render(figure.pageData, options, candidate, figure.layoutEngine ?? null, figure.run ?? {});
-    }
-  };
 }
 
 /** A preview size: a positive number of px, or null for none. */
@@ -224,7 +191,8 @@ class PlotPanel {
     return owned;
   }
 
-  _fileNameNow() {
+  /** The name its PNG, SVG and CSV files are written under, without extension, as it is now. */
+  fileName() {
     return typeof this._fileName === 'function' ? this._fileName() : this._fileName;
   }
 
@@ -475,12 +443,12 @@ class PlotPanel {
     return slot.withCommittedPlot(operation);
   }
 
-  /** The plot as a PNG file, 1200 × 800. */
+  /** The plot as a PNG file, at the image file size. */
   exportPNG() {
     return this._exportImage('png');
   }
 
-  /** The plot as an SVG file, 1200 × 800. */
+  /** The plot as an SVG file, at the image file size. */
   exportSVG() {
     return this._exportImage('svg');
   }
@@ -491,9 +459,8 @@ class PlotPanel {
     const slot = this._exportSlot();
     if (slot === null) throw new Error(`${label} export requires a drawn plot`);
     try {
-      await slot.withCommittedPlot(candidate => downloadImage(candidate, {
-        format, width: EXPORT_WIDTH, height: EXPORT_HEIGHT, filename: this._fileNameNow()
-      }));
+      const image = await slot.withCommittedPlot(candidate => imageOf(candidate, { format, ...IMAGE_FILE_SIZE }));
+      downloadBlob(image, `${this.fileName()}.${format}`);
     } catch (error) {
       this._notifications.error(`${label} export failed: ${sayFailure(error)}`, { ...failureDetails(error), category: 'download' });
       return;

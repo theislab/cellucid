@@ -45,7 +45,7 @@
 import { DataSourceErrorCode, explainedFailure } from '../../data/data-source.js';
 import { readFolderHandle } from '../../data/local-folder.js';
 import { indexedDbKeyValueStore } from '../../utils/indexed-db-store.js';
-import { whileWaitingOnPerson } from '../../utils/person-wait.js';
+import { awaitPerson } from '../../utils/person-wait.js';
 import { isCancellation } from '../../utils/abort.js';
 import { webStorage } from '../../utils/web-storage.js';
 import { sha256Hex } from '../../utils/sha256.js';
@@ -221,7 +221,7 @@ export async function readPermissionOf(record) {
  *   the prompt is held as a wait on the person, an action's own (`ctx.waitOnPerson`) inside one
  * @returns {Promise<boolean>}
  */
-export async function writePermission(handle, { ask = true, waitOnPerson = whileWaitingOnPerson } = {}) {
+export async function writePermission(handle, { ask = true, waitOnPerson = awaitPerson } = {}) {
   const mode = { mode: 'readwrite' };
   try {
     if (await handle.queryPermission(mode) === 'granted') return true;
@@ -298,16 +298,21 @@ function reopenFailure(reason, record, cause = null) {
  *
  * @param {string} datasetId
  * @param {KeptLocalFile} record
- * @param {{signal?: AbortSignal|null, store?: import('../../utils/indexed-db-store.js').KeyValueStore|null}} [options]
+ * @param {{signal?: AbortSignal|null, store?: import('../../utils/indexed-db-store.js').KeyValueStore|null,
+ *   ask?: boolean, waitOnPerson?: <T>(answer: Promise<T>) => Promise<T>}} [options] - `ask`: whether the
+ *   person may be asked for leave (false: one not given is refused, `reopen: 'refused'`); `waitOnPerson`: how
+ *   the browser's question is held as a wait on the person, an action's own (`ctx.waitOnPerson`) inside one
  * @returns {Promise<File[]>}
  */
-export async function readKeptLocalFile(datasetId, record, { signal = null, store = defaultStore() } = {}) {
+export async function readKeptLocalFile(datasetId, record, { signal = null, store = defaultStore(), ask = true, waitOnPerson = awaitPerson } = {}) {
   if (await readPermissionOf(record) !== 'granted') {
-    let answer;
-    try {
-      answer = await whileWaitingOnPerson(Promise.resolve(record.handle.requestPermission({ mode: 'read' })));
-    } catch {
-      answer = 'denied';
+    let answer = 'denied';
+    if (ask) {
+      try {
+        answer = await waitOnPerson(Promise.resolve(record.handle.requestPermission({ mode: 'read' })));
+      } catch {
+        answer = 'denied';
+      }
     }
     if (answer !== 'granted') throw reopenFailure('refused', record);
   }

@@ -1055,12 +1055,15 @@ test('the preview reads the viewer\'s data in place, rests while the camera move
   const label = () => canvas.getAttribute('aria-label');
   const box = await canvas.boundingBox();
   const at = { x: box.x + box.width * 0.4, y: box.y + box.height * 0.5 };
-  const pressed = page.evaluate(() => new Promise(resolve => {
-    document.querySelector('canvas.figure-export-preview').addEventListener('pointerdown', event => resolve(event.pointerId), { once: true });
-  }));
+  // The listener is in place before the press: an evaluate is not ordered before an input event.
+  await page.evaluate(() => {
+    window.__framePress = new Promise(resolve => {
+      document.querySelector('canvas.figure-export-preview').addEventListener('pointerdown', event => resolve(event.pointerId), { once: true });
+    });
+  });
   await page.mouse.move(at.x, at.y);
   await page.mouse.down();
-  const pointerId = await pressed;
+  const pointerId = await page.evaluate(() => window.__framePress);
   const other = (x, type = 'pointermove') => page.evaluate(([id, clientX, clientY, eventType]) => {
     document.querySelector('canvas.figure-export-preview').dispatchEvent(new PointerEvent(eventType, {
       pointerId: id, isPrimary: false, pointerType: 'touch', clientX, clientY, bubbles: true,

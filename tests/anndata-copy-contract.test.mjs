@@ -59,6 +59,7 @@ import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
 import { compareCopy, copyToMemory, memorySink, openCopy, openSource } from './helpers/anndata-copy.mjs';
 import { annData, array, categorical, countingStore, dense, group, mapping, minimalAnnData, openStore, sparse, stringFrame, strings } from './helpers/anndata-store.mjs';
 import { describeTwins } from './helpers/mounted-twins.mjs';
+import { HISTORY_GOLDEN_EXPECTED_PATH } from '../scripts/generate-history-golden.mjs';
 import { muDataView } from '../assets/js/data/anndata/views/mudata.js';
 import { viewGroup } from '../assets/js/data/anndata/views/view-nodes.js';
 import { SKIP as NO_PYTHON, python } from './helpers/anndata-copy-python.mjs';
@@ -876,6 +877,71 @@ test('an obs column renamed in place keeps its place and values; its old name is
     await assert.rejects(writeAnnDataCopy(root, sink, { changes }), pattern);
     assert.equal(sink.size, 0);
   }
+});
+
+/** A text and a whole number as anndata writes them in `uns` (a 0-d string, a 0-d int64). */
+const textScalar = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
+const intScalar = value => array([BigInt(value)], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
+
+test('an obs column renamed is renamed in every record of uns[\'cellucid\'] that names one, as the golden\'s "renamed" chain says, and the copy opens', async () => {
+  const golden = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
+  const { dataset } = golden;
+  const chain = golden.apply.chains.find(each => each.name === 'renamed');
+  const { seed } = chain;
+  // The golden dataset, its own records naming its columns as the chain seeds them, and each cell's total count.
+  const totals = Float64Array.from({ length: dataset.n_obs }, (_, cell) => 100 + cell);
+  const quantiles = values => array(Float32Array.from(values), { dtype: '<f4' });
+  const recordOf = value => mapping(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, textScalar(item)])));
+  const { root } = await openStore(minimalAnnData({
+    nObs: dataset.n_obs,
+    obs: { ...Object.fromEntries(Object.entries(dataset.obs).map(([name, { categories, codes }]) => [name, categorical(codes, categories)])), n_counts: array(totals, { dtype: '<f8' }) },
+    obsm: mapping({ X_umap: dense(Float32Array.from(dataset.obsm.X_umap.flat()), [dataset.n_obs, 2]) }),
+    extra: {
+      uns: mapping({
+        cellucid: mapping({
+          defaults: mapping({ obsKeys: strings(seed.defaults.obsKeys), latentKey: textScalar('X_umap') }),
+          outlierQuantiles: mapping({
+            latentKey: textScalar(seed.outlierQuantiles.latentKey), minPoints: intScalar(seed.outlierQuantiles.minPoints),
+            fields: mapping(Object.fromEntries(Object.entries(seed.outlierQuantiles.fields).map(([name, values]) => [name, quantiles(values)]))),
+          }),
+          pulled: mapping(Object.fromEntries(Object.entries(seed.pulled).map(([name, value]) => [name, recordOf(value)]))),
+          totalCounts: recordOf({ field: 'n_counts', over: 'all genes' }),
+        }),
+      }),
+    },
+  }));
+  await root.load();
+  // The stored columns the chain renames, and the column of each cell's total count.
+  const renames = chain.steps[0].rows.filter(row => row.kind === 'column-renamed' && dataset.obs[row.from[0]] !== undefined);
+  assert.deepEqual(renames.map(row => [row.from[0], row.name]), [['leiden', 'cluster']]);
+  const { bytes } = await copyToMemory(root, {
+    changes: { obs: [...renames.map(row => ({ name: row.name, from: row.from[0], column: null })), { name: 'library_size', from: 'n_counts', column: null }] },
+  });
+  const copy = await openCopy(bytes);
+  const cellucid = copy.root.get('uns/cellucid');
+  const read = async path => cellucid.get(path).read();
+  assert.deepEqual(await read('defaults/obsKeys'), chain.cellucid.defaults.obsKeys);
+  assert.equal(await read('defaults/latentKey'), 'X_umap', 'what names no column is copied as stored');
+  assert.deepEqual(await read('totalCounts/field'), 'library_size');
+  assert.deepEqual(await read('totalCounts/over'), 'all genes');
+  // A record by column is under each column's new name, its values as stored.
+  const want = chain.cellucid.outlierQuantiles;
+  assert.equal(await read('outlierQuantiles/latentKey'), want.latentKey);
+  assert.equal(Number(await read('outlierQuantiles/minPoints')), want.minPoints);
+  assert.deepEqual([...cellucid.get('outlierQuantiles/fields').keys()].sort(), Object.keys(want.fields).sort());
+  for (const [name, values] of Object.entries(want.fields)) assert.deepEqual(await read(`outlierQuantiles/fields/${name}`), Float32Array.from(values), name);
+  assert.deepEqual([...cellucid.get('pulled').keys()], Object.keys(chain.cellucid.pulled));
+  for (const [name, record] of Object.entries(chain.cellucid.pulled)) {
+    for (const [key, value] of Object.entries(record)) assert.equal(await read(`pulled/${name}/${key}`), value, `pulled ${name}.${key}`);
+  }
+  // The app opens the copy: its launch defaults name the columns it holds.
+  const reader = new AnnDataReader();
+  await reader.open(copy.root, { format: copy.readerFormat, name: 'copy.zarr.zip' });
+  assert.ok(reader.obsKeys.includes('cluster') && !reader.obsKeys.includes('leiden'));
+  // A copy that renames nothing copies the records as stored.
+  const asStored = (await openCopy((await copyToMemory(root, { changes: {} })).bytes)).root.get('uns/cellucid');
+  assert.deepEqual(await asStored.get('defaults/obsKeys').read(), seed.defaults.obsKeys);
+  assert.deepEqual([...asStored.get('outlierQuantiles/fields').keys()].sort(), Object.keys(seed.outlierQuantiles.fields).sort());
 });
 
 test('the plan reads a priority-ordered store\'s columns by original position', async () => {

@@ -249,6 +249,18 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
+    id: 'cells mapped onto a reference', dataset: 'pancreas', needs: [], steps: [
+      step('ingest', { reference: 'pancreas reference', values: 'log1p', reference_values: 'log1p', target_sum: 10000, n_pcs: 30, labels: 'clusters', embedding: 'X_umap' },
+        { ...matrix(), labels: read('obs', 'clusters'), embedding: read('obsm', 'X_umap') },
+        '"clusters" in adata.obs and adata.obsm["X_umap"].shape == (adata.n_obs, 2)',
+        ['adata_ref = adata[::2].copy()', 'adata = adata[1::2].copy()', 'del adata.obs["clusters"]', 'del adata.obsm["X_umap"]']),
+      step('ingest', { reference: 'pancreas reference', values: 'log1p', reference_values: 'log1p', target_sum: 10000, n_pcs: 20, labels: 'clusters', embedding: false, cells: SOME },
+        { ...matrix(), labels: read('obs', 'clusters') }, subset('"clusters" in adata.obs'),
+        // scanpy's ingest reads a reference's X_umap with the curve its UMAP recorded: one with neither places nothing.
+        ['adata_ref = adata[::2].copy()', 'del adata_ref.obsm["X_umap"]']),
+    ],
+  },
+  {
     id: 'some of the cells', dataset: 'pancreas', needs: [], steps: [
       step('neighbors', { cells: SOME }, { rep: read('obsm', 'X_pca') }, subset('"distances" in adata.obsp and adata.n_obs < 3696')),
       step('diffmap', { cells: SOME }, graph('connectivities'), subset(HOLDS.diffmap)),

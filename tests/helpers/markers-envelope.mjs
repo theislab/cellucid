@@ -5,6 +5,7 @@
  * `uns['rank_genes_groups']` (`app/history/exports/anndata-copy.js`).
  */
 import { createResultEnvelope } from '../../assets/js/app/analysis/shared/analysis-result-session.js';
+import { MARKER_OPTIONS } from '../../assets/js/app/analysis/options/marker-options.js';
 
 export const f32 = values => Float32Array.from(values);
 export const f64 = values => Float64Array.from(values);
@@ -47,11 +48,15 @@ export function markersEnvelope(genes, { metadata = {}, cells = { digest: 'open-
   return { ...envelope, provenance };
 }
 
-/** The analyses value with these results: the first docked, the rest in windows. */
+/**
+ * The analyses value with these results: the first docked, the rest in windows, each under Marker genes' panel id
+ * (`ANALYSIS_MODES`). Its settings are none: the copy reads an analysis value's results alone.
+ */
 export function analysesValue(...results) {
   const [docked, ...windows] = results;
+  const panel = MARKER_OPTIONS.id;
   return {
-    windows: windows.map(result => ({ modeId: 'markers', headerTitle: 'Marker genes', settings: {}, result })),
-    docked: docked === undefined ? null : { openMode: 'markers', modes: { markers: { settings: {}, result: docked } } },
+    windows: windows.map(result => ({ modeId: panel, headerTitle: 'Marker genes', settings: {}, result })),
+    docked: docked === undefined ? null : { openMode: panel, modes: { [panel]: { settings: {}, result: docked } } },
   };
 }

@@ -8,7 +8,7 @@
  * again. Its words are in `../methods/paga.js`. What `resolve`, `chain`,
  * `elements` and `summary` answer is said in `./neighbors.js`.
  *
- * - **The groups** are the labeling the plan resolved (`shape.labeling`:
+ * - **The groups** are the labeling the plan resolved (`shape.labelings.groups`:
  *   its key, written into the recipe as `groups` so a key scanpy derives
  *   from it, `<groups>_sizes`, follows the recipe; and its categories,
  *   every one a group). A labeling a step of the same run makes has
@@ -52,10 +52,10 @@ export const COUNTING = Object.freeze({ directed: 'directed', symmetric: 'symmet
  * what clustering a neighbor graph gives): such a run plans the abstraction
  * again once they are known, so no run takes it.
  *
- * @param {{cells: number, labeling: {categories: number|null}}} shape
+ * @param {{cells: number, labelings: {groups: {categories: number|null}}}} shape
  */
 function groupsOf(shape) {
-  return shape.labeling.categories ?? Math.max(1, Math.round(Math.sqrt(shape.cells)));
+  return shape.labelings.groups.categories ?? Math.max(1, Math.round(Math.sqrt(shape.cells)));
 }
 
 /** The program's own parameters from a recipe's (`resolve`) and the groups. */
@@ -68,13 +68,13 @@ export const PAGA_KERNEL = Object.freeze({
 
   /**
    * @param {{random_state: number}} params - The method's options
-   * @param {{cells: number, entriesMost?: number|null, labeling: {key: string, categories: number|null}, distances: boolean}} shape -
-   *   `labeling`: the groups read (`resolve.js`); `distances`: whether the graph read is a neighbors result's distances
+   * @param {{cells: number, entriesMost?: number|null, labelings: {groups: {key: string, categories: number|null}|null}, distances: boolean}} shape -
+   *   `labelings.groups`: the groups read (`resolve.js`); `distances`: whether the graph read is a neighbors result's distances
    * @returns {{params: Object, seed: number, columns: {}}}
    */
   resolve(params, shape) {
-    const { labeling } = shape;
-    if (labeling === null || labeling === undefined || typeof labeling.key !== 'string') throw new TypeError('PAGA is computed by the groups of a labeling, and the plan names none.');
+    const labeling = shape.labelings.groups;
+    if (labeling === null || typeof labeling.key !== 'string') throw new TypeError('PAGA is computed by the groups of a labeling, and the plan names none.');
     if (typeof shape.distances !== 'boolean') throw new TypeError('PAGA counts a graph read as its distances or as itself, and the plan says neither.');
     const counting = shape.distances ? COUNTING.directed : COUNTING.symmetric;
     const resolved = {
@@ -91,7 +91,7 @@ export const PAGA_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object, seed: number}} resolved
-   * @param {{cells: number, entriesMost?: number|null, labeling: {categories: number|null}}} shape - `entriesMost`: the
+   * @param {{cells: number, entriesMost?: number|null, labelings: {groups: {categories: number|null}}}} shape - `entriesMost`: the
    *   most entries the graph holds, where it is handed over (a graph an earlier step of the run makes says its own)
    */
   chain(resolved, shape) {
@@ -164,7 +164,7 @@ export const PAGA_KERNEL = Object.freeze({
         const { codes, ...graph } = exampleCounted(rng, { n: 500, groups: 6, neighbors: 8, ungrouped: 9, spare: 5 });
         const categories = ['a', 'b', 'c', 'd', 'e', 'f', 'none'];
         return {
-          shape: { cells: 500, entriesMost: graph.indices.length, labeling: { key: 'clusters', categories: categories.length }, distances: true },
+          shape: { cells: 500, entriesMost: graph.indices.length, labelings: { groups: { key: 'clusters', categories: categories.length } }, distances: true },
           inputs: {
             groups: { key: 'clusters', parts: { codes }, answers: { codes: { categories } } },
             graph: { key: 'distances', parts: graph },
@@ -181,7 +181,7 @@ export const PAGA_KERNEL = Object.freeze({
         const codes = Int32Array.from({ length: 240 }, (_, cell) => cell % 4);
         const categories = ['0', '1', '2', '3'];
         return {
-          shape: { cells: 240, entriesMost: graph.indices.length, labeling: { key: 'leiden', categories: 4 }, distances: false },
+          shape: { cells: 240, entriesMost: graph.indices.length, labelings: { groups: { key: 'leiden', categories: 4 } }, distances: false },
           inputs: {
             groups: { key: 'leiden', parts: { codes }, answers: { codes: { categories } } },
             graph: { key: 'connectivities', parts: graph },

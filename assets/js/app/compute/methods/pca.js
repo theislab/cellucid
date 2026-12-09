@@ -179,6 +179,7 @@ export const PCA = defineMethod({
     'Each component\'s sign makes its largest loading positive, as scikit-learn does since 1.5.',
     'The number of components follows the data (one fewer than the cells and than the genes) where scanpy refuses.',
     'varm[\'PCs\'] is float32, and 0 for a gene outside the selection.',
+    'uns[\'pca\'] also keeps each gene\'s mean the values were centred by (mean) and, when scaled, the standard deviation they were divided by (std; 1 for a gene that never varies, as pp.scale keeps it), float32 and NaN outside the selection, so other cells can be projected onto the components; scanpy\'s record keeps neither.',
     'Pearson residuals are of each cell\'s total over every gene of the matrix, not over the selected genes, and are never stored as a dense matrix.',
     'The values are not scaled unless asked, and scaling never clips (scanpy\'s max_value is not offered).',
     'The result is the same in every browser and on any number of cores.',

@@ -17,11 +17,12 @@
 
 import { permissionsForAgent } from './presence/permissions.js';
 import { notRecordedSentences } from './bridge/mcp-tools.js';
+import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from './data-scope.js';
 
 /** The dataset's data switch, in the words an agent is told. */
 export function dataScopeSentence(summariesOnly) {
   return summariesOnly
-    ? 'This dataset is set to names and summaries only: reads of single cells\' values and pictures of the plot are refused; work from names, counts and summaries.'
+    ? `This dataset is set to names and summaries only: reads of single cells' values and ${SUMMARIES_ONLY_PICTURES_OUT} are refused (a picture of ${SUMMARIES_ONLY_PICTURED} is sent); work from names, counts and summaries.`
     : 'Reads of this dataset are not limited (values of cells and pictures of the plot included).';
 }
 

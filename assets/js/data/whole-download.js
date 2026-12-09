@@ -12,7 +12,8 @@
  *    watched for silence, and, when its body is cut short, going on from the
  *    byte it stopped at where its host serves ranges, else from its start), the opening saying so up front with how much and why
  *    (`whole-read-notice.js`), its bytes counted into the Transfers log as
- *    they arrive, a failure asked again said there.
+ *    they arrive (under the key its reader counts under: the page's, or a
+ *    reference's own), a failure asked again said there.
  *
  * The reader then reads the kept copy under the remote file's own identity
  * (`downloaded`, `anndata/open.js`), so the store transcoded from it is
@@ -21,10 +22,14 @@
  * its arrays from it (an uncompressed R file). A dataset catalog's listing
  * only reads what was kept (`keptCopyOf`): it never downloads a file whole.
  *
- * Before a download starts (nothing of it kept), the page's download gate
- * is asked (`setWholeDownloadGate`): the app asks the person there when an
- * agent opened the dataset (`app/ui/modules/dataset-open-action.js`), and a
- * refusal ends the opening as canceled, so what was open stays open.
+ * Before a download starts (nothing of it kept), with its size known, the
+ * opening's own asker is asked (`opening.confirmWhole`: a reader that is not
+ * the page's, a reference a computation reads, asks the person as its run
+ * does), else the page's download gate (`setWholeDownloadGate`): the app
+ * asks the person there when an agent opened the dataset
+ * (`app/ui/modules/dataset-open-action.js`). A refusal ends the opening as
+ * canceled, so what was open stays open. Both say it in one phrase
+ * (`wholeDownloadWhat`).
  *
  * @module data/whole-download
  */
@@ -61,6 +66,18 @@ export function setWholeDownloadGate(gate) {
   return () => {
     if (downloadGate === gate) downloadGate = null;
   };
+}
+
+/**
+ * What a whole download does, as the person is asked about it: "downloads
+ * the whole file <name> (<size>) into this browser: <why>" (all of it when
+ * its size is not known before it arrives).
+ *
+ * @param {{name: string, bytes: number|null, why: string}} download
+ * @returns {string}
+ */
+export function wholeDownloadWhat({ name, bytes, why }) {
+  return `downloads the whole file ${name} (${bytes === null ? 'all of it' : formatBytes(bytes)}) into this browser: ${why}`;
 }
 
 /** Why a remote file is downloaded whole (`transport: 'download'`), in a few words. */
@@ -103,12 +120,20 @@ export async function keptCopyOf(resource, { format = null } = {}) {
  *
  * @param {{url: string, name: string, size: number, identity?: Object, contentCoded?: boolean}} resource
  * @param {{format?: string|null, signal?: AbortSignal|null,
- *   opening?: {step?: (text: string) => void, notice?: (text: string|null) => void}|null}} [options]
+ *   opening?: {step?: (text: string) => void, notice?: (text: string|null) => void,
+ *     confirmWhole?: ((download: {name: string, url: string, bytes: number|null, why: string, signal: AbortSignal|null}) => Promise<void>)|null}|null,
+ *   transferKey?: string}} [options]
  *   `format`: the input format id it is opened as; `opening`: the opening
- *   that shows it (the opening under way by default)
+ *   that shows it (the opening under way by default), with who is asked
+ *   before a download starts (`confirmWhole`, a reader's own; the page's
+ *   gate when it names none); `transferKey`: the
+ *   key its bytes are counted under in Transfers (`transfer-log.js`): its
+ *   URL by default, the page's entry of it; a reader with an entry of its
+ *   own names that entry's (a reference's, `referenceTransferKey`), so the
+ *   page's entry of the same file never counts them
  * @returns {Promise<Object>}
  */
-export async function wholeFileOf(resource, { format = null, signal = null, opening = null } = {}) {
+export async function wholeFileOf(resource, { format = null, signal = null, opening = null, transferKey = resource.url } = {}) {
   const kept = await keptCopyOf(resource, { format });
   if (kept !== null) return kept;
   const identity = resource.identity ?? null;
@@ -116,9 +141,8 @@ export async function wholeFileOf(resource, { format = null, signal = null, open
   const step = text => (opening?.step ?? (value => getOpeningProgress().step(value)))(text);
   const host = new URL(resource.url).host;
   const size = resource.contentCoded === true ? null : resource.size;
-  if (downloadGate !== null) {
-    await downloadGate({ name: resource.name, url: resource.url, bytes: size, why: downloadReason(resource, host), signal });
-  }
+  const gate = opening?.confirmWhole ?? downloadGate;
+  if (gate !== null) await gate({ name: resource.name, url: resource.url, bytes: size, why: downloadReason(resource, host), signal });
   step(`Downloading the whole file${size === null ? '' : ` (${formatBytes(size)})`}: ${downloadReason(resource)}`);
   const where = await keptWhere(identity);
   notice(resource.compression !== undefined
@@ -128,11 +152,11 @@ export async function wholeFileOf(resource, { format = null, signal = null, open
   const { file, checks } = await downloadRemoteFile(resource, {
     signal,
     onBytes: received => {
-      getTransferLog().record(resource.url, { bytes: Math.max(0, received - counted), requests: counted === 0 ? 1 : 0 });
+      getTransferLog().record(transferKey, { bytes: Math.max(0, received - counted), requests: counted === 0 ? 1 : 0 });
       counted = received;
     },
     // A failure asked again (a busy host, a stall, a body cut short): said, not hidden.
-    onRetry: (error, attempts) => getTransferLog().retrying(resource.url, `${error.message} Asked ${formatCountOf(attempts, 'time')} so far.`),
+    onRetry: (error, attempts) => getTransferLog().retrying(transferKey, `${error.message} Asked ${formatCountOf(attempts, 'time')} so far.`),
   });
   return Object.freeze({ ...resource, size: file.size, downloaded: file, downloadedChecks: checks });
 }

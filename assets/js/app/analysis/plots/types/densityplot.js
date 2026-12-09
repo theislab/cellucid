@@ -176,6 +176,8 @@ const densityplotDefinition = {
   name: 'Density plot',
   description: 'Smoothed distribution curve',
   supportedTypes: ['continuous'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a curve's tails follow single cells' values.
+  marks: 'cells',
   supportedLayouts: ['overlay', 'side-by-side'],
 
   defaultOptions: {

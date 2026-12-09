@@ -182,7 +182,7 @@ function reportPage() {
     read: async () => ({ text: '' }),
     jump,
     datasetFacts: () => ({ name: 'Demo' }),
-    pictures: async () => { pictured.push(tracker.headId); return { png: 'AA==' }; },
+    pictures: async () => { pictured.push(tracker.headId); return { bytes: Uint8Array.of(0xff, 0xd8, 0xff), mimeType: 'image/jpeg' }; },
     reportDom: null,
     run: task => task(),
   });

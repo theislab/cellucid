@@ -89,6 +89,7 @@ const EVERY_CELL = 'every cell';
  *   and every page in order; drawn with another of them chosen, the table is that page's
  * @property {Array<{key: string, label: string, options: Array<{value: string, label: string}>, value: string}>} picks
  * @property {string[]} notes
+ * @property {'cells'|'groups'} marks - What one mark of its plot stands for (`DIAGNOSTIC_BUILDERS`)
  */
 
 /**
@@ -1198,28 +1199,130 @@ async function neighborhoods(result, diagnostic, use) {
   };
 }
 
-/** Each diagnostic's builder, by its id: a diagnostic a method declares that is not here fails the drift test. */
+/**
+ * The confidence of a reference mapping's labels, by label: a box of every
+ * cell's confidence in each label it was given, the least confident label
+ * first, the cells given none as `(no group)` (counted in the table, with
+ * no box: they have no confidence).
+ */
+async function confidenceByLabel(result, diagnostic, use) {
+  const { method } = use;
+  const valuesRole = roleOfStructure(diagnostic, method, 'obs.numbers');
+  const [confidenceRead, labelsRead] = await Promise.all([
+    use.element(valuesRole),
+    use.element(roleOfStructure(diagnostic, method, 'obs.labels')),
+  ]);
+  const groups = { ...groupsOfCodes(labelsRead.column), root: null };
+  const grouped = valuesByGroup(columnValues(confidenceRead), groups.names.length, groups.slotOf);
+  const quartiles = await quartilesByGroup(grouped, use.signal);
+  const order = groupOrder(groups, grouped.cells, slot => quartiles[slot][1]);
+  const key = keyOf(result, valuesRole);
+  return {
+    plot: {
+      plotType: 'boxplot',
+      pageData: order.filter(slot => grouped.values[slot].length > 0).map(slot => ({ pageName: groups.names[slot], values: grouped.values[slot], variableInfo: { name: key } })),
+      options: { showPoints: 'none', emphasis: [] },
+      valueLabel: key,
+    },
+    table: { columns: [...GROUPED_NUMBERS], rows: order.map(slot => groupedNumbersRow(groups, grouped, quartiles, slot)) },
+    picks: [],
+    notes: [],
+  };
+}
+
+/** The label of each of `count` bins over `[low, high]`: its centre, else its place where two centres read alike. */
+function binNames(low, high, count) {
+  const width = (high - low) / count;
+  const names = Array.from({ length: count }, (_, bin) => (low + (bin + 0.5) * width).toPrecision(4));
+  return new Set(names).size === count ? names : names.map((_, bin) => String(bin + 1));
+}
+
+/**
+ * Where a reference mapping's cells land on the reference's embedding: the
+ * record's two density grids (`uns['ingest']['density']`) on its first two
+ * axes, the cells mapped or the reference's (the pick), each bin as its
+ * share of that side's cells, so the two read on one scale. The table is
+ * every bin holding a cell of either side, both shares beside it.
+ */
+async function placementDensity(result, diagnostic, use) {
+  const recordRead = await use.element(roleOfStructure(diagnostic, use.method, 'uns.record'));
+  const { density } = revive(recordRead.value);
+  const side = use.choice.side === 'reference' ? 'reference' : 'query';
+  const picks = [{ key: 'side', label: 'Cells', options: [{ value: 'query', label: 'Mapped' }, { value: 'reference', label: 'Reference' }], value: side }];
+  if (density === undefined || density.extent === null) {
+    return { plot: { plotType: 'gene-heatmap', pageData: { matrix: null, emptyText: 'No cell has a place.' }, options: {}, valueLabel: 'share of cells' }, table: null, picks, notes: [] };
+  }
+  const [x0, x1, y0, y1] = density.extent;
+  const size = Math.round(Math.sqrt(density.query.length));
+  const xs = binNames(x0, x1, size);
+  const ys = binNames(y0, y1, size);
+  const totalOf = grid => grid.reduce((sum, count) => sum + count, 0);
+  const totals = { query: totalOf(density.query), reference: totalOf(density.reference) };
+  const shareOf = (which, bin) => (totals[which] > 0 ? density[which][bin] / totals[which] : 0);
+  // The heatmap's matrix: its rows (`genes`, the x axis) the first axis's bins, its columns (`groupNames`) the second's.
+  const values = new Float32Array(size * size);
+  const rows = [];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const bin = y * size + x;
+      values[x * size + y] = shareOf(side, bin);
+      if (density.query[bin] + density.reference[bin] > 0) rows.push([xs[x], ys[y], shareOf('query', bin), shareOf('reference', bin)]);
+    }
+  }
+  return {
+    plot: {
+      plotType: 'gene-heatmap',
+      pageData: { matrix: { values, genes: xs, groupNames: ys, nRows: size, nCols: size, transform: 'none' }, valueLabel: 'share of cells' },
+      options: { colorscale: 'Blues', reverseColorscale: true, rangeMode: 'auto' },
+      valueLabel: 'share of cells',
+    },
+    table: { columns: ['axis_1', 'axis_2', 'mapped_share', 'reference_share'], rows },
+    picks,
+    notes: [],
+  };
+}
+
+/**
+ * Each diagnostic's builder by its id (a diagnostic a method declares that is
+ * not here fails the drift test), with what one mark of its plot stands for
+ * (`marks`, as a plot type says it, `analysis/plots/plot-picture.js`):
+ * `'cells'` when the plot holds a value of each cell (a point a cell, a
+ * histogram or a box of the cells' values) or a count of the cells in bins
+ * of their values small enough to hold one cell (a bin of the cells' places,
+ * whose edges are their extremes), `'groups'` when every mark is a summary
+ * (a gene, a component, a group, an iteration, a neighbourhood). `rows:
+ * 'cells'` where its table is a row a mark of such a plot (a bin of the
+ * cells' places), not a summary of groups. The agents' data guard reads
+ * both; the drift test holds `marks` to what the builder draws.
+ */
 export const DIAGNOSTIC_BUILDERS = Object.freeze({
-  distributions,
-  'counts-genes': countsAgainstGenes,
-  'counts-genes-mt': countsAgainstGenes,
-  thresholds,
-  dispersions: genePlot,
-  variances: genePlot,
-  residuals: genePlot,
-  deviance: genePlot,
-  variance,
-  eigenvalues,
-  'by-iteration': byIteration,
-  'by-group': byGroup,
-  connectivity,
-  fates: fatesByGroup,
-  trends,
-  ladder,
-  dendrogram,
-  'score-distribution': scoreDistribution,
-  neighborhoods,
+  distributions: { draw: distributions, marks: 'cells' },
+  'counts-genes': { draw: countsAgainstGenes, marks: 'cells' },
+  'counts-genes-mt': { draw: countsAgainstGenes, marks: 'cells' },
+  thresholds: { draw: thresholds, marks: 'cells' },
+  dispersions: { draw: genePlot, marks: 'groups' },
+  variances: { draw: genePlot, marks: 'groups' },
+  residuals: { draw: genePlot, marks: 'groups' },
+  deviance: { draw: genePlot, marks: 'groups' },
+  variance: { draw: variance, marks: 'groups' },
+  eigenvalues: { draw: eigenvalues, marks: 'groups' },
+  'by-iteration': { draw: byIteration, marks: 'groups' },
+  'by-group': { draw: byGroup, marks: 'cells' },
+  connectivity: { draw: connectivity, marks: 'groups' },
+  fates: { draw: fatesByGroup, marks: 'groups' },
+  trends: { draw: trends, marks: 'groups' },
+  ladder: { draw: ladder, marks: 'groups' },
+  dendrogram: { draw: dendrogram, marks: 'groups' },
+  'score-distribution': { draw: scoreDistribution, marks: 'cells' },
+  neighborhoods: { draw: neighborhoods, marks: 'groups' },
+  confidence: { draw: confidenceByLabel, marks: 'cells' },
+  placement: { draw: placementDensity, marks: 'cells', rows: 'cells' },
 });
+
+function builderOf(diagnostic) {
+  if (!Object.hasOwn(DIAGNOSTIC_BUILDERS, diagnostic.id)) throw new RangeError(`No builder draws the diagnostic '${diagnostic.id}'.`);
+  return DIAGNOSTIC_BUILDERS[diagnostic.id];
+}
 
 /**
  * What a builder of `diagnostic` reaches of `reads`: each read by a role or
@@ -1282,10 +1385,18 @@ function declaredReads(result, diagnostic, { read, readInput, geneNames, results
  */
 export async function diagnosticOf(result, diagnostic, reads) {
   if (!reads.made) return null;
-  const build = DIAGNOSTIC_BUILDERS[diagnostic.id];
-  if (build === undefined) throw new RangeError(`No builder draws the diagnostic '${diagnostic.id}' of ${result.method}.`);
-  return build(result, diagnostic, declaredReads(result, diagnostic, reads));
+  const { draw, marks } = builderOf(diagnostic);
+  return { ...(await draw(result, diagnostic, declaredReads(result, diagnostic, reads))), marks };
 }
+
+/**
+ * The name a result's diagnostic's files are written under (its PNG, SVG and
+ * CSV, from its Computed details or an agent's export), without extension:
+ * the result's name and the diagnostic's id, safe as a file name.
+ * @param {string} result - The result's name (`results.js` `resultName`)
+ * @param {string} id - The diagnostic's id
+ */
+export const diagnosticFileName = (result, id) => `${result.replace(/[^A-Za-z0-9._-]+/g, '_')}_${id}`;
 
 /**
  * A table as a CSV file's text: a header of its columns, then a line a

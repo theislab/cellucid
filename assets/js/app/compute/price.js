@@ -518,15 +518,38 @@ export function forgetMeasured() {
 }
 
 /**
- * The role of the `expression` input of a plan's method, whose matrix the
- * run reads in a pass; null for a method that reads no matrix.
+ * The role of the `expression` input of a plan's method whose matrix the
+ * run reads in a pass (the dataset open's, else the reference's: a method
+ * that reads both reads each in passes of its own, `passGenesOf`); null for
+ * a method that reads no matrix.
  *
- * @param {{method: {inputs: ReadonlyArray<{role: string, kind: string}>}, facts?: Object|null}} plan
+ * @param {{method: {inputs: ReadonlyArray<{role: string, kind: string, source?: string}>}, facts?: Object|null, sources?: Object}} plan
  * @returns {string|null}
  */
 export function matrixRoleOf(plan) {
-  if (plan.facts === null || plan.facts === undefined) return null;
-  return plan.method.inputs.find(input => input.kind === 'expression')?.role ?? null;
+  const matrices = plan.method.inputs.filter(input => input.kind === 'expression');
+  return matrices.find(input => matrixFactsOf(plan, input.role).facts !== null)?.role ?? null;
+}
+
+/**
+ * The reader's facts of the matrix the input `role` reads and of a pass
+ * over its gene selection (`MethodPlan.facts`, `selection`): the plan's
+ * own, or for an input of the reference the reference's
+ * (`MethodPlan.sources`).
+ *
+ * @param {Object} plan
+ * @param {string} role
+ * @returns {{facts: Object|null, selection: Object|null}}
+ */
+function matrixFactsOf(plan, role) {
+  const of = plan.method.inputs.find(input => input.role === role)?.source ?? 'open';
+  const held = of === 'reference' ? plan.sources?.reference ?? null : plan;
+  return { facts: held?.facts ?? null, selection: held?.selection ?? null };
+}
+
+/** The cells an input of a plan is read on: the reference's for an input of it (`MethodPlan.sources`). */
+function cellsOfInput(plan, role) {
+  return plan.inputs[role]?.source === 'reference' ? plan.sources.reference.scope : { ...plan.scope, n: plan.shape.cells };
 }
 
 /**
@@ -621,24 +644,29 @@ function traversalMs(facts, t, remake) {
  * chain declares them.
  *
  * @param {import('./resolve.js').MethodPlan} plan
- * @returns {Map<string, {genes: string|null}>}
+ * @returns {Map<string, {genes: string|null, matrix: string}>}
  */
 export function passGenesOf(plan) {
   const out = new Map();
   for (const step of kernelChain(sweptPlan(plan)).steps) {
-    for (const { matrix, genes = null } of Object.values(step.streams ?? {})) out.set(passKey(matrix, genes), { genes });
+    for (const { matrix, genes = null } of Object.values(step.streams ?? {})) out.set(passKey(matrix, genes), { genes, matrix });
   }
   return out;
 }
 
-/** The reader's facts of a plan's pass over the genes of its input `genes` (null: every gene). */
-function factsOfPass(plan, genes) {
+/**
+ * The reader's facts of a plan's pass over the matrix its input `matrix`
+ * reads (of its own dataset: `matrixFactsOf`), at the genes of its input
+ * `genes` (null: every gene).
+ */
+export function factsOfPass(plan, genes, matrix) {
+  const { facts, selection } = matrixFactsOf(plan, matrix);
   // A gene selection that reads no column reads every gene: its pass is the matrix's own. A gene list names its genes
   // by the axis's names, whatever its key: its pass is over them.
   const everyGene = plan.method.inputs.find(input => input.role === genes)?.kind === 'genes' && plan.inputs[genes]?.key === null;
-  if (genes === null || (plan.selection?.role === genes && everyGene)) return plan.facts;
-  if (plan.selection?.role !== genes) throw new TypeError(`Method '${plan.method.id}': a stream reads the genes of its input '${genes}', which its plan has no pass of.`);
-  return plan.selection.facts;
+  if (genes === null || (selection?.role === genes && everyGene)) return facts;
+  if (selection?.role !== genes) throw new TypeError(`Method '${plan.method.id}': a stream reads the genes of its input '${genes}', which its plan has no pass of.`);
+  return selection.facts;
 }
 
 /**
@@ -658,8 +686,8 @@ export function passesOf(plan) {
   if (matrixRoleOf(plan) === null) return {};
   /** @type {Record<string, import('./chain.js').Pass>} */
   const out = {};
-  for (const [key, { genes }] of passGenesOf(plan)) {
-    const facts = factsOfPass(plan, genes);
+  for (const [key, { genes, matrix }] of passGenesOf(plan)) {
+    const facts = factsOfPass(plan, genes, matrix);
     const majors = plan.majors?.[key] ?? null;
     const orientation = (majors ?? facts).orientation === 'genes' ? BY_GENES : BY_CELLS;
     const rows = majors?.rows ?? facts.rows;
@@ -686,8 +714,8 @@ export function passesOf(plan) {
  */
 function unknownGenesWithEntries(plan) {
   if (matrixRoleOf(plan) === null) return false;
-  for (const [key, { genes }] of passGenesOf(plan)) {
-    const facts = factsOfPass(plan, genes);
+  for (const [key, { genes, matrix }] of passGenesOf(plan)) {
+    const facts = factsOfPass(plan, genes, matrix);
     const read = plan.majors?.[key] ?? facts;
     if (read.orientation !== 'genes' && (read.genesWithEntries ?? null) === null) return true;
   }
@@ -706,8 +734,8 @@ function unknownGenesWithEntries(plan) {
  */
 function unknownPassPace(plan) {
   if (matrixRoleOf(plan) === null) return false;
-  for (const { genes } of passGenesOf(plan).values()) {
-    const facts = factsOfPass(plan, genes);
+  for (const { genes, matrix } of passGenesOf(plan).values()) {
+    const facts = factsOfPass(plan, genes, matrix);
     const first = traversalCost(facts, 0, plan.remake === true);
     if (first.requests > 0 && first.readNs === null && (facts.link?.passRequestMs ?? null) === null) return true;
   }
@@ -926,13 +954,18 @@ export function resultPartSlot(method, role, part) {
   return read.slot;
 }
 
+/** The parts of a latent input that are of the decomposition it is of, not its rows (`run.js` fills them). */
+const DECOMPOSITION_PARTS = Object.freeze(['loadings']);
+
 /**
  * Whether a fill hands over rows of an `obsm` element, one a cell: an input
  * of a kind read from obsm (`INPUT_KINDS`: a latent space, an embedding),
  * the fates that weigh a pseudotime's lineages, or a result's element held
  * there. The reader hands those over as whole rows, named by
  * the cells they are of where it meets them in another order than the
- * scope's (`compute-reads.js` `fillObsmRows`).
+ * scope's (`compute-reads.js` `fillObsmRows`). The parts of the
+ * decomposition a latent space is of (`DECOMPOSITION_PARTS`: its loadings, a
+ * row a gene) are none.
  *
  * @param {{id: string, inputs: ReadonlyArray<{role: string, kind: string, of: string|null}>}} method - The method that reads it
  * @param {{role: string, part: string}} fill
@@ -940,7 +973,7 @@ export function resultPartSlot(method, role, part) {
  */
 export function readsObsmRows(method, { role, part }) {
   const kind = method.inputs.find(input => input.role === role)?.kind;
-  return INPUT_KINDS[kind]?.slot === 'obsm' || (kind === 'pseudotime' && part === 'weights') || (kind === 'result' && resultPartSlot(method, role, part) === 'obsm');
+  return (INPUT_KINDS[kind]?.slot === 'obsm' && !DECOMPOSITION_PARTS.includes(part)) || (kind === 'pseudotime' && part === 'weights') || (kind === 'result' && resultPartSlot(method, role, part) === 'obsm');
 }
 
 /** The kind of the input a fill of `plan` hands over. */
@@ -960,12 +993,14 @@ const kindOf = (plan, fill) => plan.method.inputs.find(each => each.role === fil
  * reads at, which the fills of one scope share (`scopeRowsOf`).
  */
 function fillPartsOf(plan, fill, kind, handedBytes, length) {
-  const cells = plan.shape.cells;
+  // An input of the reference is read on the reference's cells, at the rows its file stores.
+  const scope = cellsOfInput(plan, fill.role);
+  const cells = scope.n;
   // A gene axis's column, and an uns array of a result (its eigenvalues), are read whole: they hold no cells.
   const whole = INPUT_KINDS[kind].slot === 'var' || (kind === 'result' && resultPartSlot(plan.method, fill.role, fill.part) === 'uns');
   if (whole) return { whole: handedBytes, handed: { rows: length, rowBytes: handedBytes / Math.max(1, length) } };
   const rowBytes = handedBytes / Math.max(1, cells);
-  const every = plan.scope.digest === null && cells === plan.scope.datasetCells;
+  const every = scope.digest === null && cells === scope.datasetCells;
   if (kind === 'expression' && fill.part === 'order') {
     return { own: passRowsMostBytes(cells, { modality: plan.modality !== null }), rows: scopeRowsMostBytes({ cells, every }), handed: { rows: cells, rowBytes } };
   }
@@ -976,7 +1011,7 @@ function fillPartsOf(plan, fill, kind, handedBytes, length) {
   const codes = INPUT_KINDS[kind].groups || (kind === 'result' && partOfResult(plan.method, fill.role, fill.part)?.slot === 'obs');
   const rows = readsObsmRows(plan.method, fill);
   const { rows: scopeRows, ...parts } = fillPartsMost({
-    cells, every, storedRows: plan.scope.datasetCells,
+    cells, every, storedRows: scope.datasetCells,
     columns: length / Math.max(1, cells), rowBytes,
     // A labeling, and the field of a cell, are read as codes; an array of rows as its numbers; any other column of
     // the cells as its values, numbers that a nullable column's mask goes with.
@@ -993,7 +1028,9 @@ function fillPartsOf(plan, fill, kind, handedBytes, length) {
  */
 function scopeRowsOf(plan, fill) {
   const input = plan.inputs[fill.role];
-  return input !== undefined && 'result' in input.from && input.ownRows !== true ? `result ${input.from.result}` : 'stored';
+  if (input !== undefined && 'result' in input.from && input.ownRows !== true) return `result ${input.from.result}`;
+  // The reference's rows are its own reader's.
+  return input?.source === 'reference' ? 'reference' : 'stored';
 }
 
 /**
@@ -1017,13 +1054,13 @@ function fillsHeldOf(plan, own, chain, engine, decodeWorkers) {
     const rows = shared.get(step);
     rows.set(whose, Math.max(rows.get(whose) ?? 0, bytes));
   };
-  const cells = plan.shape.cells;
-  const every = plan.scope.digest === null && cells === plan.scope.datasetCells;
   const graphs = new Set();
   for (const fill of own.fills) {
     if (fill.pass !== undefined && fill.part !== 'order') {
+      const scope = cellsOfInput(plan, fill.role);
       add(fill.step, readerBytes(plan, own.passes[fill.pass], decodeWorkers, engine.steps[fill.step].streamBytes?.[fill.input] ?? 0));
-      share(fill.step, 'stored', scopeRowsMostBytes({ cells, every }));
+      // A pass reads its matrix's stored rows: the reference's, for a matrix of the reference.
+      share(fill.step, plan.inputs[fill.role]?.source === 'reference' ? 'reference' : 'stored', scopeRowsMostBytes({ cells: scope.n, every: scope.digest === null && scope.n === scope.datasetCells }));
       continue;
     }
     const length = chain.steps[fill.step].inputLengths?.[fill.input] ?? 0;
@@ -1267,6 +1304,8 @@ export function remakeMsOf(plans, at, { ownBytes = 0 } = {}) {
 function plansAt(plans, cells) {
   const all = plans[plans.length - 1].shape.cells;
   return plans.map(plan => {
+    // What a run makes on the reference is of the reference's cells, whatever share of the dataset open it runs on.
+    if (plan.source === 'reference') return plan;
     const shape = {
       ...plan.shape,
       cells: Math.max(1, Math.round((plan.shape.cells * cells) / all)),
@@ -1585,7 +1624,7 @@ function peakBytesOf(plans, chain, engine) {
 /**
  * The price of a run, as every reader takes it.
  *
- * @param {import('./resolve.js').MethodPlan[]} plans
+ * @param {import('./resolve.js').MethodPlan[]} given
  * @returns {{ms: number|null, startMs: number, peakBytes: number, downloadBytes: number, passes: number, matrixReads: number, residentBytes: number,
  *   keptBytes: number, keepsBytes: number, reads: null|{matrix: string, modality: string|null, orientation: 'cells'|'genes', values: string|null},
  *   workers: number, transport: 'shared'|'handed',
@@ -1606,8 +1645,16 @@ function peakBytesOf(plans, chain, engine) {
  *   every gene; `computed`: a computation makes it, or made it), null for a method that reads none; `passedOver`: the
  *   stored latent spaces an option left to Automatic passed over (`passedOverOf`), the other way to run it
  */
-export function priceOfPlans(plans) {
-  const { chain, engine, methodMs, ms } = pricePlans(plans);
+export function priceOfPlans(given) {
+  // What a run makes on the reference first (`MethodPlan.inner`) is priced in its place, before the plan that reads it.
+  const { plans, at: placed } = withInner(given);
+  const { chain, engine, methodMs: placedMs, ms } = pricePlans(plans);
+  // By plan given: its own time with what is made for it on the reference.
+  const methodMs = given.map((plan, at) => {
+    const from = at === 0 ? 0 : placed[at - 1] + 1;
+    const own = placedMs.slice(from, placed[at] + 1);
+    return own.some(each => each === null) ? null : own.reduce((sum, each) => sum + each, 0);
+  });
   const computing = plans.filter(plan => !plan.reuse && plan.kept !== true);
   // A pass whose genes with entries the reader does not know yet is priced over every selected gene: where a step's
   // work follows that count (it would be less over none), the price is an estimate until they are counted.
@@ -1638,8 +1685,8 @@ export function priceOfPlans(plans) {
     transport: engine?.transport ?? chainTransport(),
     estimated: (engine?.estimated ?? false) || unknownCount || unknownPace,
     upTo: engine?.upTo ?? false,
-    cells: plans[plans.length - 1].scope.n,
-    steps: plans.map((plan, at) => ({ method: plan.method.id, title: stepTitle(plan.method, plan.sweep), ms: methodMs[at], why: plan.why, reuse: plan.reuse || plan.kept === true })),
+    cells: given[given.length - 1].scope.n,
+    steps: given.map((plan, at) => ({ method: plan.method.id, title: stepTitle(plan.method, plan.sweep), ms: methodMs[at], why: plan.why, reuse: plan.reuse || plan.kept === true })),
     limit: limit === null ? null : { what: limit.what, words: limit.words },
     smaller: limit === null ? null : smallerOf(plans),
     passedOver: passedOverOf(plans),
@@ -1652,20 +1699,45 @@ export function priceOfPlans(plans) {
 }
 
 /**
+ * A run's plans with what each makes on the reference first
+ * (`MethodPlan.inner`) placed before it, each feed naming its maker's place
+ * among them (an inner plan's feeds name the plans of its own list); `at`:
+ * the place of each plan given. The plans themselves where none makes any.
+ *
+ * @template {{feeds: Record<string, {method: number}>, inner?: Array<any>}} P
+ * @param {P[]} plans
+ * @returns {{plans: P[], at: number[]}}
+ */
+function withInner(plans) {
+  if (!plans.some(plan => (plan.inner ?? []).length > 0)) return { plans, at: plans.map((_, at) => at) };
+  const shifted = (feeds, place) => Object.fromEntries(Object.entries(feeds).map(([role, feed]) => [role, { ...feed, method: place(feed.method) }]));
+  const out = [];
+  const at = [];
+  for (const plan of plans) {
+    const offset = out.length;
+    for (const each of plan.inner ?? []) out.push({ ...each, feeds: shifted(each.feeds, method => method + offset) });
+    at.push(out.length);
+    out.push({ ...plan, feeds: shifted(plan.feeds, method => at[method]) });
+  }
+  return { plans: out, at };
+}
+
+/**
  * What a run of `compute.<method>` would cost here, before it starts.
  *
  * @param {ReturnType<typeof import('./resolve.js').createResolver>} resolver - What resolves a run against the
  *   state shown (the page's, `actions.js`)
  * @param {string} type - `compute.<method>`
  * @param {Object} [params] - The options that are not at their default
- * @param {{signal?: AbortSignal|null}} [options]
+ * @param {{signal?: AbortSignal|null, reference?: Object|null}} [options] - `reference`: a holder of the reference the
+ *   method reads, open (`reference.js` `peek`); none: a method that reads one is refused, not priced
  * @returns {Promise<ReturnType<typeof priceOfPlans>>} Rejects with the refusal Run itself would give (an array
  *   that is not there, a name the file stores); never for the run's size
  */
-export async function priceRun(resolver, type, params = {}, { signal = null } = {}) {
+export async function priceRun(resolver, type, params = {}, { signal = null, reference = null } = {}) {
   const method = METHODS.find(each => each.action === type);
   if (method === undefined) throw new RangeError(`"${type}" is no method's action.`);
-  const plans = await resolver.runPlans(method, { ...method.options.defaults(), ...params }, { signal, pricing: true });
+  const plans = await resolver.runPlans(method, { ...method.options.defaults(), ...params }, { signal, pricing: true, reference });
   // A price sizes its kernel as a run does: a measurement of the sizing as good as a run's.
   for (const plan of plans) noteSized(plan);
   return priceOfPlans(plans);

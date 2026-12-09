@@ -449,7 +449,7 @@ test('a result this browser does not hold is presented all the same; a move neve
   assert.equal(state.obsData.fields.find(field => field.key === 'leiden'), listed, 'made, it is the column it was: a load of it under way goes on');
   assert.deepEqual(announced, []);
   assert.deepEqual(new Uint8Array(one.data), new Uint8Array(values.data));
-  assert.deepEqual(asked, [[leiden.id, 'leiden', of, leiden.asked, ['heavy']]]);
+  assert.deepEqual(asked, [[leiden.id, 'leiden', of, leiden.asked, ['confirmLink', 'confirmWhole', 'heavy']]]);
   assert.deepEqual(computed.statusOf(leiden.id).made, true);
   assert.deepEqual(computed.statusOf(leiden.id).digests, { 'obs/leiden': leiden.elements[0].digest }, 'made again, its values are the ones the state names');
   await adapter.getObsFieldData('leiden');

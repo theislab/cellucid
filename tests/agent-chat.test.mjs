@@ -31,6 +31,7 @@ import { createKeyStore, keyStorageName } from '../assets/js/app/agent/chat/keys
 import { PREFERENCES_STORAGE_KEY, effortKey, readChatPreferences, writeChatPreferences } from '../assets/js/app/agent/chat/preferences.js';
 import { parseInline, parseMarkdown } from '../assets/js/app/agent/chat/markdown.js';
 import { sentText, tokensText, workingTextOf } from '../assets/js/app/agent/chat/transcript-view.js';
+import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../assets/js/app/agent/data-scope.js';
 import { toolRowText } from '../assets/js/app/agent/chat/work.js';
 import { createScriptedProvider } from '../assets/js/app/agent/providers/scripted.js';
 import { ASKED_TEXT, ASK_TOOL, askOf, pendingQuestion } from '../assets/js/app/agent/chat/ask.js';
@@ -133,7 +134,11 @@ test('a conversation: what a model is sent (no notes, reasoning of this summary 
   assert.equal(conversation.epoch, 1);
   assert.throws(() => summarize(conversation, 'x', 99), RangeError);
 
-  assert.equal(latestConversation([['a', { schema: 1, updatedAt: 5 }], ['b', { schema: 1, updatedAt: 9 }], ['c', { schema: 2, updatedAt: 99 }]]).updatedAt, 9);
+  // Only a transcript this version reads is continued: one of an earlier or a later schema is not, however recent.
+  assert.equal(latestConversation([
+    ['a', { schema: TRANSCRIPT_SCHEMA, updatedAt: 5 }], ['b', { schema: TRANSCRIPT_SCHEMA, updatedAt: 9 }],
+    ['c', { schema: TRANSCRIPT_SCHEMA - 1, updatedAt: 99 }], ['d', { schema: TRANSCRIPT_SCHEMA + 1, updatedAt: 98 }],
+  ]).updatedAt, 9);
   assert.equal(latestConversation([]), null);
 });
 
@@ -646,6 +651,25 @@ test('a reply\'s Markdown: paragraphs, headings, lists, tables, code, quotes; in
   assert.deepEqual(parseInline('a__b__ (__c__)'), [{ text: 'a__b__ (' }, { strong: [{ text: 'c' }] }, { text: ')' }]);
 });
 
+test('a figure is a line of its own naming a figure id; image Markdown anywhere else is the text written', () => {
+  assert.deepEqual(parseMarkdown('Two groups split:\n  ![UMAP by leiden](figure:f12)  \nas the markers say.'), [
+    { type: 'paragraph', text: 'Two groups split:' },
+    { type: 'figure', id: 'f12', caption: 'UMAP by leiden', text: '![UMAP by leiden](figure:f12)', line: 1 },
+    { type: 'paragraph', text: 'as the markers say.' },
+  ]);
+  assert.deepEqual(parseMarkdown('![](figure:f1)'), [{ type: 'figure', id: 'f1', caption: '', text: '![](figure:f1)', line: 0 }]);
+  // Inside a paragraph, a code block or a list, with another scheme, or with no id the chat could have
+  // given: written text, never an image and never a link.
+  for (const text of ['see ![a](figure:f1) here', '![a](https://example.org/x.png)', '![a](figure:f0)', '![a](figure:x1)', '![a](figure:f1) and more']) {
+    assert.deepEqual(parseMarkdown(text).map(block => block.type), ['paragraph'], text);
+  }
+  assert.deepEqual(parseMarkdown('```\n![a](figure:f1)\n```'), [{ type: 'code', text: '![a](figure:f1)' }]);
+  assert.deepEqual(parseMarkdown('- ![a](figure:f1)').map(block => block.type), ['list']);
+  assert.deepEqual(parseInline('![a](https://g.h/i.png) [b](figure:f1) [c](https://g.h)'), [
+    { text: '![a](https://g.h/i.png) [b](figure:f1) ' }, { link: 'c', href: 'https://g.h' },
+  ]);
+});
+
 // ----------------------------------------------- Effort, budget, what was sent
 
 test('a turn sends the effort chosen; the budget is a cap: no call that would pass it is made, and the chat says so', async () => {
@@ -710,7 +734,22 @@ test('what left this browser in a turn: the message with what Cellucid added, ea
   ] });
   assert.equal(sentOf(conversation, 't2').summariesOnly, true);
   assert.equal(sentOf(conversation, 't1').summariesOnly, false);
-  assert.match(sentText(sentOf(conversation, 't2'), 'Anthropic'), /the dataset's files stay here, and the dataset was set to names and summaries only, so no result carried values of cells or a picture\.$/);
+  // What the switch kept out is said in its own words (`data-scope.js`); a guarded turn carrying no picture names none.
+  const guarded = sentText(sentOf(conversation, 't2'), 'Anthropic');
+  assert.ok(guarded.includes(SUMMARIES_ONLY_PICTURES_OUT) && !guarded.includes(SUMMARIES_ONLY_PICTURED), guarded);
+  // A guarded turn that carried a picture (of a plot of groups: the only one the switch sends) counts it and says what
+  // it shows, never that no picture was sent.
+  appendMessage(conversation, { role: 'user', text: 'Show it', turn: 't3', at: 5 });
+  appendMessage(conversation, { role: 'tool', turn: 't3', results: [
+    { id: 'e', name: 'analysis_picture', title: 'Picture', isError: false, step: null, summariesOnly: true, content: [{ type: 'text', text: '{"marks":"groups"}' }, { type: 'image', data: 'iVBOR', mimeType: 'image/png' }] },
+  ] });
+  const pictured = sentOf(conversation, 't3');
+  assert.deepEqual([pictured.pictures, pictured.summariesOnly], [1, true]);
+  for (const received of [false, true]) {
+    const said = sentText(pictured, 'Anthropic', { received });
+    assert.ok(said.includes('1 picture') && said.includes(SUMMARIES_ONLY_PICTURES_OUT) && said.includes(SUMMARIES_ONLY_PICTURED), said);
+    assert.ok(!/no result carried[^.;]*\ba picture\b/.test(said), `the line denies no picture it counts: ${said}`);
+  }
   // A turn received with the conversation was sent by the browser it was made in, not this one.
   assert.equal(sentText(sent, 'Anthropic', { received: true }),
     'Nothing of this turn left this browser: it came with the conversation (a shared session or a saved state). The browser it was made in sent Anthropic the message and 2 tool results (15 characters, 1 picture); a result can carry part of the data (the values of cells, a picture of the plot).');

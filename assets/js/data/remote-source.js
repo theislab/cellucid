@@ -32,6 +32,7 @@ import {
   describeServedAnnData,
   openServedAnnData,
   requireServedAnnData,
+  servedReaderSource,
   servedStoreKey
 } from './served-anndata.js';
 import { requireKeys } from '../utils/exact-record.js';
@@ -365,6 +366,73 @@ async function requestJson(url, signal, label) {
 }
 
 /**
+ * What a failure asking a server is said as: a stop (a disconnect, a newer
+ * connection, a cancelled opening) a cancellation, never a failure of the
+ * server; a cancellation the transport met (a body stream it cancelled) a
+ * cancellation too, since calling it a contract failure would blame the
+ * server for a request never allowed to finish; a failure already said
+ * (`DataSourceError`) as it is; anything else what the server answered
+ * that breaks the contract.
+ */
+function serverFailure(error, signal, url) {
+  if (signal.aborted) return abortReason(signal);
+  if (isCancellation(error) || error instanceof DataSourceError) return error;
+  return new DataSourceError(
+    `Remote server contract validation failed: ${error instanceof Error ? error.message : String(error)}`,
+    DataSourceErrorCode.VALIDATION_ERROR,
+    'remote',
+    { url }
+  );
+}
+
+/** The datasets a server declares (`_cellucid/datasets`), checked. */
+async function requestDatasetCatalog(serverUrl, signal) {
+  const payload = await requestJson(
+    `${serverUrl}/_cellucid/datasets`,
+    signal,
+    'Remote dataset listing'
+  );
+  return requireDatasetCatalogPayload(payload);
+}
+
+/**
+ * What the reader opens for the dataset a Cellucid server serves
+ * (`served-anndata.js` `servedReaderSource`), for a reader that is not the
+ * connection's: a reference a computation maps onto
+ * (`app/compute/reference.js`), named by a dataset of My datasets the
+ * server served or by the server's address. The server is asked now, as a
+ * connection asks it: its health (an address that answers but is no
+ * Cellucid server is told how to open what it holds) and the dataset it
+ * declares, read in place as it declares it, the page's own connection
+ * untouched.
+ *
+ * @param {string} serverUrl - The server's base URL, as `validateRemoteServerUrl` takes it
+ * @param {{signal: AbortSignal, datasetId?: string|null}} options - `datasetId`: the dataset it
+ *   must serve (My datasets' id of it); null takes the one it serves
+ * @returns {Promise<import('./anndata-reader-client.js').ReaderSource>}
+ */
+export async function readerSourceOfServer(serverUrl, { signal, datasetId = null }) {
+  validateRemoteServerUrl(serverUrl);
+  requireSignal(signal, 'A served dataset\'s signal (its opening\'s)');
+  try {
+    requireRemoteHealthPayload(await requestHealth(serverUrl, signal));
+    const [dataset] = await requestDatasetCatalog(serverUrl, signal);
+    if (datasetId !== null && dataset.id !== datasetId) {
+      throw explainedFailure(
+        `The Cellucid server at ${serverUrl} serves ${JSON.stringify(dataset.name)} now, not the dataset ` +
+        `${JSON.stringify(datasetId)}: serve that dataset again, or name the one it serves.`,
+        DataSourceErrorCode.NOT_FOUND,
+        'remote',
+        { url: serverUrl, datasetId }
+      );
+    }
+    return servedReaderSource({ serverUrl, dataset, sourceType: 'remote' });
+  } catch (error) {
+    throw serverFailure(error, signal, serverUrl);
+  }
+}
+
+/**
  * Data source for one explicit remote Cellucid server.
  */
 export class RemoteDataSource {
@@ -436,15 +504,6 @@ export class RemoteDataSource {
 
   async isAvailable() {
     return this._connected;
-  }
-
-  async _requestDatasetCatalog(serverUrl, signal) {
-    const payload = await requestJson(
-      `${serverUrl}/_cellucid/datasets`,
-      signal,
-      'Remote dataset listing'
-    );
-    return requireDatasetCatalogPayload(payload);
   }
 
   /**
@@ -549,7 +608,7 @@ export class RemoteDataSource {
         'Remote server info'
       );
       const serverInfo = requireRemoteServerInfo(infoPayload, health);
-      const catalog = await this._requestDatasetCatalog(
+      const catalog = await requestDatasetCatalog(
         exactConfig.url,
         controller.signal
       );
@@ -574,21 +633,7 @@ export class RemoteDataSource {
       adopted = true;
       return serverInfo;
     } catch (error) {
-      // Stopped (a disconnect, a newer connection): a cancellation, never
-      // a failure of the server.
-      if (controller.signal.aborted) throw abortReason(controller.signal);
-      // A cancellation that did not come from this connection's own controller
-      // — a body stream cancelled by the transport, for instance — is still a
-      // cancellation. Relabeling it as a contract validation failure blames the
-      // server for a request that was never allowed to finish.
-      if (isCancellation(error)) throw error;
-      if (error instanceof DataSourceError) throw error;
-      throw new DataSourceError(
-        `Remote server contract validation failed: ${error instanceof Error ? error.message : String(error)}`,
-        DataSourceErrorCode.VALIDATION_ERROR,
-        this.type,
-        { url: exactConfig.url }
-      );
+      throw serverFailure(error, controller.signal, exactConfig.url);
     } finally {
       // A failed connection stops every request it started that is still
       // under way (the store descriptions it asked for at once): nothing
@@ -647,7 +692,7 @@ export class RemoteDataSource {
     const catalogOwner = this._beginCatalogGeneration(
       'Remote catalog listing was superseded'
     );
-    const catalog = await this._requestDatasetCatalog(
+    const catalog = await requestDatasetCatalog(
       serverUrl,
       catalogOwner.controller.signal
     );
@@ -699,7 +744,7 @@ export class RemoteDataSource {
     // an opening, a disconnect does.
     const connection = this._connectionController;
     if (connection === null) throw cancelled('closed', 'The remote connection was closed before metadata loading.');
-    const catalog = await this._requestDatasetCatalog(serverUrl, connection.signal);
+    const catalog = await requestDatasetCatalog(serverUrl, connection.signal);
     if (!this._connected || this._operationId !== operationId || this._serverUrl !== serverUrl) {
       throw cancelled('superseded', 'Remote connection changed before metadata loading.');
     }

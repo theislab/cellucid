@@ -24,7 +24,7 @@
  *   options,               // its own options, in form order (below); the four every method has are added
  *   inputs,                // [{role, kind, option | from, makes?: {method, output, pass, sets?}, of?, reads?, orAll?, distances?, none?}] (below)
  *   outputs,               // [{role, structure, final, when?, writtenWhen?, each?, cellTotals?, lineages?, carries?}] (below)
- *   name,                  // {form: 'named', base(params), keys(base, given), argument?} | {form: 'set', keys: {[role]: key | {from: params => key} | (value => key)}}
+ *   name,                  // {form: 'named', base(params), keys(base, given), argument?} | {form: 'set', keys: {[role]: key | {from: params => key} | {follows: role, ending} | (value => key)}}
  *   version?, upgrade?,    // its action's parameters' version and the upgrader of each earlier one (`actions/catalog.js`)
  *   kernel,                // kernels/<id>.js
  *   refusals?,             // {[code]: (facts, read) => sentence}: the words of each refusal its kernel throws (below)
@@ -154,8 +154,11 @@
  * `highly_variable`); a number or a given name is a suffix every key takes
  * (`total_counts_2`, `total_counts_raw`), so a set of keys moves as one.
  * A key of a set is fixed, a function of the value of a family's instance
- * (`value => key`), or one scanpy derives from an option (`{from: params =>
- * key}`: PAGA's `<groups>_sizes`), each read of the recipe's params.
+ * (`value => key`), one scanpy derives from an option (`{from: params =>
+ * key}`: PAGA's `<groups>_sizes`), each read of the recipe's params, or the
+ * key another output of it is written under with an ending (`{follows:
+ * role, ending}`: a label's confidence beside it, `cell_type_2_confidence`
+ * beside `cell_type_2`), whatever that key became.
  * `keysAt` is the one place keys follow from a name. A key made of the data
  * (a value of a family, a key from the params: a modality's field
  * `rna:cell_type`, a category `NK/T`) is written under the name a store can
@@ -319,7 +322,7 @@ export const COMPUTED_HELP = 'Everything computed for this dataset, one row a re
  * (`explicitNone`); the form's Automatic and a recipe's words say it so. Only an
  * input of such a kind is named by an option that may say none
  * (`explicitNone`): the plan reads nothing of it then, and the kernel is
- * told none (`shape.embeddings[role]` null, `shape.labeling` null).
+ * told none (`shape.embeddings[role]` null, `shape.labelings[role]` null).
  * A kind whose option's value is a record names its element by a part of it
  * (`key`): a root's field (`{field, category, cell}`) and terminal states'
  * (`{field, categories}`), each read as that field's codes. A pseudotime is
@@ -468,7 +471,24 @@ export const GESTURES_HELP = Object.freeze([
 export const SWEEP_PARTS = Object.freeze(['list', 'each']);
 
 /** The parts an input declares (module overview, "An input"); a part outside them is refused. */
-export const INPUT_PARTS = Object.freeze(['role', 'kind', 'option', 'from', 'makes', 'of', 'reads', 'orAll', 'distances', 'none']);
+export const INPUT_PARTS = Object.freeze(['role', 'kind', 'option', 'from', 'makes', 'of', 'reads', 'orAll', 'distances', 'none', 'source']);
+
+/**
+ * The datasets an input is read of (`source`): the one open (`open`, what
+ * an input that says nothing of it reads), or the one the method's
+ * `reference` option names (`reference`), read beside it through a lease
+ * (`app/compute/reference.js`), its arrays named by its own options
+ * (`option-schema.js` `source`).
+ */
+const INPUT_SOURCES = Object.freeze(['open', 'reference']);
+
+/**
+ * The kinds of input read of the reference: what a dataset stores and a
+ * run reads as it is or makes there first. A root, categories, a
+ * pseudotime, a gene selection, a gene list or gene families of another
+ * dataset would name cells or genes of a dataset no one sees.
+ */
+const REFERENCE_KINDS = Object.freeze(['expression', 'latent', 'embedding', 'graph', 'labeling', 'result']);
 
 /** What an input's `makes` says: the method that makes it, its output read, the options handed on and those set. */
 export const MAKES_PARTS = Object.freeze(['method', 'output', 'pass', 'sets']);
@@ -532,6 +552,45 @@ export const SHARED_OPTIONS = Object.freeze([
   },
 ].map(option => Object.freeze({ ...option, tip: sharedTipKey(option.key) })));
 
+/**
+ * The options that name the reference a method reads beside the dataset
+ * open (`INPUT_SOURCES`), declared among its own: flat, as `dataset.open`
+ * names a dataset (its `name` and `kind`) and as its cells are opened
+ * (`reference_cells` as `CELLS_TO_OPEN`), under the keys the lease registry
+ * reads (`app/compute/reference.js` `resolve`). Their tips are one for all
+ * methods (`sharedTipKey`).
+ */
+export const REFERENCE_OPTIONS = Object.freeze([
+  {
+    key: 'reference', kind: 'dataset', label: 'Reference', default: null, required: true, scanpy: null, defaultText: 'Not chosen: a reference is needed',
+    means: 'the dataset read beside the one open, by the name Open takes: a sample, a dataset of My datasets, or a link',
+    help: 'The dataset read beside the open one: a sample, a dataset of My datasets, or a link. It is read in this tab and never shown; a link this tab has not seen is confirmed first.',
+  },
+  {
+    key: 'reference_kind', kind: 'select', label: 'Look the reference up in', default: 'any', advanced: true, scanpy: null,
+    choices: [
+      { value: 'any', label: 'Anywhere' }, { value: 'sample', label: 'Samples' },
+      { value: 'my-datasets', label: PLACES.myDatasets.name }, { value: 'link', label: 'Links' },
+    ],
+    help: `Where the reference's name is looked up: anywhere (a sample, then ${PLACES.myDatasets.name}, then a link), or only there.`,
+  },
+  {
+    key: 'reference_cells', kind: 'number', nullable: true, above: 0, label: 'Reference cells', default: null, defaultText: 'Every cell', advanced: true, scanpy: null,
+    means: 'a share (1 or less) or a count (above 1) of the reference\'s cells, chosen uniformly; null for every cell',
+    help: 'How many of the reference\'s cells are read: a share (1 or less) or a count, chosen uniformly. Fewer cells read and compute less.',
+  },
+  {
+    key: 'reference_modality', kind: 'text', nullable: true, label: 'Reference modality', default: null, defaultText: 'The reference\'s own', advanced: true, scanpy: null,
+    help: 'The modality of a MuData reference that is read: the one its launch defaults open when left empty.',
+  },
+].map(option => Object.freeze({ ...option, tip: sharedTipKey(option.key) })));
+
+/** The keys of `REFERENCE_OPTIONS`. */
+const REFERENCE_KEYS = new Set(REFERENCE_OPTIONS.map(option => option.key));
+
+/** Whether a method reads a dataset beside the one open: it has an option of kind `dataset` (the reference). */
+export const readsAnotherDataset = method => method.options.entries.some(entry => entry.kind === 'dataset');
+
 /** The keys of `SHARED_OPTIONS`. */
 const SHARED_KEYS = new Set(SHARED_OPTIONS.map(option => option.key));
 
@@ -590,12 +649,26 @@ function requireInputs(id, inputs, options) {
     if (!Object.hasOwn(INPUT_KINDS, input.kind)) fail(id, `input '${input.role}' is one of ${Object.keys(INPUT_KINDS).join(', ')}, not '${String(input.kind)}'.`);
     const kind = INPUT_KINDS[input.kind];
     const named = input.option !== undefined;
-    if (named === (input.from !== undefined)) fail(id, `input '${input.role}' is named by an option of the method (option), or follows another input (from): one of the two.`);
+    const source = input.source ?? 'open';
+    if (!INPUT_SOURCES.includes(source) || input.source === 'open') fail(id, `input '${input.role}' is read of the reference (source: 'reference'), or says nothing of it for the dataset open.`);
+    if (source === 'reference') {
+      if (!REFERENCE_KINDS.includes(input.kind)) fail(id, `input '${input.role}' is read of the reference, which is read for a ${REFERENCE_KINDS.join(', ')}, not a ${input.kind}.`);
+      if (!options.keys.includes('reference') || options.entry('reference').kind !== 'dataset') fail(id, `input '${input.role}' is read of the reference, and the method has no option 'reference' of kind dataset that names it (REFERENCE_OPTIONS).`);
+      if (input.from !== undefined) fail(id, `input '${input.role}' is read of the reference, where no input follows another.`);
+    }
+    // An option names an input of its own dataset: one of the reference's arrays is chosen among the reference's.
+    if (named && options.keys.includes(input.option) && (options.entry(input.option).source ?? 'open') !== source) {
+      fail(id, `input '${input.role}' is read of the ${source === 'reference' ? 'reference' : 'dataset open'}, and its option '${input.option}' chooses among the arrays of ${source === 'reference' ? 'the dataset open' : 'the reference'} (source).`);
+    }
+    // An input of the reference no option names reads what Automatic finds there.
+    if (!(source === 'reference' && input.kind === 'expression' && !named && input.from === undefined) && named === (input.from !== undefined)) {
+      fail(id, `input '${input.role}' is named by an option of the method (option), or follows another input (from): one of the two.`);
+    }
     if (named && !options.keys.includes(input.option)) fail(id, `input '${input.role}' is named by the option '${input.option}', which the method does not have.`);
     if (named && options.entry(input.option).kind !== kind.option) fail(id, `input '${input.role}' is a ${input.kind}, named by an option of kind ${kind.option}, and its option '${input.option}' is a ${options.entry(input.option).kind}.`);
-    if (!named && input.kind !== 'latent') fail(id, `input '${input.role}' follows another input, and the one input that does is the latent space a graph was made from.`);
+    if (!named && source === 'open' && input.kind !== 'latent') fail(id, `input '${input.role}' follows another input, and the one input that does is the latent space a graph was made from.`);
     // A gene list is one set: an option of gene sets that holds one.
-    if (input.kind === 'geneList' && options.entry(input.option).single !== true) fail(id, `input '${input.role}' is a gene list, named by an option of one gene set (single: true).`);
+    if (named && input.kind === 'geneList' && options.entry(input.option).single !== true) fail(id, `input '${input.role}' is a gene list, named by an option of one gene set (single: true).`);
     if (input.kind === 'families') {
       const families = fixedFlags(id, options, input.option, `input '${input.role}'`);
       if (families.length > FAMILIES_MOST) fail(id, `input '${input.role}' reads at most ${FAMILIES_MOST} gene families: its fill holds a gene's families as the bits of one byte.`);
@@ -630,7 +703,7 @@ function requireInputs(id, inputs, options) {
     let makes = null;
     if (input.makes !== undefined) {
       const { method, output, pass, sets } = input.makes ?? {};
-      if (!named) fail(id, `input '${input.role}' follows another input, so nothing is made for it (makes).`);
+      if (!named) fail(id, `input '${input.role}' is named by no option, so nothing is made for it (makes).`);
       if (!MADE_KINDS.includes(input.kind)) fail(id, `input '${input.role}' is a ${input.kind}, which no method makes: what is made when missing is a ${MADE_KINDS.slice(0, -1).map(kind => INPUT_KINDS[kind].words).join(', ')} or a ${INPUT_KINDS[MADE_KINDS.at(-1)].words}.`);
       if (typeof method !== 'string' || !METHOD_ID.test(method) || typeof output !== 'string' || !ROLE.test(output) || !Array.isArray(pass)
         || pass.some(key => !options.keys.includes(key)) || Object.keys(input.makes).some(part => !MAKES_PARTS.includes(part))) {
@@ -646,14 +719,14 @@ function requireInputs(id, inputs, options) {
     return Object.freeze({
       role: input.role, kind: input.kind, slot: kind.slot, option: input.option ?? null, from: input.from ?? null, makes,
       of: input.of ?? null, reads: input.reads ?? null, orAll: input.orAll === true, distances: input.distances === true,
-      none: input.none === undefined ? kind.none ?? null : input.none,
+      none: input.none === undefined ? kind.none ?? null : input.none, source,
     });
   });
   for (const [at, input] of checked.entries()) {
     if (input.from !== null && !checked.some(other => other.role === input.from && other.kind === 'graph' && other.option !== null)) fail(id, `input '${input.role}' follows the input '${input.from}', which is not a graph an option names.`);
     // An embedding left to the other dimension of another reads that one's first: an embedding input declared before
     // it, which always reads one (no explicit none: the other dimension of none is nothing to read).
-    const of = input.kind === 'embedding' ? options.entry(input.option).automatic?.otherDimensionOf : undefined;
+    const of = input.kind === 'embedding' && input.option !== null ? options.entry(input.option).automatic?.otherDimensionOf : undefined;
     if (of !== undefined && !checked.slice(0, at).some(other => other.kind === 'embedding' && other.option === of && options.entry(of).explicitNone === undefined)) {
       fail(id, `input '${input.role}' reads, left to Automatic, the other dimension of the embedding its option '${of}' names, which names no embedding input declared before it that always reads one.`);
     }
@@ -906,7 +979,7 @@ function supersetKeys(method, params, number) {
     const ofData = new Map();
     for (const { role, family, value, slot } of outputs) {
       const key = method.name.keys[family];
-      if (typeof key === 'string') continue;
+      if (typeof key === 'string' || follower(key)) continue;
       if (!ofData.has(slot)) ofData.set(slot, []);
       ofData.get(slot).push({ role, made: dataKey(key, params, value) });
     }
@@ -916,6 +989,14 @@ function supersetKeys(method, params, number) {
         superset[role] = keys[at];
         if (keys[at] !== `${name}${suffix}`) madeOf[role] = `${name}${suffix}`;
       });
+    }
+    // A key that follows another output's: that key as it was given out, with its ending.
+    for (const { role, family } of outputs) {
+      const key = method.name.keys[family];
+      if (!follower(key)) continue;
+      if (superset[key.follows] === undefined) throw new TypeError(`Method '${method.id}': its output '${role}' follows '${key.follows}', which this recipe does not write.`);
+      superset[role] = `${superset[key.follows]}${key.ending}`;
+      if (madeOf[key.follows] !== undefined) madeOf[role] = `${madeOf[key.follows]}${key.ending}`;
     }
     return { name: null, superset: Object.fromEntries(outputs.map(({ role }) => [role, superset[role]])), madeOf };
   }
@@ -943,6 +1024,9 @@ function requireDistinctKeys(id, superset, keys, at) {
 /** Whether a key of a set is one scanpy derives from an option: `{from: params => key}`. */
 const fromParams = key => isObjectRecord(key) && Object.keys(key).length === 1 && typeof key.from === 'function';
 
+/** Whether a key of a set follows another output's key with an ending: `{follows: role, ending}`. */
+export const follower = key => isObjectRecord(key) && Object.keys(key).length === 2 && typeof key.follows === 'string' && typeof key.ending === 'string' && key.ending !== '';
+
 /**
  * The name checked whole (`NAME_FORMS`, module overview), with every key it
  * gives: at the defaults, and, for a key from the params, at every point of
@@ -967,12 +1051,14 @@ function requireName(id, method) {
     }
   } else {
     if (!isObjectRecord(name.keys) || Object.keys(name).length !== 2) {
-      fail(id, 'a set form gives keys: {[output role]: key}: a key, {from: params => key} for one scanpy derives from an option, or a function of the value for an output written for each value of an option or a list.');
+      fail(id, 'a set form gives keys: {[output role]: key}: a key, {from: params => key} for one scanpy derives from an option, {follows: role, ending} for one written beside another output\'s key, or a function of the value for an output written for each value of an option or a list.');
     }
     for (const output of method.outputs) {
       const key = name.keys[output.role];
-      const right = output.each === null ? (typeof key === 'string' && key.length > 0) || fromParams(key) : typeof key === 'function';
-      if (!right) fail(id, `name.keys gives its output '${output.role}' ${output.each === null ? 'its key, or {from: params => key}' : 'a function of the value it is written for'}.`);
+      // A key follows another output's own key (one that follows none), written whenever this one is.
+      const follows = follower(key) && method.outputs.some(other => other.role === key.follows && other.each === null && !follower(name.keys[other.role]) && other.when === output.when);
+      const right = output.each === null ? (typeof key === 'string' && key.length > 0) || fromParams(key) || follows : typeof key === 'function';
+      if (!right) fail(id, `name.keys gives its output '${output.role}' ${output.each === null ? 'its key, {from: params => key}, or {follows: role, ending} of an output written with it' : 'a function of the value it is written for'}.`);
     }
     const extra = Object.keys(name.keys).find(role => !method.outputs.some(output => output.role === role));
     if (extra !== undefined) fail(id, `name.keys names '${extra}', which is no output of it.`);
@@ -1521,6 +1607,13 @@ export function defineMethod(spec) {
     }
   }
 
+  // The lease registry reads the reference by its options' keys: a dataset option is the one REFERENCE_OPTIONS declares.
+  const datasets = options.entries.filter(entry => entry.kind === 'dataset');
+  if (datasets.length > 0 && (datasets.length > 1 || datasets[0].key !== 'reference' || [...REFERENCE_KEYS].some(key => !options.keys.includes(key)))) {
+    fail(id, `it reads one dataset beside the open one, named by the options of REFERENCE_OPTIONS (${[...REFERENCE_KEYS].join(', ')}), not by ${datasets.map(entry => `'${entry.key}'`).join(', ')}.`);
+  }
+  const ofReference = options.entries.find(entry => entry.source === 'reference');
+  if (ofReference !== undefined && datasets.length === 0) fail(id, `its option '${ofReference.key}' chooses among the arrays of the reference (source), and it reads none (REFERENCE_OPTIONS).`);
   const inputs = requireInputs(id, spec.inputs, options);
   const outputs = requireOutputs(id, spec.outputs, options, isObjectRecord(spec.recorded) ? Object.keys(spec.recorded) : [], inputs);
   const following = outputs.find(output => STRUCTURES[output.structure].follows === 'labeling');
@@ -1712,7 +1805,7 @@ export function elementsOf(method, made) {
 
 /**
  * A labeling's key as a run of `modality` names it to its kernel and its
- * elements (`resolve.js` `shape.labeling.key`, which a graph of groups
+ * elements (`resolve.js` `shape.labelings[role].key`, which a graph of groups
  * records as its `groups`): a column of that modality by its own key
  * (`ownRef`: `cell_type` for `rna:cell_type`), any other as the page names
  * it.

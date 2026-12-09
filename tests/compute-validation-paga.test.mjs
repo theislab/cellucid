@@ -35,7 +35,7 @@ const DEFAULTS = METHOD.options.defaults();
  */
 function pagaRun({ codes, graph, categories, key = 'clusters', distances = true, options = {} }) {
   const params = { ...DEFAULTS, ...options };
-  const shape = { cells: codes.length, entriesMost: graph.indices.length, labeling: { key, categories: categories.length }, distances };
+  const shape = { cells: codes.length, entriesMost: graph.indices.length, labelings: { groups: { key, categories: categories.length } }, distances };
   const resolved = PAGA_KERNEL.resolve(params, shape);
   const [made] = computeInline([{
     method: METHOD, params, resolved, shape,
@@ -87,7 +87,7 @@ test('paga is the method whose kernel this file validates', () => {
 });
 
 test('paga: its recipe records the groups it ran by, the model, the graph counted, the layout and the seed', () => {
-  const shape = labeling => ({ cells: 100, entriesMost: 900, labeling, distances: true });
+  const shape = labeling => ({ cells: 100, entriesMost: 900, labelings: { groups: labeling }, distances: true });
   assert.deepEqual(PAGA_KERNEL.resolve({ ...DEFAULTS, random_state: 4 }, shape({ key: 'clusters', categories: 8 })), {
     params: { groups: 'clusters', model: 'v1.2', counted: COUNTING.directed, layout: 'fr', dimensions: 2, threshold: 0.01, iterations: 500 }, seed: 4, columns: {},
   });
@@ -99,8 +99,8 @@ test('paga: its recipe records the groups it ran by, the model, the graph counte
   assert.deepEqual(at({}), { paga: 'paga', sizes: 'cell_type_sizes' });
   assert.deepEqual(at({}, 2), { paga: 'paga_2', sizes: 'cell_type_sizes_2' });
   assert.deepEqual(at({ key_added: 'raw' }), { paga: 'paga_raw', sizes: 'cell_type_sizes_raw' });
-  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labeling: null, distances: true }), /by the groups of a labeling/);
-  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labeling: { key: 'a', categories: 2 } }), /its distances or as itself/);
+  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labelings: { groups: null }, distances: true }), /by the groups of a labeling/);
+  assert.throws(() => PAGA_KERNEL.resolve(DEFAULTS, { cells: 10, entriesMost: 9, labelings: { groups: { key: 'a', categories: 2 } } }), /its distances or as itself/);
 });
 
 test('paga against scanpy on Pancreas: the connectivities number for number on the neighbours\' distances and on the stored graph, the tree where no tie decides, the sizes and the pairs at each threshold', async t => {
@@ -238,7 +238,7 @@ test('paga by a modality\'s grouping is that modality\'s own, as scanpy run on t
   // Made again from its recipe, it is the same modality's, by the same column.
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
   const [again] = await resolver.recipePlans({ id: result.id, recipe: result.recipe }, () => null);
-  assert.deepEqual([again.modality, again.shape.labeling.key], ['hto', 'cell_type']);
+  assert.deepEqual([again.modality, again.shape.labelings.groups.key], ['hto', 'cell_type']);
   // A UMAP started from it reads it of the modality, its cells' groups by the modality's column.
   const umap = await page.act('compute.umap', { init_pos: 'paga', maxiter: 20 });
   assert.deepEqual({ groups: umap.start_groups, ungrouped: umap.start_ungrouped }, { groups: GROUPS.length, ungrouped: 0 });

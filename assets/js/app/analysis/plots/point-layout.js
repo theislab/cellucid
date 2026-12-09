@@ -16,7 +16,8 @@
  * - For the scatter markers the layer draws from values Plotly never holds:
  *   the markers Plotly would draw and the ranges its autorange and color
  *   scale take over them (`scatterExtent`), a marker's color on its color
- *   scale (`plotlyScaleColor`), and the hover's distance to a marker
+ *   scale (`plotlyScaleColor`), a marker's radius of its own size
+ *   (`plotlyBubbleRadius`), and the hover's distance to a marker
  *   (`scatterHoverDistance`), with the index a hover looks a marker up in
  *   (`hoverIndex`).
  *
@@ -167,6 +168,23 @@ export function plotlyScaleColor(value, { domain, rgba }) {
   const mixed = mix(3);
   const alpha = Number.isNaN(mixed) || mixed < 0 || mixed > 1 ? 1 : mixed;
   return [channel(mix(0)), channel(mix(1)), channel(mix(2)), alpha === 1 ? 1 : Math.round(100 * alpha) / 100];
+}
+
+/**
+ * Plotly's radius of a marker of its own size (`makeBubbleSizeFn`): half the
+ * size, over `sizeref` (its square root, sized by area), never under
+ * `sizemin`; none for a size that gives no positive number. The marker is
+ * drawn at this radius rounded to two decimals (the circle symbol's
+ * `d3.round(r, 2)`); the hover takes it unrounded.
+ *
+ * @param {number} size - The marker's `marker.size`
+ * @param {{sizeref: number, sizemin: number, sizemode: string}} sizing - The full trace's marker's
+ */
+export function plotlyBubbleRadius(size, { sizeref, sizemin, sizemode }) {
+  const ref = sizeref || 1;
+  const half = size / 2;
+  const radius = sizemode === 'area' ? Math.sqrt(half / ref) : half / ref;
+  return typeof radius === 'number' && radius - radius < 1 && radius > 0 ? Math.max(radius, sizemin || 0) : 0;
 }
 
 /**

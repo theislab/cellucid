@@ -26,9 +26,9 @@
  *   (`RESULT_IMAGE_MAX_SIDE` pixels a side, `RESULT_IMAGE_MAX_BYTES`) is
  *   left out with a sentence that says so, never sent to be refused.
  * - While the dataset is set to names and summaries only (`summariesOnly`,
- *   `data-guard.js`), no picture is sent and the statistics that are one
- *   cell's own value (a minimum, a maximum, a median) are left out, each
- *   said after the data.
+ *   `data-guard.js`), no picture is sent but a plot's whose marks are groups
+ *   (`picturesSent`), and the statistics that are one cell's own value (a
+ *   minimum, a maximum, a median) are left out, each said after the data.
  * - Text longer than a chat accepts (`RESULT_TEXT_CHARS`) is cut with a
  *   sentence that states both counts and how to read the rest, never
  *   silently.
@@ -48,7 +48,7 @@ import { MARKED_NAME, plainSentence } from '../../actions/targets/names.js';
 import { outcomeAsJson } from '../../actions/outcome.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
-import { pictureLeftOutNote, statisticsLeftOutNote, withoutSingleCellStatistics } from './data-guard.js';
+import { pictureLeftOutNote, picturesSent, statisticsLeftOutNote, withoutSingleCellStatistics } from './data-guard.js';
 import {
   RESULT_DATA_TAGS, RESULT_IMAGE_MAX_BYTES, RESULT_IMAGE_MAX_SIDE, RESULT_TEXT_CHARS, resultDataText,
 } from './relay-protocol.js';
@@ -204,7 +204,7 @@ function stepOf(step) {
  * The MCP result of an action that ran.
  * @param {{definition: object, outcome: unknown, step: object|null, unrecorded?: string|null, summariesOnly?: boolean, told?: string[]}} ran -
  *   `unrecorded`: why a change made no step (`UNRECORDED_NOTES`); `summariesOnly`: the dataset is set
- *   to names and summaries only (no picture, no single-cell statistic); `told`: Cellucid's notes said
+ *   to names and summaries only (no single-cell statistic, and no picture but a plot's of groups, `picturesSent`); `told`: Cellucid's notes said
  *   last (the person's settings, `agent-calls.js`), kept within the text's bound
  * @returns {Promise<{content: object[], isError: false}>}
  */
@@ -229,9 +229,10 @@ export async function toolResultOf({ definition, outcome, step, unrecorded = nul
     notes.push(note);
   }
   const sent = [];
+  const withheld = summariesOnly && !picturesSent(definition, json);
   for (const [index, image] of images.entries()) {
-    const problem = summariesOnly ? null : imageProblem(image);
-    if (summariesOnly) notes.push(pictureLeftOutNote(index + 1));
+    const problem = withheld ? null : imageProblem(image);
+    if (withheld) notes.push(pictureLeftOutNote(index + 1));
     else if (problem === null) sent.push({ type: 'image', data: image.data, mimeType: image.mimeType });
     else notes.push(`[Cellucid: picture ${index + 1} is ${problem}, so it is left out. Ask for a smaller one.]`);
   }

@@ -110,6 +110,8 @@ const histogramDefinition = {
   name: 'Histogram',
   description: 'Compare binned value distributions across pages',
   supportedTypes: ['continuous'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): an edge bar holds as few as one cell's value.
+  marks: 'cells',
   supportedLayouts: ['side-by-side', 'overlay', 'stacked'],
 
   defaultOptions: {

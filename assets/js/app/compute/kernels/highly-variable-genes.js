@@ -47,7 +47,7 @@ import { notCountsOf } from './counts.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
 
 /** The batches a recipe reads: its batch field's categories (the plan reads them before it sizes a run), else one. */
-const batchesOf = (resolved, shape) => (resolved.params.batch_key === null ? 1 : Math.max(1, shape.labeling.categories));
+const batchesOf = (resolved, shape) => (resolved.params.batch_key === null ? 1 : Math.max(1, shape.labelings.batches.categories));
 
 /** Whether a recipe reads its values as counts: a flavour that models them, or one that normalises them. */
 const readsCounts = params => flavorRow(params.flavor).needsCounts || params.target_sum !== undefined;
@@ -108,7 +108,7 @@ export const HIGHLY_VARIABLE_GENES_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, labeling?: {categories: number}|null}} shape
+   * @param {{cells: number, labelings: {batches: {categories: number}|null}}} shape
    */
   chain(resolved, shape) {
     const { params } = resolved;
@@ -255,7 +255,7 @@ function exampleRun(matrix, batches) {
   const categories = batches === null ? [] : Array.from({ length: batches }, (_, batch) => `b${batch}`);
   return {
     shape: {
-      cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, labeling: batches === null ? null : { categories: batches },
+      cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, labelings: { batches: batches === null ? null : { categories: batches } },
       expression: { genes: matrix.genes, selected: matrix.genes, entries: matrix.byRows.indices.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
     },
     inputs: {

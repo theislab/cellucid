@@ -20,7 +20,6 @@ const OWNERS = new Map([
   ['rendering/backdrops/backdrop-look-raster.js', [1, 'one cached context for the backdrop raster, reused']],
   ['app/ui/modules/figure-export/utils/webgl-point-rasterizer.js', [1, 'figure export: at most one cached context per antialias setting']],
   ['app/startup-failure.js', [1, 'a probe on a failed start, lost at once (`loseContext`)']],
-  ['app/analysis/plots/plotly-loader.js', [1, 'a probe once a page, lost at once (`loseContext`)']],
   ['app/ui/modules/benchmark/benchmark-controls.js', [1, 'the viewer canvas: the viewer\'s context, no new one']],
   ['app/ui/modules/benchmark/index.js', [1, 'the viewer canvas: the viewer\'s context, no new one']],
   ['dev/benchmark.js', [1, 'the viewer canvas (`_getGL`): the viewer\'s context, no new one']],

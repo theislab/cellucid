@@ -112,6 +112,37 @@ export function analysisPartMade(of) {
 }
 
 /**
+ * The record of the analysis `which` names where it is (a value, or its
+ * shape): a window's while it shows that analysis, or the docked panel's
+ * for it; undefined where there is none.
+ *
+ * @param {any} value
+ * @param {{analysis: string, in: 'panel'|number}} which
+ */
+function heldRecord(value, which) {
+  const mode = analysisModeNamed(which.analysis);
+  if (mode === undefined) return undefined;
+  const held = which.in === 'panel' ? value?.docked?.modes?.[mode.id] : value?.windows?.[which.in - 1];
+  return held === undefined || held === null || (which.in !== 'panel' && held.modeId !== mode.id) ? undefined : held;
+}
+
+/**
+ * The entry of the analysis `which` names where it is (a value, or its
+ * shape): its settings and its result, what its plot is drawn from (a
+ * window's title, which no plot draws, left out); undefined where it has
+ * none. A picture of that plot is compared by this part
+ * (`agent/chat/figures.js`), so another window, or another analysis of the
+ * panel, changing leaves it the same.
+ *
+ * @param {any} value
+ * @param {{analysis: string, in: 'panel'|number}} which
+ */
+export function analysisEntryPart(value, which) {
+  const held = heldRecord(value, which);
+  return held === undefined ? undefined : { settings: held.settings ?? null, result: held.result ?? null };
+}
+
+/**
  * That part of any value of the analyses (a value, or its shape): what the
  * result there computed. The keys of its payload its analysis says hold
  * that (`ANALYSIS_MODES` `computed`), without the run's records
@@ -127,8 +158,8 @@ export function analysisPartMade(of) {
 export function analysisPart(value, which) {
   const mode = analysisModeNamed(which.analysis);
   if (mode === undefined || mode.options === null) return undefined;
-  const held = which.in === 'panel' ? value?.docked?.modes?.[mode.id] : value?.windows?.[which.in - 1];
-  if (held === undefined || held === null || (which.in !== 'panel' && held.modeId !== mode.id)) return undefined;
+  const held = heldRecord(value, which);
+  if (held === undefined) return undefined;
   const payload = held.result?.payload;
   if (payload === undefined) return undefined;
   const whole = withoutRunRecords(writeOutResultRefs(payload));

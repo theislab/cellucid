@@ -65,6 +65,9 @@ import { initDockableAccordions } from './dockable-accordions.js';
 import { getDockableAccordions, setDockableAccordions } from './dockable-accordions-registry.js';
 import { installStateDomains } from './state/domains/index.js';
 import { installCompute } from './compute/actions.js';
+import { createReferences } from './compute/reference.js';
+import { datasetNaming } from './ui/modules/dataset-open-action.js';
+import { isSeenAddress } from './ui/modules/seen-addresses.js';
 import { ACCORDION_SECTIONS } from './compute/rows.js';
 import { installComputeRows } from './compute/ui/install.js';
 import { createComputedData } from './compute/computed-data.js';
@@ -1236,6 +1239,17 @@ void analytics.load();
     });
     /** Compute's handle (`app/compute/actions.js`), once the interface that shows it exists. @type {ReturnType<typeof installCompute>|null} */
     let compute = null;
+    /** The analyses' actions once their code has arrived (`installAnalysisActions`: its remover, and `plotTarget`). */
+    let analysisActions = null;
+    /**
+     * The plots' picture engine (`analysis/plots/plot-picture.js`), loaded with the first picture an action draws:
+     * a plot's drawing drawn off the page, and what one mark of a plot type stands for.
+     * @type {import('./reads/pictures.js').PictureEngine}
+     */
+    const plotPictures = {
+      draw: async (drawing, options) => (await loadAppCode(() => import('./analysis/plots/plot-picture.js'))).pictureOfDrawing(drawing, options),
+      marksOf: async plotType => (await loadAppCode(() => import('./analysis/plots/plot-picture.js'))).marksOf(plotType),
+    };
     // Who refers to the computed results (`app/compute/refs.js`).
     const computedRefs = createComputedRefs({
       refer: async (holder, ids, scopes) => {
@@ -1259,6 +1273,8 @@ void analytics.load();
       domains: getStateDomains(),
       computedRefs,
       reapplyMs: type => compute?.reapplyMs(type) ?? null,
+      // A replay keeps a cell named by its obs name where an open cell of the dataset shown has it.
+      cellsNamed: async (name, options) => (await shownAdapter()?.cellsNamed(name, options)) ?? [],
       notifications,
       header: () => sessionSerializer.captureSessionHeader(),
       loadSavedHistory: (open, options) => sessionSerializer.loadSavedHistory(open, options),
@@ -1382,11 +1398,16 @@ void analytics.load();
       viewCarry,
       dataSourceManager,
       viewerHostSource,
-      pagaOverlay
+      pagaOverlay,
+      computed: computedData
     });
     window._cellucidUi = ui;
     window._cellucidHistories = datasetHistories;
     window._cellucidComputed = computedData;
+    // The datasets a method reads beside the one open (a reference), named as Open names a dataset. A reference reads a
+    // file of this computer through the handle this browser keeps (`readerSourceOf`), never through the page's dataset
+    // controls, which only Open's refusal of such a file asks (`localFileRefusal`).
+    const naming = datasetNaming({ dataSourceManager, datasetControls: null });
     // Compute: the queue, the price, the `compute.*` actions, and the pushes of an embedding or a graph
     // (`embedding.push`, `graph.push`) (`app/compute/actions.js`).
     compute = installCompute({
@@ -1400,10 +1421,18 @@ void analytics.load();
       overlay: pagaOverlay,
       // What names the open dataset in a result's recipe.
       datasetKey: () => String(dataSourceManager.getCurrentDatasetId?.() ?? ''),
+      references: createReferences({ samples: naming.samples, mine: naming.mine, linkProblem: naming.linkProblem, readerSourceOf: naming.readerSourceOf }),
+      // An address the person has seen in this tab: an agent may have a reference opened at it without asking.
+      addressSeen: async address => isSeenAddress(address, naming.seenAddresses(await naming.mine())),
+      onDatasetChange: listener => {
+        dataSourceManager.onDatasetChange(listener);
+        return () => dataSourceManager.offDatasetChange(listener);
+      },
     });
     actionOwners.push(compute.remove);
     window._cellucidCompute = compute;
-    // What an agent, a notebook or a test reads of the open dataset.
+    // What an agent, a notebook or a test reads of the open dataset; a plot's picture through the analyses and
+    // Compute, which resolve a plot to its drawing, and the plots' picture engine, loaded with the first picture.
     actionOwners.push(installReadActions({
       actions: getActions(),
       state,
@@ -1412,6 +1441,9 @@ void analytics.load();
       documentRef: document,
       getFigureExport: () => ui?.figureExport ?? null,
       shownCaption: () => readShownCaption(document),
+      analysisTarget: () => analysisActions?.plotTarget ?? null,
+      diagnosticTarget: () => compute?.diagnosticTarget ?? null,
+      pictures: plotPictures,
     }));
     // The data controls are live from here: a dataset the person chooses
     // from now on decides what startup opens (`defaultSample`).
@@ -1505,8 +1537,9 @@ void analytics.load();
       }
       // Store reference for potential external access
       window._comparisonModule = comparisonModule;
-      // The analyses as actions; their results name the dataset they are of.
-      actionOwners.push(installAnalysisActions({
+      // The analyses as actions; their results name the dataset they are of. Their plots are drawn to files by the
+      // plots' picture engine, a computed result's diagnostic resolved by Compute.
+      analysisActions = installAnalysisActions({
         actions: getActions(),
         comparisonModule,
         dockable: getDockableAccordions(),
@@ -1514,7 +1547,10 @@ void analytics.load();
         describeOpenDataset: () => describeOpenDataset(dataSourceManager),
         computed: computedData,
         getAdapter: shownAdapter,
-      }));
+        pictures: plotPictures,
+        diagnosticTarget: () => compute?.diagnosticTarget ?? null,
+      });
+      actionOwners.push(analysisActions);
       const analysisWindowManager = comparisonModule.getAnalysisWindowManager();
       analysisStatus.root.remove();
       analysisShown = { comparisonModule, analysisWindowManager };

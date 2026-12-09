@@ -710,14 +710,21 @@ let nextWorker = 1;
  * Hand the page's memory state to a worker it starts (first, before any
  * request, and again on every change), and take its reports: what its
  * holders keep, the allocations it was refused or granted, what it let go.
+ * The worker is named `<label>-<n>`: its parts of the working set are
+ * counted as `<label>-<n>: <part>` and what its holders keep is listed under
+ * that name (`memoryReport().workerHeld`), so a reader that is not the shown
+ * dataset's (a reference a computation maps onto, `label: 'reference'`) is
+ * told apart from the page's readers and counted against the same allowance.
  *
  * @param {{postMessage: (message: Object) => void}} worker
+ * @param {{label?: string}} [options] - What the worker is; `worker` by default
  * @returns {{receive: (event: Object) => void, disconnect: () => void}} -
  *   `receive` a `{event: 'memory'}` message of the worker's
  */
-export function connectMemoryWorker(worker) {
+export function connectMemoryWorker(worker, { label = 'worker' } = {}) {
   if (handed !== null) throw new Error('Only the page hands its memory state to workers.');
-  const key = `worker-${nextWorker++}`;
+  if (typeof label !== 'string' || !/^[a-z][a-z-]*$/.test(label)) throw new TypeError('A worker\'s memory label is a lower-case word.');
+  const key = `${label}-${nextWorker++}`;
   const connection = { post: message => worker.postMessage(message) };
   connections.add(connection);
   connection.post({ memoryState: memoryState(), reason: 'started' });
@@ -941,6 +948,8 @@ export function memoryReport() {
     instances: currentOthers().count + 1,
     otherInstancesHeldBytes: currentOthers().heldBytes,
     workers: workerHeld.size,
+    // What each worker's holders keep, by share, under its name (`connectMemoryWorker`).
+    workerHeld: Object.fromEntries([...workerHeld].map(([key, held]) => [key, { ...held }])),
     holders: holders.size,
   };
 }

@@ -53,6 +53,7 @@ import { everyStep } from '../history/step-records.js';
 import { recipeId } from '../compute/recipe.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
 import { SAVE_DEFAULTS, writeSharedHistory } from './share-scope.js';
+import { figurePicturesOf, keepReceivedFigures } from './session-figures.js';
 import { readReplayPlan } from '../history/replay.js';
 import { recomputeLeftOutResults, recomputeSentences } from './recompute-results.js';
 import { getActionCatalog } from '../actions/index.js';
@@ -95,7 +96,8 @@ import { formatCountOf } from '../../utils/format-units.js';
  *   a file's manifest stamps; a saved state of this browser, its app and null actions (compare by `app.catalog`)
  * @property {(options?: {stored?: boolean}) => Promise<{history: object, values: Map<string, unknown>, computed?: object}>} readEager
  * @property {(options?: {stored?: boolean}) => Promise<{values: Map<string, unknown>, shapes?: Map<string, unknown>,
- *   chats: Array<object>, journals: Array<object>, params: Array<object>, computed?: object}>} readRest - `history-file.js`
+ *   chats: Array<object>, figures?: Array<import('./session-figures.js').FigurePicture>, journals: Array<object>,
+ *   params: Array<object>, computed?: object}>} readRest - `history-file.js`
  *   `openHistoryFile`. `stored`: the history's pool keeps arrays in this browser's store of saved states, so a
  *   saved state of that store gives its other values as `shapes` and its steps' parameters as shapes
  *   (`autosave.js` `openSavedState`); a file reads every value whole. `computed`: the computed results a
@@ -565,6 +567,8 @@ export class SessionSerializer {
           staleAt: history.staleAt,
           choice,
           computed: adapter === null ? null : computedSource(adapter),
+          // The pictures of the figures of the conversations it holds, as the chat gives them.
+          figures: figurePicturesOf,
           signal,
           header,
           catalog: this._catalog,
@@ -901,10 +905,13 @@ export class SessionSerializer {
       if (adapter !== null && eager.computed !== undefined) {
         await keepCarried(adapter, eager.computed, resultsSaidBy(eager.history, [eager.values]), controller.signal);
       }
+      /** The pictures of figures the file carries (a saved state of this browser keeps none). */
+      let figures = [];
       const rest = async () => {
         throwIfAborted(controller.signal);
         const more = await source.readRest({ stored });
         throwIfAborted(controller.signal);
+        figures = more.figures ?? [];
         if (adapter !== null && more.computed !== undefined) {
           const journals = new Map(more.journals.map(entry => [entry.tracker, entry.journal]));
           const whole = { trackers: eager.history.trackers.map(tracker => ({ ...tracker, journal: journals.get(tracker.id) ?? [] })) };
@@ -924,6 +931,8 @@ export class SessionSerializer {
         });
         ({ unrestored } = loaded);
       }
+      // What the author saw of each figure, held in memory for this history (never stored).
+      keepReceivedFigures(history, figures);
       chrome?.apply();
       // One notice says how the load ended, and, when it added trackers beside the person's, which, with
       // Undo: a progress notice keeps the action it was made with (its Cancel), so it gives way to that one.

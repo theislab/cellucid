@@ -54,6 +54,9 @@ import { initFigureExport } from '../modules/figure-export/index.js';
 import { initCinematicCamera } from '../modules/cinematic-camera/index.js';
 import { initStateSection } from '../modules/state/index.js';
 import { initAgents } from '../../agent/index.js';
+import { encodeFigure } from '../../agent/chat/figure-image.js';
+import { figureBackground } from '../../agent/chat/figures.js';
+import { bytesOfBase64 } from '../../../utils/byte-text.js';
 import { createBranchComparison } from '../modules/state/compare.js';
 import { datasetFactsOf } from '../modules/state/dataset-facts.js';
 import { initInfoPopovers } from '../components/info-popovers.js';
@@ -246,6 +249,8 @@ function publishDataSourceReadiness(documentOwner) {
  * @param {any|null} [options.viewerHostSource]
  * @param {{planFor: Function}} options.pagaOverlay The PAGA graph's controls
  *   (`ui/modules/paga-overlay-controls.js`), whose plans a figure draws
+ * @param {{subscribe: (listener: () => void) => () => void}} options.computed Compute's
+ *   computed data (`app/compute/computed-data.js`), whose mounts the agents' figure cards follow
  */
 export function initUI({
   state,
@@ -260,7 +265,8 @@ export function initUI({
   datasetHistories = null,
   viewCarry = null,
   viewerHostSource = null,
-  pagaOverlay
+  pagaOverlay,
+  computed
 }) {
   debug.log('[UI] initUI');
 
@@ -612,6 +618,8 @@ export function initUI({
     actions: getActions(),
     // The chat attaches the highlighted cells as a reference (agent/chat/selection.js).
     state,
+    // A figure card of a computed result follows the values the page makes (agent/chat/figure-card.js).
+    computed,
     notify: sentence => notices.info(sentence, { category: 'session' }),
   });
 
@@ -935,8 +943,13 @@ export function initUI({
     datasetFacts: datasetFactsOf({ state, dataSourceManager }),
     compareBranches: createBranchComparison({ dispatch: (type, params) => getActions().dispatch(type, params) }),
     camera: viewer,
-    // The report's pictures are the agent's: the figure export's drawing of the selected view.
-    pictures: async () => (await getActions().dispatch('view.picture', { width: 720, height: 540, legend: true })).outcome,
+    // The report's pictures are the agent's: the figure export's drawing of the selected view, carried as every
+    // picture that leaves the page is (a JPEG on the colour it stood on).
+    pictures: async () => {
+      const background = figureBackground();
+      const { png } = (await getActions().dispatch('view.picture', { width: 720, height: 540, legend: true })).outcome;
+      return encodeFigure(new Blob([bytesOfBase64(png)], { type: 'image/png' }), { background });
+    },
     // A session file of any dataset replayed on the one shown: read and checked as a file, its steps by name.
     replaySessionFile: sessionSerializer === null || datasetHistories === null ? null : {
       pick: () => sessionSerializer.pickSessionFile(),

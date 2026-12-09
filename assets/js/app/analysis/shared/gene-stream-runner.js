@@ -31,8 +31,12 @@
  * (in the reader, on their way, in the workers) is counted in the `analysis`
  * share while the run goes (`GENES_IN_FLIGHT_LABEL`). A task whose worker
  * the pool replaced before its genes arrived answers `{lost: true}`, and its
- * genes are read again. The loop stops at the first failure or abort, and
- * settles every read and task it started before it returns or throws.
+ * genes are read again, delivered at the worker's next generation. Genes
+ * lost again at the same worker and generation would be lost every time
+ * (the worker's route is not the one the page delivers on): the run fails
+ * then, saying so, and never reads them again. The loop stops at the first
+ * failure or abort, and settles every read and task it started before it
+ * returns or throws.
  *
  * @module analysis/shared/gene-stream-runner
  */
@@ -223,6 +227,8 @@ export async function runGeneStream({
   let deliveredHead = 0;
   let localHead = 0;
   const readAgain = [];
+  /** Where each gene of a lost task was lost: its worker and the generation it was delivered at. */
+  const lostAt = new Map();
   const reads = new AbortController();
   const ready = [];
   const readsInFlight = new Set();
@@ -427,7 +433,13 @@ export async function runGeneStream({
         if (task.worker !== null) route.settle(task.worker, task.indices.length);
         if (result === NOT_SENT) return;
         if (result !== null && typeof result === 'object' && result.lost === true) {
-          // Its worker was replaced before its genes arrived: read them again.
+          // Its worker was replaced before its genes arrived: read them again, unless they were lost there before.
+          const where = `${task.worker}:${task.delivery.generation}`;
+          if (task.indices.some(index => lostAt.get(index) === where)) {
+            throw new Error(`${formatCountOf(task.indices.length, 'gene')} could not reach analysis worker ${task.worker + 1}: `
+              + 'they were lost on their way to it twice, with no new worker in between, so the run stops.');
+          }
+          for (const index of task.indices) lostAt.set(index, where);
           readAgain.push(...task.indices);
           return;
         }

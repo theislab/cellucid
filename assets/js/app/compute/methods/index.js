@@ -28,6 +28,7 @@ import { DPT } from './dpt.js';
 import { EMBEDDING_DENSITY_METHOD } from './embedding-density.js';
 import { GENE_TRENDS } from './gene-trends.js';
 import { HIGHLY_VARIABLE_GENES } from './highly-variable-genes.js';
+import { INGEST } from './ingest.js';
 import { LABEL_AGREEMENT_METHOD } from './label-agreement.js';
 import { LABEL_PROPAGATION } from './label-propagation.js';
 import { LABEL_PURITY_METHOD } from './label-purity.js';
@@ -49,7 +50,7 @@ import { UMAP } from './umap.js';
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, SCORE_GENES, SCORE_GENES_CELL_CYCLE, SCRUBLET, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, SCORE_GENES, SCORE_GENES_CELL_CYCLE, SCRUBLET, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT, INGEST]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -206,16 +207,22 @@ export function familiesWithMethods() {
 /**
  * What a method needs first, in words: "Computes neighbors first when there
  * is no neighbor graph.", or, of a maker whose options it sets, that it
- * computes its own; '' when it needs nothing. Inputs that one run of a maker
+ * computes its own, or, of an input of the reference, that it is computed
+ * there; '' when it needs nothing. Inputs that one run of a maker
  * fills (a graph and its distances, both under the option `graph`) are said
  * once.
  */
 export function requiresSentence(method) {
   return [...new Set(method.inputs
     .filter(input => input.makes !== null)
-    .map(input => (input.makes.sets === undefined
-      ? `Computes ${methodOf(input.makes.method).title} first when there is no ${INPUT_KINDS[input.kind].words}.`
-      : `Computes ${methodOf(input.makes.method).title} of its own first, and reuses them while they fit.`)))]
+    .map(input => {
+      const title = methodOf(input.makes.method).title;
+      // An input of the reference is made there, where its maker's result is missing (a latent space's components).
+      if (input.source === 'reference') return `Computes ${title} on the reference first when it holds none.`;
+      return input.makes.sets === undefined
+        ? `Computes ${title} first when there is no ${INPUT_KINDS[input.kind].words}.`
+        : `Computes ${title} of its own first, and reuses them while they fit.`;
+    }))]
     .join(' ');
 }
 

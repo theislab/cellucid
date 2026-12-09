@@ -133,8 +133,11 @@ export function createLedger() {
 /** page → the providers whose key `openLiveChat` routes on it. */
 const ROUTED = new WeakMap();
 
-/** Open the fixture and the chat with `provider` and `model`, its key given as the stand-in (again too: after another dataset was opened). */
-export async function openLiveChat(page, { provider, model }) {
+/**
+ * Open a dataset (the fixture, or the page at `url`) and the chat with `provider` and `model`, its key given as
+ * the stand-in (again too: after another dataset was opened).
+ */
+export async function openLiveChat(page, { provider, model, url = LIVE_DATASET_URL }) {
   // The key is routed once per page and provider (a second open, after another dataset, keeps it).
   const routed = ROUTED.get(page) ?? new Set();
   ROUTED.set(page, routed);
@@ -142,7 +145,7 @@ export async function openLiveChat(page, { provider, model }) {
     routed.add(provider);
     await routeLiveKey(page, provider);
   }
-  await page.goto(LIVE_DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await waitForHistory(page);
   // The chat opens as this browser left it (open after a reload): opened here only when closed.

@@ -17,8 +17,36 @@
  * @module shared/category-counts
  */
 
+import { finishSteps } from './concurrency-utils.js';
+
 /** @type {WeakMap<ArrayLike<unknown>, Map<unknown, number>>} */
 const countsByValues = new WeakMap();
+
+/** Values one step of a count covers: where the thread may be handed back. */
+const COUNT_STEP = 16384;
+
+/**
+ * `categoryCounts` as steps (`concurrency-utils.js` `Steps`), for a count
+ * made in slices before a draw: the counts kept when done.
+ *
+ * @param {ArrayLike<unknown>} values
+ * @returns {import('./concurrency-utils.js').Steps<Map<unknown, number>>}
+ */
+export function* categoryCountsSteps(values) {
+  let counts = countsByValues.get(values);
+  if (counts !== undefined) return counts;
+  counts = new Map();
+  for (let from = 0; from < values.length; from += COUNT_STEP) {
+    const to = Math.min(values.length, from + COUNT_STEP);
+    for (let i = from; i < to; i++) {
+      const value = values[i];
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    }
+    if (to < values.length) yield;
+  }
+  countsByValues.set(values, counts);
+  return counts;
+}
 
 /**
  * How often each value occurs in `values`, in first-occurrence order (the order
@@ -28,16 +56,17 @@ const countsByValues = new WeakMap();
  * @returns {Map<unknown, number>}
  */
 export function categoryCounts(values) {
-  let counts = countsByValues.get(values);
-  if (counts === undefined) {
-    counts = new Map();
-    for (let i = 0; i < values.length; i++) {
-      const value = values[i];
-      counts.set(value, (counts.get(value) ?? 0) + 1);
-    }
-    countsByValues.set(values, counts);
-  }
-  return counts;
+  return countsByValues.get(values) ?? finishSteps(categoryCountsSteps(values));
+}
+
+/**
+ * Whether the counts of `values` are kept (counted, or adopted from their
+ * producer).
+ *
+ * @param {ArrayLike<unknown>} values
+ */
+export function hasCategoryCounts(values) {
+  return countsByValues.has(values);
 }
 
 /**

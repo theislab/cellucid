@@ -24,7 +24,10 @@
  *   the cancel is terminated and replaced by a fresh one, so a cancelled
  *   long task never holds a thread; the replacement gets every state the
  *   pool's broadcasts asked it to keep (`retainAs`) before any other task,
- *   and what replacing cost is in `getStats()`.
+ *   and what replacing cost is in `getStats()`. A kept state whose
+ *   broadcast (or an earlier replacement's copy) is still queued for that
+ *   slot, never sent, is not sent again: the queued copy reaches the new
+ *   worker, and nothing older ever follows a newer one.
  *
  * Other callers' tasks, and the pool, go on untouched.
  *
@@ -930,13 +933,15 @@ export class WorkerPool {
   /**
    * One task record: settled once, by its worker's answer, a failure of the
    * pool or its signal (the task is then skipped wherever it waits, or
-   * abandoned if it runs: module overview).
+   * abandoned if it runs: module overview). `keeps`: the kept state
+   * (`retainAs`) the task sets in its worker, or null.
    * @private
    */
-  _createTask(type, payload, execution, resolve, reject) {
+  _createTask(type, payload, execution, resolve, reject, keeps = null) {
     const task = {
       type,
       payload,
+      keeps,
       requestId: this._generateRequestId(),
       signal: execution.signal,
       transfer: execution.transfer,
@@ -1056,7 +1061,11 @@ export class WorkerPool {
       () => {
         if (this._lifecycle !== 'ready') return;
         const restore = [];
-        for (const { type, payloadFor } of this._retainedStates.values()) {
+        const queued = this.taskQueues[index];
+        for (const [key, { type, payloadFor }] of this._retainedStates) {
+          // Its copy for this slot was never sent (queued while the slot's worker was ended): that copy is what
+          // reaches the new worker. Another made now would reach it first, and the older one would then undo it.
+          if (queued.some(task => task.keeps === key && task.state === 'queued')) continue;
           restore.push(this._createTask(
             type,
             requireClonedRecord(payloadFor(index), `Retained ${type} payload`),
@@ -1066,7 +1075,8 @@ export class WorkerPool {
               this._fail(new Error(
                 `Analysis worker ${index} could not restore ${type}: ${error.message}`
               ));
-            }
+            },
+            key
           ));
         }
         // Kept state goes first; the last restore marks the cost.
@@ -1112,6 +1122,15 @@ export class WorkerPool {
   }
 
   async executeOnWorker(workerIndex, type, payload, options = {}) {
+    return this._executeOnWorker(workerIndex, type, payload, options, null);
+  }
+
+  /**
+   * `executeOnWorker` of a task that sets kept state `keeps` (a broadcast's
+   * `retainAs`), or null.
+   * @private
+   */
+  async _executeOnWorker(workerIndex, type, payload, options, keeps) {
     if (!Number.isSafeInteger(workerIndex) || workerIndex < 0) {
       throw new TypeError('workerIndex must be a non-negative safe integer');
     }
@@ -1128,7 +1147,7 @@ export class WorkerPool {
     }
 
     return new Promise((resolve, reject) => {
-      const task = this._createTask(type, payload, execution, resolve, reject);
+      const task = this._createTask(type, payload, execution, resolve, reject, keeps);
       if (this.workerStates[workerIndex] === 'idle' && !this._isClosing(workerIndex)) {
         this._dispatchToWorker(workerIndex, task);
       } else {
@@ -1206,7 +1225,7 @@ export class WorkerPool {
     const tasks = [];
     for (let index = 0; index < exactPayloads.length; index++) {
       tasks.push(
-        this.executeOnWorker(index, type, exactPayloads[index], execution)
+        this._executeOnWorker(index, type, exactPayloads[index], execution, retainAs ?? null)
           .then(result => ({ index, result }))
       );
     }

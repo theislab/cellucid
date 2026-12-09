@@ -29,6 +29,7 @@
  */
 
 import { ActionRefused } from '../actions/dispatcher.js';
+import { toolNameOf } from '../actions/catalog.js';
 import { visibleCellsFollow } from '../actions/definitions/params.js';
 import { captureViewFilters } from '../state/domains/filters.js';
 import { ANALYSIS_MODES, analysisModeNamed, analysisModeOfId } from './options/analysis-modes.js';
@@ -39,6 +40,9 @@ import { listNames, quoteName } from '../actions/targets/names.js';
 import { describeProvenance } from './shared/result-provenance.js';
 import { expandPagesWithDerived } from './shared/page-derivation-utils.js';
 import { downloadBlob } from '../utils/download.js';
+import { IMAGE_FILE_SIZE } from './plots/plotly-loader.js';
+import { tableCsv } from '../compute/diagnostics.js';
+import { plotTargetKind } from '../reads/pictures.js';
 import { PLACES } from '../../words/place-names.js';
 import { dispatchFromControl } from '../actions/control-dispatch.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
@@ -90,11 +94,18 @@ function plotWords(ui, view) {
  *   computed: {value: () => import('../compute/computed-value.js').ComputedValue, statusOf: (id: string) => ({made: boolean}|null),
  *     subscribe: (listener: () => void) => () => void},
  *   getAdapter: () => ({computedRead: Function, readUns: Function}|null),
+ *   pictures?: {draw: import('../reads/pictures.js').PictureEngine['draw']}|null,
+ *   diagnosticTarget?: () => (((params: {result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>}, options: {meta: object|null, type?: string}) => Promise<import('../reads/pictures.js').PlotTarget>)|null),
  * }} owners - `computed`: the page's computed data (`compute/computed-data.js`); `getAdapter`: the reader of the
- *   dataset shown, which reads a computed element's values
- * @returns {() => void} Removes the actions and the recording.
+ *   dataset shown, which reads a computed element's values; `pictures`: the plots' picture engine
+ *   (`analysis/plots/plot-picture.js`), which draws `analysis.export`'s images (null: a page that draws none);
+ *   `diagnosticTarget()`: Compute's resolver of a computed result's diagnostic (`compute/actions.js`), null while
+ *   Compute is not on the page
+ * @returns {(() => void) & {plotTarget: (params: {analysis: string, in?: 'panel'|number}, options: {size: {width: number, height: number}, meta?: object|null, type?: string}) => Promise<import('../reads/pictures.js').PlotTarget>}}
+ *   Removes the actions and the recording; `plotTarget`: an analysis's plot where a read names it, for its picture
+ *   (`app/reads/pictures.js`)
  */
-export function installAnalysisActions({ actions, comparisonModule, dockable, section, describeOpenDataset, computed, getAdapter }) {
+export function installAnalysisActions({ actions, comparisonModule, dockable, section, describeOpenDataset, computed, getAdapter, pictures = null, diagnosticTarget = () => null }) {
   const windows = comparisonModule.getAnalysisWindowManager();
   const dataLayer = comparisonModule.dataLayer;
 
@@ -251,6 +262,149 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
     return {
       has_result: facts.has_result, running: facts.running, stale: reasons.length > 0, stale_reasons: reasons, computed_on: facts.computed_on,
     };
+  }
+
+  /**
+   * The fields an analysis without a form is drawn of (`follows`, as its
+   * settings hold them: a list's keys, a variable's key).
+   */
+  function followedFields(mode, ui) {
+    if (mode.follows === undefined) return [];
+    const settings = ui.exportSettings();
+    return mode.follows.flatMap(entry => {
+      const held = entry.held(settings);
+      return Array.isArray(held) ? held : typeof held?.key === 'string' ? [held.key] : [];
+    });
+  }
+
+  /**
+   * The plot of an analysis where a read names it, as its window or the
+   * panel draws it at `size` (`ui.figure`), for its picture
+   * (`app/reads/pictures.js` `PlotTarget`): taken now, as every read of an
+   * analysis is (a mode the panel never made is made for it and unmade),
+   * its staleness resolved after. Refused when it draws no plot (Quick), or
+   * none yet (no result, nothing chosen, no gene passing the filters),
+   * saying what to call.
+   *
+   * @param {{analysis: string, in?: 'panel'|number}} params
+   * @param {{size: {width: number, height: number}, meta?: object|null, type?: string}} options - `type`: the action
+   *   asking, which its refusals name
+   * @returns {Promise<import('../reads/pictures.js').PlotTarget>}
+   */
+  async function plotTarget({ analysis, in: where = 'panel' }, { size, meta = null, type = 'analysis.picture' }) {
+    const taken = readAnalysisAt(analysis, where, ({ mode, ui }) => {
+      if (typeof ui.figure !== 'function') {
+        throw new ActionRefused(`${mode.title} draws no plot (field_summary reads the numbers it shows).`, { code: 'no-plot', type });
+      }
+      const facts = resultFacts(ui, meta);
+      const drawing = ui.figure(size);
+      if (drawing === null) {
+        const next = mode.options === null
+          ? `${mode.title} has nothing to plot yet: choose it first (${toolNameOf(`analysis.${mode.name}.set`)}).`
+          : facts.has_result
+            ? `The result of ${mode.title} draws no plot now (analysis_result says why).`
+            : `${mode.title} has no result yet; run it first (analysis_run).`;
+        throw new ActionRefused(next, { code: facts.has_result ? 'no-plot' : 'no-result', type });
+      }
+      return { mode, drawing, facts, pages: pageNamesOf(ui.getSelectedPages()), fields: followedFields(mode, ui), file: ui.plotFileName() };
+    });
+    const { mode, drawing, facts, pages, fields, file } = taken;
+    const state = await resultState(facts);
+    return {
+      title: mode.title,
+      of: {
+        kind: 'analysis', analysis: mode.name, in: where, pages, fields,
+        label: where === 'panel' ? `${mode.title} in the ${PLACES.analysis.name} panel` : `${mode.title} in analysis window ${where}`,
+      },
+      stale: state.stale,
+      reasons: state.stale_reasons,
+      notes: state.stale_reasons.length === 0 ? [] : [`Out of date: ${state.stale_reasons.join(' ')}`],
+      marks: null,
+      numbers: mode.options === null ? 'field_summary' : 'analysis_result',
+      file,
+      drawing: async () => ({ drawing }),
+    };
+  }
+
+  /**
+   * The picture engine, or a refusal while the page draws none (the image
+   * formats of `analysis.export`).
+   */
+  function enginePictures() {
+    if (pictures === null) throw new ActionRefused('This page draws no plot images.', { code: 'unavailable', type: 'analysis.export' });
+    return pictures;
+  }
+
+  /** A plot's image file (PNG or SVG) at the plot panel's download size, as its PNG and SVG buttons write it. */
+  async function plotImage(drawing, format, signal) {
+    return enginePictures().draw(drawing, { ...IMAGE_FILE_SIZE, format, signal });
+  }
+
+  /** A file written to the person's computer, and what the agent is told of it. */
+  function written(blob, name, of) {
+    downloadBlob(blob, name);
+    return { ...of, file: name, bytes: blob.size };
+  }
+
+  /**
+   * An analysis's file: its result table as the CSV its expanded view's CSV
+   * button writes (`tableFile`), or its plot as the PNG or SVG its plot's
+   * buttons write, drawn from its drawing at their size. Refused, saying
+   * why, with no result, or an out-of-date one.
+   */
+  async function exportAnalysis({ analysis, in: where = 'panel', all = false }, format, meta, signal) {
+    if (format !== 'csv') {
+      const target = await plotTarget({ analysis, in: where }, { size: IMAGE_FILE_SIZE, meta, type: 'analysis.export' });
+      if (target.reasons.length > 0) {
+        throw new ActionRefused(`The result of ${target.title} is out of date: ${target.reasons.join(' ')} Run it again to export it.`, { code: 'refused', type: 'analysis.export' });
+      }
+      const { drawing } = await target.drawing(signal);
+      return written(await plotImage(drawing, format, signal), `${target.file}.${format}`, { analysis: target.of.analysis, result: null, format });
+    }
+    // Taken now (a read of a mode the panel never made unmakes it after;
+    // such a mode has no result, so nothing of it is used later).
+    const { mode, ui, facts } = readAnalysisAt(analysis, where, ({ mode: read, ui: shown }) => ({
+      mode: read, ui: shown, facts: resultFacts(shown, meta),
+    }));
+    if (all && mode.name !== 'markers') {
+      throw new ActionRefused(`"all" exports every gene of marker genes; ${mode.title} has one table.`, { code: 'refused', type: 'analysis.export' });
+    }
+    if (typeof ui.tableFile !== 'function') {
+      const instead = typeof ui.figure === 'function' ? 'its plot exports as png or svg' : 'field_summary reads the numbers it shows';
+      throw new ActionRefused(`${mode.title} has no table to export; ${instead}.`, { code: 'refused', type: 'analysis.export' });
+    }
+    if (!facts.has_result) {
+      throw new ActionRefused(`${mode.title} has no result yet; run it first (analysis.run).`, { code: 'no-result', type: 'analysis.export' });
+    }
+    const reasons = (await facts.reasons) ?? [];
+    if (reasons.length > 0) {
+      throw new ActionRefused(`The result of ${mode.title} is out of date: ${reasons.join(' ')} Run it again to export it.`, { code: 'refused', type: 'analysis.export' });
+    }
+    const file = await ui.tableFile(all ? { all: true } : undefined);
+    if (file === null) {
+      throw new ActionRefused(`${mode.title} has no result table to export.`, { code: 'no-result', type: 'analysis.export' });
+    }
+    const blob = file.csv instanceof Blob ? file.csv : new Blob([file.csv], { type: 'text/csv' });
+    return written(blob, `${file.name}.csv`, { analysis: mode.name, result: null, format });
+  }
+
+  /**
+   * A computed result's diagnostic's file, as its Computed details' buttons
+   * write it: its table as CSV, or its plot as PNG or SVG at their size.
+   */
+  async function exportDiagnostic({ result, diagnostic, pick }, format, meta, signal) {
+    const resolve = diagnosticTarget();
+    if (resolve === null) throw new ActionRefused('Compute is not on this page.', { code: 'unavailable', type: 'analysis.export' });
+    const target = await resolve({ result, ...(diagnostic === undefined ? {} : { diagnostic }), ...(pick === undefined ? {} : { pick }) }, { meta, type: 'analysis.export' });
+    const drawn = await target.drawing(signal);
+    const of = { analysis: null, result: String(target.of.result), format };
+    if (format === 'csv') {
+      if (drawn.table === null || drawn.table === undefined) {
+        throw new ActionRefused(`${target.title} has no table to export; its plot exports as png or svg.`, { code: 'refused', type: 'analysis.export' });
+      }
+      return written(new Blob([tableCsv(drawn.table)], { type: 'text/csv' }), `${target.file}.csv`, of);
+    }
+    return written(await plotImage(drawn.drawing, format, signal), `${target.file}.${format}`, of);
   }
 
   /** A refusal for what the analysis itself refuses (an option's value, Run's reason). */
@@ -482,30 +636,13 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
         computed_on: state.computed_on,
       };
     }),
-    actions.provide('analysis.export', async ({ analysis, in: where, all = false }, { meta }) => {
-      // Taken now (a read of a mode the panel never made unmakes it after;
-      // such a mode has no result, so nothing of it is used later).
-      const { mode, ui, facts } = readAnalysisAt(analysis, where, ({ mode: read, ui: shown }) => ({
-        mode: read, ui: shown, facts: resultFacts(shown, meta),
-      }));
-      if (all && mode.name !== 'markers') {
-        throw new ActionRefused(`"all" exports every gene of marker genes; ${mode.title} has one table.`, { code: 'refused', type: 'analysis.export' });
+    actions.provide('analysis.export', async (params, { meta, signal }) => {
+      const kind = plotTargetKind(params, 'analysis.export');
+      const { format = 'csv', all = false } = params;
+      if (all && (kind === 'result' || format !== 'csv')) {
+        throw new ActionRefused('"all" exports every gene of marker genes as CSV; leave it out for a plot or a diagnostic.', { code: 'refused', type: 'analysis.export' });
       }
-      if (!facts.has_result) {
-        throw new ActionRefused(`${mode.title} has no result yet; run it first (analysis.run).`, { code: 'no-result', type: 'analysis.export' });
-      }
-      const reasons = (await facts.reasons) ?? [];
-      if (reasons.length > 0) {
-        throw new ActionRefused(`${mode.title}'s result is out of date: ${reasons.join(' ')} Run it again to export it.`, { code: 'refused', type: 'analysis.export' });
-      }
-      const file = await ui.tableFile(all ? { all: true } : undefined);
-      if (file === null) {
-        throw new ActionRefused(`${mode.title} has no result table to export.`, { code: 'no-result', type: 'analysis.export' });
-      }
-      const blob = file.csv instanceof Blob ? file.csv : new Blob([file.csv], { type: 'text/csv' });
-      const name = `${file.name}.csv`;
-      downloadBlob(blob, name);
-      return { analysis: mode.name, file: name, bytes: blob.size };
+      return kind === 'result' ? exportDiagnostic(params, format, meta, signal) : exportAnalysis(params, format, meta, signal);
     }),
     ...ANALYSIS_MODES.filter(mode => mode.options !== null).flatMap(mode => [
       actions.provide(`analysis.${mode.name}.set`, async ({ in: where, options, show }, { signal }) => {
@@ -638,12 +775,13 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
   });
   comparisonModule.setOpenDatasetDescriber(describeOpenDataset);
 
-  return () => {
+  const remove = () => {
     comparisonModule.setChangeRecorder(null);
     comparisonModule.setRunRequester(null);
     comparisonModule.setComputedResults(null);
     stopSizes();
     comparisonModule.setOpenDatasetDescriber(null);
-    for (const remove of removers) remove();
+    for (const each of removers) each();
   };
+  return Object.assign(remove, { plotTarget });
 }

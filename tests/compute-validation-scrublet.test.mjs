@@ -70,7 +70,7 @@ function finished(steps) {
 function runOn(matrix, { codes = null, categories = [], params = {} } = {}) {
   const run = () => {
     const shape = {
-      cells: matrix.rows, labeling: codes === null ? null : { key: 'sample', categories: categories.length },
+      cells: matrix.rows, labelings: { samples: codes === null ? null : { key: 'sample', categories: categories.length } },
       expression: { genes: matrix.genes, selected: matrix.genes, entries: matrix.byRows.indices.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
     };
     return {
@@ -194,7 +194,7 @@ test('a sample\'s scores do not move when another sample is left out: its pairs 
 });
 
 test('refused in its method\'s words: no sample field named, a matrix of no counts, an expected rate of 1, and no sample it can score', () => {
-  const shape = { cells: 100, labeling: { key: 'sample', categories: 2 }, expression: { genes: 60, holdsCounts: true } };
+  const shape = { cells: 100, labelings: { samples: { key: 'sample', categories: 2 } }, expression: { genes: 60, holdsCounts: true } };
   const asked = { ...SCRUBLET.options.defaults(), batch_key: 'sample' };
   const refusedWith = (run, code) => {
     let refusal = null;

@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { endFrames, installFrameWatch, measureRun } from './browser/helpers/compute-run-measure.mjs';
+import { endFrames, installFrameWatch, measureRun, opensReference } from './browser/helpers/compute-run-measure.mjs';
 
 const FRAME_MS = 16;
 
@@ -18,7 +18,7 @@ const FRAME_MS = 16;
  * page's controls (`frameAt`, `emit`, `setComputeBytes`, which the memory model announces as its pages' does);
  * `readMs`: what one read of its memory model takes.
  */
-function standInPage(script, { readMs = 0, longFrames = false } = {}) {
+function standInPage(script, { readMs = 0, longFrames = false, reference = false } = {}) {
   let now = 0;
   let inFrame = false;
   let frameCallbacks = [];
@@ -93,6 +93,15 @@ function standInPage(script, { readMs = 0, longFrames = false } = {}) {
       observers.delete(this);
     }
   }
+  /** The page's references, as the form holds one: what was asked, and how many holders there are now. */
+  const references = {
+    asked: [], held: 0,
+    async acquire(params, options) {
+      references.asked.push({ params, options });
+      references.held += 1;
+      return { release: () => { references.held -= 1; } };
+    },
+  };
   const scope = {
     PerformanceObserver,
     performance: { now: () => now },
@@ -114,7 +123,8 @@ function standInPage(script, { readMs = 0, longFrames = false } = {}) {
       reads.all += 1;
       now += readMs;
       if (inFrame) reads.inFrame += 1;
-      return { workingSet: { cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7 } };
+      const referenceParts = reference ? { 'reference-5: compute read matrix 1': computeBytes / 8, 'reference-5: computed maps 1': 11 } : {};
+      return { workingSet: { cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7, ...referenceParts } };
     },
     _cellucidCompute: {
       queue: {
@@ -124,7 +134,11 @@ function standInPage(script, { readMs = 0, longFrames = false } = {}) {
           return () => listeners.delete(listener);
         },
       },
-      priceRun: async () => ({ ms: 90, peakBytes: 4_000, workers: 8, transport: 'handed', estimated: false, upTo: false, words: 'priced', steps: [] }),
+      priceRun: async () => {
+        if (reference && references.held === 0) throw new Error('priced once its reference is open');
+        return { ms: 90, peakBytes: 4_000, workers: 8, transport: 'handed', estimated: false, upTo: false, words: 'priced', steps: [] };
+      },
+      references,
       search: {
         price: async (type, params, asked) => ({ ms: 40, peakBytes: 2_000, workers: 8, transport: 'handed', estimated: true, upTo: false, words: `searched ${asked.ladder.length}`, steps: [] }),
         async search(type, params, asked) {
@@ -147,7 +161,7 @@ function standInPage(script, { readMs = 0, longFrames = false } = {}) {
     },
   };
   installFrameWatch(null, scope);
-  return { scope, reads, timers, listeners, memoryListeners, observers, page: controls };
+  return { scope, reads, timers, listeners, memoryListeners, observers, references, page: controls };
 }
 
 const running = state => [{ method: 'qc-flags', state }];
@@ -215,6 +229,27 @@ test('a run\'s computations are counted at each change of the memory model, and 
   assert.equal(listeners.size, 0, 'the queue is no longer listened to');
   assert.equal(memoryListeners.size, 0, 'the memory model is no longer listened to');
   await assert.rejects(measureRun({ type: 'compute.qc-flags', params: {} }, scope), /still watched/);
+  endFrames(null, scope);
+});
+
+test('a run that reads a reference is priced with it held open, as its form holds it, and its reader\'s parts are counted under its own name; the hold is let go with the run', async () => {
+  const { scope, references } = standInPage(shortRun, { reference: true });
+  const measured = await measureRun({ type: 'compute.ingest', params: { reference: 'atlas', labels: 'cell_type' }, opensReference: opensReference('compute.ingest') }, scope);
+  assert.deepEqual(references.asked.map(each => [each.params, each.options]), [[{ reference: 'atlas', labels: 'cell_type', type: 'compute.ingest' }, { origin: 'form' }]]);
+  assert.equal(references.held, 0, 'the reference is let go once the run ended');
+  assert.equal(measured.price.ms, 90);
+  assert.equal(typeof measured.referenceOpenMs, 'number');
+  assert.deepEqual(measured.countedParts, { compute: 4_096, 'compute read matrix': 1_024, 'reference: compute read matrix': 512 });
+  assert.equal(measured.countedBytes, 4_096 + 1_024 + 512);
+  endFrames(null, scope);
+});
+
+test('a run opens a reference only for a method that reads another dataset, whatever its options are named', async () => {
+  assert.equal(opensReference('compute.ingest'), true);
+  assert.equal(opensReference('compute.label-agreement'), false, 'its `reference` is a labeling of the open dataset');
+  const { scope, references } = standInPage(shortRun);
+  await measureRun({ type: 'compute.label-agreement', params: { reference: 'LVL2', labels: 'leiden' }, opensReference: opensReference('compute.label-agreement') }, scope);
+  assert.deepEqual(references.asked, [], 'no dataset is opened for a labeling');
   endFrames(null, scope);
 });
 

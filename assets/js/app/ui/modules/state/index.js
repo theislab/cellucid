@@ -114,7 +114,8 @@ const SETTING_ROWS = Object.freeze([
  * @param {((history: object, branchA: string, branchB: string) => Promise<string[]>)|null} options.compareBranches
  *   `compare.js`, or null where views cannot be kept
  * @param {{getCameraState: () => object, setCameraState: (state: object) => void}|null} options.camera
- * @param {(() => Promise<{png: string}>)|null} options.pictures - the selected view as a PNG (`view.picture`)
+ * @param {(() => Promise<{bytes: Uint8Array, mimeType: string}>)|null} options.pictures - the selected view as a
+ *   carried picture (`view.picture`, encoded as every picture that leaves the page: `agent/chat/figure-image.js`)
  * @param {{pick: () => Promise<File|null>, replay: (file: File, options: {signal: AbortSignal,
  *   onStep: Function}) => Promise<{tracker: string, report: object[]}>}|null} [options.replaySessionFile]
  * @param {{can: (trackerId: string) => boolean, replay: (trackerId: string, mapping: object, options: {signal: AbortSignal,
@@ -328,18 +329,23 @@ export function initStateSection({
 
   // ------------------------------------------------------------------ while paused
 
+  /** A question the person's own click asked, awaited as it is: no dispatch waits on it. */
+  const answeredAsAsked = answer => answer;
+
   /**
    * Before the history moves while recording is paused with changes: keep
    * them as one step first, discard them, or stay. The answer is
    * the core's for the next move (`setPausedChoice`), for the rest of the
    * paused period with "Don't ask again". Resolves whether to go on.
+   * `waitOnPerson`: how the card's answer is awaited; an action's own
+   * (`ctx.waitOnPerson`), so its dispatch waits on the person meanwhile.
    */
-  async function goingBack() {
+  async function goingBack(waitOnPerson = answeredAsAsked) {
     if (view === null || view.recording) return true;
     const changes = view.pausedChanges();
     if (changes === null || changes.remembered !== null) return true;
     if (historySettings().askWhilePaused === false) return true;
-    const answer = await ask({
+    const answer = await waitOnPerson(ask({
       title: 'Keep your changes first?',
       lines: [
         changes.domains.length === 0 ? 'You changed things while recording was paused.'
@@ -352,16 +358,19 @@ export function initStateSection({
         { value: 'discard', label: 'Discard and go', tone: 'danger' },
         { value: 'keep', label: 'Keep and go', tone: 'primary' },
       ],
-    });
+    }));
     if (answer === null) return false;
     history.setPausedChoice(answer.answer, { remember: answer.option });
     return true;
   }
 
-  /** The tour shows step after step: the paused card asks once, before the first. */
-  async function playTour(options = {}) {
+  /**
+   * The tour shows step after step: the paused card asks once, before the
+   * first (awaited through `waitOnPerson`, as `goingBack` says).
+   */
+  async function playTour(options = {}, waitOnPerson = answeredAsAsked) {
     if (history === null || tour.playing) return;
-    if (!await goingBack()) return;
+    if (!await goingBack(waitOnPerson)) return;
     await tour.play(options);
   }
 
@@ -1074,9 +1083,10 @@ export function initStateSection({
 
   /**
    * `history.tour.start`: the Tour button's tour, answered once it plays
-   * (the paused card may ask the person first, as it does for the button).
+   * (the paused card may ask the person first, as it does for the button:
+   * its dispatch waits on the person then, `waitOnPerson`).
    */
-  function startTourAction() {
+  function startTourAction(waitOnPerson) {
     const type = 'history.tour.start';
     refuseWithoutHistory(type);
     if (tour.playing) throw new ActionRefused('The guided tour is playing already; history_tour_stop stops it.', { code: 'busy', type });
@@ -1090,7 +1100,7 @@ export function initStateSection({
           started = true;
           resolve({ tracker, branch, steps, returns_to: returnsTo });
         },
-      }).then(() => {
+      }, waitOnPerson).then(() => {
         if (!started) {
           reject(new ActionRefused('The tour did not start: the person chose to stay where the paused history is.', { code: 'declined', type }));
         }
@@ -1125,7 +1135,7 @@ export function initStateSection({
   }
 
   const unprovide = provide === null ? [] : [
-    provide('history.tour.start', () => startTourAction()),
+    provide('history.tour.start', (params, { waitOnPerson }) => startTourAction(waitOnPerson)),
     provide('history.tour.stop', async () => {
       const stopped = await tour.stop();
       return { stopped, head: getCurrentHistory()?.active?.headId ?? null };

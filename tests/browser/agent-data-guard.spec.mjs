@@ -16,6 +16,9 @@
 import { expect, test } from './helpers/test.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
+import { SUMMARIES_ONLY_CAVEAT, SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../../assets/js/app/agent/data-scope.js';
+import { lookAt } from './helpers/walk.mjs';
+import { dataScopeSentence } from '../../assets/js/app/agent/settings-told.js';
 import {
   CELL_TYPE, agentRequests, installScriptedModel, observeProductErrors, openAgentDataset, openChat, queueReplies, say,
 } from './helpers/agent-chat.mjs';
@@ -181,7 +184,7 @@ test.describe('agent data guard', () => {
     });
   });
 
-  test('the notice once per dataset with its switch; kept for the dataset after a reload; the model told and refused in one sentence', async ({ page }) => {
+  test('the notice once per dataset with its switch; kept for the dataset after a reload; the model told and refused in one sentence', async ({ page }, testInfo) => {
     const errors = observeProductErrors(page);
     await openAgentDataset(page);
     await openChat(page);
@@ -192,6 +195,10 @@ test.describe('agent data guard', () => {
     await expect(notice).toBeVisible();
     await expect(notice.locator('.agent-notice-title')).toHaveText('What agents read here goes to their AI provider');
     await expect(notice).toContainText('The dataset\'s files stay in this browser.');
+    // What the switch keeps out and lets through, in the words every place says it with.
+    await expect(notice).toContainText(SUMMARIES_ONLY_PICTURES_OUT);
+    await expect(notice).toContainText(SUMMARIES_ONLY_PICTURED);
+    await lookAt(page, testInfo, 'notice', { subject: '#agent-presence .agent-notice', box: '#agent-dock', widths: 'as-is', oneRow: '.agent-notice-actions' });
     const box = notice.locator('input.agent-summaries-only');
     await expect(box).not.toBeChecked();
     // Keyboard: the switch and Got it are reachable and work from the keyboard.
@@ -207,14 +214,15 @@ test.describe('agent data guard', () => {
     await say(page, 'Show me the first cells');
     await expect(page.locator('#agent-chat-log .agent-msg-agent').last()).toContainText('I will use summaries.');
     const requests = await agentRequests(page);
-    expect(requests.at(-2).messages.at(-1).text).toMatch(/This dataset is set to names and summaries only: reads of single cells' values and pictures of the plot are refused/);
+    expect(requests.at(-2).messages.at(-1).text).toContain(dataScopeSentence(true));
     const refusal = requests.at(-1).messages.at(-1).results[0];
     expect(refusal.isError).toBe(true);
     expect(refusal.content[0].text).toMatch(/^The person set this dataset to “Agents see names and summaries only” in Cellucid, so “Read values of cells” was not done/);
     await expect(page.locator('#agent-chat-log .agent-tool[data-tool="cells_values"]')).toHaveAttribute('data-state', 'refused');
     const foot = page.locator('#agent-chat-log .agent-turn-foot').last();
     await foot.locator('.agent-turn-sent').click();
-    await expect(foot.locator('.agent-turn-sent-line')).toContainText('the dataset was set to names and summaries only, so no result carried values of cells or a picture');
+    // The turn's Sent line says what the switch kept out, in the words every place says it with.
+    await expect(foot.locator('.agent-turn-sent-line')).toContainText(SUMMARIES_ONLY_PICTURES_OUT);
 
     // Kept for this dataset: after a reload the settings show it on, and no notice comes again.
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -226,6 +234,8 @@ test.describe('agent data guard', () => {
     const dialog = page.locator('#agent-permissions-dialog');
     await expect(dialog.locator('.agent-permission-data input.agent-summaries-only')).toBeChecked();
     await expect(dialog.locator('.agent-permission-data .field-help')).toContainText('kept for it in this browser');
+    await expect(dialog.locator('.agent-permission-data .field-help')).toContainText(SUMMARIES_ONLY_CAVEAT);
+    await lookAt(page, testInfo, 'permissions-data', { subject: '#agent-permissions-dialog .agent-permission-data', box: '#agent-permissions-dialog', widths: 'as-is' });
     await dialog.locator('.app-dialog-close').click();
     await page.evaluate(async () => {
       const { getActions } = await import('/assets/js/app/actions/index.js');

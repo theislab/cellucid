@@ -49,7 +49,7 @@ import path from 'node:path';
 import { expect, test } from './helpers/test.mjs';
 import { act } from './helpers/compute-rows.mjs';
 import { idle, loadNow, openRow, resultsOf, valuesByCell } from './helpers/compute-workflow.mjs';
-import { WITH_VALUES, shared } from './helpers/compute-first-class-walks.mjs';
+import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';

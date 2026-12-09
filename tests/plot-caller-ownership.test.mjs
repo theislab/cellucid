@@ -149,6 +149,9 @@ class FakeElement {
     if (this.parentNode) this.parentNode.removeChild(this);
   }
 
+  // An anchor's click starts a download in a browser; here it downloads nothing.
+  click() {}
+
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
   }
@@ -236,19 +239,24 @@ async function withFakeDOM(run) {
     document: globalThis.document,
     getComputedStyle: globalThis.getComputedStyle,
     HTMLElement: globalThis.HTMLElement,
+    Image: globalThis.Image,
     MutationObserver: globalThis.MutationObserver,
     requestAnimationFrame: globalThis.requestAnimationFrame,
     ResizeObserver: globalThis.ResizeObserver,
     window: globalThis.window,
   };
   const purgeCounts = new Map();
-  const downloadCalls = [];
+  const imageCalls = [];
   const documentListeners = new Map();
   const document = {
     body: null,
     head: null,
     documentElement: null,
     createElement(tagName) {
+      // A PNG is drawn from the plot's SVG on a canvas (`plotly-loader.js` `imageOf`).
+      if (tagName === 'canvas') {
+        return { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=' };
+      }
       return new FakeElement(tagName, document);
     },
     createDocumentFragment() {
@@ -300,8 +308,9 @@ async function withFakeDOM(run) {
     purge(container) {
       purgeCounts.set(container, (purgeCounts.get(container) ?? 0) + 1);
     },
-    async downloadImage(container, options) {
-      downloadCalls.push({ container, options });
+    async toImage(container, options) {
+      imageCalls.push({ container, options });
+      return options.format === 'svg' ? '<svg xmlns="http://www.w3.org/2000/svg"/>' : 'iVBORw0KGgo=';
     },
   };
 
@@ -332,6 +341,17 @@ async function withFakeDOM(run) {
     };
   };
   globalThis.HTMLElement = FakeElement;
+  // An image that loads as soon as its source is set: the plot's SVG, which a PNG is drawn from.
+  globalThis.Image = class {
+    set src(url) {
+      this.url = url;
+      queueMicrotask(() => this.onload?.());
+    }
+
+    get src() {
+      return this.url;
+    }
+  };
   globalThis.MutationObserver = FakeMutationObserver;
   globalThis.ResizeObserver = FakeResizeObserver;
   globalThis.requestAnimationFrame = callback => {
@@ -348,7 +368,7 @@ async function withFakeDOM(run) {
   try {
     return await run({
       document,
-      downloadCalls,
+      imageCalls,
       Plotly,
       purgeCounts,
     });
@@ -718,10 +738,11 @@ test('Detailed exports lease the exact committed modal child across replacement'
         }
       },
     };
-    Plotly.downloadImage = async target => {
+    Plotly.toImage = async target => {
       exportTarget = target;
       exportStarted.resolve();
       await exportGate.promise;
+      return 'iVBORw0KGgo=';
     };
 
     await withPlotDefinition(plotDef, async () => {

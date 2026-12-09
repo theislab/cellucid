@@ -62,7 +62,18 @@ function notifications() {
   };
 }
 
-/** The fake DOM, with a laid-out box on every element and the slot's DOM calls; Plotly's downloads recorded. */
+/**
+ * The images Plotly is asked for (`toImage`), each with the name of the file
+ * the app then downloads (the anchor `utils/download.js` clicks).
+ */
+function imageRecorder(downloads) {
+  return async (target, { format, width, height, scale, imageDataOnly }) => {
+    downloads.push({ label: target.dataset?.label, format, width, height, scale, imageDataOnly });
+    return format === 'svg' ? '<svg xmlns="http://www.w3.org/2000/svg"/>' : 'iVBORw0KGgo=';
+  };
+}
+
+/** The fake DOM, with a laid-out box on every element and the slot's DOM calls; Plotly's images and the app's downloads recorded. */
 async function withPanelDOM(run) {
   drawn.length = 0;
   gates.clear();
@@ -80,8 +91,9 @@ async function withPanelDOM(run) {
       const observer = globalThis.MutationObserver;
       globalThis.MutationObserver = class { observe() {} disconnect() {} };
       const downloads = [];
-      window.Plotly.downloadImage = async (target, options) => {
-        downloads.push({ label: target.dataset?.label, ...options });
+      window.Plotly.toImage = imageRecorder(downloads);
+      element.click = function click() {
+        if (this.tagName === 'A') downloads.at(-1).file = this.download;
       };
       const host = document.createElement('div');
       document.body.appendChild(host);
@@ -90,6 +102,7 @@ async function withPanelDOM(run) {
       } finally {
         delete element.append;
         delete element.remove;
+        delete element.click;
         delete element.clientWidth;
         delete element.clientHeight;
         if (hadObserver) globalThis.MutationObserver = observer;
@@ -152,10 +165,11 @@ test('an export holds the plot it exports: a redraw commits after it, and the fi
 
     const exportGate = deferred();
     const exportStarted = deferred();
-    window.Plotly.downloadImage = async (target, options) => {
+    const recorded = imageRecorder(downloads);
+    window.Plotly.toImage = async (target, options) => {
       exportStarted.resolve();
       await exportGate.promise;
-      downloads.push({ label: target.dataset.label, ...options });
+      return recorded(target, options);
     };
     const exporting = panel.exportSVG();
     await exportStarted.promise;
@@ -165,7 +179,7 @@ test('an export holds the plot it exports: a redraw commits after it, and the fi
     exportGate.resolve();
     await exporting;
     await redraw;
-    assert.deepEqual(downloads, [{ label: 'shown', format: 'svg', width: 1200, height: 800, filename: 'markers_analysis' }]);
+    assert.deepEqual(downloads, [{ label: 'shown', format: 'svg', width: 1200, height: 800, scale: 1, imageDataOnly: true, file: 'markers_analysis.svg' }]);
     assert.deepEqual(said.said, [['success', 'Plot exported as SVG']]);
     await panel.destroy();
   });

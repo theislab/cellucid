@@ -75,7 +75,7 @@ function rowsOf(matrix, rows) {
 function hvgRun(options, { matrix = MATRIX, orientation = BY_CELLS, codes = null, holdsCounts = true } = {}) {
   const asked = { ...HVG.options.defaults(), min_cells: 0, n_top_genes: REFERENCE.top, ...options, batch_key: codes === null ? null : 'sample' };
   const shape = {
-    cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, labeling: codes === null ? null : { categories: BATCHES },
+    cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, log1p: null, labelings: { batches: codes === null ? null : { categories: BATCHES } },
     expression: { genes: matrix.genes, selected: matrix.genes, entries: matrix.byRows.indices.length, orientation: 'cells', holdsCounts, varAxis: 'var' },
   };
   const resolved = HVG.kernel.resolve(asked, shape);

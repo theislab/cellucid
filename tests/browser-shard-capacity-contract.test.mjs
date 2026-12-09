@@ -27,6 +27,12 @@
  * their plans, test for test, so a change of Playwright's sharding is
  * caught. A listing of each shard in a process of its own is too slow under
  * load (measured: 38_decisions_testing_and_hosted_runners.md).
+ *
+ * Each job's specs are listed in the environment its runner has, not this
+ * machine's: a test skipped where it is declared (a sample of the datasets
+ * not checked out, an interpreter not named) weighs nothing in Playwright's
+ * sharding, so a checkout of the datasets beside this one, or an interpreter
+ * named here, would move every boundary and the count with it.
  */
 
 // It lists the shards with Playwright, in child processes.
@@ -46,6 +52,7 @@ import {
   resolveBrowserShardLimits,
   shouldIsolateProcessIntensiveFiles,
 } from '../scripts/run-browser-shard-bounded.mjs';
+import { SIBLING_REPOSITORIES, siblingRoot } from '../scripts/shared-files.mjs';
 import { PINNED_PLAYWRIGHT_VERSION } from './helpers/shard-plan-reporter.mjs';
 import { readWorkflow } from './helpers/workflow.mjs';
 
@@ -63,12 +70,12 @@ const RUNNERS = ['Linux', 'macOS', 'Windows'];
  */
 const COUNTS_PAST = 8;
 
-/** Run Playwright's CLI on the repository; resolve its stdout. */
+/** Run Playwright's CLI on the repository in the environment `env`, whole; resolve its stdout. */
 function playwright(args, env) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [playwrightCli, 'test', ...args], {
       cwd: repositoryRoot,
-      env: { ...process.env, FORCE_COLOR: '0', ...env },
+      env: { ...env, FORCE_COLOR: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -107,8 +114,27 @@ function listedTests(report, testDir) {
 const sharesOf = total => Array.from({ length: total }, (_, at) => `${at + 1}/${total}`);
 
 /**
+ * The environment `job` lists its specs in on its runner: this machine's
+ * without any variable of Cellucid's but those the workflow and the job set,
+ * and every sibling repository the job does not check out absent (its
+ * variable naming a folder that does not exist, under `absent`).
+ */
+function runnerEnvironment(workflow, job, absent) {
+  const machine = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CELLUCID_')));
+  const checkedOut = new Set(job.steps
+    .filter(step => String(step.uses ?? '').startsWith('actions/checkout@') && typeof step.with?.repository === 'string')
+    .map(step => step.with.repository.split('/').at(-1)));
+  const siblings = Object.fromEntries(Object.entries(SIBLING_REPOSITORIES).map(([repository, variable]) => [
+    variable,
+    checkedOut.has(repository) ? siblingRoot(repository) ?? join(absent, repository) : join(absent, repository),
+  ]));
+  return { ...machine, ...siblings, ...workflow.env, ...job.env };
+}
+
+/**
  * A browser job of the workflow (read as YAML): its shards, its engines,
- * and the `CELLUCID_CONTROL_WALK` it runs with.
+ * the `CELLUCID_CONTROL_WALK` it runs with, and the environment its runner
+ * lists the specs in (given the folder siblings are absent under).
  */
 function browserJob(workflow, id) {
   const job = workflow.jobs[id];
@@ -119,7 +145,7 @@ function browserJob(workflow, id) {
     `the ${id} matrix lists its shards and engines, and its job sets CELLUCID_CONTROL_WALK`);
   const total = shards.length;
   assert.deepEqual(shards, sharesOf(total), `the ${id} shards are every share of one count`);
-  return { id, shards, total, projects, controlWalk };
+  return { id, shards, total, projects, controlWalk, environment: absent => runnerEnvironment(workflow, job, absent) };
 }
 
 const CONTROL_WALK_FILE = /[\\/]control-walk-\d+-of-\d+\.spec\.mjs$/;
@@ -131,7 +157,7 @@ const CONTROL_WALK_FILE = /[\\/]control-walk-\d+-of-\d+\.spec\.mjs$/;
  */
 async function planJob(job, totals, compared, cacheRoot) {
   const planFile = join(cacheRoot, `${job.id}.json`);
-  const environment = { PWTEST_CACHE_DIR: join(cacheRoot, 'cache'), CELLUCID_CONTROL_WALK: job.controlWalk };
+  const environment = { ...job.environment(join(cacheRoot, 'absent')), PWTEST_CACHE_DIR: join(cacheRoot, 'cache') };
   await playwright(['--list', `--reporter=${shardPlanReporter}`], {
     ...environment,
     CELLUCID_SHARD_PLAN_OUTPUT: planFile,

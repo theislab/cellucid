@@ -16,14 +16,26 @@
  * http(s) address. Rendered with markdown-it 3.0 (CommonMark, HTML on, link
  * validation off), generated texts yield no tag but p, code, pre, em, strong,
  * br, blockquote, lists, headings, hr and http(s) links.
+ *
+ * The one image it writes is a figure the replies show, as the file of its
+ * picture in the export's own archive (`figures/f3.jpg`), its text escaped:
+ * a conversation with figures exports as a ZIP of `conversation.md` and the
+ * pictures, never with a `figure:` address or a `data:` image.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { markdownInlineSafe, markdownSafe } from '../assets/js/app/agent/chat/export.js';
+import {
+  conversationArchive, conversationMarkdown, markdownInlineSafe, markdownSafe, shownFigures,
+} from '../assets/js/app/agent/chat/export.js';
+import { openZipArchive } from '../assets/js/formats/zip/index.js';
+import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
+import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 
 const FENCE_LINE = /^(`{3,})([\w+#.-]*)$/;
 const LINK = /^\[(?:[^\\[\]`<!~]|\\.)*\]\(https?:\/\/[^\s()<>\\`]+\)/;
+/** A figure's picture as the export writes it: inert text, and a file of its own archive. */
+const FIGURE_IMAGE = /^!\[(?:[^\\[\]`<!~]|\\.)*\]\(figures\/f[1-9][0-9]*\.jpg\)$/;
 
 /** Where `line` (outside a fence) leaves markup a renderer would read, or null. */
 function activeMarkupIn(line) {
@@ -67,6 +79,7 @@ function activeMarkup(text) {
       i = closing;
       continue;
     }
+    if (FIGURE_IMAGE.test(lines[i])) continue;
     const found = activeMarkupIn(lines[i]);
     if (found !== null) return `line ${i} (${JSON.stringify(lines[i])}): ${found}`;
   }
@@ -126,4 +139,88 @@ test('generated texts: nothing outside the export\'s own code and links can star
     assert.equal(activeMarkup(markdownSafe(text)), null, JSON.stringify(text));
     assert.equal(activeMarkup(markdownInlineSafe(text)), null, JSON.stringify(text));
   }
+});
+
+/** A figure's recipe as `figures.js` keeps it. */
+function recipe(step, params = { view: 'View 1' }) {
+  return {
+    tool: 'view.picture', params, of: { kind: 'view', view: 'View 1', label: 'View 1' }, kind: 'view', title: 'View 1',
+    size: { width: 800, height: 600 }, step, tracker: 't-1', state: {}, at: 0,
+  };
+}
+
+/** A conversation whose reply shows three figures (one twice), one id it never numbered, and one figure it does not show. */
+function conversationWithFigures() {
+  return {
+    id: 'c1', summary: null, received: [],
+    figures: [
+      { id: 'f1', recipe: recipe({ id: 's7', label: 'Leiden' }) },
+      { id: 'f2', recipe: recipe({ id: 's3', label: 'Colored by <b>x</b>' }, { view: 'View 2', width: 640, height: 480 }) },
+      { id: 'f3', recipe: recipe(null) },
+      { id: 'f4', recipe: recipe({ id: 's9', label: 'Never shown' }) },
+    ],
+    messages: [
+      { role: 'user', text: 'Cluster and show it.' },
+      {
+        role: 'assistant', agent: 'Claude', model: 'scripted', turn: 't1',
+        parts: [{ type: 'text', text: [
+          'Here it is:', '![UMAP by leiden](figure:f1)', 'and before:', '  ![before](figure:f2)',
+          '![again](figure:f1)', '![<img src=x onerror=alert(1)> \\` ~ (javascript:y)](figure:f3)', '![never given](figure:f9)', 'inline ![no](figure:f1) stays text', '```', '![code](figure:f1)', '```',
+        ].join('\n') }],
+      },
+    ],
+  };
+}
+
+const JPEG = Uint8Array.of(0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9);
+
+test('a figure a reply shows is written where it shows it: its picture\'s file and its recipe line, or why it was not drawn', async () => {
+  const conversation = conversationWithFigures();
+  assert.deepEqual(shownFigures(conversation).map(figure => figure.id), ['f1', 'f2', 'f3'], 'each shown figure once, in the order first shown');
+  const pictures = new Map([
+    ['f1', { bytes: JPEG, mimeType: 'image/jpeg' }],
+    ['f2', { reason: 'its step is no longer in this history', standing: 'gone' }],
+    ['f3', { bytes: JPEG, mimeType: 'image/jpeg' }],
+  ]);
+  const markdown = conversationMarkdown(conversation, { now: 0, pictures });
+  // Outside code, no image but a figure's file (`activeMarkup`): a figure address is left only as escaped text.
+  assert.equal(activeMarkup(markdown), null, markdown);
+  assert.doesNotMatch(markdown, /data:/);
+  assert.match(markdown, /\n!\[\\<img src=x onerror=alert\(1\)> \\\\\\` \\~ \(javascript:y\)\]\(figures\/f3\.jpg\)\n/, 'its caption is text');
+  assert.match(markdown, /\n!\[UMAP by leiden\]\(figures\/f1\.jpg\)\n\n\*Figure f1 · `view_picture \{"view":"View 1"\}` · after step 7 \(Leiden\)\*\n/);
+  assert.equal(markdown.match(/\(figures\/f1\.jpg\)/g).length, 2, 'shown twice, written twice, one file');
+  // Not drawn: its recipe line says why, and its step's label is text.
+  assert.match(markdown, /\*Figure f2, not drawn: its step is no longer in this history · `view_picture \{"view":"View 2","width":640,"height":480\}` · of step 3 \(Colored by \\<b>x\\<\/b>\)\*/);
+  assert.match(markdown, /\*Figure f3 · `view_picture \{"view":"View 1"\}` · drawn while the view changed\*/);
+  // An id the conversation never numbered, a figure inside a line or in code: the text written, as the chat shows it.
+  assert.match(markdown, /\\!\\\[never given\]\(figure:f9\)/);
+  assert.match(markdown, /inline \\!\\\[no\]\(figure:f1\) stays text/);
+  assert.match(markdown, /```\n!\[code\]\(figure:f1\)\n```/);
+  assert.doesNotMatch(markdown, /f4/, 'a figure no reply shows is not written');
+  // Without pictures (the export's words alone), every figure line is the text written.
+  assert.equal(activeMarkup(conversationMarkdown(conversation, { now: 0 })), null);
+});
+
+test('with pictures the export is a ZIP of conversation.md and figures/fN.jpg; without, one .md', async () => {
+  const conversation = conversationWithFigures();
+  const pictures = new Map([
+    ['f1', { bytes: JPEG, mimeType: 'image/jpeg' }],
+    ['f2', { reason: 'its step is no longer in this history', standing: 'gone' }],
+    ['f3', { bytes: Uint8Array.of(0xff, 0xd8, 0xff, 9), mimeType: 'image/jpeg' }],
+  ]);
+  const markdown = conversationMarkdown(conversation, { now: 0, pictures });
+  const zipped = await conversationArchive(markdown, pictures, 'cellucid-chat-x');
+  assert.equal(zipped.fileName, 'cellucid-chat-x.zip');
+  assert.equal(zipped.blob.type, 'application/zip');
+  const bytes = new Uint8Array(await zipped.blob.arrayBuffer());
+  const archive = await openZipArchive(createByteReader(bytesByteSource(bytes, { name: zipped.fileName })));
+  assert.deepEqual(archive.entries.map(entry => entry.path), ['conversation.md', 'figures/f1.jpg', 'figures/f3.jpg']);
+  assert.equal(new TextDecoder().decode(await archive.entry('conversation.md').read()), markdown);
+  assert.deepEqual(await archive.entry('figures/f1.jpg').read(), JPEG);
+  // Every file the Markdown names is in the archive.
+  for (const [, file] of markdown.matchAll(/\]\((figures\/[^)]+)\)/g)) assert.ok(archive.entry(file) !== null, file);
+
+  const plain = await conversationArchive(markdown, new Map([['f2', pictures.get('f2')]]), 'cellucid-chat-x');
+  assert.equal(plain.fileName, 'cellucid-chat-x.md');
+  assert.equal(await plain.blob.text(), markdown);
 });

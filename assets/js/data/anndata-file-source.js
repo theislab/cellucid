@@ -71,13 +71,15 @@ function releaseOpenCaches() {
 
 /**
  * The store-relative file map of one directory selection
- * (`<input webkitdirectory>`, or a dropped folder), keyed by path below the
- * selected root.
+ * (`<input webkitdirectory>`, a dropped folder, a kept folder read again),
+ * keyed by path below the selected root: what the reader opens for a folder
+ * of this computer, the page's (`loadFolder`) and a reference's
+ * (`app/compute/reference.js`).
  *
  * @param {FileList|File[]} fileList
  * @returns {{files: Map<string, File>, rootName: string}}
  */
-function folderSourceFromFileList(fileList) {
+export function folderSourceFromFileList(fileList) {
   if (!fileList || fileList.length === 0) {
     throw new Error('No files provided');
   }

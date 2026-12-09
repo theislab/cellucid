@@ -68,7 +68,8 @@ import { NO_DATASET_OPEN, noDatasetOpenTo } from '../../words/no-dataset.js';
  *   now?: () => number,
  *   chrome?: {capture: () => {pressed: Record<string, string>}},
  *   version?: () => string|null,
- * }} options - `chrome`: the page chrome saved states carry outside the history;
+ *   cellsNamed?: ((name: string, options: {signal: AbortSignal|null}) => Promise<ArrayLike<number>>)|null,
+ * }} options - `cellsNamed`: the open cells of the dataset shown with an obs name (`history.js`); `chrome`: the page chrome saved states carry outside the history;
  *   `version`: the Cellucid version that writes them; `header`: the open dataset's session header
  *   (`SessionSerializer.captureSessionHeader`); `loadSavedHistory`: load a saved
  *   history into the shown one (`SessionSerializer.loadSavedHistory`);
@@ -106,7 +107,7 @@ export function createDatasetHistories({
   dispatcher, domains, notifications, header, loadSavedHistory, openSavedState: openFromList,
   store = defaultHistoryStore(), now = () => Date.now(), chrome = null, version = () => pageVersion(), computedRefs = null,
   locks = globalThis.navigator?.locks ?? null,
-  reapplyMs = () => null,
+  reapplyMs = () => null, cellsNamed = null,
 }) {
   const pageChrome = () => chrome?.capture() ?? NO_PAGE_CHROME;
   /** What wrote a saved state: this page's version and catalog (null where the page names no version). */
@@ -252,6 +253,8 @@ export function createDatasetHistories({
         person: () => historySettings().personName,
         // What applying a step again in its place costs, where its action says so (a computation's landing).
         reapplyMs,
+        // The open cells of an obs name: a replay keeps a cell named so where one here has it.
+        cellsNamed,
       });
       let pending = false;
       const stop = history.subscribe(() => {

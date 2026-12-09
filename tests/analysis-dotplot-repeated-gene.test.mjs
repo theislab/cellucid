@@ -82,13 +82,16 @@ for (const layout of ['dot', 'matrix', 'violin']) {
           for (let a = 0; a < trace.x.length; a++) positions.add(`${trace.x[a]},${trace.y[d]}`);
         }
       } else {
-        const [trace] = traces;
-        trace.x.forEach((x, i) => positions.add(`${x},${trace.y[i]}`));
+        // The dots are drawn by the point layer from the positions the trace carries.
+        const { x, y } = traces[0]._cellucidPoints;
+        x.forEach((at, i) => positions.add(`${at},${y[i]}`));
       }
       assert.equal(positions.size, data.genes.length * data.groups.length);
-      // The row names sit on their rows.
-      const rowNames = plotted.annotations.filter(a => a.yref === 'y' && a.xref === 'paper' && a.x === 0);
-      assert.deepEqual(rowNames.map(a => a.y), (swap ? data.genes : data.groups).map((_, i) => i));
+      // Every row is named by its own tick.
+      const rowAxis = plotted.yaxis;
+      assert.deepEqual(rowAxis.tickvals, (swap ? data.genes : data.groups).map((_, i) => i));
+      assert.deepEqual(rowAxis.ticktext, swap ? ['Cyr61', 'Anxa2', 'Anxa2', 'Gsta3'] : data.groups);
+      assert.notEqual(rowAxis.showticklabels, false);
     });
   }
 }

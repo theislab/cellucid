@@ -89,8 +89,8 @@ function examplePasses(entry, slotEntries) {
   const sources = {};
   const passes = {};
   if (role === undefined) return { sources, passes };
-  const { matrix, orientation = BY_CELLS } = entry.arrays[role];
-  for (const [key, { genes }] of passGenesOf(entry)) {
+  for (const [key, { genes, matrix: of }] of passGenesOf(entry)) {
+    const { matrix, orientation = BY_CELLS } = entry.arrays[of];
     const positions = genes === null ? null : entry.arrays[genes]?.positions ?? null;
     const source = blocksOf(matrix, {
       orientation, genes: positions ?? undefined,
@@ -266,8 +266,10 @@ export async function runOnChain(entry, { slotEntries } = {}) {
           continue;
         }
         if (array === undefined) throw new Error(`${entry.method.id}: its example gives no array for the part '${fill.part}' of its input '${fill.role}'.`);
+        // An input of the reference is of its cells.
+        const cells = entry.method.inputs.find(input => input.role === fill.role)?.source === 'reference' ? entry.shape.reference.cells : entry.shape.cells;
         inputs[fill.input] = readsObsmRows(entry.method, fill)
-          ? (target, stop) => fillRowsBackwards(target, array, entry.shape.cells, stop)
+          ? (target, stop) => fillRowsBackwards(target, array, cells, stop)
           : (target, stop) => fillHandoff(target, array, stop);
         if (fill.part === 'positions') filled[fill.role] = { ...filled[fill.role], positions: array };
         const answer = entry.answers[fill.role]?.[fill.part];

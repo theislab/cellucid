@@ -65,7 +65,13 @@ keeps it; null removes a key), a MuData modality's `uns` keys removed
 (`modalityUns`, each null: an element of the modality the plan takes off),
 `uns['cellucid']` keys (checked against `CELLUCID_UNS_KEYS`, which
 holds `computed` and `analyses`; `priority` is the source's and is refused).
-Column kinds are `element-writer.js` `column()`'s.
+Column kinds are `element-writer.js` `column()`'s. An obs column a change
+renames is renamed in every record of the source's `uns['cellucid']` that
+names a column (`copy.js` `copyCellucidRecord`: the launch defaults'
+`obsKeys`, `totalCounts`' field, the columns of `outlierQuantiles['fields']`
+and `pulled`), as cellucid-python's and cellucid-r's applies rename them;
+`history_applied`, the log of what each apply wrote, is copied as written,
+and `computed` comes with the plan, its keys already renamed.
 
 Computed results are not changes: the copy is written from the reader's
 presented root, where the results mounted are elements beside the file's own

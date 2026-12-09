@@ -48,6 +48,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
+import { GeneRoute } from '../assets/js/app/analysis/data/gene-route.js';
 import { FRAME_BUDGET_MS, forgetGangWorkers, learnFromFrames, setPageDrawingProbe, taughtGangWorkers, watchFrames } from '../assets/js/app/worker-pool/frame-watch.js';
 import {
   COMPUTE_PART, STATED_PHASE_NS, STATED_WORKER_START_MS, chainTransport, forgetKernelRuns, measuredKernelRuns, openChain, passEntryNs, passIntakeNs, priceChain, runKernel,
@@ -992,6 +993,47 @@ test('the pool holds one gang at a time, sends tasks outside it first, and keeps
   assert.equal(pool.getStats().gangWorkers, 0);
   assert.throws(() => gang.ends[0].run({}, [], () => {}), /released/);
   (await pool.holdGang(3)).release();
+});
+
+test('a worker started in a closed gang\'s place gets each kept state once, as last given: a gene route opened while the gang closes reaches it once, and its genes arrive', async t => {
+  page(t, false);
+  // The reader's ends of the route, as the dataset's reader holds them, and what it delivers on each.
+  const readerEnds = [];
+  const dataLayer = {
+    deliversGenes: () => true,
+    async openGeneRoute(id, ports) {
+      ports.forEach((port, worker) => { readerEnds[worker] = { port, generation: 0 }; });
+    },
+    async replaceGeneRoutePort(id, worker, port, generation) {
+      readerEnds[worker] = { port, generation };
+    },
+    async closeGeneRoute() {},
+  };
+  const values = Float32Array.from({ length: 10 }, (_, i) => i);
+  let nextDelivery = 0;
+  /** A task whose genes come over the route to `worker`, delivered as the reader delivers them. */
+  const delivered = (route, worker) => {
+    const id = nextDelivery++;
+    readerEnds[worker].port.postMessage({ id, generation: readerEnds[worker].generation, values: values.slice() });
+    return getWorkerPool().executeOnWorker(worker, OperationType.COMPUTE_SUMMARY_STATISTICS, { delivery: { route: route.id, id, generation: route.generation(worker) } });
+  };
+  const pool = getWorkerPool();
+  const gang = await pool.holdGang(2);
+  // The route opens while the gang's workers are ended and started again: its port for each held slot waits for
+  // the new worker, and is the one that reaches it.
+  const [route] = await Promise.all([GeneRoute.open({ dataLayer, pool }), gang.restart(new Error('ended'))]);
+  for (const worker of [0, 1, 2]) {
+    assert.equal(route.generation(worker), readerEnds[worker].generation, `worker ${worker}: the page's generation is the reader's`);
+    assert.equal((await delivered(route, worker)).count, 10, `worker ${worker}: its genes arrive, not lost`);
+  }
+  // Ended again once the route is open: the new workers get the route again, a generation on, and its genes arrive.
+  await gang.restart(new Error('ended'));
+  for (const worker of [0, 1]) {
+    assert.equal(route.generation(worker), 1, `worker ${worker} is a generation on`);
+    assert.equal((await delivered(route, worker)).count, 10, `worker ${worker}: its genes arrive at the new generation`);
+  }
+  gang.release();
+  await route.close();
 });
 
 test('frames teach how many workers a gang takes: fewer after a long wait for a frame, by how long it was; one more after two chains without', t => {

@@ -6,7 +6,9 @@
  * ran: all of them, and each part of them (the gang's, `compute`; a pass's
  * reads in the reader's worker, `compute read matrix`), each at its own
  * most. A worker's part is the page's as `<worker>: <part>`: it counts by
- * its own name.
+ * its own name; one of another dataset's reader (a reference a run maps
+ * onto) by that reader's label, `reference: <part>`. A run that reads a
+ * reference is priced as its form prices it, the reference held open.
  *
  * Its frames run from the page at rest to the page at rest again
  * (`waitForPageAtRest`): a run is started on a page that is drawing nothing
@@ -53,6 +55,8 @@
  * the page they reach through `scope`, the page's global object unless a
  * test hands it a stand-in.
  */
+import { METHODS } from '../../../assets/js/app/compute/methods/index.js';
+import { readsAnotherDataset } from '../../../assets/js/app/compute/methods/define-method.js';
 import { waitForPageAtRest } from './dataset-ready.mjs';
 
 /**
@@ -84,7 +88,8 @@ export function installFrameWatch(_, scope = globalThis) {
             const top = [...(entry.scripts ?? [])].sort((a, b) => b.duration - a.duration)[0];
             mine.longFrames.push({
               at: entry.startTime, ms: entry.duration, blockingMs: entry.blockingDuration,
-              script: top === undefined ? null : `${Math.round(top.duration)} ms ${top.sourceFunctionName || top.invoker || ''} ${top.sourceURL ? top.sourceURL.split('/').pop() : ''}`.trim(),
+              // Where its script is: the file and the character the function starts at (a bundle's, its source map's).
+              script: top === undefined ? null : `${Math.round(top.duration)} ms ${top.sourceFunctionName || top.invoker || ''} ${top.sourceURL ? top.sourceURL.split('/').pop() : ''}${top.sourceCharPosition >= 0 ? `:${top.sourceCharPosition}` : ''}`.trim(),
             });
           }
         };
@@ -137,17 +142,37 @@ export function installFrameWatch(_, scope = globalThis) {
  * outcome is the search's answer. It waits for the run before to have left
  * the queue, so none of that run's events count in this one.
  *
- * @param {{type: string, params: Object, search?: Object|null}} request
+ * @param {{type: string, params: Object, search?: Object|null, opensReference?: boolean}} request - `opensReference`:
+ *   the method reads a reference dataset (the product's `readsAnotherDataset`), opened and held as its form holds it
  * @param {any} [scope] - The page's global object (a stand-in in tests)
  */
-export async function measureRun({ type, params, search = null }, scope = globalThis) {
+export async function measureRun({ type, params, search = null, opensReference = false }, scope = globalThis) {
   const watch = scope.__cellucidFrameWatch;
   if (watch.doing() !== null) throw new Error('A run\'s frames are still watched: end them first.');
   const compute = scope._cellucidCompute;
   await compute.queue.whenIdle();
-  const price = search === null ? await compute.priceRun(type, params) : await compute.search.price(type, params, search);
+  // A method that reads a reference is priced as its form prices it: with the reference it names held open, which
+  // its run then reads through (`app/compute/reference.js`); the opening is timed on its own, before Run.
+  let reference = null;
+  let referenceOpenMs = null;
+  if (opensReference) {
+    const opening = scope.performance.now();
+    reference = await compute.references.acquire({ ...params, type }, { origin: 'form' });
+    referenceOpenMs = scope.performance.now() - opening;
+  }
+  let price;
+  try {
+    price = search === null ? await compute.priceRun(type, params) : await compute.search.price(type, params, search);
+  } catch (error) {
+    reference?.release();
+    throw error;
+  }
   let countedBytes = 0;
-  /** By part, its numbering left out (`compute read matrix 3`): the most it counted. @type {Record<string, number>} */
+  /**
+   * By part, its numbering left out (`compute read matrix 3`): the most it counted. A part of a worker of the
+   * page's reader or of the gang is named as the page names it; one of another dataset's reader (a reference's) by
+   * that worker's label (`reference: compute read matrix`). @type {Record<string, number>}
+   */
   const countedParts = {};
   /** The longest one read of the memory model took: what the measurement's own sampling cost the page's thread. */
   let sampledMs = 0;
@@ -155,11 +180,12 @@ export async function measureRun({ type, params, search = null }, scope = global
     const began = scope.performance.now();
     let bytes = 0;
     for (const [counted, held] of Object.entries(scope._cellucidMemory().workingSet)) {
-      const part = counted.replace(/^worker-\d+: /, '');
+      // A worker's part is `<label>-<n>: <part>` (`data/memory-budget.js` `connectMemoryWorker`).
+      const [, label = 'worker', part] = /^(?:([a-z][a-z-]*)-\d+: )?(.*)$/s.exec(counted) ?? [];
       // A computation's parts are `compute` and `compute …`; the reader's `computed maps` are what it holds of results.
       if (part !== 'compute' && !part.startsWith('compute ')) continue;
       bytes += held;
-      const name = part.replace(/ \d+$/, '');
+      const name = `${label === 'worker' ? '' : `${label}: `}${part.replace(/ \d+$/, '')}`;
       countedParts[name] = Math.max(countedParts[name] ?? 0, held);
     }
     countedBytes = Math.max(countedBytes, bytes);
@@ -190,6 +216,7 @@ export async function measureRun({ type, params, search = null }, scope = global
     const ms = scope.performance.now() - startedAt;
     await compute.queue.whenIdle();
     return {
+      referenceOpenMs,
       price: { ms: price.ms, startMs: price.startMs, downloadBytes: price.downloadBytes, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, upTo: price.upTo, words: price.words, steps: price.steps },
       ms, countedBytes, countedParts, sampledMs, outcome,
       steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
@@ -200,6 +227,7 @@ export async function measureRun({ type, params, search = null }, scope = global
   } finally {
     offMemory();
     off();
+    reference?.release();
   }
 }
 
@@ -217,6 +245,19 @@ export function endFrames(_, scope = globalThis) {
 }
 
 /**
+ * Whether a run of the action `type` opens a dataset beside the one open: the product's own rule
+ * (`readsAnotherDataset`, a method with an option of kind `dataset`), not an option's name (`label-agreement`'s
+ * `reference` is a labeling of this dataset).
+ *
+ * @param {string} type
+ * @returns {boolean}
+ */
+export function opensReference(type) {
+  const method = METHODS.find(each => each.action === type);
+  return method !== undefined && readsAnotherDataset(method);
+}
+
+/**
  * Dispatch one Compute action in `page` and measure it (with `search`, the
  * search a gesture asks for it: `measureRun`): from the page at rest, to the
  * page at rest again once the run has landed.
@@ -229,7 +270,7 @@ export function endFrames(_, scope = globalThis) {
 export async function runMeasured(page, type, params, { search = null } = {}) {
   await waitForPageAtRest(page, { timeout: 240_000 });
   await page.evaluate(installFrameWatch, null);
-  const run = await page.evaluate(measureRun, { type, params, search });
+  const run = await page.evaluate(measureRun, { type, params, search, opensReference: opensReference(type) });
   await waitForPageAtRest(page, { timeout: 240_000 });
   return { ...run, ...await page.evaluate(endFrames, null) };
 }

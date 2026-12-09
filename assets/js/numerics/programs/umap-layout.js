@@ -20,9 +20,9 @@
  *   epoch n when `⌊n·w′⌋ > ⌊(n − 1)·w′⌋`: about `epochs · w′` times, as
  *   umap-learn's counters do. An entry under `max w / epochs` never fires.
  * - **A firing** gives its vertex the edge's pull twice (umap-learn applies
- *   an edge from each of its ends, moving both) and `negatives` pushes. All
- *   are computed from the position the vertex had before the firing and
- *   applied as their sum.
+ *   an edge from each of its ends, moving both; once in a transform, below)
+ *   and `negatives` pushes. All are computed from the position the vertex
+ *   had before the firing and applied as their sum.
  * - **Draws by position.** The vertex a push comes from is the next draw
  *   under the key of (seed, vertex, epoch): no generator is shared.
  * - **A power that is the same bits everywhere**: `det-math.js`'s
@@ -34,6 +34,25 @@
  * as umap-learn stretches every start. A row of the start with a value
  * that is not finite has no place, whichever program made the start: its
  * position is NaN throughout, and it moves no other vertex.
+ *
+ * **The transform** (`mode: 'transform'`) places new vertices onto an
+ * embedding that is already made, as umap-learn's `UMAP.transform` does
+ * (scanpy's `tl.ingest` calls it). The first `fixed` vertices are the
+ * embedding's, and `start` holds their positions alone, kept as they are:
+ * no stretch, or the new vertices would be placed on another scale than
+ * the one the curve `a`, `b` was fitted to. Their rows of the graph are
+ * empty; each later row holds a new vertex's entries to the fixed vertices
+ * (its neighbours among them and their weights). A new vertex starts at the
+ * weighted mean of its neighbours' positions, or at the position of one
+ * whose weight is 1 (a neighbour at distance 0), as umap-learn's
+ * `init_graph_transform` starts it; a neighbour that has no place adds
+ * nothing, and a vertex with no neighbour that has one has no place. An
+ * entry to another new vertex counts for nothing, here and after. Then
+ * the epochs move the new vertices only: an edge's other end does not move,
+ * so a firing gives its vertex the edge's pull once, and the pushes come
+ * from fixed vertices alone. umap-learn's transform starts its learning
+ * rate at a quarter of a layout's (`TRANSFORM_ALPHA`, which the caller
+ * hands over as `alpha`), for `TRANSFORM_EPOCHS` epochs.
  *
  * `umapCurve` gives `a` and `b` for a `min_dist` and a `spread`, as
  * umap-learn's `find_ab_params` does.
@@ -75,6 +94,24 @@ const B_MOST = 3.4;
 /** 2^-32: a 32-bit draw times it is a number of [0, 1). */
 const TWO_M32 = 2 ** -32;
 
+/** What the program does with its start: lay every vertex out, or place new vertices onto fixed ones. */
+const MODES = Object.freeze(['layout', 'transform']);
+
+/**
+ * The learning rate a transform's epochs start at: umap-learn's transform
+ * starts at a quarter of the model's (`initial_alpha / 4`), and scanpy's
+ * `tl.ingest` keeps umap-learn's default rate of 1.
+ */
+export const TRANSFORM_ALPHA = 0.25;
+
+/**
+ * The epochs a transform runs, at every size: umap-learn's transform runs
+ * 100 up to 10,000 new vertices and 30 above, and 100 placed new cells as
+ * well as 30 or better wherever both were measured, at a cost the rest of a
+ * mapping dwarfs (developer doc 40).
+ */
+export const TRANSFORM_EPOCHS = 100;
+
 /** @returns {never} */
 function refuse(words) {
   throw new RangeError(`Program 'umap-layout': ${words}`);
@@ -106,8 +143,8 @@ function vertexUnitOf(n) {
   return vertices;
 }
 
-/** The first vertex of unit `u` of an epoch; unit `u + 1`'s is past its last. */
-const vertexFirst = (S, u) => Math.min(S.n, u * S.vertexUnit);
+/** The first vertex of unit `u` of an epoch; unit `u + 1`'s is past its last. The units cover the vertices that move. */
+const vertexFirst = (S, u) => Math.min(S.n, S.first + u * S.vertexUnit);
 
 /** Points of the curve fit, and steps of it at most (umap-learn fits 300 points; the fit settles in tens of steps). */
 const CURVE_POINTS = 300;
@@ -183,12 +220,67 @@ export function umapCurve(spread, minDist) {
   return { a, b };
 }
 
+/** Of a transform's example: one entry in this many is too faint to fire in any run of a few epochs. */
+const EXAMPLE_FAINT_EVERY = 7;
+
+/**
+ * A transform's inputs for an example: `fixed` vertices placed in groups
+ * (`exampleLatent`), then `moved` new vertices, each near a fixed one and
+ * joined to its `k` nearest fixed vertices, nearest first, with the weight
+ * `exp(−d / σ)` of its distance (σ the row's mean distance), one entry in
+ * `EXAMPLE_FAINT_EVERY` (never a row's nearest) made too faint to fire. The
+ * first `exact` new vertices lie at a fixed vertex (a weight of 1); the
+ * last `alone` have no entry. `spare` more elements follow the entries,
+ * holding values no graph has: a program that read them would show it. The
+ * arithmetic is `det-math.js`'s, so every engine draws the same bytes.
+ *
+ * @param {{unit: () => number, below: (n: number) => number}} rng
+ * @param {{fixed: number, moved: number, dim: number, k: number, exact?: number, alone?: number, spare?: number}} of
+ * @returns {{start: Float32Array, indptr: Int32Array, indices: Int32Array, data: Float32Array}}
+ */
+export function exampleTransform(rng, { fixed, moved, dim, k, exact = 0, alone = 0, spare = 0 }) {
+  const start = exampleLatent(rng, fixed, dim);
+  const n = fixed + moved;
+  const joined = Math.min(k, fixed);
+  const indptr = new Int32Array(n + 1);
+  const indices = new Int32Array(moved * joined + spare).fill(-7);
+  const data = new Float32Array(moved * joined + spare).fill(NaN);
+  const distances = new Float64Array(fixed);
+  const order = Int32Array.from({ length: fixed }, (_, j) => j);
+  const point = new Float64Array(dim);
+  let entries = 0;
+  for (let q = 0; q < moved; q++) {
+    if (q < moved - alone) {
+      const near = rng.below(fixed);
+      for (let axis = 0; axis < dim; axis++) point[axis] = start[near * dim + axis] + (q < exact ? 0 : rng.unit() - 0.5);
+      for (let j = 0; j < fixed; j++) {
+        let d2 = 0;
+        for (let axis = 0; axis < dim; axis++) {
+          const delta = point[axis] - start[j * dim + axis];
+          d2 += delta * delta;
+        }
+        distances[j] = Math.sqrt(d2);
+      }
+      order.sort((left, right) => distances[left] - distances[right] || left - right);
+      let mean = 0;
+      for (let t = 0; t < joined; t++) mean += distances[order[t]] / joined;
+      for (let t = 0; t < joined; t++, entries++) {
+        indices[entries] = order[t];
+        const weight = mean > 0 ? exp(-distances[order[t]] / mean) : 1;
+        data[entries] = Math.fround(t > 0 && entries % EXAMPLE_FAINT_EVERY === 0 ? weight * 1e-4 : weight);
+      }
+    }
+    indptr[fixed + q + 1] = entries;
+  }
+  return { start, indptr, indices, data };
+}
+
 export const UMAP_LAYOUT = defineProgram({
   id: 'umap-layout',
   wasm: false,
 
   shape(params, lengths) {
-    const { dim, epochs, a, b, alpha, gamma, negatives, seed } = params;
+    const { dim, epochs, a, b, alpha, gamma, negatives, seed, mode = 'layout', fixed = 0 } = params;
     for (const [name, value, least] of /** @type {const} */ ([['epochs', epochs, 1], ['negatives', negatives, 0], ['seed', seed, 0]])) {
       if (!Number.isSafeInteger(value) || value < least) refuse(`${name} is ${String(value)}, not a whole number of ${least} or more.`);
     }
@@ -196,19 +288,38 @@ export const UMAP_LAYOUT = defineProgram({
     if (!(a > 0) || !Number.isFinite(a) || !(b > 0) || !(b <= B_MOST)) refuse(`the curve's a is ${String(a)} and b ${String(b)}: a is above 0, b above 0 and at most ${B_MOST}.`);
     if (!(alpha > 0) || !Number.isFinite(alpha)) refuse(`alpha is ${String(alpha)}, not a learning rate above 0.`);
     if (!(gamma >= 0) || !Number.isFinite(gamma)) refuse(`gamma is ${String(gamma)}, not a number of 0 or more.`);
+    if (!MODES.includes(mode)) refuse(`mode is ${String(mode)}, not one of ${MODES.join(' and ')}.`);
     const { n, entriesMost } = graphShapeOf('umap-layout', lengths);
-    if (lengths.start !== n * dim) refuse(`the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
+    const transform = mode === 'transform';
+    if (transform) {
+      if (!Number.isSafeInteger(fixed) || fixed < 1 || fixed > n) {
+        refuse(`a transform places vertices onto fixed ones: fixed is ${String(fixed)}, not a whole number from 1 to the graph's ${formatCountOf(n, 'vertex', 'vertices')}.`);
+      }
+    } else if (fixed !== 0) {
+      refuse(`a layout moves every vertex: fixed is ${String(fixed)}, and only a transform holds vertices fixed.`);
+    }
+    // A layout's start places every vertex; a transform's, the fixed ones alone.
+    const started = transform ? fixed : n;
+    if (lengths.start !== started * dim) {
+      refuse(`the start holds ${formatCountOf(lengths.start ?? 0, 'value')}, not ${dim} for each of the ${transform ? 'fixed' : 'graph\'s'} ${formatCountOf(started, 'vertex', 'vertices')}.`);
+    }
     const rowUnit = rowUnitOf(n);
-    const vertexUnit = vertexUnitOf(n);
+    // The epochs' units cover the vertices that move: a transform's after its fixed ones.
+    const first = transform ? fixed : 0;
+    const vertexUnit = vertexUnitOf(n - first);
     return {
       n, dim, epochs, entriesMost,
+      transform: transform ? 1 : 0, fixed, first,
+      // The vertices a push is drawn from, and how many times the rate a firing's pull moves its vertex by: both of an
+      // edge's ends move in a layout (umap-learn applies the edge from each), and only the new one in a transform.
+      pushFrom: transform ? fixed : n, pulls: transform ? 1 : 2,
       rowUnit, rowUnits: Math.ceil(n / rowUnit),
-      vertexUnit, vertexUnits: Math.ceil(n / vertexUnit),
+      vertexUnit, vertexUnits: Math.ceil((n - first) / vertexUnit),
     };
   },
 
   buffers: S => ({
-    start: { type: 'f32', length: S.n * S.dim, role: 'input', row: S.dim },
+    start: { type: 'f32', length: (S.transform ? S.fixed : S.n) * S.dim, role: 'input', row: S.dim },
     ...graphBuffers(S),
     pos0: { type: 'f32', length: S.n * S.dim, role: 'state' },
     pos1: { type: 'f32', length: S.n * S.dim, role: 'state' },
@@ -282,7 +393,77 @@ export const UMAP_LAYOUT = defineProgram({
       },
     },
 
-    // The graph's largest weight.
+    // A transform's start, a range of rows: a fixed row as the start holds it, in both snapshots (no epoch writes it); a
+    // new row at the position of its first neighbour of weight 1, else at its neighbours' mean weighted by their
+    // weights, over the neighbours that have a place and a weight above 0 (none: NaN throughout). Answers the new rows
+    // placed and the fixed rows placed.
+    transformStart: {
+      units: S => S.rowUnits,
+      scratch: [],
+      sends: S => (S.n + S.fixed) * S.dim * 4,
+      writes: (S, a, u, P, into) => {
+        const from = unitRowFirst(S, u);
+        into.write('pos0', from * S.dim, unitRowEnd(S, u) * S.dim);
+        if (from < S.fixed) into.write('pos1', from * S.dim, Math.min(unitRowEnd(S, u), S.fixed) * S.dim);
+      },
+      partial: 2,
+      run(c, u) {
+        const { dim, fixed } = c.S;
+        const { start, indptr, indices, data, pos0, pos1 } = c.v;
+        const three = dim === 3;
+        const from = unitRowFirst(c.S, u);
+        const to = unitRowEnd(c.S, u);
+        let placed = 0;
+        let fixedPlaced = 0;
+        for (let i = from; i < to; i++) {
+          const own = i * dim;
+          if (i < fixed) {
+            if (!rowFinite(start, i, dim)) {
+              pos0.fill(NaN, own, own + dim);
+              pos1.fill(NaN, own, own + dim);
+              continue;
+            }
+            fixedPlaced++;
+            for (let axis = 0; axis < dim; axis++) pos1[own + axis] = pos0[own + axis] = start[own + axis];
+            continue;
+          }
+          let weights = 0;
+          let x = 0;
+          let y = 0;
+          let z = 0;
+          let at = -1;
+          for (let e = indptr[i], end = indptr[i + 1]; e < end; e++) {
+            const j = indices[e];
+            const w = data[e];
+            if (!(w > 0) || !(j >= 0 && j < fixed) || !rowFinite(start, j, dim)) continue;
+            if (w === 1) {
+              at = j;
+              break;
+            }
+            weights += w;
+            x += w * start[j * dim];
+            y += w * start[j * dim + 1];
+            if (three) z += w * start[j * dim + 2];
+          }
+          if (at >= 0) {
+            for (let axis = 0; axis < dim; axis++) pos0[own + axis] = start[at * dim + axis];
+          } else if (weights > 0) {
+            pos0[own] = x / weights;
+            pos0[own + 1] = y / weights;
+            if (three) pos0[own + 2] = z / weights;
+          } else {
+            pos0.fill(NaN, own, own + dim);
+            continue;
+          }
+          placed++;
+        }
+        c.part[0] = placed;
+        c.part[1] = fixedPlaced;
+      },
+    },
+
+    // The graph's largest weight, over the entries that can fire (an entry to a vertex pushes cannot come from, a
+    // transform's new vertex, counts for nothing).
     weightMost: {
       units: S => S.vertexUnits,
       scratch: [],
@@ -294,12 +475,13 @@ export const UMAP_LAYOUT = defineProgram({
         for (let u = 0; u < units; u++) out[0] = Math.max(out[0], parts[u]);
       },
       run(c, u) {
-        const { indptr, data } = c.v;
+        const { indptr, indices, data } = c.v;
+        const { pushFrom } = c.S;
         const from = vertexFirst(c.S, u);
         const to = vertexFirst(c.S, u + 1);
         let most = 0;
         for (let e = indptr[from], end = indptr[to]; e < end; e++) {
-          if (data[e] > most) most = data[e];
+          if (data[e] > most && indices[e] >>> 0 < pushFrom) most = data[e];
         }
         c.part[0] = most;
       },
@@ -309,7 +491,7 @@ export const UMAP_LAYOUT = defineProgram({
     epoch: {
       units: S => S.vertexUnits,
       scratch: [],
-      sends: (S, b) => Math.max(b.pos0, b.pos1),
+      sends: S => (S.n - S.first) * S.dim * 4,
       weight: (S, a, u) => vertexFirst(S, u + 1) - vertexFirst(S, u),
       writes: (S, a, u, P, into) => into.write(a[0] & 1 ? 'pos1' : 'pos0', vertexFirst(S, u) * S.dim, vertexFirst(S, u + 1) * S.dim),
       partial: 1,
@@ -317,7 +499,7 @@ export const UMAP_LAYOUT = defineProgram({
         // Read by index: an engine compiles this loop far worse when the call's arguments are destructured.
         const epoch = call[0];
         const weightMost = call[1];
-        const { n, dim, epochs } = c.S;
+        const { dim, epochs, pushFrom, pulls } = c.S;
         const { a, b, alpha, gamma, negatives, seed } = c.params;
         const { indptr, indices, data } = c.v;
         const before = epoch & 1 ? c.v.pos0 : c.v.pos1;
@@ -327,6 +509,7 @@ export const UMAP_LAYOUT = defineProgram({
         const three = dim === 3;
         // The learning rate of this epoch. Times an `alpha` of 1 it is the same double as without it.
         const rate = alpha * (1 - epoch / epochs);
+        const pullSize = pulls * rate;
         const perWeight = weightMost > 0 ? 1 / weightMost : 0;
         const least = 1 / epochs;
         const pull = -2 * a * b;
@@ -342,7 +525,7 @@ export const UMAP_LAYOUT = defineProgram({
           let drawn = 0;
           for (let e = indptr[v], end = indptr[v + 1]; e < end; e++) {
             const w = data[e] * perWeight;
-            if (w < least || Math.floor(epoch * w) <= Math.floor(earlier * w)) continue;
+            if (w < least || Math.floor(epoch * w) <= Math.floor(earlier * w) || indices[e] >>> 0 >= pushFrom) continue;
             fired++;
             let sx = 0;
             let sy = 0;
@@ -359,7 +542,7 @@ export const UMAP_LAYOUT = defineProgram({
                 h ^= h >>> 13;
                 h = Math.imul(h, 0xc2b2ae35);
                 h ^= h >>> 16;
-                other = Math.floor((h >>> 0) * n * TWO_M32);
+                other = Math.floor((h >>> 0) * pushFrom * TWO_M32);
                 if (other === v) continue;
               }
               const there = other * dim;
@@ -383,7 +566,7 @@ export const UMAP_LAYOUT = defineProgram({
               let size;
               if (step === 0) {
                 force = (pull * power) / (d2 * (a * power + 1));
-                size = 2 * rate;
+                size = pullSize;
               } else {
                 force = push / ((0.001 + d2) * (a * power + 1));
                 size = rate;
@@ -411,29 +594,43 @@ export const UMAP_LAYOUT = defineProgram({
   },
 
   *plan(S) {
-    const extremes = yield ['extent'];
-    const placed = extremes[0];
-    // A dimension every placed cell has one value in (or no placed cell) is put at 0.
-    const stretch = [];
-    for (let axis = 0; axis < 3; axis++) {
-      const low = extremes[1 + 2 * axis];
-      const high = extremes[2 + 2 * axis];
-      stretch.push(high > low ? low : 0, high > low ? START_SPAN / (high - low) : 0);
+    // A layout's vertices placed, or a transform's new vertices placed and its fixed ones that have a place.
+    let placed;
+    let fixedPlaced = 0;
+    if (S.transform) {
+      const started = yield ['transformStart'];
+      placed = started[0];
+      fixedPlaced = started[1];
+    } else {
+      const extremes = yield ['extent'];
+      placed = extremes[0];
+      // A dimension every placed cell has one value in (or no placed cell) is put at 0.
+      const stretch = [];
+      for (let axis = 0; axis < 3; axis++) {
+        const low = extremes[1 + 2 * axis];
+        const high = extremes[2 + 2 * axis];
+        stretch.push(high > low ? low : 0, high > low ? START_SPAN / (high - low) : 0);
+      }
+      yield ['stretch', ...stretch];
     }
-    yield ['stretch', ...stretch];
     const weightMost = (yield ['weightMost'])[0];
     let firings = 0;
     for (let epoch = 1; epoch < S.epochs; epoch++) firings += (yield ['epoch', epoch, weightMost])[0];
-    return { summary: { vertices: S.n, placed, nonFinite: S.n - placed, epochs: S.epochs, firings, weightMost } };
+    if (!S.transform) return { summary: { vertices: S.n, placed, nonFinite: S.n - placed, epochs: S.epochs, firings, weightMost } };
+    // A transform's counts are of the vertices it places; the fixed ones are counted apart.
+    const moved = S.n - S.fixed;
+    return {
+      summary: { vertices: moved, placed, nonFinite: moved - placed, fixed: S.fixed, fixedNonFinite: S.fixed - fixedPlaced, epochs: S.epochs, firings, weightMost },
+    };
   },
 
-  // The start in its values; the epochs in entries scanned.
+  // The start in its values (a transform's: its rows' values and its entries'); the epochs in entries scanned.
   work: S => [
-    { phase: 'extent', count: S.n * S.dim, calls: 1 },
-    { phase: 'stretch', count: S.n * S.dim, calls: 1 },
+    ...(S.transform
+      ? [{ phase: 'transformStart', count: S.n * S.dim + S.entriesMost, calls: 1 }]
+      : [{ phase: 'extent', count: S.n * S.dim, calls: 1 }, { phase: 'stretch', count: S.n * S.dim, calls: 1 }]),
     { phase: 'weightMost', count: S.entriesMost, calls: 1 },
     { phase: 'epoch', count: (S.epochs - 1) * S.entriesMost, calls: Math.max(0, S.epochs - 1) },
-
   ],
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
@@ -441,10 +638,11 @@ export const UMAP_LAYOUT = defineProgram({
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
   // own; the extent, one more read of what the stretch reads, the stretch's (developer doc 40). The first run's own
-  // rates take their place. Handed over, an epoch also costs what its positions take to reach the other workers.
+  // rates take their place. Handed over, an epoch also costs what its positions take to reach the other workers. A
+  // transform's start: its own run at Suo's size (developer doc 40).
   rates: {
-    shared: { extent: 87, stretch: 87, weightMost: 7.4, epoch: 76 },
-    handed: { extent: 110, stretch: 110, weightMost: 10, epoch: 110 },
+    shared: { extent: 87, stretch: 87, transformStart: 33, weightMost: 7.4, epoch: 76 },
+    handed: { extent: 110, stretch: 110, transformStart: 61, weightMost: 10, epoch: 110 },
   },
 
   examples: [
@@ -496,6 +694,27 @@ export const UMAP_LAYOUT = defineProgram({
       name: 'no vertex',
       params: { dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: 1, gamma: 1, negatives: 5, seed: 0 },
       inputs: () => ({ start: new Float32Array(0), indptr: new Int32Array(1), indices: new Int32Array(0), data: new Float32Array(0) }),
+    },
+    {
+      name: 'a transform in two dimensions: new vertices onto fixed ones, one at a fixed vertex, one joined to none, spare room after the entries',
+      params: { mode: 'transform', fixed: 300, dim: 2, epochs: 12, a: 0.5830300205483709, b: 1.334166992455648, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0 },
+      inputs: rng => exampleTransform(rng, { fixed: 300, moved: 170, dim: 2, k: 10, exact: 1, alone: 1, spare: 9 }),
+    },
+    {
+      name: 'a transform in three dimensions, fixed vertices that have no place, a new vertex whose every neighbour has none',
+      params: { mode: 'transform', fixed: 220, dim: 3, epochs: 9, a: 1.5769434601962196, b: 0.8950608779914887, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 3, seed: 7 },
+      inputs: rng => {
+        const inputs = exampleTransform(rng, { fixed: 220, moved: 95, dim: 3, k: 6 });
+        // Every neighbour of the first new vertex, and one more fixed vertex, have no place.
+        for (let e = inputs.indptr[220]; e < inputs.indptr[221]; e++) inputs.start[inputs.indices[e] * 3 + 1] = NaN;
+        inputs.start[3 * 219] = Infinity;
+        return inputs;
+      },
+    },
+    {
+      name: 'a transform with no new vertex: the fixed vertices as they are',
+      params: { mode: 'transform', fixed: 40, dim: 2, epochs: 5, a: 0.5830300205483709, b: 1.334166992455648, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0 },
+      inputs: rng => exampleTransform(rng, { fixed: 40, moved: 0, dim: 2, k: 5 }),
     },
   ],
 });

@@ -30,12 +30,14 @@ import { agentDataStore, createShapeTracker, setShapeTracker } from './data-scop
  *   viewer: {onPresentedLayoutChange: Function},
  *   actions: object,
  *   state?: object|null,
+ *   computed: {subscribe: (listener: () => void) => () => void},
  *   notify: (sentence: string) => void,
  * }} options - `dom`: `dom-cache.js` `agent` (with the Agents panel's permissions line,
  *   `connectPermissionsSummary` and `connectPermissionsChange`, when the page has it);
- *   `state`: the page's data state, whose highlighted cells the chat can attach
+ *   `state`: the page's data state, whose highlighted cells the chat can attach;
+ *   `computed`: the page's computed data, whose mounts the chat's figure cards follow
  */
-export function initAgents({ dom, viewer, actions, state = null, notify }) {
+export function initAgents({ dom, viewer, actions, state = null, computed, notify }) {
   const dock = initAgentDock({ dock: dom.dock, grip: dom.dockGrip, sidebar: dom.dock.ownerDocument.getElementById('sidebar'), viewer });
   const dataStore = agentDataStore();
   // Which groups and fields an agent shaped by naming cells, for the tool call's guard.
@@ -50,7 +52,7 @@ export function initAgents({ dom, viewer, actions, state = null, notify }) {
   });
   let chat = null;
   try {
-    chat = initAgentChat({ dom, actions, presence, selection: createSelectionSource(state), opensAsSide: dock.opensAsSide });
+    chat = initAgentChat({ dom, actions, presence, computed, selection: createSelectionSource(state), opensAsSide: dock.opensAsSide });
   } catch (error) {
     console.error('[agents] the chat bar could not start', error);
     for (const part of [dom.toggle, dom.panel]) if (part instanceof HTMLElement) part.hidden = true;

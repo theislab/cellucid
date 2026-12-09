@@ -50,7 +50,9 @@ const PYTHON_SOURCE = path.join(
 );
 
 // The notebook side: a viewer of 60 cells in three clusters (a script's
-// AnnDataViewer, its page this checkout's app), published to agents.
+// AnnDataViewer, its page this checkout's app), published to agents. It
+// serves on a port the system picks, so no other run holds it; its address is
+// its one JSON line among whatever the viewer prints for the person.
 const HOST = `
 import json, sys
 import anndata as ad, numpy as np, pandas as pd
@@ -63,7 +65,7 @@ adata = ad.AnnData(
     var=pd.DataFrame(index=["g1", "g2", "g3"]),
     obsm={"X_umap": rng.random((60, 2), dtype=np.float32)},
 )
-viewer = jupyter.AnnDataViewer(adata, auto_open=False, dataset_name="Local agents", dataset_id="local-agents",
+viewer = jupyter.AnnDataViewer(adata, port=0, auto_open=False, dataset_name="Local agents", dataset_id="local-agents",
                                web_source_url=sys.argv[1], web_cache_dir=sys.argv[2])
 print(json.dumps({"url": viewer.viewer_url}), flush=True)
 try:
@@ -74,15 +76,34 @@ finally:
 
 test.skip(PYTHON === null, 'CELLUCID_PYTHON names no interpreter for the viewer and cellucid mcp');
 
-/** One process, its stdout read line by line as JSON. */
-function start(args, env) {
+/**
+ * One process, its stdout read line by line as JSON messages. `console`: its
+ * stdout is also a console the person reads (a notebook-like process, where
+ * the viewer prints its notices), so a line that is no JSON is kept as text;
+ * otherwise (`cellucid mcp`, whose stdout is the MCP channel alone) such a
+ * line is a broken channel, and every wait fails with it.
+ */
+function start(args, env, { console = false } = {}) {
   const child = spawn(PYTHON, args, { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
+  const printed = [];
+  let broken = null;
   const messages = [];
   const waiters = [];
   createInterface({ input: child.stdout }).on('line', line => {
-    const message = JSON.parse(line);
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      if (console) {
+        printed.push(line);
+        return;
+      }
+      broken = new Error(`a line on its stdout is no JSON message: ${JSON.stringify(line)}; stderr: ${stderr}`);
+      for (const waiter of waiters.splice(0)) waiter.reject(broken);
+      return;
+    }
     const index = waiters.findIndex(waiter => waiter.match(message));
     if (index === -1) messages.push(message);
     else waiters.splice(index, 1)[0].resolve(message);
@@ -94,14 +115,15 @@ function start(args, env) {
     next(match = () => true, timeout = 60_000) {
       const index = messages.findIndex(match);
       if (index !== -1) return Promise.resolve(messages.splice(index, 1)[0]);
+      if (broken !== null) return Promise.reject(broken);
       return new Promise((resolve, reject) => {
-        const waiter = { match, resolve };
+        const waiter = { match, resolve, reject };
         waiters.push(waiter);
         setTimeout(() => {
           const at = waiters.indexOf(waiter);
           if (at !== -1) {
             waiters.splice(at, 1);
-            reject(new Error(`no message in ${timeout} ms; stderr: ${stderr}`));
+            reject(new Error(`no message in ${timeout} ms; printed: ${JSON.stringify(printed)}; stderr: ${stderr}`));
           }
         }, timeout);
       });
@@ -119,7 +141,7 @@ test('an agent app drives a notebook viewer through cellucid mcp: steps, Undo tu
     PYTHONPATH: [PYTHON_SOURCE, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter),
   };
   // The viewer serves this checkout's app (its asset inventory, as www.cellucid.com publishes it).
-  const host = start(['-c', HOST, APP_ORIGIN, path.join(agents, 'web')], env);
+  const host = start(['-c', HOST, APP_ORIGIN, path.join(agents, 'web')], env, { console: true });
   let app = null;
   try {
     const { url } = await host.next(() => true, 120_000);

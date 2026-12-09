@@ -9,7 +9,8 @@
  * - **G groups are G runs**: each group's scores, loadings and variances are
  *   those of a run over its own cells and genes alone, to 1e-10 (the sums
  *   over cells fold the same cells in other grains, so the last bits move);
- *   its signs, ranks and cells left out are the same.
+ *   its genes' means and divisors bit for bit (each one sum over its cells
+ *   in pass order); its signs, ranks and cells left out are the same.
  * - **What a group does not hold** is no number: a cell of no group, a
  *   component past a group's own; and a run whose groups do not fit the
  *   stream is refused by name.
@@ -102,7 +103,7 @@ function groupAlone(example, given, g) {
   };
 }
 
-test('pca-krylov: G groups are G runs, each over its own cells and genes alone, to 1e-10; signs, ranks and the cells left out the same', () => {
+test('pca-krylov: G groups are G runs, each over its own cells and genes alone, to 1e-10, its means and divisors bit for bit; signs, ranks and the cells left out the same', () => {
   for (const start of ['norm values in three groups', 'stored values in two groups']) {
     const example = exampleNamed(start);
     const given = example.inputs(makeStream(1));
@@ -135,6 +136,15 @@ test('pca-krylov: G groups are G runs, each over its own cells and genes alone, 
           }
         });
         for (let i = 0; i < genes; i++) for (let j = 0; j < kg; j++) near(run.outputs.loadings[(g * Gp + i) * k + j], own.outputs.loadings[i * kg + j], `gene ${i}'s loading ${j + 1}`);
+        // Each gene's moments are summed over the group's cells alone, in pass order: its mean and divisor are the run
+        // alone's bits, laid as its loadings' rows, and none past its genes.
+        const scaled = example.params.scale === true;
+        for (let i = 0; i < Gp; i++) {
+          const expected = i < genes ? [own.outputs.means[i], scaled ? own.outputs.stds[i] : undefined] : [NaN, scaled ? NaN : undefined];
+          assert.ok(Object.is(run.outputs.means[g * Gp + i], expected[0]), `${label}: gene ${i}'s mean is ${run.outputs.means[g * Gp + i]}, alone ${expected[0]}`);
+          if (scaled) assert.ok(Object.is(run.outputs.stds[g * Gp + i], expected[1]), `${label}: gene ${i}'s divisor is ${run.outputs.stds[g * Gp + i]}, alone ${expected[1]}`);
+        }
+        if (!scaled) assert.equal(run.outputs.stds.length, 0, `${label}: no divisor unless scaled`);
         for (let j = 0; j < k; j++) {
           if (j >= kg) {
             assert.ok(Number.isNaN(run.outputs.variance[g * k + j]) && Number.isNaN(run.outputs.ratio[g * k + j]), `${label}: component ${j + 1}, past the group's`);

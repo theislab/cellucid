@@ -1,6 +1,6 @@
 {
   "about": "What reading and applying history-golden-mudata.cellucid-session must give (scripts/generate-history-golden.mjs).",
-  "sha256": "126428814c76afe9920a6245ab8ed078171cc348210c49365dcc73bba4a042bc",
+  "sha256": "5e1fcae8fa0d27eb6efdb78c4a2bd6b44502a22b298bd009344e8b2c91c22c47",
   "dataset": {
     "id": "history_golden_mudata",
     "name": "History golden MuData",
@@ -52221,7 +52221,7 @@
     "created_at": "2026-11-04T12:00:00.000Z",
     "app": {
       "version": "0.9.6",
-      "catalog": "c431bae9a63ff0d077b4f670d980c299f3994ecce87aea9c103047d8d2237d1a"
+      "catalog": "f1878f8543b46856f249df16a6750e71829bc46093a5c80c413b0be7c58bd9f9"
     },
     "scope": {
       "trackers": [
@@ -52496,7 +52496,8 @@
           ]
         }
       ],
-      "conversations": []
+      "conversations": [],
+      "figures": []
     }
   ],
   "apply": {
@@ -68368,6 +68369,53 @@
         "modality": "rna",
         "structure": "uns.decomposition",
         "value": {
+          "mean": {
+            "shape": [
+              40
+            ],
+            "values": [
+              6.022809982299805,
+              4.057071685791016,
+              5.494750499725342,
+              3.565459728240967,
+              3.4952445030212402,
+              5.606092929840088,
+              5.89016056060791,
+              4.120114326477051,
+              3.8389155864715576,
+              4.679953098297119,
+              4.058431148529053,
+              3.8480007648468018,
+              5.456070899963379,
+              5.3854899406433105,
+              5.536711692810059,
+              4.017889499664307,
+              4.767521858215332,
+              3.692652940750122,
+              1.9779448509216309,
+              4.197999477386475,
+              2.380449056625366,
+              3.191240072250366,
+              3.7043752670288086,
+              2.661067247390747,
+              2.7771031856536865,
+              4.980632781982422,
+              2.8934743404388428,
+              2.8996572494506836,
+              4.083110809326172,
+              5.013251781463623,
+              3.5294575691223145,
+              5.134145259857178,
+              1.5242050886154175,
+              5.0215983390808105,
+              2.74415922164917,
+              4.565405368804932,
+              4.5381388664245605,
+              3.865971088409424,
+              4.285275459289551,
+              0
+            ]
+          },
           "params": {
             "mask_var": null,
             "use_highly_variable": false,
@@ -70138,7 +70186,8 @@
           "rna:var/pct_dropout_by_counts",
           "rna:var/total_counts",
           "rna:var/log1p_total_counts"
-        ]
+        ],
+        "follows": []
       },
       {
         "id": "250457715156285ddf4641f684da56e53967446b7fe9d70fe4cf1b8650fad55c",
@@ -70194,7 +70243,8 @@
           "rna:obsm/X_pca",
           "rna:varm/PCs",
           "rna:uns/pca"
-        ]
+        ],
+        "follows": []
       },
       {
         "id": "76ffca7593fda7056a1a29e26fb26ae974be70efe7f051b6c018f5cc9d79209e",
@@ -70253,7 +70303,8 @@
           "adt:var/dispersions",
           "adt:var/dispersions_norm",
           "adt:uns/hvg"
-        ]
+        ],
+        "follows": []
       },
       {
         "id": "aed7e25abc8791e3fa89937a8c8b2c3401d33c2c11eb357f7ac6ede930bed9ac",
@@ -70294,7 +70345,8 @@
           "obsp/distances",
           "obsp/connectivities",
           "uns/neighbors"
-        ]
+        ],
+        "follows": []
       },
       {
         "id": "3452da434ac8ac6b956c3242fddae1727742435257e58de07a9e7cc5b875c23f",
@@ -70346,6 +70398,26 @@
         "keys": [
           "rna:uns/paga",
           "rna:uns/cell_type_sizes"
+        ],
+        "follows": [
+          {
+            "key": "rna:uns/paga",
+            "groups": "cell_type",
+            "categories": [
+              "B cell",
+              "T cell",
+              "NK cell"
+            ]
+          },
+          {
+            "key": "rna:uns/cell_type_sizes",
+            "groups": "cell_type",
+            "categories": [
+              "B cell",
+              "T cell",
+              "NK cell"
+            ]
+          }
         ]
       }
     ]

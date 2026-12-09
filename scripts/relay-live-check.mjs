@@ -63,6 +63,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { browserLaunchOptions } from './lib/browser-launch.mjs';
 import { plainText, resultDataOf } from '../assets/js/app/agent/bridge/mcp-content.js';
+import { VIEW_APP } from '../assets/js/app/agent/bridge/relay-protocol.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -386,8 +387,8 @@ async function main() {
       for (const name of ['dataset_open', 'datasets_list', 'view_picture', 'cellucid_status', 'color_by', 'history_get']) {
         must(toolNames.includes(name), `no ${name}`);
       }
-      const card = answer.result.tools.filter(tool => tool._meta?.ui?.resourceUri === 'ui://cellucid/view').map(tool => tool.name);
-      must(card.join() === 'dataset_open,view_picture', `card tools: ${card}`);
+      const card = answer.result.tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_APP.uri).map(tool => tool.name).sort();
+      must(card.join() === [...VIEW_APP.tools].sort().join(), `card tools: ${card}`);
       return `${toolNames.length} tools in ${Math.round(ms)} ms; the card on ${card.join(', ')}`;
     });
 

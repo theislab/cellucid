@@ -59,11 +59,11 @@ import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { formatBytes } from '../assets/js/utils/format-units.js';
 import { holdMachine } from '../assets/js/utils/machine.js';
-import { computeReferencePath, embeddingsRead, recipeAt, referenceTarget, renderComputeReference } from '../scripts/generate-compute-reference.mjs';
+import { computeReferencePath, embeddingsRead, recipeAt, referenceRead, referenceTarget, renderComputeReference } from '../scripts/generate-compute-reference.mjs';
 import { sortedKeys } from '../scripts/generate-action-catalog.mjs';
 import { codeDigest, computeKind, computeMethods, kernelModule, keptCodeClosure, keptKinds, sourceClosure } from '../scripts/kept-code-fingerprints.mjs';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
-import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
+import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 
 /** The orders a ranked gene list is sorted in, by each of its statistics (`diagnostics.js` `rankedGenes`). */
 const RANK_ORDERS = Object.freeze(['descending', 'ascending']);
@@ -97,6 +97,7 @@ function otherValue(entry) {
     case 'segmented': return entry.choices.find(choice => choice.value !== entry.default).value;
     case 'flags': return entry.default.length === entry.choices.length ? [] : entry.choices.map(choice => choice.value);
     case 'cells': return 'visible';
+    case 'dataset': return 'another dataset';
     case 'latent': return 'X_other';
     case 'embedding': return 'X_tsne';
     case 'graph': return 'other_graph';
@@ -158,16 +159,26 @@ const SHAPES = [800, 40_000].flatMap(cells => [true, false].flatMap(holdsCounts 
 const readsLabeling = (method, input) => input.kind === 'labeling'
   && (input.makes !== null || method.options.entry(input.option).required === true || method.options.entry(input.option).automatic === 'cluster');
 
+/** `shape` with each labeling `method` reads told by its input's role (`shape.labelings`, as the plan tells it): `labeling(input)`. */
+const withLabelings = (method, shape, labeling) => ({
+  ...shape,
+  labelings: Object.fromEntries(method.inputs.filter(input => input.kind === 'labeling').map(input => [input.role, labeling(input)])),
+});
+
 /**
  * What the plan of `method` hands its kernel at a shape and the options
  * `asked` (its defaults where none are given): the shape, the embeddings it
- * reads (`embeddingsRead`), and the labeling it groups the cells by where it
- * always reads one (`readsLabeling`), of 4 categories.
+ * reads (`embeddingsRead`), and each labeling by its role: of 4 categories
+ * where it always reads one (`readsLabeling`), else none.
  */
 const shapeFor = (method, stated, asked = method.options.defaults()) => {
   const { embedding: layout, ...rest } = stated;
-  const shape = method.inputs.some(input => input.kind === 'embedding') ? { ...rest, embeddings: embeddingsRead(method, asked, layout) } : rest;
-  const grouped = method.inputs.some(input => readsLabeling(method, input)) ? { ...shape, labeling: { key: 'clusters', categories: 4 } } : shape;
+  const read = method.inputs.some(input => input.kind === 'embedding') ? { ...rest, embeddings: embeddingsRead(method, asked, layout) } : rest;
+  // A method that reads another dataset is told of it too.
+  const shape = { ...read, ...referenceRead(method, asked, read, { labeling: { key: 'clusters', categories: 4 } }) };
+  const grouped = method.inputs.some(input => input.kind === 'labeling')
+    ? withLabelings(method, shape, input => (readsLabeling(method, input) ? { key: 'clusters', categories: 4 } : null))
+    : shape;
   const lists = method.inputs.filter(input => input.kind === 'geneList');
   if (lists.length === 0) return grouped;
   // Each gene list placed as the plan places one of 50 genes it found, its entries the cells' share of them.
@@ -227,7 +238,9 @@ function passesAt(method, resolved, shape, { fetched = false } = {}) {
   };
   const selection = method.inputs.find(input => input.kind === 'genes' || input.kind === 'geneList');
   const inputs = Object.fromEntries(method.inputs.map(input => [input.role, { key: input.kind === 'genes' ? 'highly_variable' : null }]));
-  return passesOf({ method, resolved, shape, inputs, facts, selection: selection === undefined ? null : { role: selection.role, facts, fed: false } });
+  // A matrix of the reference is of the reference's facts: a stated reference is of the shape's size.
+  const sources = method.inputs.some(input => input.source === 'reference') ? { reference: { facts, selection: null } } : undefined;
+  return passesOf({ method, resolved, shape, inputs, facts, sources, selection: selection === undefined ? null : { role: selection.role, facts, fed: false } });
 }
 
 /**
@@ -627,10 +640,11 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
       const superset = supersetOf(method, { ...defaults, ...resolved.params });
       for (const role of Object.keys(own.gives)) if (!superset.some(output => output.role === role)) gaps.push(`${method.id}: its chain gives '${role}', which is no output of it`);
       if (method.kernel.sizedBy !== undefined) {
-        gaps.push(...sizedGaps(method, defaults, { ...shape, labeling: null }));
+        const ungrouped = withLabelings(method, shape, () => null);
+        gaps.push(...sizedGaps(method, defaults, ungrouped));
         // Grouped by a labeling it is sized by, where one is named.
         for (const input of method.inputs.filter(each => each.kind === 'labeling' && method.kernel.sizedBy.roles.includes(each.role))) {
-          gaps.push(...sizedGaps(method, { ...defaults, [input.option]: 'sample' }, { ...shape, labeling: { key: 'sample', categories: 4 } }));
+          gaps.push(...sizedGaps(method, { ...defaults, [input.option]: 'sample' }, { ...ungrouped, labelings: { ...ungrouped.labelings, [input.role]: { key: 'sample', categories: 4 } } }));
         }
       }
     }
@@ -660,8 +674,9 @@ function sizedGaps(method, asked, shape) {
     const entry = method.options.entry(input.option);
     // Nothing named that reads nothing (None, one that must be named, an explicit none), or a field left to Automatic
     // where the shape groups no cells.
-    const none = value === false || (value === null && (input.kind !== 'labeling' || entry.automatic === 'none' || entry.required === true || shape.labeling === null));
-    return none ? null : Int32Array.from({ length: shape.cells }, (_, cell) => cell % (shape.labeling?.categories ?? 4));
+    const labeling = shape.labelings?.[input.role] ?? null;
+    const none = value === false || (value === null && (input.kind !== 'labeling' || entry.automatic === 'none' || entry.required === true || labeling === null));
+    return none ? null : Int32Array.from({ length: shape.cells }, (_, cell) => cell % (labeling?.categories ?? 4));
   };
   const read = Object.fromEntries(method.kernel.sizedBy.roles.map(role => {
     const input = method.inputs.find(each => each.role === role);
@@ -719,7 +734,7 @@ function madeFirstGaps(method) {
       continue;
     }
     // What the run makes is linked: a graph so made has no size handed over, a labeling no categories known yet.
-    const fed = input.kind === 'graph' ? { ...shape, entriesMost: null } : input.kind === 'labeling' ? { ...shape, labeling: { ...shape.labeling, categories: null } } : shape;
+    const fed = input.kind === 'graph' ? { ...shape, entriesMost: null } : input.kind === 'labeling' ? { ...shape, labelings: { ...shape.labelings, [input.role]: { ...shape.labelings[input.role], categories: null } } } : shape;
     const resolved = method.kernel.resolve(defaults, fed);
     // Every input the same maker makes at the same options is read of that one run (`resolve.js` plans a maker once),
     // a graph read for its distances the distances it made.
@@ -737,7 +752,8 @@ function madeFirstGaps(method) {
 
 test('a kernel sized by what it reads is sized and priced over the grid, a maker a method sets runs at what it sets, and a broken one is named', () => {
   const density = methodOf('embedding-density');
-  const shape = { ...shapeFor(density, SHAPES[0]), labeling: null };
+  const shape = shapeFor(density, SHAPES[0]);
+  assert.deepEqual(shape.labelings, { groups: null });
   assert.deepEqual(sizedGaps(density, density.options.defaults(), shape), []);
   const unmeasured = { ...density, kernel: { ...density.kernel, sizedBy: { ...density.kernel.sizedBy, measured: () => ({ series: '', cellNs: 0 }) } } };
   assert.match(sizedGaps(unmeasured, density.options.defaults(), shape).join('\n'), /embedding-density: its kernel's sizedBy.measured gives .* not the series its sizing is measured in and a time a cell over 0/);
@@ -896,7 +912,7 @@ test('the checks over every recipe hold of the two methods that use every part o
 });
 
 test('the examples use, between them, every input kind, every part of a method, an input, what makes one and a kernel, and both forms of a name', () => {
-  const specs = [EXAMPLE_SPEC, EXAMPLE_LAYOUT_SPEC];
+  const specs = [EXAMPLE_SPEC, EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC];
   const inputs = specs.flatMap(spec => spec.inputs);
   const used = {
     'input kind (INPUT_KINDS)': [Object.keys(INPUT_KINDS), inputs.map(input => input.kind)],
@@ -1045,7 +1061,7 @@ test('gene selection offers the flavours of its table, rules out without counts 
       assert.equal(method.options.isVisible(key, asked), false, `${id}, a number of genes: no cut-off`);
     }
     for (const batch_key of [null, 'sample']) {
-      const recipe = method.kernel.resolve({ ...asked, batch_key }, { ...shape(true), labeling: { categories: 3 } }).params;
+      const recipe = method.kernel.resolve({ ...asked, batch_key }, { ...shape(true), labelings: { batches: batch_key === null ? null : { categories: 3 } } }).params;
       for (const key of flavorOptions) assert.equal(Object.hasOwn(recipe, key), row.options.includes(key), `${id}: its recipe holds ${key} exactly when it reads it`);
       const params = { ...asked, batch_key, ...recipe };
       const written = outputsOf(method, params).map(output => output.role).filter(role => statistics.includes(role));
@@ -1128,12 +1144,14 @@ test('every method has a validation test that runs its kernel', () => {
  */
 function fetchedChainAt(method, shape) {
   const run = [];
-  for (const input of method.inputs.filter(entry => entry.makes !== null)) {
+  // What a run makes first is in its chain; what it makes on a reference is made there first, never linked.
+  const madeHere = method.inputs.filter(entry => entry.makes !== null && entry.source === 'open');
+  for (const input of madeHere) {
     const maker = methodOf(input.makes.method);
     const resolved = maker.kernel.resolve(makerParams(maker, input, method.options.defaults(), shape.cells), shapeFor(maker, shape));
     run.push({ method: maker, resolved, shape: shapeFor(maker, shape), passes: passesAt(maker, resolved, shape, { fetched: true }) });
   }
-  const feeds = Object.fromEntries(method.inputs.filter(entry => entry.makes !== null).map((input, at) => [input.role, { method: at, output: input.makes.output }]));
+  const feeds = Object.fromEntries(madeHere.map((input, at) => [input.role, { method: at, output: input.makes.output }]));
   const resolved = resolvedOn(method, usualAsked(method), shape);
   if (resolved === null) return null;
   run.push({ method, resolved, shape, feeds, passes: passesAt(method, resolved, shape, { fetched: true }) });
@@ -1226,14 +1244,15 @@ test('every method has its section of the generated reference and of the guide',
   if (skipAbsentSibling(t, existsSync(GUIDE), `documentation tree not present at ${pythonDocsRoot()}`)) return;
   const gaps = [];
   const page = existsSync(computeReferencePath()) ? readFileSync(computeReferencePath(), 'utf8') : null;
-  if (page !== renderComputeReference()) gaps.push(`${METHODS.map(method => method.id).join(', ')}: the method reference is ${page === null ? 'missing' : 'stale'}; run node scripts/generate-compute-reference.mjs`);
+  const rendered = renderComputeReference();
+  if (page !== rendered) gaps.push(`${METHODS.map(method => method.id).join(', ')}: the method reference is ${page === null ? 'missing' : 'stale'}; run node scripts/generate-compute-reference.mjs`);
   const guide = readFileSync(GUIDE, 'utf8').split('\n');
   const headingUnder = target => {
     const at = guide.indexOf(`(${target})=`);
     return at === -1 ? null : guide[at + 1];
   };
   for (const method of METHODS) {
-    if (!renderComputeReference().includes(`(${referenceTarget(method.id)})=`)) gaps.push(`${method.id}: the method reference has no section labelled ${referenceTarget(method.id)}`);
+    if (!rendered.includes(`(${referenceTarget(method.id)})=`)) gaps.push(`${method.id}: the method reference has no section labelled ${referenceTarget(method.id)}`);
     const heading = headingUnder(`compute-${method.id}`);
     if (heading === null) gaps.push(`${method.id}: the user guide has no section labelled compute-${method.id} (h_analysis/14_compute_methods.md)`);
     else if (!guide.some(line => line.startsWith('| ') && line.includes(`<compute-${method.id}>\``))) gaps.push(`${method.id}: the user guide's table of methods has no row that links its section (h_analysis/14_compute_methods.md)`);

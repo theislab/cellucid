@@ -430,32 +430,60 @@ test('over a route, a task\'s genes go to its worker and never here; a gene only
   assert.deepEqual(route.outstanding, [0, 0], 'every delivered gene is settled');
 });
 
-test('a task whose worker was replaced before its genes arrived has them delivered again', async () => {
+test('a task whose worker was replaced before its genes arrived has them delivered again, each time it is replaced', async () => {
+  const genes = ['GENE0', 'GENE1', 'GENE2', 'GENE3'];
+  // Worker 0 replaced before its genes arrive, `losses` times in a row: each a generation on.
+  for (const losses of [1, 3]) {
+    const dataLayer = createDataLayer({ pointCount: 16, geneCount: 4, delivers: new Set(genes) });
+    const route = fakeRoute();
+    const answered = new Map();
+    let lost = 0;
+    await runGeneStream({
+      dataLayer,
+      genes,
+      tuner: fixedTuner(4, 2),
+      route,
+      dispatch: async task => {
+        if (lost < losses && task.worker === 0) {
+          lost++;
+          route.bump(0);
+          return { lost: true };
+        }
+        return { ok: true };
+      },
+      onResult: task => task.genes.forEach(gene => answered.set(gene, (answered.get(gene) ?? 0) + 1)),
+    });
+    assert.equal(lost, losses);
+    assert.deepEqual([...answered.keys()].sort(), genes, 'every gene is answered');
+    assert.ok([...answered.values()].every(count => count === 1), 'each once');
+    assert.equal(dataLayer.deliveries.length, 1 + losses, 'the lost task\'s genes are delivered again after each loss');
+    for (const again of dataLayer.deliveries.slice(1)) {
+      assert.deepEqual(again.genes, dataLayer.deliveries[0].genes.slice(0, 2), 'only the lost task\'s');
+    }
+  }
+});
+
+test('genes lost twice at one worker\'s same generation end the run saying so, never read again and again', async () => {
   const genes = ['GENE0', 'GENE1', 'GENE2', 'GENE3'];
   const dataLayer = createDataLayer({ pointCount: 16, geneCount: 4, delivers: new Set(genes) });
+  // Worker 0's route is out of step with the page's: every task it is given is lost, and no new worker comes.
   const route = fakeRoute();
-  const answered = new Map();
-  let lostOnce = false;
-  await runGeneStream({
+  const answered = [];
+  let dispatched = 0;
+  await assert.rejects(runGeneStream({
     dataLayer,
     genes,
     tuner: fixedTuner(4, 2),
     route,
     dispatch: async task => {
-      if (!lostOnce && task.worker === 0) {
-        lostOnce = true;
-        route.bump(0);
-        return { lost: true };
-      }
-      return { ok: true };
+      dispatched++;
+      return task.worker === 0 ? { lost: true } : { ok: true };
     },
-    onResult: task => task.genes.forEach(gene => answered.set(gene, (answered.get(gene) ?? 0) + 1)),
-  });
-  assert.equal(lostOnce, true);
-  assert.deepEqual([...answered.keys()].sort(), genes, 'every gene is answered');
-  assert.ok([...answered.values()].every(count => count === 1), 'each once');
-  assert.equal(dataLayer.deliveries.length, 2, 'the lost task\'s genes are delivered again');
-  assert.deepEqual(dataLayer.deliveries[1].genes, dataLayer.deliveries[0].genes.slice(0, 2), 'only the lost task\'s');
+    onResult: task => answered.push(...task.genes),
+  }), error => error instanceof Error && error.name === 'Error');
+  assert.equal(dataLayer.deliveries.length, 2, 'the lost genes are read again once');
+  assert.ok(dispatched <= 3, 'and dispatched no more');
+  assert.deepEqual(route.outstanding, [0, 0], 'every delivered gene is settled');
 });
 
 test('two groups are read as their union in cell order, each position labelled with its group', () => {

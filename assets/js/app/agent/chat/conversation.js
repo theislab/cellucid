@@ -4,7 +4,9 @@
  * it is sent to a model and what is saved with the history.
  *
  * A conversation is `{id, createdAt, updatedAt, epoch, summary, messages,
- * received, seen}`; `received` names the turns it brought from a save or a share
+ * figures, received, seen}`; `figures` are the pictures its agent's tools
+ * returned, each by its id and recipe (`figures.js`: `[{id, recipe}]`, in
+ * the order they were numbered, no pixels); `received` names the turns it brought from a save or a share
  * (`transcriptForSave`): what they did is in the history it came with, so
  * nothing offers to do it again (`offersRetry`: no Try again on their notes);
  * `seen` is the history as its agent's last turn ended (`history-link.js`
@@ -28,8 +30,9 @@
  *   tokens; `otherCalls`, here and on a note: the calls before it with no
  *   reply of their own, `usageOf`);
  * - `{role: 'tool', turn, results: [{id, name, title, content, isError,
- *   step}]}`: the results of one call's tool calls, `step` the history step
- *   a change made (`{id, label}`) or null;
+ *   step, figure?}]}`: the results of one call's tool calls, `step` the history step
+ *   a change made (`{id, label}`) or null, `figure` the id a picture was
+ *   numbered (its note to the model, after the result's content, says it);
  * - `{role: 'note', turn, kind, text, otherCalls?}`: what the chat tells the person and
  *   never sends to a model (`stopped`, `error`, `refusal`, `limit`,
  *   `empty`: a reply with no words, `summary`, `saved`).
@@ -51,8 +54,11 @@
  * messages without the providers' reasoning (opaque, of no use to a reader,
  * and bound to the conversation; the notes the person was shown between
  * calls, `progress` parts, are kept) and with each picture a tool returned
- * replaced by a line saying it was there. Such a transcript continues as a
- * conversation of its own (`conversationFrom`). One kept mid-turn (the page
+ * replaced by a line saying it was there (a figure's: kept as its recipe,
+ * which `figures` holds). Such a transcript continues as a
+ * conversation of its own (`conversationFrom`), refused when a figure's
+ * recipe names anything but a picture read (`figures.js`
+ * `isFigureRecipe`): a transcript may come in someone else's session file. One kept mid-turn (the page
  * closed or reloaded while a call ran or waited for the person) has calls
  * with no result: continued, each is answered with what became of it
  * (`closeInterrupted`: its step, when the history kept one, else nothing
@@ -67,8 +73,9 @@ import { createOpaqueId } from '../../../utils/opaque-id.js';
 import { selectionContext } from './selection.js';
 import { ASK_TOOL } from './ask.js';
 import { failureDetailsText, sayFailure } from '../../../utils/errors.js';
+import { requireFigureRecipe } from './figures.js';
 
-export const TRANSCRIPT_SCHEMA = 1;
+export const TRANSCRIPT_SCHEMA = 2;
 
 /** How the summary of earlier messages is put to the model. */
 export const SUMMARY_LEAD = 'Summary of the conversation so far (the earlier messages are no longer shown to you; the history, read with history_get, holds every step taken):';
@@ -89,7 +96,7 @@ export const RETRY_NOTE_KINDS = Object.freeze(['error', 'stopped', 'limit', 'emp
 
 /** A new conversation. */
 export function createConversation({ id = `chat-${createOpaqueId()}`, now = Date.now() } = {}) {
-  return { id, createdAt: now, updatedAt: now, epoch: 0, summary: null, messages: [], received: [], seen: null };
+  return { id, createdAt: now, updatedAt: now, epoch: 0, summary: null, messages: [], figures: [], received: [], seen: null };
 }
 
 /**
@@ -191,10 +198,14 @@ export function progressNotes(message) {
   return message.parts.filter(part => part.type === 'progress').map(part => part.text.trim()).filter(text => text !== '');
 }
 
-function savedContent(content) {
-  return content.map(item => (item.type === 'image'
-    ? { type: 'text', text: `[A picture (${item.mimeType}) was returned here; it is not kept with the conversation.]` }
-    : { type: 'text', text: item.text }));
+/** A result's content as kept: each picture a line (a figure's names it, so a reopened chat may still show it). */
+function savedContent(content, figure) {
+  return content.map(item => {
+    if (item.type !== 'image') return { type: 'text', text: item.text };
+    return { type: 'text', text: figure === undefined
+      ? `[A picture (${item.mimeType}) was returned here; it is not kept with the conversation.]`
+      : `[Figure ${figure}: a picture, kept as its recipe.]` };
+  });
 }
 
 /**
@@ -208,6 +219,7 @@ export function transcriptOf(conversation) {
     createdAt: conversation.createdAt,
     updatedAt: conversation.updatedAt,
     summary: conversation.summary === null ? null : { ...conversation.summary },
+    figures: structuredClone(conversation.figures),
     // Only a conversation that brought turns says so (one of this page's own is kept as it was).
     ...(conversation.received.length > 0 ? { received: [...conversation.received] } : {}),
     // What its agent last saw of the history (none before its first turn ends).
@@ -218,7 +230,7 @@ export function transcriptOf(conversation) {
         return { ...rest, epoch: null, parts: parts.filter(part => part.type !== 'opaque').map(part => ({ ...part })) };
       }
       if (message.role === 'tool') {
-        return { ...message, results: message.results.map(result => ({ ...result, content: savedContent(result.content) })) };
+        return { ...message, results: message.results.map(result => ({ ...result, content: savedContent(result.content, result.figure) })) };
       }
       return { ...message };
     }),
@@ -238,6 +250,19 @@ function requireTranscript(transcript) {
     || received.some(turn => typeof turn !== 'string' || turn.length === 0) || new Set(received).size !== received.length)) {
     throw new TypeError('A saved conversation names the turns it received as distinct turn ids, or not at all');
   }
+  const figures = transcript.figures;
+  // A figure's id is its number in the conversation (`figures.js` `nextFigureId`).
+  if (!Array.isArray(figures) || figures.some((figure, index) => figure?.id !== `f${index + 1}` || figure.recipe === null || typeof figure.recipe !== 'object')) {
+    throw new TypeError('A saved conversation keeps its figures as f1, f2, … in order, each with its recipe');
+  }
+  // A recipe from a file is drawn as the person's own read: one naming anything but a picture read is refused here.
+  for (const figure of figures) requireFigureRecipe(figure.recipe);
+  const numbered = new Set(figures.map(figure => figure.id));
+  for (const message of transcript.messages) {
+    if (message.role === 'tool' && message.results?.some(result => result.figure !== undefined && !numbered.has(result.figure))) {
+      throw new TypeError('A saved conversation\'s result names a figure its figures do not keep');
+    }
+  }
   if (transcript.seen !== undefined && !isHistorySeen(transcript.seen)) {
     throw new TypeError('A saved conversation keeps the history its agent last saw as its steps, tracker and dataset, or not at all');
   }
@@ -256,6 +281,7 @@ export function conversationFrom(transcript) {
     updatedAt: exact.updatedAt ?? exact.createdAt ?? Date.now(),
     epoch: 0,
     summary: exact.summary ?? null,
+    figures: exact.figures,
     messages: exact.messages.map(message => (message.role === 'assistant' ? { ...message, epoch: -1 } : message)),
     received: exact.received ?? [],
     seen: exact.seen ?? null,
@@ -428,7 +454,8 @@ export function usageOf(conversation, turn = null) {
  * for some tools part of the data itself (the values of cells
  * `cells.values` reads, a picture of the plot), unless every result of the
  * turn was made under the dataset's switch (names and summaries only: each
- * result marked `summariesOnly` by the tool call).
+ * result marked `summariesOnly` by the tool call; its pictures, if any, are
+ * of plots of groups).
  * @param {object} conversation
  * @param {string} turn
  * @returns {{message: number, results: number, resultChars: number, pictures: number, tools: string[], summariesOnly: boolean}}

@@ -8,8 +8,9 @@
  * cancelled unless the person cancels. One step per account is shown at a
  * time: a second request for the same account, kind and subject joins the
  * first, so twenty parallel reads whose token expired show one "Sign in
- * again". Each request is a wait on the person (`utils/person-wait.js`)
- * until it settles: a deadline measuring the network's silence stands still
+ * again". Each request is a wait on the person (`utils/person-wait.js`:
+ * the dispatch's whose action claims it, an agent's opening) until it
+ * settles: a deadline measuring the network's silence stands still
  * meanwhile.
  *
  * A step under way keeps its button. Nothing can tell a sign-in window the
@@ -23,7 +24,7 @@
  * @module data/sources/auth/sign-in
  */
 
-import { whileWaitingOnPerson } from '../../../utils/person-wait.js';
+import { awaitPerson } from '../../../utils/person-wait.js';
 import { abortReason, cancel, cancelled, onAbort } from '../../../utils/abort.js';
 import { createListenerSet } from '../../../utils/listener-set.js';
 
@@ -120,7 +121,7 @@ export class SignInSteps {
       });
     });
     this._publish();
-    return whileWaitingOnPerson(promise);
+    return awaitPerson(promise);
   }
 
   /**

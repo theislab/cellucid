@@ -33,6 +33,7 @@ import { computeStats, finiteNumbers, finiteNumbersReport } from '../shared/numb
 import { runStatisticalTests } from '../stats/statistical-tests.js';
 import { plotlyBoxCalc } from '../plots/plotly-box-statistics.js';
 import { histogramSamples } from '../plots/plotly-histogram-bins.js';
+import { scatterDensity } from '../plots/plotly-density-bins.js';
 import { densityCurveOrPlan } from '../plots/density-curve.js';
 import {
   dendrogramLeafOrder,
@@ -481,6 +482,25 @@ function computeHistogramSamples(payload) {
 }
 
 /**
+ * `scatterDensity` of one scatter page.
+ *
+ * @param {{x: ArrayLike<number>, y: ArrayLike<number>, logX: boolean, logY: boolean, sampleSize: number,
+ *   gridMinPairs: number, fit: {slope: number, intercept: number}|null}} payload
+ */
+function computeScatterDensity(payload) {
+  const { x, y, logX, logY, sampleSize, gridMinPairs, fit } = payload;
+  requireTypedValues(x, 'Scatter density x');
+  requireTypedValues(y, 'Scatter density y');
+  if (typeof logX !== 'boolean' || typeof logY !== 'boolean') throw new TypeError('Scatter density axes say whether each is a log axis');
+  if (!Number.isSafeInteger(sampleSize) || sampleSize <= 0) throw new RangeError('Scatter density sample size must be a positive integer');
+  if (!Number.isSafeInteger(gridMinPairs) || gridMinPairs < 0) throw new RangeError('Scatter density pair count must be a whole number');
+  if (fit !== null && (!Number.isFinite(fit?.slope) || !Number.isFinite(fit?.intercept))) {
+    throw new TypeError('Scatter density fit is null or {slope, intercept}: finite numbers');
+  }
+  return scatterDensity(x, y, { logX, logY, sampleSize, gridMinPairs, fit });
+}
+
+/**
  * `densityCurveOrPlan` of one page.
  *
  * @param {{values: ArrayLike<number>, bandwidthMult: number, maxKernelTerms: number}} payload
@@ -581,6 +601,8 @@ export function executeOperation(operationType, payload) {
       return computeOrderStatistics(payload);
     case OperationType.COMPUTE_HISTOGRAM_SAMPLES:
       return computeHistogramSamples(payload);
+    case OperationType.COMPUTE_SCATTER_DENSITY:
+      return computeScatterDensity(payload);
     case OperationType.COMPUTE_DENSITY_PLAN:
       return computeDensityPlan(payload);
     case OperationType.COMPUTE_PAIRWISE_DISTANCES:

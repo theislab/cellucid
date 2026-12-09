@@ -130,6 +130,23 @@ function dotplotGroupOrder(order, sizes, means, geneCount, dendrogram) {
 }
 
 /**
+ * The dot plot of a shown result drawn at `size` (the expanded view, a
+ * picture): the largest dot scaled to the room one gene and one group get
+ * there, the plot laid out for that size by its type.
+ *
+ * @param {{data: Object, options?: Object}} result - A shown result
+ * @param {{width: number, height: number}} size - In CSS px; an unmeasured side counts as 800 × 500
+ * @returns {import('../../plots/plot-picture.js').FigureDrawing}
+ */
+function figureOf(result, { width, height }) {
+  const { data } = result;
+  const across = data.swap ? data.groups.length : data.genes.length;
+  const down = data.swap ? data.genes.length : data.groups.length;
+  const room = Math.min((width || 800) * 0.8 / Math.max(1, across), (height || 500) * 0.8 / Math.max(1, down));
+  return { plotType: 'dotplot', pageData: { ...data, cellSizePx: room }, options: result.options ?? {} };
+}
+
+/**
  * The plot data from a summary and the display options: color values,
  * fractions and means in the plot's group order.
  *
@@ -628,17 +645,12 @@ export class DotplotUI extends FormBasedAnalysisUI {
     const minHeight = dotplotMinimumHeight(result.data, container.clientWidth || 800);
     container.style.minHeight = `${minHeight}px`;
     container.style.minWidth = `${dotplotMinimumWidth(result.data, Math.max(minHeight, container.clientHeight))}px`;
-    const { genes, groups } = result.summary;
-    const across = result.data.swap ? groups.length : genes.length;
-    const down = result.data.swap ? genes.length : groups.length;
-    const room = Math.min(
-      (container.clientWidth || 800) * 0.8 / Math.max(1, across),
-      (container.clientHeight || 500) * 0.8 / Math.max(1, down)
-    );
-    return super._renderModalPlot(container, {
-      ...context,
-      result: { ...result, data: { ...result.data, cellSizePx: room } }
-    });
+    return super._renderModalPlot(container, { ...context, result });
+  }
+
+  /** @override */
+  _figureOf(result, size) {
+    return figureOf(result, size);
   }
 
   _renderModalStats(container) {

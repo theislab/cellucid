@@ -49,6 +49,7 @@ import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
 import { KRYLOV_STEPS, PCA_KRYLOV, krylovSizes } from '../assets/js/numerics/programs/pca-krylov.js';
 import { transformValue } from '../assets/js/numerics/expression-values.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
+import { assertSameRun } from './helpers/compare-program.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
 import { openReader } from './helpers/compute-reads.mjs';
 import { datasetSource, readPass, skipAbsentDataset } from './helpers/dataset-folder.mjs';
@@ -102,7 +103,7 @@ function denseValues(matrix, { values, targetSum, theta, clip }, totals, genes) 
       const k = column.get(indices[e]);
       const y = stored[e];
       out[row * G + k] = values === 'stored' ? y
-        : values === 'log1p' ? transformValue(y, total > 0 ? Math.fround(targetSum / total) : 0, true)
+        : values === 'log1p' || values === 'norm' ? transformValue(y, total > 0 ? Math.fround(targetSum / total) : 0, values === 'log1p')
           : pearsonResidual(y, total * (geneTotal[k] / sum), theta, clip);
     }
   }
@@ -157,7 +158,7 @@ function exactComponents(dense, cells, G, k, { center = true, scale = false } = 
     }
     return s2 / n - (s / n) ** 2;
   });
-  return { loadings, scores, variance };
+  return { loadings, scores, variance, mean, spread };
 }
 
 /** A small seeded matrix with a planted structure: three groups of cells, each raising its own genes. */
@@ -262,6 +263,9 @@ for (const [name, params, options] of [
     assertClose(outputs.variance, exact.variance, 1e-11, `${name}: the variances`);
     assertClose(outputs.loadings, exact.loadings, 1e-9, `${name}: the loadings, signs included`);
     assertClose(outputs.scores, exact.scores, 1e-6, `${name}: the scores`);
+    assertClose(outputs.means, exact.mean, 1e-12, `${name}: each gene's mean`);
+    if (full.scale) assertClose(outputs.stds, exact.spread, 1e-12, `${name}: each gene's divisor`);
+    else assert.equal(outputs.stds.length, 0, `${name}: no divisor unless scaled`);
     for (const row of options.leftOut ?? []) assert.ok(outputs.scores.subarray(row * k, (row + 1) * k).every(Number.isNaN), `${name}: cell ${row} has no total and no score`);
   });
 }
@@ -319,6 +323,195 @@ test('pca-krylov: on counts an entry that is not a count ends the run after one 
   assert.equal(summary.nonFinite, 1);
   assert.equal(summary.notCounts, 1);
   assert.equal(summary.rank, 0);
+});
+
+// ---------------------------------------------------------------------------
+// The projection
+// ---------------------------------------------------------------------------
+
+/** A projection of `matrix` on `basis` (`G × k`, the stream's genes in order) by the program, read by `orientation`. */
+function projectOn(matrix, params, { orientation = BY_CELLS, scope, genes, totals, basis, givenMeans, givenStds, slotEntries = 400 }) {
+  const order = scope === undefined ? null : passOrderOf(scope);
+  return runInline(PCA_KRYLOV, {
+    params: { mode: 'project', ...params },
+    inputs: {
+      X: blocksOf(matrix, { orientation, scope, genes: genes ?? undefined, slotEntries, unitEntries: 64 }),
+      totals: params.values === 'stored' ? new Float64Array(0) : totals,
+      scopeRow: order?.permuted ? order.scopeRow : new Uint32Array(0),
+      basis,
+      givenMeans: params.center === 'given' ? givenMeans : new Float64Array(0),
+      givenStds: params.scale && params.center !== 'own' ? givenStds : new Float64Array(0),
+    },
+    guard: true,
+  });
+}
+
+/**
+ * The definition of a projection, in float64: each cell's values (`denseValues`), less each gene's mean (given, or
+ * the cells' own over those with a total; none uncentred), over its divisor (given, or its own ddof-1 standard
+ * deviation, 1 where it is 0; none unscaled), times the loadings. A cell with no total has none.
+ */
+function projectedByDefinition(dense, cells, G, k, basis, { center, scale, givenMeans, givenStds }) {
+  const rows = [];
+  for (let row = 0; row < cells; row++) if (!Number.isNaN(dense[row * G])) rows.push(row);
+  const own = new Float64Array(G);
+  for (const row of rows) for (let g = 0; g < G; g++) own[g] += dense[row * G + g];
+  for (let g = 0; g < G; g++) own[g] /= rows.length;
+  const spread = new Float64Array(G);
+  for (let g = 0; g < G; g++) {
+    let squares = 0;
+    for (const row of rows) squares += (dense[row * G + g] - own[g]) ** 2;
+    const sd = Math.sqrt(squares / (rows.length - 1));
+    spread[g] = sd > 0 ? sd : 1;
+  }
+  const mean = center === 'given' ? givenMeans : center === 'own' ? own : new Float64Array(G);
+  const divisor = !scale ? new Float64Array(G).fill(1) : center === 'own' ? spread : Float64Array.from(givenStds, sd => (sd > 0 ? sd : 1));
+  const scores = new Float64Array(cells * k).fill(NaN);
+  for (const row of rows) {
+    for (let c = 0; c < k; c++) {
+      let sum = 0;
+      for (let g = 0; g < G; g++) sum += ((dense[row * G + g] - mean[g]) / divisor[g]) * basis[g * k + c];
+      scores[row * k + c] = sum;
+    }
+  }
+  return { scores, own, spread };
+}
+
+/** Loadings of `G × k` and a mean and a divisor a gene, drawn from `seed`. */
+function drawnBasis(seed, G, k) {
+  const rng = makeStream(seed);
+  return {
+    basis: Float64Array.from({ length: G * k }, () => 2 * rng.unit() - 1),
+    givenMeans: Float64Array.from({ length: G }, () => 2 * rng.unit()),
+    givenStds: Float64Array.from({ length: G }, () => 0.25 + rng.unit()),
+  };
+}
+
+for (const [name, params, options] of [
+  ['log1p of counts, given means and divisors, a shuffled scope of most cells and some genes, cells of no total, a divisor of 0 and a gene of no loading', { values: 'log1p', targetSum: 1e4, center: 'given', scale: true }, { scoped: true, leftOut: [5, 90] }],
+  ['log1p of counts centred by its own moments, not scaled', { values: 'log1p', targetSum: 1e4, center: 'own', scale: false }, {}],
+  ['norm values centred and scaled by their own moments, a cell of no total', { values: 'norm', targetSum: 1e3, center: 'own', scale: true }, { leftOut: [17] }],
+  ['stored values centred by given means, not scaled', { values: 'stored', center: 'given', scale: false }, {}],
+  ['stored values not centred, scaled by given divisors', { values: 'stored', center: 'none', scale: true }, {}],
+  ['stored values neither centred nor scaled', { values: 'stored', center: 'none', scale: false }, {}],
+]) {
+  test(`pca-krylov, a projection: ${name}: each cell's scores by the definition in float64, by cells and by genes in the same bytes`, () => {
+    const matrix = plantedCounts(19);
+    const genes = options.scoped ? Int32Array.from({ length: 30 }, (_, at) => at + (at >= 18 ? 5 : 0)) : Int32Array.from({ length: matrix.genes }, (_, gene) => gene);
+    const rows = options.scoped ? Int32Array.from({ length: matrix.rows }, (_, row) => row).filter(row => row % 7 !== 2).reverse() : null;
+    const scoped = rows === null ? matrix : scopedRows(matrix, rows);
+    const totals = rowTotals(scoped);
+    for (const row of options.leftOut ?? []) totals[row] = NaN;
+    const k = 5;
+    const G = genes.length;
+    const given = drawnBasis(23, G, k);
+    if (options.scoped) {
+      given.givenStds[4] = 0;
+      given.basis.fill(0, 9 * k, 10 * k);
+    }
+    const runs = [BY_CELLS, BY_GENES].map(orientation => projectOn(matrix, { ...params, k }, { orientation, scope: rows ?? undefined, genes, totals, ...given }));
+    assertSameRun(runs[0], runs[1], `${name}: by cells and by genes`);
+    const { outputs, summary } = runs[0];
+    const { dense } = denseValues(scoped, { values: params.values, targetSum: params.targetSum }, totals, genes);
+    const expected = projectedByDefinition(dense, scoped.rows, G, k, given.basis, { ...params, ...given });
+    assertClose(outputs.scores, expected.scores, 1e-5, `${name}: the scores`);
+    assert.deepEqual([summary.noTotal, summary.givenUnusable, summary.notCounts], [(options.leftOut ?? []).length, 0, 0]);
+    // Its own centre and divisors are outputs; given ones are not made again.
+    assert.equal(outputs.means.length, params.center === 'own' ? G : 0);
+    assert.equal(outputs.stds.length, params.center === 'own' && params.scale ? G : 0);
+    if (params.center === 'own') assertClose(outputs.means, expected.own, 1e-12, `${name}: each gene's own mean`);
+    if (params.center === 'own' && params.scale) assertClose(outputs.stds, expected.spread, 1e-12, `${name}: each gene's own divisor`);
+    assert.deepEqual(Object.keys(outputs).sort(), ['means', 'scores', 'stds']);
+  });
+}
+
+test('pca-krylov, a projection: the components\' own cells, on their loadings, means and divisors, are their scores bit for bit; centred by their own moments, the same bits and the same centre', () => {
+  const matrix = plantedCounts(29);
+  const genes = Int32Array.from({ length: 34 }, (_, at) => at + (at >= 20 ? 6 : 0));
+  const totals = rowTotals(matrix);
+  totals[40] = NaN;
+  for (const [what, components] of [
+    ['log1p of counts, centred', { values: 'log1p', targetSum: 1e4, zeroCenter: true, scale: false }],
+    ['log1p of counts, centred and scaled', { values: 'log1p', targetSum: 1e4, zeroCenter: true, scale: true }],
+    ['norm values, centred and scaled', { values: 'norm', targetSum: 1e3, zeroCenter: true, scale: true }],
+    ['stored values, not centred, scaled', { values: 'stored', zeroCenter: false, scale: true }],
+  ]) {
+    for (const orientation of [BY_CELLS, BY_GENES]) {
+      const label = `${what}, ${orientation === BY_CELLS ? 'by cells' : 'by genes'}`;
+      const params = { ...components, ...krylovSizes({ components: 6, cells: matrix.rows, genes: genes.length }), seed: 2 };
+      const pca = runOn(matrix, params, { orientation, genes, totals });
+      const { k } = params;
+      const asked = { values: components.values, targetSum: components.targetSum, k, scale: components.scale };
+      const basis = pca.outputs.loadings;
+      const given = projectOn(matrix, { ...asked, center: components.zeroCenter ? 'given' : 'none' }, { orientation, genes, totals, basis, givenMeans: pca.outputs.means, givenStds: pca.outputs.stds });
+      assert.ok(bitsOf(given.outputs.scores).equals(bitsOf(pca.outputs.scores)), `${label}: projected on what the components made, their scores`);
+      if (!components.zeroCenter) continue;
+      const own = projectOn(matrix, { ...asked, center: 'own' }, { orientation, genes, totals, basis, givenStds: pca.outputs.stds });
+      assert.ok(bitsOf(own.outputs.scores).equals(bitsOf(pca.outputs.scores)), `${label}: centred by its own moments, the same scores`);
+      assert.ok(bitsOf(own.outputs.means).equals(bitsOf(pca.outputs.means)), `${label}: its own means are the components'`);
+      assert.ok(bitsOf(own.outputs.stds).equals(bitsOf(pca.outputs.stds)), `${label}: its own divisors are the components'`);
+    }
+  }
+});
+
+test('pca-krylov, a projection: given numbers it cannot use end it before its scores, each counted; a divisor of 0 leaves its gene as it is', () => {
+  const matrix = plantedCounts(31, { rows: 60, genes: 12 });
+  const totals = rowTotals(matrix);
+  const params = { values: 'log1p', targetSum: 1e4, k: 3, center: 'given', scale: true };
+  const clean = drawnBasis(5, 12, 3);
+  const spoilt = { basis: clean.basis.slice(), givenMeans: clean.givenMeans.slice(), givenStds: clean.givenStds.slice() };
+  spoilt.basis[4] = NaN;
+  spoilt.basis[20] = -Infinity;
+  spoilt.givenMeans[7] = Infinity;
+  spoilt.givenStds[2] = -0.5;
+  spoilt.givenStds[9] = NaN;
+  for (const orientation of [BY_CELLS, BY_GENES]) {
+    const { outputs, summary } = projectOn(matrix, params, { orientation, totals, ...spoilt });
+    assert.equal(summary.givenUnusable, 5);
+    assert.equal(summary.entries, 0, 'no traversal of the scores was made');
+    assert.ok(outputs.scores.every(value => value === 0), 'no score was written');
+  }
+  const zero = { ...clean, givenStds: clean.givenStds.slice() };
+  zero.givenStds[3] = 0;
+  const one = { ...clean, givenStds: clean.givenStds.slice() };
+  one.givenStds[3] = 1;
+  const [byZero, byOne] = [zero, one].map(given => projectOn(matrix, params, { totals, ...given }));
+  assert.equal(byZero.summary.givenUnusable, 0);
+  assert.ok(bitsOf(byZero.outputs.scores).equals(bitsOf(byOne.outputs.scores)), 'a divisor of 0 is a divisor of 1');
+});
+
+test('pca-krylov, a projection: values read as counts that are not counts, or stored values that are not finite, are counted and end it, in the traversal that first reads them', () => {
+  const rng = makeStream(5);
+  const notCounts = exampleCounts(rng, { rows: 120, genes: 16, density: 0.4, values: { 4: 2.5, 30: -1 } });
+  const given = drawnBasis(3, 16, 3);
+  for (const center of ['given', 'own', 'none']) {
+    for (const orientation of [BY_CELLS, BY_GENES]) {
+      const { summary } = projectOn(notCounts, { values: 'log1p', targetSum: 1e4, k: 3, center, scale: false }, { orientation, totals: rowTotals(notCounts), ...given });
+      assert.deepEqual([summary.notCounts, summary.nonInteger, summary.negative, summary.entries], [2, 1, 1, notCounts.byRows.indices.length], `${center}, ${orientation}`);
+    }
+  }
+  const broken = exampleCounts(makeStream(5), { rows: 120, genes: 16, density: 0.4, values: { 7: Infinity } });
+  for (const center of ['given', 'own']) {
+    const { summary } = projectOn(broken, { values: 'stored', k: 3, center, scale: false }, { ...given });
+    assert.deepEqual([summary.notCounts, summary.nonFinite], [1, 1], center);
+  }
+  assert.equal(projectOn(notCounts, { values: 'stored', k: 3, center: 'given', scale: false }, { ...given }).summary.notCounts, 0, 'stored values that are not counts are read as they are');
+});
+
+test('pca-krylov, a projection: what it cannot be is refused by name: Pearson residuals, groups, another centre or mode, given numbers that do not fit the stream', () => {
+  const matrix = plantedCounts(37, { rows: 40, genes: 10 });
+  const totals = rowTotals(matrix);
+  const given = drawnBasis(7, 10, 2);
+  const params = { values: 'log1p', targetSum: 1e4, k: 2, center: 'given', scale: true };
+  const refused = (changed, inputs, words) => assert.throws(() => projectOn(matrix, { ...params, ...changed }, { totals, ...given, ...inputs }), error => error instanceof TypeError && error.message.includes(words), words);
+  refused({ values: 'pearson_residuals', theta: 100, clip: 3 }, {}, 'Pearson residuals are of the reference');
+  refused({ groups: [{ cells: 40, genes: 10, k: 2, l: 2 }] }, {}, 'takes no groups');
+  refused({ center: 'query' }, {}, 'center is one of given, own, none');
+  refused({ mode: 'transform' }, {}, 'mode is one of components, project');
+  refused({ k: 0 }, { basis: new Float64Array(0) }, 'k is a whole number of components');
+  refused({}, { basis: given.basis.subarray(1) }, 'basis holds');
+  refused({}, { givenMeans: given.givenMeans.subarray(1) }, 'givenMeans holds');
+  refused({}, { givenStds: given.givenStds.subarray(1) }, 'givenStds holds');
 });
 
 // ---------------------------------------------------------------------------
@@ -527,8 +720,9 @@ for (const [name, options, extra] of [
   ['Pearson residuals over every gene\'s totals', { values: 'pearson_residuals' }, {}],
   ['stored values, not centred', { values: 'stored', zero_center: false }, {}],
   ['every gene, Automatic values on counts', { use_mask: false }, { every: true }],
+  ['log-normalised values, each gene scaled', { values: 'log1p', scale: true }, {}],
 ]) {
-  test(`pca, the method: ${name}: the program's scores, its loadings at their var positions as float32 and 0 at every other gene, scanpy's keys and record, by cells and by genes in the same bytes`, () => {
+  test(`pca, the method: ${name}: the program's scores, its loadings at their var positions as float32 and 0 at every other gene, scanpy's keys and record with the centre and the divisors, by cells and by genes in the same bytes`, () => {
     const matrix = plantedCounts(11);
     const positions = extra.every ? null : MASK;
     const totals = extra.stored ? rowTotals(matrix) : undefined;
@@ -538,8 +732,11 @@ for (const [name, options, extra] of [
     assert.deepEqual(keys, { latent: 'X_pca', loadings: 'PCs', record: 'pca' });
     for (const [at, element] of made.elements.entries()) {
       const other = runs[1].made.elements[at];
-      const array = element.array?.values ?? element.value.variance_ratio;
-      assert.ok(bitsOf(array).equals(bitsOf(other.array?.values ?? other.value.variance_ratio)), `${name}: ${element.key}, by cells and by genes`);
+      for (const part of element.array === undefined ? ['variance', 'variance_ratio', 'mean', 'std'] : ['values']) {
+        const [one, two] = [element, other].map(each => each.array?.[part] ?? each.value[part]);
+        if (one === undefined) assert.equal(two, undefined, `${name}: ${element.key}'s ${part}, by cells and by genes`);
+        else assert.ok(bitsOf(one).equals(bitsOf(two)), `${name}: ${element.key}'s ${part}, by cells and by genes`);
+      }
     }
     // The chain runs the totals step only where the values are of totals summed from the matrix.
     const summed = resolved.params.values === 'pearson_residuals' || (resolved.params.values === 'log1p' && !extra.stored);
@@ -562,6 +759,18 @@ for (const [name, options, extra] of [
     assert.deepEqual(record.value.params, { zero_center: resolved.params.zero_center, use_highly_variable: positions !== null, mask_var: positions === null ? null : 'highly_variable' });
     assert.deepEqual(Array.from(record.value.variance), Array.from(program.outputs.variance, Math.fround));
     assert.deepEqual(Array.from(record.value.variance_ratio), Array.from(program.outputs.ratio, Math.fround));
+    // The centre where the values were centred and the divisor where they were scaled: each selected gene's rounded to
+    // float32 once at its var position, NaN at every other gene.
+    const { zero_center: centred, scale } = resolved.params;
+    assert.deepEqual(Object.keys(record.value).sort(), ['params', 'variance', 'variance_ratio', ...(centred ? ['mean'] : []), ...(scale ? ['std'] : [])].sort());
+    for (const [part, output] of [['mean', 'means'], ['std', 'stds']].filter(([part]) => part in record.value)) {
+      const kept = record.value[part];
+      assert.ok(kept instanceof Float32Array && kept.length === matrix.genes, `${name}: ${part}, one a gene of the axis`);
+      for (let gene = 0; gene < matrix.genes; gene++) {
+        const expected = at.has(gene) ? Math.fround(program.outputs[output][at.get(gene)]) : NaN;
+        assert.ok(Object.is(kept[gene], expected), `${name}: ${part}[${gene}] is ${at.has(gene) ? 'its value rounded once' : 'NaN outside the selection'}`);
+      }
+    }
     assert.deepEqual(made.summary.variance_ratio, Array.from(program.outputs.ratio));
     assert.equal(made.summary.components, k);
     assert.equal(made.summary.genes, positions?.length ?? matrix.genes);
@@ -570,7 +779,7 @@ for (const [name, options, extra] of [
   });
 }
 
-test('pca, the method: the variance ratio is over the selected genes\' ddof-1 variances, and with scaling over the genes that vary', () => {
+test('pca, the method: the variance ratio is over the selected genes\' ddof-1 variances, and with scaling over the genes that vary; a gene that never varies is kept divided by 1', () => {
   const matrix = plantedCounts(13);
   // A selected gene that never varies: its counts dropped.
   const silent = 6;
@@ -591,6 +800,10 @@ test('pca, the method: the variance ratio is over the selected genes\' ddof-1 va
     const variances = geneVariances(dense, quiet.rows, MASK.length);
     const denominator = scale ? variances.filter(variance => variance > 0).length : variances.reduce((sum, variance) => sum + variance, 0);
     assert.equal(variances[Array.from(MASK).indexOf(silent)], 0);
+    // Its record's divisor is 1, as pp.scale keeps it, so a projection divides by what the components did.
+    const record = made.elements[2].value;
+    if (scale) assert.equal(record.std[silent], 1, 'a gene that never varies is divided by 1');
+    assert.equal(record.mean[silent], 0);
     for (let c = 0; c < resolved.params.n_comps; c++) {
       const expected = made.read.variance[c] / denominator;
       assert.ok(Math.abs(made.read.ratio[c] - expected) <= 1e-12 * expected, `scale ${scale}, component ${c + 1}: ${made.read.ratio[c]} against ${expected}`);

@@ -40,7 +40,10 @@
  * marker as Plotly's scatter hover would (`trace._cellucidNearest`, read by
  * the vendored hover). The page's thread then does nothing a marker: half a
  * million cells drawn from Plotly's own records held it about half a second
- * (developer doc 40).
+ * (developer doc 40). Markers may have sizes of their own (`marker.size` an
+ * array, a dot plot's dots, sized as Plotly sizes a bubble) and one outline
+ * (`marker.line`), on axes of a set range: Plotly widens an automatic range by
+ * the markers' sizes, which a trace holding two values cannot give it.
  *
  * @module plots/point-layer
  */
@@ -53,7 +56,7 @@ import { registerIdleWorkers } from '../../../workers/idle-retirement.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { settleQuietly } from '../../../utils/errors.js';
-import { HOVER_CELL, axisToPixels, plotlyScaleColor, scatterHoverDistance } from './point-layout.js';
+import { HOVER_CELL, axisToPixels, plotlyBubbleRadius, plotlyScaleColor, scatterHoverDistance } from './point-layout.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
@@ -329,7 +332,7 @@ function valueColors(trace, values) {
   const opacity = marker.opacity === undefined ? 1 : marker.opacity;
   if (values === null) {
     const { rgb, alpha } = parseColor(marker.color);
-    return { colorScale: null, rgb, alpha: alpha * opacity };
+    return { colorScale: null, rgb, alpha, opacity };
   }
   const stops = marker.reversescale ? [...marker.colorscale].reverse().map(([at, color]) => [1 - at, color]) : marker.colorscale;
   const domain = Float64Array.from(stops, ([at]) => marker.cmin + at * (marker.cmax - marker.cmin));
@@ -338,7 +341,45 @@ function valueColors(trace, values) {
     const { rgb, alpha } = parseColor(color);
     rgba.set([...rgb, alpha], 4 * at);
   });
-  return { colorScale: { domain, rgba }, rgb: null, alpha: opacity };
+  return { colorScale: { domain, rgba }, rgb: null, alpha: 1, opacity };
+}
+
+/** Whether a marker attribute holds one value a marker. */
+const perMarker = value => Array.isArray(value) || ArrayBuffer.isView(value);
+
+/**
+ * How a scatter trace's markers are drawn beside their colors: one radius
+ * (`radius`, Plotly's `ms2mrc`) or one a marker of its size (`size`,
+ * `sizing`), and their one outline or none (`line`). The layer draws circles,
+ * an outline of one width and color, and sizes of their own on axes of a set
+ * range (module overview).
+ *
+ * @param {Object} trace - Plotly's full trace
+ * @param {Object} fns - Plotly's point style functions of the trace
+ * @param {Object} xa
+ * @param {Object} ya
+ */
+function markerShape(trace, fns, xa, ya) {
+  const marker = trace.marker ?? {};
+  const outline = marker.line ?? {};
+  if (perMarker(marker.symbol) || !['circle', 0, '0', undefined].includes(marker.symbol) ||
+    perMarker(outline.width) || perMarker(outline.color)) {
+    throw new TypeError('The point layer draws circles with one outline or none');
+  }
+  const sized = perMarker(marker.size);
+  if (sized && (xa.autorange || ya.autorange)) {
+    throw new RangeError('The point layer draws markers of their own sizes on axes of a set range');
+  }
+  const width = outline.width ?? 0;
+  const { rgb, alpha } = width > 0 ? parseColor(outline.color) : { rgb: [0, 0, 0], alpha: 0 };
+  const mrc = sized ? 0 : (typeof fns.ms2mrc === 'function' ? fns.ms2mrc() : 3);
+  return {
+    mrc,
+    radius: Math.round(mrc * 100) / 100,
+    size: sized ? marker.size : null,
+    sizing: { sizeref: marker.sizeref, sizemin: marker.sizemin, sizemode: marker.sizemode },
+    line: width > 0 ? { width, rgb, alpha } : null
+  };
 }
 
 /**
@@ -361,7 +402,7 @@ function valuesOf(trace) {
 function renderValues(node) {
   const layer = scatterLayers.get(node);
   const generation = ++layer.generation;
-  const { values, trace, xAxis, yAxis } = layer;
+  const { values, trace, xAxis, yAxis, shape } = layer;
   layer.colors = valueColors(trace, values.color);
   const task = layOutAndRasterize({
     kind: 'scatter',
@@ -369,11 +410,14 @@ function renderValues(node) {
     y: values.y,
     color: values.color,
     ...layer.colors,
+    size: shape.size,
+    sizing: shape.sizing,
+    line: shape.line,
     xAxis,
     yAxis,
     width: layer.width,
     height: layer.height,
-    radius: layer.radius,
+    radius: shape.radius,
     scale: Math.max(2, globalThis.devicePixelRatio || 1)
   }).then(async ({ blob, index }) => {
     if (scatterLayers.get(node) !== layer || layer.generation !== generation) return;
@@ -404,12 +448,13 @@ function setImage({ image, width, height }) {
  * The marker is the record Plotly's hover reads of a point.
  */
 function nearestValue(layer, xpx, ypx, distance, hovermode) {
-  const { index, values, xAxis, yAxis, mrc, trace } = layer;
+  const { index, values, xAxis, yAxis, shape, trace } = layer;
   if (index === null) return null;
   const toX = axisToPixels(xAxis);
   const toY = axisToPixels(yAxis);
+  const mrcOf = shape.size === null ? () => shape.mrc : i => plotlyBubbleRadius(shape.size[i], shape.sizing);
   // A marker beyond the distance plus its radius is beyond the hover, in every mode.
-  const reach = distance + Math.max(3, mrc) + 1;
+  const reach = distance + Math.max(3, shape.mrc, index.largest) + 1;
   const along = hovermode === 'closest' ? null : hovermode.charAt(0);
   const cellsOf = (at, cells, limited) => (limited
     ? [Math.max(0, Math.floor((at - reach) / HOVER_CELL)), Math.min(cells - 1, Math.floor((at + reach) / HOVER_CELL))]
@@ -423,7 +468,7 @@ function nearestValue(layer, xpx, ypx, distance, hovermode) {
       const cell = row * index.columns + column;
       for (let k = index.starts[cell]; k < index.starts[cell + 1]; k++) {
         const i = index.markers[k];
-        const d = scatterHoverDistance(hovermode, toX(values.x[i]) - xpx, toY(values.y[i]) - ypx, mrc);
+        const d = scatterHoverDistance(hovermode, toX(values.x[i]) - xpx, toY(values.y[i]) - ypx, mrcOf(i));
         if (d < least || (d === least && i > best)) {
           least = d;
           best = i;
@@ -433,7 +478,7 @@ function nearestValue(layer, xpx, ypx, distance, hovermode) {
   }
   if (best < 0) return null;
   /** @type {Record<string, unknown>} */
-  const point = { x: values.x[best], y: values.y[best], i: best, mrc };
+  const point = { x: values.x[best], y: values.y[best], i: best, mrc: mrcOf(best) };
   if (values.color !== null) point.mcc = rgbString(plotlyScaleColor(values.color[best], layer.colors.colorScale));
   if (Array.isArray(trace.text)) point.tx = trace.text[best];
   if (Array.isArray(trace.hovertext)) point.htx = trace.hovertext[best];
@@ -498,21 +543,17 @@ export const POINT_LAYER = Object.freeze({
   /**
    * Draw a scatter trace's markers from its values (Plotly calls this from
    * its scatter plot step, whose points are only the ends of each axis):
-   * circles without an outline, at the axes' own pixels, in the colors
-   * Plotly's point style gives their values, one over another in order.
+   * circles of the trace's size or their own, with its outline or none, at
+   * the axes' own pixels, in the colors Plotly's point style gives their
+   * values, one over another in order.
    *
    * @param {Element} node - The trace's `g.points` group
    * @param {{trace: Object, xa: Object, ya: Object, fns: Object}} markers
    */
   drawScatter(node, { trace, xa, ya, fns }) {
     for (const path of node.querySelectorAll('path.point')) path.remove();
-    const marker = trace.marker ?? {};
-    if (Array.isArray(marker.size) || Array.isArray(marker.symbol) || (marker.line?.width ?? 0) !== 0 ||
-      !['circle', 0, '0', undefined].includes(marker.symbol)) {
-      throw new TypeError('The point layer draws circles of one size without an outline');
-    }
+    const shape = markerShape(trace, fns, xa, ya);
     const values = valuesOf(trace);
-    const radius = typeof fns.ms2mrc === 'function' ? fns.ms2mrc() : 3;
     let layer = scatterLayers.get(node);
     if (layer === undefined) {
       const image = document.createElementNS(SVG_NS, 'image');
@@ -524,8 +565,8 @@ export const POINT_LAYER = Object.freeze({
       node.appendChild(layer.image);
     }
     Object.assign(layer, {
-      values, trace, xAxis: axisTransform(xa), yAxis: axisTransform(ya), width: xa._length, height: ya._length,
-      radius: Math.round(radius * 100) / 100, mrc: radius, index: null,
+      values, trace, shape, axes: { xa, ya }, xAxis: axisTransform(xa), yAxis: axisTransform(ya), width: xa._length, height: ya._length,
+      index: null,
       // Plotly's style step follows every plot: it needs no second image.
       fresh: true
     });
@@ -535,13 +576,14 @@ export const POINT_LAYER = Object.freeze({
 
   /**
    * Redraw a scatter trace's markers after a style-only change (their
-   * opacity, their one color; Plotly plots anew for a new array of values):
-   * from the values the trace now carries.
+   * opacity, their one color, their outline; Plotly plots anew for a new
+   * array of values): from the values the trace now carries.
    *
    * @param {Element} node - The trace's `g.points` group
    * @param {Object} trace
+   * @param {Object} fns - Plotly's point style functions of the trace
    */
-  restyleScatter(node, trace) {
+  restyleScatter(node, trace, fns) {
     const layer = scatterLayers.get(node);
     if (layer === undefined) return;
     if (layer.fresh) {
@@ -550,6 +592,7 @@ export const POINT_LAYER = Object.freeze({
     }
     layer.values = valuesOf(trace);
     layer.trace = trace;
+    layer.shape = markerShape(trace, fns, layer.axes.xa, layer.axes.ya);
     trace._cellucidNearest = (xpx, ypx, distance, hovermode) => nearestValue(layer, xpx, ypx, distance, hovermode);
     renderValues(node);
   }

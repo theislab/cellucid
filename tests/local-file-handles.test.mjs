@@ -143,11 +143,19 @@ test('a reopen asks for leave inside the click; refused, it says to choose the f
   });
   assert.equal(handle.requests, 1);
   assert.notEqual(await keptLocalFile('id', store), null);
+  // Not the person's own run (an agent's): leave not given is refused without asking.
+  handle.state = 'prompt';
+  await assert.rejects(readKeptLocalFile('id', record, { store, ask: false }), error => error.details.reopen === 'refused');
+  assert.equal(handle.requests, 1, 'the browser was not asked');
 
   const allowed = fileHandle('cells.h5ad', () => file, { state: 'prompt', answer: 'granted' });
   await keepLocalFile('id', { handle: allowed, files: [file], kind: 'file' }, store);
-  assert.deepEqual(await readKeptLocalFile('id', await keptLocalFile('id', store), { store }), [file]);
+  // The browser's question is a wait on the person, held as the caller holds it (an action's own).
+  const waits = [];
+  const waitOnPerson = answer => { waits.push(answer); return answer; };
+  assert.deepEqual(await readKeptLocalFile('id', await keptLocalFile('id', store), { store, waitOnPerson }), [file]);
   assert.equal(allowed.requests, 1);
+  assert.equal(waits.length, 1);
 });
 
 test('a file gone or changed since is not reopened under its dataset\'s name, and is forgotten', async () => {

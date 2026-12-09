@@ -91,6 +91,12 @@
  *   has not seen in this tab (`ui/modules/seen-addresses.js`), before
  *   anything is requested, so an agent misled by text it read cannot make
  *   the tab send what it read to any host. False by default.
+ * - `keepsLinks`: for an action that opens links and records a step, the
+ *   parameters that may hold a link it keeps (a reference's): the dispatcher
+ *   puts each into its public form before anything reads the parameters, so
+ *   its step, its recipe, its label and its code line hold no access key;
+ *   the link as given stays in this tab's memory for its opening
+ *   (`data/sources/link-read-targets.js`). None by default.
  * - `confirmAt`: when the person is asked: `start` (before the action runs,
  *   the default) or `handler` (its implementation asks, with
  *   `ctx.confirm(detail)`, once it knows what the cost is: a download's
@@ -230,7 +236,7 @@ const ACTION_CONFIRM_TIMES = Object.freeze(['start', 'handler']);
  */
 export const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/;
 const DEFINITION_KEYS = new Set([
-  'type', 'title', 'summary', 'group', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks',
+  'type', 'title', 'summary', 'group', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks', 'keepsLinks',
   'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'rerun', 'describe', 'code', 'result', 'version', 'upgrade', 'acts', 'names',
   'reading',
 ]);
@@ -321,6 +327,13 @@ export function defineAction(definition) {
   if (definition.opensLinks === true && definition.effect === 'read') {
     throw new TypeError(`Action "${type}" is a read, which fetches nothing an agent names (opensLinks)`);
   }
+  const keepsLinks = definition.keepsLinks ?? [];
+  if (!Array.isArray(keepsLinks) || keepsLinks.some(key => typeof key !== 'string' || !Object.hasOwn(definition.params?.properties ?? {}, key))) {
+    throw new TypeError(`Action "${type}" keepsLinks names its parameters`);
+  }
+  if (keepsLinks.length > 0 && (definition.opensLinks !== true || isSteplessEffect(definition.effect))) {
+    throw new TypeError(`Action "${type}" keeps links (keepsLinks) only as an action that opens links (opensLinks) and records a step`);
+  }
   for (const key of ['describe', 'code']) {
     if (typeof definition[key] !== 'function') throw new TypeError(`Action "${type}" needs ${key}(params)`);
   }
@@ -403,6 +416,7 @@ export function defineAction(definition) {
     confirm,
     confirmAt,
     opensLinks: definition.opensLinks === true,
+    keepsLinks: Object.freeze([...keepsLinks]),
     supersede: definition.supersede === true,
     keepsWhenStopped: definition.keepsWhenStopped === true,
     prepares: definition.prepares === true,

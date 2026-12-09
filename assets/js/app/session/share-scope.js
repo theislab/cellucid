@@ -13,7 +13,9 @@
  *   comes along up to its fork step (named in the file, not in `scope`);
  * - `notes` (notes and bookmarks), `chats` (conversations; one saved
  *   during a turn ends where the save took it, said so:
- *   `agent/chat/conversation.js` `transcriptForSave`), `journal`
+ *   `agent/chat/conversation.js` `transcriptForSave`; with them go the
+ *   pictures of their figures the page can give, `writeSharedHistory`'s
+ *   `figures`), `journal`
  *   (Recently deleted, and with it the trackers that are in it);
  * - `times`: `exact`, `dates` (every time rounded down to its UTC day) or
  *   `none` (every time null; the file's own time is then 1970-01-01);
@@ -273,7 +275,11 @@ function valueTransforms({ results, map }) {
   return out;
 }
 
-/** A conversation's own times (`agent/chat/conversation.js` transcript), mapped as the records' are. */
+/**
+ * A conversation's own times (`agent/chat/conversation.js` transcript),
+ * mapped as the records' are: its own, its messages', and when each of its
+ * figures was drawn (`agent/chat/figures.js`, the recipe's `at`).
+ */
 function transcriptWithTimes(transcript, map) {
   if (transcript === null || typeof transcript !== 'object') return transcript;
   const time = at => (typeof at === 'number' ? map(at) : at);
@@ -284,6 +290,10 @@ function transcriptWithTimes(transcript, map) {
     summary: transcript.summary == null ? transcript.summary : { ...transcript.summary, at: time(transcript.summary.at) },
     messages: Array.isArray(transcript.messages)
       ? transcript.messages.map(message => (Object.hasOwn(message, 'at') ? { ...message, at: time(message.at) } : message)) : transcript.messages,
+    ...(Array.isArray(transcript.figures) ? {
+      figures: transcript.figures.map(figure => (figure?.recipe == null || typeof figure.recipe !== 'object' ? figure
+        : { ...figure, recipe: { ...figure.recipe, at: time(figure.recipe.at) } })),
+    } : {}),
   };
 }
 
@@ -597,6 +607,22 @@ export function sharedStale(shared, staleAt) {
   return shared.history.trackers.flatMap(tracker => staleAt(tracker.id, tracker.headId));
 }
 
+/**
+ * The pictures of the figures of the conversations a shared history holds,
+ * as `figures` gives them (none when the share holds no conversation).
+ *
+ * @param {Awaited<ReturnType<typeof shareHistory>>} shared
+ * @param {Parameters<typeof writeSharedHistory>[0]['figures']} figures
+ * @param {AbortSignal|null} signal
+ */
+async function sharedFigures(shared, figures, signal) {
+  const conversations = shared.history.trackers.flatMap(tracker => tracker.chats.map(([conversation, transcript]) => ({
+    tracker: tracker.id, conversation, transcript,
+  })));
+  if (figures === null || conversations.length === 0) return [];
+  return figures(conversations, { signal });
+}
+
 /** A step without one of its domains (its value is the same before and after). */
 function dropDomain(step, domain) {
   const { [domain]: _before, ...before } = step.before;
@@ -616,17 +642,23 @@ function dropDomain(step, domain) {
  *   staleAt: (trackerId: string, headId: string) => object[],
  *   choice: object, header: object, catalog: {has: Function, get: Function}, version: string,
  *   newTrackerId: () => string, now: number, chrome?: {pressed: Record<string, string>},
- *   computed?: Parameters<typeof carriedComputed>[1], signal?: AbortSignal|null,
+ *   computed?: Parameters<typeof carriedComputed>[1],
+ *   figures?: ((conversations: import('./session-figures.js').HeldConversation[], options: {signal: AbortSignal|null}) =>
+ *     Promise<import('./session-figures.js').FigurePicture[]>)|null,
+ *   signal?: AbortSignal|null,
  * }} options - `staleAt`: the steps of a tracker of the history stale at a step of it
  *   (`history.staleAt`, `provenance.js` `staleSteps`), asked at the head the file shows of each
  *   tracker it holds (a state shared alone holds none); `header`: the dataset part (`SessionSerializer.captureSessionHeader`);
  *   `chrome`: the page chrome the file carries outside its history (`history-file.js` `assertPageChrome`);
  *   `computed`: where the values of computed results and the cells of their scopes are read
- *   (`carriedComputed`'s `source`; needed only when the history names a computed result)
+ *   (`carriedComputed`'s `source`; needed only when the history names a computed result);
+ *   `figures`: the pictures of the figures of the conversations the file holds, as the page can give
+ *   them (`session-figures.js` `figurePicturesOf`; none when null: each figure then goes as its recipe)
  * @returns {Promise<{blob: Blob, shared: Awaited<ReturnType<typeof shareHistory>>}>}
  */
 export async function writeSharedHistory({
-  snapshot, shown, valueOf, staleAt, choice, header, catalog, version, newTrackerId, now, chrome = NO_PAGE_CHROME, computed = null, signal = null,
+  snapshot, shown, valueOf, staleAt, choice, header, catalog, version, newTrackerId, now, chrome = NO_PAGE_CHROME, computed = null, figures = null,
+  signal = null,
 }) {
   if (typeof staleAt !== 'function') throw new TypeError('A shared history says which of its steps are stale (staleAt: history.staleAt).');
   const shared = await shareHistory({ snapshot, shown, choice, valueOf, catalog, newTrackerId, now });
@@ -643,6 +675,7 @@ export async function writeSharedHistory({
     valueOf: shared.valueOf,
     computed: await carriedComputed(shared.computed, computed),
     chrome,
+    figures: await sharedFigures(shared, figures, signal),
     signal,
   });
   return { blob, shared };

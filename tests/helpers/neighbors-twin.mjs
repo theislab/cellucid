@@ -91,8 +91,20 @@ export function neighborsTwin(buffer) {
     return draw(key, 2 + side);
   }
 
-  function sideOf(x, d, normal, offset, tieKey, cell) {
-    const xp = (x >> 2) + cell * d;
+  /** `xa`, `xb`: elements of `f32` where the two rows start; `normal`: a byte offset. */
+  function planeOf(xa, xb, d, normal) {
+    const nq = normal >> 2;
+    let offset = 0;
+    for (let t = 0; t < d; t++) {
+      const nt = fround(f32[xa + t] - f32[xb + t]);
+      f32[nq + t] = nt;
+      offset = fround(offset + fround(nt * fround(fround(f32[xa + t] + f32[xb + t]) * 0.5)));
+    }
+    return offset;
+  }
+
+  /** `xp`: the element of `f32` where the row starts; `normal`: a byte offset. */
+  function marginOf(xp, d, normal, offset) {
     const nq = normal >> 2;
     let l0 = 0;
     let l1 = 0;
@@ -107,25 +119,31 @@ export function neighborsTwin(buffer) {
     }
     let margin = fround(fround(fround(l0 + l1) + l2) + l3);
     for (; t < d; t++) margin = fround(margin + fround(f32[nq + t] * f32[xp + t]));
-    margin = fround(margin - offset);
+    return fround(margin - offset);
+  }
+
+  function sideOf(x, d, normal, offset, tieKey, cell) {
+    const margin = marginOf((x >> 2) + cell * d, d, normal, offset);
     return margin > 0 ? 1 : margin < 0 ? 0 : draw(tieKey, cell) & 1;
   }
 
+  /** `splits`: a byte offset, 0 for none. */
+  function recordSplit(splits, lo, hi, side, mid, cellA, cellB) {
+    const sq = splits >> 2;
+    i32[sq + 4 * mid] = cellA;
+    i32[sq + 4 * mid + 1] = cellB;
+    i32[sq + 4 * (side ? lo : hi) + 2 + side] = mid;
+  }
+
   /** `perm`: the element of `i32` where the tree's entries start. */
-  function splitNode(x, d, perm, lo, hi, key, normal) {
+  function splitNode(x, d, perm, lo, hi, key, normal, splits, side) {
     const size = hi - lo;
     const pa = lo + below(draw(key, 0), size);
     let pb = lo + below(draw(key, 1), size - 1);
     if (pb >= pa) pb++;
-    const xa = (x >> 2) + i32[perm + pa] * d;
-    const xb = (x >> 2) + i32[perm + pb] * d;
-    const nq = normal >> 2;
-    let offset = 0;
-    for (let t = 0; t < d; t++) {
-      const nt = fround(f32[xa + t] - f32[xb + t]);
-      f32[nq + t] = nt;
-      offset = fround(offset + fround(nt * fround(fround(f32[xa + t] + f32[xb + t]) * 0.5)));
-    }
+    const cellA = i32[perm + pa];
+    const cellB = i32[perm + pb];
+    const offset = planeOf((x >> 2) + cellA * d, (x >> 2) + cellB * d, d, normal);
     const tieKey = draw(key, 4);
     let i = lo;
     let j = hi - 1;
@@ -141,11 +159,12 @@ export function neighborsTwin(buffer) {
     }
     let under = i - lo;
     if (under === 0 || under === size) under = size >> 1;
+    if (splits !== 0) recordSplit(splits, lo, hi, side, lo + under, cellA, cellB);
     return under;
   }
 
-  function tree_split(x, d, perm, tree, n, lo, hi, key, normal) {
-    return splitNode(x, d, (perm >> 2) + tree * n, lo, hi, key, normal);
+  function tree_split(x, d, perm, tree, n, lo, hi, key, normal, splits, side) {
+    return splitNode(x, d, (perm >> 2) + tree * n, lo, hi, key, normal, splits, side);
   }
 
   function tree_identity(perm, tree, n, m) {
@@ -153,28 +172,32 @@ export function neighborsTwin(buffer) {
     for (let i = 0; i < m; i++) i32[p + i] = i;
   }
 
-  function tree_build(x, d, perm, leafOf, tree, n, lo, hi, key, leafSize, normal, stack) {
+  function tree_build(x, d, perm, leafOf, tree, n, lo, hi, key, leafSize, normal, stack, splits, side) {
     const p = (perm >> 2) + tree * n;
     const leaf = leafOf !== 0 ? (leafOf >> 2) + tree * n : -1;
     const waitingAt = stack >> 2;
     let waiting = 0;
     for (;;) {
       while (hi - lo > leafSize) {
-        const mid = lo + splitNode(x, d, p, lo, hi, key, normal);
+        const mid = lo + splitNode(x, d, p, lo, hi, key, normal, splits, side);
         const keyUnder = draw(key, 2);
         const keyOver = draw(key, 3);
         if (mid - lo <= hi - mid) {
           i32[waitingAt + waiting++] = mid;
           i32[waitingAt + waiting++] = hi;
           i32[waitingAt + waiting++] = keyOver;
+          i32[waitingAt + waiting++] = 1;
           hi = mid;
           key = keyUnder;
+          side = 0;
         } else {
           i32[waitingAt + waiting++] = lo;
           i32[waitingAt + waiting++] = mid;
           i32[waitingAt + waiting++] = keyUnder;
+          i32[waitingAt + waiting++] = 0;
           lo = mid;
           key = keyOver;
+          side = 1;
         }
       }
       if (leaf >= 0 && hi > lo) {
@@ -182,6 +205,7 @@ export function neighborsTwin(buffer) {
         i32[p + lo] |= LEAF_START;
       }
       if (waiting === 0) break;
+      side = i32[waitingAt + --waiting];
       key = i32[waitingAt + --waiting];
       hi = i32[waitingAt + --waiting];
       lo = i32[waitingAt + --waiting];
@@ -455,5 +479,114 @@ export function neighborsTwin(buffer) {
     }
   }
 
-  return { finite_rows, tree_child_key, tree_split, tree_identity, tree_build, permute_rows, init_range, reverse_scan, reverse_end, join_range, exact_rows };
+  /** The walk's frontier (`heap_push`): `hD`, `hI` elements of `f32`, `i32`. */
+  function heapPush(hD, hI, size, dd, p, pi) {
+    let at = size;
+    while (at > 0) {
+      const up = (at - 1) >> 1;
+      if (!before(dd, p, f32[hD + up], i32[hI + up], pi)) break;
+      f32[hD + at] = f32[hD + up];
+      i32[hI + at] = i32[hI + up];
+      at = up;
+    }
+    f32[hD + at] = dd;
+    i32[hI + at] = p;
+  }
+
+  function heapPop(hD, hI, size, pi) {
+    const last = size - 1;
+    const dd = f32[hD + last];
+    const p = i32[hI + last];
+    let at = 0;
+    for (;;) {
+      let child = 2 * at + 1;
+      if (child >= last) break;
+      if (child + 1 < last && before(f32[hD + child + 1], i32[hI + child + 1], f32[hD + child], i32[hI + child], pi)) child++;
+      if (!before(f32[hD + child], i32[hI + child], dd, p, pi)) break;
+      f32[hD + at] = f32[hD + child];
+      i32[hI + at] = i32[hI + child];
+      at = child;
+    }
+    if (last > 0) {
+      f32[hD + at] = dd;
+      i32[hI + at] = p;
+    }
+  }
+
+  function query_walk(x, d, m, leafSize, pi, inverse, splits, lists, cap, kg, k, kappa, scale, a, b, q0, oI, oD, stamp, heapD, heapI, rowD, rowI, normal, result) {
+    const xq = x >> 2;
+    const sq = splits >> 2;
+    const vq = inverse >> 2;
+    const lq = lists >> 2;
+    const tq = stamp >> 2;
+    const hD = heapD >> 2;
+    const hI = heapI >> 2;
+    const dq = rowD >> 2;
+    const iq = rowI >> 2;
+    const limitScale = fround(scale);
+    let finite = 0;
+    let evaluations = 0;
+    for (let i = a; i < b; i++) {
+      const xi = xq + i * d;
+      let count = 0;
+      let ok = 1;
+      for (let t = 0; t < d; t++) {
+        if (!Number.isFinite(f32[xi + t])) ok = 0;
+      }
+      finite += ok;
+      if (ok && m > 0) {
+        const mark = i + 1;
+        let lo = 0;
+        let hi = m;
+        let mid = i32[sq + 3];
+        while (hi - lo > leafSize) {
+          const record = sq + 4 * mid;
+          const offset = planeOf(xq + i32[vq + i32[record]] * d, xq + i32[vq + i32[record + 1]] * d, d, normal);
+          if (marginOf(xi, d, normal, offset) > 0) {
+            lo = mid;
+            mid = i32[record + 3];
+          } else {
+            hi = mid;
+            mid = i32[record + 2];
+          }
+        }
+        let size = 0;
+        for (let p = lo; p < hi; p++) {
+          i32[tq + p] = mark;
+          const dd = squaredDistance(xi, xq + p * d, d);
+          evaluations++;
+          count = insert(dq, iq, 0, count, kappa, dd, p, 0, pi);
+          heapPush(hD, hI, size++, dd, p, pi);
+        }
+        while (size > 0) {
+          const dc = f32[hD];
+          const c = i32[hI];
+          heapPop(hD, hI, size--, pi);
+          if (count === kappa && dc > fround(f32[dq + kappa - 1] * limitScale)) break;
+          const list = lq + c * cap;
+          for (let e = 0; e < kg; e++) {
+            const p = i32[list + e];
+            if (p < 0) break;
+            if (i32[tq + p] === mark) continue;
+            i32[tq + p] = mark;
+            const dd = squaredDistance(xi, xq + p * d, d);
+            evaluations++;
+            if (count === kappa && !(dd < fround(f32[dq + kappa - 1] * limitScale))) continue;
+            heapPush(hD, hI, size++, dd, p, pi);
+            count = insert(dq, iq, 0, count, kappa, dd, p, 0, pi);
+          }
+        }
+      }
+      const outI = (oI >> 2) + (i - q0) * k;
+      const outD = (oD >> 2) + (i - q0) * k;
+      for (let e = 0; e < k; e++) {
+        i32[outI + e] = e < count ? i32[(pi >> 2) + i32[iq + e]] : -1;
+        f32[outD + e] = e < count ? f32[dq + e] : Infinity;
+      }
+    }
+    f64[result >> 3] = finite;
+    f64[(result >> 3) + 1] = evaluations;
+  }
+
+  return { finite_rows, tree_child_key, tree_split, tree_identity, tree_build, permute_rows, init_range, reverse_scan, reverse_end, join_range, exact_rows, query_walk };
 }

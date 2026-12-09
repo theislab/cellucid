@@ -63,6 +63,9 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
   /** Resolved whenever the queue empties. */
   let idle = [];
 
+  /** A run's steps as the queue holds them: each waiting, or reused when its result is kept. */
+  const stepsOf = steps => steps.map(step => ({ method: step.method, title: step.title, why: step.why, ms: step.ms ?? null, state: step.reuse === true ? 'reused' : 'waiting' }));
+
   function changed(kind, ticket, extra = {}) {
     snapshot = null;
     listeners.notify({ kind, run: describe(ticket), ...extra });
@@ -189,7 +192,7 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
       turn.promise.catch(() => {});
       const ticket = {
         id: `run-${nextId++}`, key, kind, method, origin, price,
-        steps: steps.map(step => ({ method: step.method, title: step.title, why: step.why, ms: step.ms ?? null, state: step.reuse === true ? 'reused' : 'waiting' })),
+        steps: stepsOf(steps),
         step: null, phase: null, stepStartedAt: null, running: false, job: null, ended: null, offer: null,
         controller, turn, removeAbort: () => {}, handle: null,
         cancel: () => {
@@ -223,6 +226,19 @@ export function createComputeQueue({ now = () => performance.now(), makeJob = op
         passed(index) {
           if (ticket.ended !== null) return;
           for (const step of ticket.steps.slice(0, index)) if (step.state === 'waiting') step.state = 'reused';
+        },
+        /**
+         * The run's price and its steps' times, once its plan made them: a run that joined before it could be
+         * priced (one whose reference opens on its ticket) is shown unpriced until then.
+         * @param {object} price
+         * @param {RunStep[]} steps
+         */
+        priced(price, steps) {
+          if (ticket.ended !== null) return;
+          ticket.price = price;
+          ticket.steps = stepsOf(steps);
+          ticket.job?.setPlan(price?.words ?? null);
+          changed('progress', ticket);
         },
         /** What is being done now, a few words. */
         say(phase) {

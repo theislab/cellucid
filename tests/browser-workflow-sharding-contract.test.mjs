@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 
@@ -305,14 +305,54 @@ async function sampleSpecs() {
   };
 }
 
-/** The browser specs that name an interpreter of the real Python or R package (`helpers/viewer-interpreters.mjs`), and the variables they name. */
-async function viewerSpecs() {
-  const files = (await readdir(new URL('./browser/', import.meta.url))).filter(file => file.endsWith('.spec.mjs')).sort();
-  const sources = await Promise.all(files.map(file => readFile(new URL(`./browser/${file}`, import.meta.url), 'utf8')));
-  const named = files.map((file, index) => ({ file: `tests/browser/${file}`, variables: [...sources[index].matchAll(/\bviewerInterpreter\('([A-Z_]+)'/g)].map(match => match[1]) }))
+const TESTS = new URL('./', import.meta.url);
+
+/**
+ * The variables of the interpreters `entry` asks for (`helpers/viewer-interpreters.mjs` `viewerInterpreter`): in its
+ * own text or in any module of `tests/` it imports, followed import by import, since a spec reaches the packages
+ * through a helper as often as by itself.
+ */
+function interpretersAskedBy(entry, sourceOf) {
+  const variables = new Set();
+  const seen = new Set();
+  const waiting = [entry];
+  while (waiting.length > 0) {
+    const module = waiting.pop();
+    if (seen.has(module.href)) continue;
+    seen.add(module.href);
+    const source = sourceOf(module);
+    for (const [, variable] of source.matchAll(/\bviewerInterpreter\('([A-Z_]+)'/g)) variables.add(variable);
+    // `from './x.mjs'`, `import './x.mjs'` and `import('./x.mjs')`. The app's modules lie outside `tests/` and ask for
+    // none; a relative import the page runs (inside `page.evaluate`) names no file here.
+    for (const [, , specifier] of source.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.\.?\/[^'"]+)\1/g)) {
+      const imported = new URL(specifier, module);
+      if (imported.href.startsWith(TESTS.href) && existsSync(imported)) waiting.push(imported);
+    }
+  }
+  return [...variables].sort();
+}
+
+const sources = new Map();
+/** A module's text, read once. */
+function sourceOf(module) {
+  if (!sources.has(module.href)) sources.set(module.href, readFileSync(module, 'utf8'));
+  return sources.get(module.href);
+}
+
+/**
+ * The files of `folder` (under `tests/`) ending in `ending` that ask for an interpreter of the real Python or R
+ * package, as `tests/…` paths, and the variables they name.
+ */
+async function askingFiles(folder, ending) {
+  // This file names the interpreters to test the helper that asks for them, and asks for none.
+  const files = (await readdir(new URL(folder, TESTS))).filter(file => file.endsWith(ending) && file !== 'browser-workflow-sharding-contract.test.mjs').sort();
+  const named = files.map(file => ({ file: `tests/${folder}${file}`, variables: interpretersAskedBy(new URL(`${folder}${file}`, TESTS), sourceOf) }))
     .filter(spec => spec.variables.length > 0);
   return { specs: named.map(spec => spec.file), variables: [...new Set(named.flatMap(spec => spec.variables))].sort() };
 }
+
+/** The browser specs that ask for an interpreter of the real Python or R package, and the variables they name. */
+const viewerSpecs = () => askingFiles('browser/', '.spec.mjs');
 
 test('the viewer specs run in CI against the real packages, with every interpreter they ask for named and required', async () => {
   const [workflow, { specs, variables }, samples] = await Promise.all([
@@ -343,7 +383,6 @@ test('the viewer specs run in CI against the real packages, with every interpret
   const { readWorkflow } = await import('./helpers/workflow.mjs');
   const jobs = Object.values(readWorkflow('test.yml').jobs).filter(job => Object.hasOwn(job.env ?? {}, 'CELLUCID_REQUIRE_VIEWERS'));
   assert.deepEqual(jobs.map(job => job.strategy.matrix.part), [['packages', 'suo']], 'the viewer job\'s parts');
-  const runs = jobs.flatMap(job => job.steps.map(step => String(step.run ?? '')));
   const browserSteps = jobs.flatMap(job => job.steps).filter(step => /\bnpm run test:browser\b/.test(String(step.run ?? '')));
   const partOf = step => /^matrix\.part == '(\w+)'$/.exec(step.if ?? '')?.[1] ?? null;
   assert.deepEqual(browserSteps.map(partOf).sort(), ['packages', 'suo'], 'the viewer job makes one browser run a part');
@@ -352,10 +391,12 @@ test('the viewer specs run in CI against the real packages, with every interpret
   assert.deepEqual(ranIn.suo, asked.filter(file => samples.suo.includes(file)), 'the part suo runs exactly the specs that open Suo at full size');
   assert.deepEqual(ranIn.packages, asked.filter(file => !samples.suo.includes(file)), 'the part packages runs every other spec that asks for an interpreter or opens a sample');
   for (const step of browserSteps) assert.doesNotMatch(step.run, /--shard|--retries/, 'the viewer specs run whole, never retried');
-  const contracts = (await readdir(new URL('./', import.meta.url))).filter(file => file.endsWith('.test.mjs') && file !== 'browser-workflow-sharding-contract.test.mjs');
-  for (const file of contracts) {
-    if (!/CELLUCID_REQUIRE_VIEWERS/.test(await readFile(new URL(`./${file}`, import.meta.url), 'utf8'))) continue;
-    assert.ok(runs.some(run => new RegExp(`node --test\\b[^\\n]*\\btests/${file.replace(/\./g, '\\.')}`).test(run)), `the viewer job runs tests/${file}`);
+  // Every contract that asks for an interpreter, itself or through what it imports, runs in the part `packages`.
+  const contracts = await askingFiles('', '.test.mjs');
+  const packagesRuns = jobs.flatMap(job => job.steps).filter(step => partOf(step) === 'packages').map(step => String(step.run ?? ''));
+  for (const variable of contracts.variables) assert.match(workflow, new RegExp(`(?<![A-Z_])${variable}=`), `${variable} is set for the contracts`);
+  for (const file of contracts.specs) {
+    assert.ok(packagesRuns.some(run => new RegExp(`node --test\\b[^\\n]*\\b${file.replace(/\./g, '\\.')}\\b`).test(run)), `the viewer job's part packages runs ${file}`);
   }
 });
 

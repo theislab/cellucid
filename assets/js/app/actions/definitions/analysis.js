@@ -58,12 +58,83 @@ const PANEL_ROW = Object.freeze({
   description: `${ANALYSIS.description} Or a row of Compute: ${ROWS.filter(row => row.kind !== 'analysis').map(row => (row.kind === 'computed' ? `${row.name} (what was computed)` : `${row.name} (${lowerFirst(row.title)})`)).join(', ')}.`,
 });
 const rowTitleOf = name => ROWS.find(row => row.name === name)?.title ?? name;
-const WHERE = Object.freeze({
+/** Where an analysis is: the panel or a window. */
+const PLACE = Object.freeze({
   oneOf: [
     { type: 'string', const: 'panel', description: `The ${PANEL} panel.` },
     { type: 'integer', minimum: 1, description: 'A floating analysis window, by its number (1 is the first open).' },
   ],
-  default: 'panel',
+});
+const WHERE = Object.freeze({ ...PLACE, default: 'panel' });
+
+/**
+ * A computed result by an element it wrote, for every action that names one
+ * (Compute's, and a diagnostic's plot here). The annotation says the string
+ * names an array by its slot and key, so a replay on another dataset names
+ * the result made there (its keys may have taken a number). A string keeps
+ * the name one thing everywhere it is said (`compute.list`, the Computed
+ * row, a refusal); an object of slot and key would have been a second form.
+ */
+export const COMPUTED_RESULT = Object.freeze({
+  type: 'string', pattern: RESULT_NAME_PATTERN, 'x-array': ARRAY_BY_SLOT,
+  description: 'A computed result, by an element it wrote as slot/key.',
+  examples: ['obs/leiden'],
+});
+
+/**
+ * A plot an action names (`analysis.picture`, `analysis.export`): an
+ * analysis's, where it is (`analysis`, `in`), or a computed result's
+ * diagnostic (`result`, `diagnostic`, `pick`). Exactly one of `analysis`
+ * and `result`, each with only its own parameters: the handler refuses
+ * otherwise (`app/reads/pictures.js` `plotTargetKind`), saying what to give.
+ * `in` has no default here, so an `in` given with a result is seen; it is
+ * the panel when left out.
+ */
+export const PLOT_TARGET = Object.freeze({
+  analysis: ANALYSIS,
+  in: Object.freeze({ ...PLACE, description: 'With analysis: where it is, the panel (when left out) or a window by its number.' }),
+  result: Object.freeze({ ...COMPUTED_RESULT, description: 'A computed result whose diagnostic is meant, by an element it wrote as slot/key (as compute_result names it).' }),
+  diagnostic: {
+    type: 'string', minLength: 1,
+    description: 'With result: the diagnostic, by its id as compute_result lists them; the first when left out.',
+  },
+  pick: {
+    type: 'array', uniqueItems: true,
+    items: {
+      type: 'object', additionalProperties: false, required: ['key', 'value'],
+      properties: { key: { type: 'string', minLength: 1 }, value: { type: 'string' } },
+    },
+    description: 'With result: what to choose above the diagnostic\'s plot (a metric, a group, a lineage), each by the key and value its picks offer; the plot\'s own choice for any left out.',
+  },
+});
+
+/** What a plot an action named is (`analysis.picture`'s `of`): an analysis's where it is, or a diagnostic. */
+export const PLOT_OF = Object.freeze({
+  oneOf: [
+    {
+      type: 'object', additionalProperties: false, required: ['kind', 'analysis', 'in', 'pages', 'fields', 'label'],
+      properties: {
+        kind: { type: 'string', const: 'analysis' },
+        analysis: { type: 'string', enum: NAMES },
+        in: PLACE,
+        pages: { type: 'array', items: { type: 'string' }, description: 'The pages it is drawn of, by name.' },
+        fields: { type: 'array', items: { type: 'string' }, description: 'The fields it is drawn of, by key, for an analysis that follows its settings (Quick, Detailed).' },
+        label: { type: 'string' },
+      },
+    },
+    {
+      type: 'object', additionalProperties: false, required: ['kind', 'result', 'method', 'diagnostic', 'pick', 'fields', 'label'],
+      properties: {
+        kind: { type: 'string', const: 'diagnostic' },
+        result: { type: 'string' },
+        method: { type: 'string', description: 'The method that computed the result, by its id.' },
+        diagnostic: { type: 'string' },
+        pick: PLOT_TARGET.pick,
+        fields: { type: 'array', items: { type: 'string' }, description: 'The fields of the cells its groups are of, by key.' },
+        label: { type: 'string' },
+      },
+    },
+  ],
 });
 const WINDOW = Object.freeze({ type: 'integer', minimum: 1, description: 'A floating analysis window, by its number (1 is the first open).' });
 
@@ -138,9 +209,17 @@ function withExplicitNone(entry, keyed, description) {
  * @param {{labelled?: boolean}} [words]
  */
 export function optionParamSchema(entry, { labelled = true } = {}) {
-  const schema = optionParamShape(entry, labelled ? (entry.means === undefined ? entry.label : `${entry.label}: ${entry.means}`) : entry.means);
+  const shape = optionParamShape(entry, labelled ? (entry.means === undefined ? entry.label : `${entry.label}: ${entry.means}`) : entry.means);
+  // An array of another dataset (`source: 'reference'`) is no array of the dataset a replay maps a step onto: it keeps its name.
+  const schema = entry.source === 'reference' ? withoutArray(shape) : shape;
   if (schema.description === undefined) delete schema.description;
   return schema;
+}
+
+/** `schema` with no `x-array`, in it or in any form of it. */
+function withoutArray(schema) {
+  const { 'x-array': _array, ...rest } = schema;
+  return rest.oneOf === undefined ? rest : { ...rest, oneOf: rest.oneOf.map(withoutArray) };
 }
 
 /**
@@ -152,6 +231,14 @@ export function optionParamSchema(entry, { labelled = true } = {}) {
  * the form's, wherever it comes from (`option-schema.js` `canonicalCell`).
  */
 const ONE_CELL = Object.freeze({ type: ['integer', 'null'], minimum: 0, default: null, 'x-cell': true });
+
+/**
+ * One cell by its obs name, the name a person sees on hover: the first open
+ * cell of that name (`app/compute/resolve.js`). A replay on another dataset
+ * keeps it where an open cell there has that name, else leaves it out
+ * (`history/replay.js` `withoutCellsElsewhere`).
+ */
+const CELL_NAME = Object.freeze({ type: 'string', minLength: 1, description: 'or its obs name' });
 
 /**
  * A category of the cells something is computed on (`cells`: some
@@ -171,10 +258,10 @@ export const GENE_SET = Object.freeze({
   },
 });
 
-/** One cell of a category of a field (`cell`), by the field's key and the category's label, the cell by its original position. */
+/** One cell of a category of a field (`cell`), by the field's key and the category's label, the cell by its original position or its obs name. */
 export const CELL_OF_CATEGORY = Object.freeze({
   type: 'object', additionalProperties: false, required: ['field', 'category'],
-  properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: ONE_CELL },
+  properties: { field: OBS_FIELD_KEY, category: CATEGORY_LABEL, cell: Object.freeze({ oneOf: [ONE_CELL, CELL_NAME], default: null }) },
 });
 
 /** Some categories of a field (`categories`), by the field's key and the categories' labels. */
@@ -258,6 +345,9 @@ function optionParamShape(entry, description) {
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'var', description };
     case 'result':
       return { type: ['string', 'null'], pattern: RESULT_NAME_PATTERN, 'x-array': ARRAY_BY_SLOT, description };
+    // Another dataset by the name `dataset.open` takes: no array of the dataset open, kept as it is by a replay.
+    case 'dataset':
+      return { type: ['string', 'null'], minLength: 1, description };
     case 'groups':
       return {
         description: `${description}: all, or the categories (or pages) by name`,
@@ -749,9 +839,10 @@ export const analysisActions = Object.freeze([
     type: 'analysis.open',
     // 2: the rows of Compute (a family of methods, the list of what was computed) can be opened too. 3: the
     // Prepare row, once it has a method. 4: the Trajectory row, once it has a method. 5: the Scores row, once it has a
-    // method. 6: the Quality row, once it has a method. 7: the Conditions row, once it has a method.
-    version: 7,
-    upgrade: { 1: params => params, 2: params => params, 3: params => params, 4: params => params, 5: params => params, 6: params => params },
+    // method. 6: the Quality row, once it has a method. 7: the Conditions row, once it has a method. 8: the Reference
+    // mapping row, once it has a method.
+    version: 8,
+    upgrade: { 1: params => params, 2: params => params, 3: params => params, 4: params => params, 5: params => params, 6: params => params, 7: params => params },
     title: 'Open an analysis',
     summary: `Show an analysis or a row of Compute in the ${PANEL} panel, or open an analysis in a new floating window with the panel's settings.`,
     group: 'Analysis',
@@ -1107,30 +1198,45 @@ export const analysisActions = Object.freeze([
   defineAction({
     type: 'analysis.export',
     title: 'Export an analysis result',
-    summary: 'Write an analysis\'s whole result table as a CSV file, as its expanded view\'s CSV button does: differential expression every gene with scanpy\'s columns (scores, logfoldchanges, pvals, pvals_adj, pct_nz_group, pct_nz_reference, auroc, means, cells); marker genes the shown markers of each group, or with all every gene of every group; the dot plot one row per group and gene; gene signature every cell\'s score per set and page (per set and group with a Group by field); composition the results per cell type with a test, else the counts; correlation each page\'s statistics. Refused, saying why, when there is no result or it is out of date (run it again first).',
+    summary: 'Write a file of an analysis, as its buttons do: its whole result table as CSV (its expanded view\'s CSV button: differential expression every gene with scanpy\'s columns, scores, logfoldchanges, pvals, pvals_adj, pct_nz_group, pct_nz_reference, auroc, means, cells; marker genes the shown markers of each group, or with all every gene of every group; the dot plot one row per group and gene; gene signature every cell\'s score per set and page, per set and group with a Group by field; composition the results per cell type with a test, else the counts; correlation each page\'s statistics), or its plot as PNG or SVG (its plot\'s buttons). Or a computed result\'s diagnostic (result, diagnostic, pick), as its Computed details\' buttons write it: its table as CSV, its plot as PNG or SVG. Refused, saying why, when there is no result or it is out of date (run it again first).',
     group: 'Exports',
     params: {
-      type: 'object', additionalProperties: false, required: ['analysis'],
+      type: 'object', additionalProperties: false,
       properties: {
-        analysis: RUNNABLE_ANALYSIS,
-        in: WHERE,
-        all: { type: 'boolean', default: false, description: 'Marker genes only: every gene of every group (the All genes CSV) instead of the shown markers.' },
+        ...PLOT_TARGET,
+        format: { type: 'string', enum: ['csv', 'png', 'svg'], default: 'csv', description: 'csv: the table; png, svg: the plot, at the size its download buttons write.' },
+        all: { type: 'boolean', default: false, description: 'Marker genes as CSV only: every gene of every group (the All genes CSV) instead of the shown markers.' },
       },
+      examples: [{ analysis: 'differential' }, { analysis: 'markers', in: 1, format: 'svg' }, { result: 'obs/leiden', diagnostic: 'ladder', format: 'png' }],
     },
     reads: [],
     effect: 'outside',
     confirm: 'writes-file',
     acts: { one: 'file written', other: 'files written' },
     result: {
-      type: 'object', additionalProperties: false, required: ['analysis', 'file', 'bytes'],
+      type: 'object', additionalProperties: false, required: ['analysis', 'result', 'format', 'file', 'bytes'],
       properties: {
-        analysis: { type: 'string', description: 'The analysis exported.' },
+        analysis: { type: ['string', 'null'], description: 'The analysis exported (null for a diagnostic).' },
+        result: { type: ['string', 'null'], description: 'The computed result whose diagnostic was exported (null for an analysis).' },
+        format: { type: 'string', enum: ['csv', 'png', 'svg'] },
         file: { type: 'string', description: 'The file written.' },
         bytes: { type: 'integer', minimum: 0 },
       },
     },
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Exported the ${titleOf(params.analysis).toLowerCase()} result${params.all === true ? ' (every gene)' : ''}${where(params, quote)} as CSV`,
-    code: params => `export_analysis(${JSON.stringify(params.analysis)}${whereCode(params)}${params.all === true ? ', all=True' : ''})`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => {
+      const format = (params.format ?? 'csv').toUpperCase();
+      if (params.result !== undefined) return `Exported a diagnostic of ${quote(params.result)} as ${format}`;
+      const what = (params.format ?? 'csv') === 'csv' ? 'result' : 'plot';
+      return `Exported the ${titleOf(params.analysis).toLowerCase()} ${what}${params.all === true ? ' (every gene)' : ''}${where(params, quote)} as ${format}`;
+    },
+    code: params => {
+      const format = params.format === undefined || params.format === 'csv' ? '' : `, format=${JSON.stringify(params.format)}`;
+      if (params.result !== undefined) {
+        const diagnostic = params.diagnostic === undefined ? '' : `, diagnostic=${JSON.stringify(params.diagnostic)}`;
+        return `export_diagnostic(${JSON.stringify(params.result)}${diagnostic}${format})`;
+      }
+      return `export_analysis(${JSON.stringify(params.analysis)}${whereCode(params)}${params.all === true ? ', all=True' : ''}${format})`;
+    },
   }),
   ...ANALYSIS_MODES.filter(mode => mode.options !== null).flatMap(perAnalysisActions),
 ]);

@@ -69,14 +69,14 @@ const LAYERS = Object.freeze([
       // The analyses' model: their actions, kinds, data, operations, options and results, and the plots' numbers.
       'app/analysis/actions.js', 'app/analysis/core/', 'app/analysis/data/', 'app/analysis/genes-panel/',
       'app/analysis/operations/', 'app/analysis/options/', 'app/analysis/shared/', 'app/analysis/stats/',
-      'app/analysis/plots/density-curve.js', 'app/analysis/plots/plotly-box-statistics.js',
+      'app/analysis/plots/density-curve.js', 'app/analysis/plots/plotly-box-statistics.js', 'app/analysis/plots/plotly-density-bins.js',
       'app/analysis/plots/plotly-hints.js', 'app/analysis/plots/plotly-histogram-bins.js',
       'app/analysis/plots/plotly-loader.js', 'app/analysis/plots/plotly-violin-density.js',
       'app/analysis/plots/size-fit.js',
-      // The agents' tools and providers, and the model their calls read: a conversation, its data scope and
-      // permissions, the history's link, the Connect panel's words.
+      // The agents' tools and providers, and the model their calls read: a conversation and its figures' recipes, its
+      // data scope and permissions, the history's link, the Connect panel's words.
       'app/agent/bridge/', 'app/agent/providers/', 'app/agent/chat/ask.js', 'app/agent/chat/conversation.js',
-      'app/agent/chat/selection.js', 'app/agent/connect/model.js', 'app/agent/data-scope.js',
+      'app/agent/chat/figures.js', 'app/agent/chat/selection.js', 'app/agent/connect/model.js', 'app/agent/data-scope.js',
       'app/agent/history-link.js', 'app/agent/instructions.js', 'app/agent/presence/activity.js',
       'app/agent/presence/permissions.js', 'app/agent/settings-told.js',
     ],

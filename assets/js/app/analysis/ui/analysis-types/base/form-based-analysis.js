@@ -47,6 +47,8 @@
  *   session's `view` record beside the open disclosures
  * - _getExtraSettingKeys() / _exportExtraSettings() / _importExtraSettings()
  * - _getSuccessMessage(), _getClassName(), and the _renderModal* methods
+ * - _figureOf(result, size) - the drawing of a shown result at a size (the
+ *   expanded view's, a picture's), when it is not `figureOf`'s
  * - _takesCellSample() - true when `_runAnalysisImpl` narrows its cells to a
  *   `sample`: a run then answers first on a uniform sample of the open cells
  *   when that pays (measured), and refines in place to every open cell
@@ -126,6 +128,23 @@ function combineErrors(errors, message) {
   if (present.length === 0) return null;
   if (present.length === 1) return present[0];
   return new AggregateError(present, message);
+}
+
+/**
+ * The drawing of a shown result: its plot type over its data, with its plot
+ * options. What the preview, the expanded view and a picture draw of every
+ * analysis that does not draw otherwise (`_figureOf`).
+ *
+ * @param {{plotType: string, data: unknown, options?: Object}} result - A shown result (`_lastResult`)
+ * @returns {import('../../../plots/plot-picture.js').FigureDrawing}
+ */
+export function figureOf(result) {
+  return { plotType: result.plotType, pageData: result.data, options: result.options ?? {} };
+}
+
+/** An element's box, in CSS px: the size a plot drawn in it is laid out at. */
+function sizeOf(element) {
+  return { width: element.clientWidth, height: element.clientHeight };
 }
 
 async function throwAfterModalCleanup(owner, modal, primaryError, context) {
@@ -1387,9 +1406,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       minWidth,
       isCurrent: () => this._isCurrentAnalysisRequest(requestId),
       drawing: {
-        plotType: result.plotType,
-        pageData: result.data,
-        options: structuredClone(plotOptions || {}),
+        ...figureOf({ ...result, options: structuredClone(plotOptions || {}) }),
         ...(onRendered === undefined ? {} : { onRendered })
       }
     });
@@ -1763,11 +1780,32 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     if (!result?.plotType || !result?.data) {
       throw new Error('Modal plot rendering requires exact plotType and data');
     }
-    return this._plotPanel.paint(
-      'expanded',
-      { plotType: result.plotType, pageData: result.data, options: result.options || {} },
-      { isCurrent }
-    );
+    return this._plotPanel.paint('expanded', this._figureOf(result, sizeOf(_container)), { isCurrent });
+  }
+
+  /**
+   * The drawing of a shown result at `size`, in CSS px: what the expanded
+   * view draws, and a picture of the analysis (`figure`). `figureOf` unless
+   * the analysis draws otherwise.
+   * @protected
+   * @param {Object} result - A shown result (`_lastResult`)
+   * @param {{width: number, height: number}} _size
+   * @returns {import('../../../plots/plot-picture.js').FigureDrawing|null} Null when the result draws no plot
+   */
+  _figureOf(result, _size) {
+    return figureOf(result);
+  }
+
+  /**
+   * The plot of the shown result as it is drawn at `size` (a picture of
+   * this analysis, `analysis.picture`); null when no result is shown or it
+   * draws no plot.
+   * @param {{width: number, height: number}} size - In CSS px
+   * @returns {import('../../../plots/plot-picture.js').FigureDrawing|null}
+   */
+  figure(size) {
+    const result = this._lastResult;
+    return result === null || result === undefined ? null : this._figureOf(result, size);
   }
 
   /**
@@ -1941,13 +1979,13 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     ) {
       throw new TypeError('Plot option update requires an exact options object');
     }
-    const drawing = { plotType: result.plotType, pageData: result.data, options: requestedOptions };
+    const drawing = figureOf({ ...result, options: requestedOptions });
 
     // Update modal plot (if open)
     if (this._modal !== null) {
       const modal = this._modal;
       try {
-        const committed = await this._plotPanel.paint('expanded', drawing, {
+        const committed = await this._plotPanel.paint('expanded', this._figureOf({ ...result, options: requestedOptions }, sizeOf(modal._plotContainer)), {
           isCurrent: () => (
             !this._isDestroyed &&
             this._modal === modal &&

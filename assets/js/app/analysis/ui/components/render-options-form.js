@@ -69,6 +69,9 @@ export const DATA_CHOICES = Object.freeze({
 /** The choice of a select that leaves it to the data; what it resolves to is said in its label. */
 const AUTOMATIC_CHOICE = 'auto';
 
+/** What Automatic reads of a reference not open yet: its arrays are known once it is (said short: a select is one line). */
+const REFERENCE_NOT_OPEN = 'Automatic: when open';
+
 /**
  * The value of the `<option>` of an explicit none (`false`,
  * `option-schema.js` `explicitNone`): no key holds a NUL character (an
@@ -180,7 +183,12 @@ function labelBlock(entry, control) {
  *   `gene-sets`: `getGenes()` and `getMarkerSets()`,
  *   `getNotebookSets()` and `getBuiltInSets()` (one set of an option of one,
  *   `single`); for `variable`: `createVariableControl(entry,
- *   value, onChange)` → `{root, set, destroy?}`; for `cells`:
+ *   value, onChange)` → `{root, set, destroy?}`; for `dataset`:
+ *   `createDatasetControl(entry, value, onChange)` → `{root, set,
+ *   markInvalid, focus, destroy}`; for an option of another dataset
+ *   (`source: 'reference'`), its kind's call on `reference`, that dataset's
+ *   own context (null while it is not open: Automatic only, a value held
+ *   as named); for `cells`:
  *   `cellsChoices()` → `{pages: [name], fields: [key]}` and
  *   `categoriesOf(field)` → `[{id, name, count, color}]`; for `categories`
  *   and `cell`, the fields `labelingChoices` lists (their keys as a
@@ -413,6 +421,18 @@ export function renderOptionsForm({
         const info = createInfoTip({ tip: entry.tip, label: `About ${entry.label.toLowerCase()}` });
         return { block: createInfoRow(toggle.root, info), set: v => toggle.setChecked(v) };
       }
+      // A dataset by its name: the row's control (`app/compute/ui/reference-field.js`), which says what the name opens.
+      case 'dataset': {
+        if (typeof currentContext.createDatasetControl !== 'function') throw new TypeError(`Option "${key}" needs context.createDatasetControl`);
+        const control = currentContext.createDatasetControl(entry, record[key], next => commit(key, next));
+        return {
+          block: control.root,
+          set: v => control.set(v),
+          markInvalid: reason => control.markInvalid(reason),
+          focus: () => control.focus(),
+          destroy: () => control.destroy(),
+        };
+      }
       case 'text': {
         const input = document.createElement('input');
         input.type = 'text';
@@ -454,21 +474,25 @@ export function renderOptionsForm({
         // listed as held and marked missing.
         const call = DATA_CHOICES[entry.kind];
         const none = entry.explicitNone ?? null;
+        // An option of the reference's arrays offers the reference's (`context.reference`, null while it is not open).
+        const ofReference = entry.source === 'reference';
         const optionValue = value => (value === null ? '' : value === false && none !== null ? EXPLICIT_NONE_CHOICE : String(value));
         const recordValue = text => (text === '' ? null : text === EXPLICIT_NONE_CHOICE && none !== null ? false : text);
         const select = createSelect({ name: key, options: [{ value: '', label: '—' }] });
         const refreshChoices = () => {
-          if (typeof currentContext[call] !== 'function') throw new TypeError(`Option "${key}" needs context.${call}`);
-          const { automatic, choices } = currentContext[call](entry, record);
+          const own = ofReference ? currentContext.reference ?? null : currentContext;
+          if (own !== null && typeof own[call] !== 'function') throw new TypeError(`Option "${key}" needs context${ofReference ? '.reference' : ''}.${call}`);
+          const { automatic, choices } = own === null ? { automatic: REFERENCE_NOT_OPEN, choices: [] } : own[call](entry, record);
           const value = record[key];
           const held = value !== null && !(value === false && none !== null) && !choices.some(choice => choice.value === value);
-          markMissingChoice(select, held);
+          // A value of a reference not open is held as named: whether the reference has it is not known yet.
+          markMissingChoice(select, held && own !== null);
           const firstOption = optionElement('', entry.required === true ? CHOOSE_LABEL : automatic);
           firstOption.disabled = entry.required === true;
           setOptions(select, choiceChildren(
             [firstOption, ...(none === null ? [] : [optionElement(EXPLICIT_NONE_CHOICE, none.label)])],
             choices,
-            held ? [optionElement(optionValue(value), missingChoiceLabel(describeValue(entry, value)))] : [],
+            held ? [optionElement(optionValue(value), own === null ? describeValue(entry, value) : missingChoiceLabel(describeValue(entry, value)))] : [],
           ));
           select.value = optionValue(value);
         };

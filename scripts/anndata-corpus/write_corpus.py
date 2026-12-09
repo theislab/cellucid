@@ -5,7 +5,11 @@ calls this script with each). Every file is written by that environment's own
 anndata; the expected values are computed from the file as the same anndata
 reads it straight back (corpus_expected.expected_document).
 
-    <venv>/bin/python write_corpus.py <fixtures/anndata>
+    <venv>/bin/python write_corpus.py <fixtures/anndata> [--older-zarr] [variants]
+
+With --older-zarr (the latest release on an older zarr line, generate.py's
+OLDER_ZARR) it writes the core set as Zarr v3 only, into a writer folder named
+by that zarr too (anndata-0.12.19-zarr-3.1.4).
 
 Variants anndata refuses to write are recorded, with the error, in
 ``<writer>/_writer.json`` instead of failing the run.
@@ -14,6 +18,7 @@ Variants anndata refuses to write are recorded, with the error, in
 from __future__ import annotations
 
 import gzip
+import importlib.metadata
 import json
 import re
 import shutil
@@ -52,8 +57,9 @@ gzip.time = _ZeroClock()
 ANNDATA_VERSION = anndata.__version__
 V = tuple(int(x) for x in re.match(r"(\d+)\.(\d+)", ANNDATA_VERSION).groups())
 LATEST = V >= (0, 12)
-WRITER = "anndata-" + ANNDATA_VERSION
-ALL_FORMATS = ("h5ad", "zarr2", "zarr3") if LATEST else ("h5ad", "zarr2")
+OLDER_ZARR = "--older-zarr" in sys.argv[1:]
+WRITER = "anndata-" + ANNDATA_VERSION + ("-zarr-" + importlib.metadata.version("zarr") if OLDER_ZARR else "")
+ALL_FORMATS = ("zarr3",) if OLDER_ZARR else ("h5ad", "zarr2", "zarr3") if LATEST else ("h5ad", "zarr2")
 FILE_SUFFIX = {"h5ad": ".h5ad", "zarr2": ".v2.zarr", "zarr3": ".v3.zarr"}
 
 
@@ -1149,6 +1155,8 @@ LEGACY_EXTRA = {
 
 
 def writes_variant(name: str, fmt: str) -> bool:
+    if OLDER_ZARR:
+        return name in CORE_VARIANTS
     if LATEST:
         return True
     if fmt != "h5ad" or V in ((0, 9), (0, 10)):
@@ -1244,8 +1252,9 @@ def clean_error(text: str, out: Path) -> str:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]).resolve()
-    only = set(sys.argv[2:])
+    arguments = [argument for argument in sys.argv[1:] if argument != "--older-zarr"]
+    root = Path(arguments[0]).resolve()
+    only = set(arguments[1:])
     out = root / WRITER
     if out.exists() and not only:
         shutil.rmtree(out)

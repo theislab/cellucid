@@ -10,7 +10,7 @@
  * `resolve`, `chain`, `elements` and `summary` answer is said in
  * `./neighbors.js`.
  *
- * - **The labeling** is the one the plan resolved (`shape.labeling`: its
+ * - **The labeling** is the one the plan resolved (`shape.labelings.labels`: its
  *   key, written into the recipe as `labels`, so the name its result takes,
  *   `<labels>_purity`, follows the recipe; and how many categories it has,
  *   which the program's tally is sized by). A run reads one: none is
@@ -26,9 +26,9 @@ import { shapeOf } from '../../../numerics/program.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { LABEL_PURITY } from '../../../numerics/programs/label-purity.js';
 
-/** The labeling a plan reads (`shape.labeling`), or a refusal: purity is of a labeling's categories. */
+/** The labeling a plan reads (`shape.labelings.labels`), or a refusal: purity is of a labeling's categories. */
 function labelingOf(shape) {
-  const labeling = shape.labeling ?? null;
+  const labeling = shape.labelings.labels;
   if (labeling === null) throw new KernelRefusal('no-labels');
   return labeling;
 }
@@ -50,7 +50,7 @@ export const LABEL_PURITY_KERNEL = Object.freeze({
 
   /**
    * @param {{boundary: number}} params - The method's options
-   * @param {{cells: number, entriesMost?: number|null, labeling?: {key: string, categories: number|null}|null}} shape
+   * @param {{cells: number, entriesMost?: number|null, labelings: {labels: {key: string, categories: number|null}|null}}} shape
    * @returns {{params: Object, seed: null, columns: {}}}
    */
   resolve(params, shape) {
@@ -63,7 +63,7 @@ export const LABEL_PURITY_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object}} resolved
-   * @param {{cells: number, entriesMost?: number|null, labeling?: {categories: number|null}|null}} shape
+   * @param {{cells: number, entriesMost?: number|null, labelings: {labels: {categories: number|null}|null}}} shape
    */
   chain(resolved, shape) {
     const n = shape.cells;
@@ -130,7 +130,7 @@ function exampleRun(rng, { n, classes, used = classes, none, alone }) {
   const codes = Int32Array.from({ length: n }, (_, i) => (none > 0 && rng.below(none) === 0 ? -1 : rng.below(6) === 0 ? rng.below(used) : i % used));
   const categories = Array.from({ length: classes }, (_, code) => `type ${code}`);
   return {
-    shape: { cells: n, entriesMost: graph.indices.length, labeling: { key: 'cell_type', categories: classes } },
+    shape: { cells: n, entriesMost: graph.indices.length, labelings: { labels: { key: 'cell_type', categories: classes } } },
     inputs: {
       graph: { key: 'connectivities', parts: { indptr: graph.indptr, indices: graph.indices, data: graph.data } },
       labels: { key: 'cell_type', parts: { codes }, answers: { codes: { categories } } },

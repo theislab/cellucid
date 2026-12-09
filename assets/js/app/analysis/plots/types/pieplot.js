@@ -31,6 +31,10 @@ const pieplotDefinition = {
   name: 'Pie / Donut',
   description: 'Proportions within pages',
   supportedTypes: ['categorical'],
+  // Its pages' labels are counted before the draw (`PlotFactory.countCategoriesBeforeDraw`).
+  countsCategories: true,
+  // What one mark stands for (`plot-picture.js` `marksOf`): a slice is a category's count of cells.
+  marks: 'groups',
   supportedLayouts: ['side-by-side', 'grid'],
 
   defaultOptions: { donut: true, showPercent: true, showLabels: true, maxCategories: 10, sortByValue: true },

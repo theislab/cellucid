@@ -55,7 +55,12 @@ const compositionStrips = {
     const theme = getPlotTheme();
     const layout = BasePlot.createLayout({ showLegend: true });
     layout.boxmode = 'group';
+    // The cell types by their names, numbers or not (Plotly makes an axis whose names are all numbers a linear one),
+    // in their own order: Plotly's would be the order the points first name them.
     layout.xaxis = {
+      type: 'category',
+      categoryorder: 'array',
+      categoryarray: data.types.map(type => escapeHtml(type)),
       automargin: true,
       tickangle: data.types.length > 6 ? -60 : 0,
       tickfont: { family: theme.fontFamily, size: 10, color: theme.text }

@@ -9,7 +9,8 @@
  *   state's results and compute nothing (a ladder's step its every rung,
  *   as one); a step applied again in its place
  *   lands and computes nothing; values that left this browser are made
- *   again when they are read;
+ *   again when they are read, or when an agent asks (`compute.make`: no
+ *   step, asked as heavy work), and a picture of a diagnostic says so first;
  * - what a step read is what it recorded: it is out of date when that
  *   changes and not when anything else does;
  * - replayed on another dataset a step computes there and later steps
@@ -33,6 +34,7 @@ import test from 'node:test';
 import { defineAction } from '../assets/js/app/actions/catalog.js';
 import { mappingActions } from '../assets/js/app/actions/definitions/mapping.js';
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
+import { DIAGNOSTIC_BUILDERS } from '../assets/js/app/compute/diagnostics.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { dispatchShowAction } from '../assets/js/app/compute/landing.js';
 import { createResolver } from '../assets/js/app/compute/resolve.js';
@@ -138,10 +140,37 @@ test('undo, redo and a branch across computed steps present each state\'s result
   await history.redo();
   assert.deepEqual(events, [], 'a move computes nothing');
   assert.deepEqual(compute.results().map(row => [row.result, row.state]), [['obsp/connectivities', 'ready'], ['obs/leiden', 'not-made']]);
-  await compute.make(leiden.result);
+  // A picture of its diagnostic says to make it first; an agent's compute.make makes it as the Make button does, asked
+  // as heavy work with the run's price, and records no step.
+  await assert.rejects(compute.diagnosticTarget({ result: 'obs/leiden' }), error => error instanceof ActionRefused && error.code === 'not-made' && error.message.includes('compute_make'));
+  const steps = stepsOf(history).length;
+  const asked = [];
+  const made = await page.dispatcher.dispatch('compute.make', { result: 'obs/leiden' }, { internal: true, heavy: async estimate => { asked.push(estimate); } });
+  assert.equal(made.step, null);
+  assert.deepEqual([made.outcome.result, made.outcome.made, typeof made.outcome.seconds], ['obs/leiden', true, 'number']);
+  assert.ok(made.outcome.seconds >= 0);
+  assert.equal(stepsOf(history).length, steps, 'no step');
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].ms > 0);
   await compute.queue.whenIdle();
   assert.deepEqual(events.filter(words => !words.startsWith('progress')), ['queued leiden make', 'started leiden make', 'ended leiden make done']);
   assert.deepEqual(compute.results().map(row => row.state), ['ready', 'ready']);
+  await assert.rejects(page.act('compute.make', { result: 'obs/leiden' }), error => error instanceof ActionRefused && error.code === 'already-made');
+  // Made, its diagnostic is a plot of groups.
+  const plot = await compute.diagnosticTarget({ result: 'obs/leiden' });
+  assert.deepEqual([plot.of.kind, plot.of.result, plot.marks, plot.stale], ['diagnostic', 'obs/leiden', DIAGNOSTIC_BUILDERS[plot.of.diagnostic].marks, false]);
+  // Drawn as its Computed details draw it, with what it was drawn with; a pick it does not offer, or a diagnostic it
+  // does not draw, is refused saying what it offers.
+  const drawn = await plot.drawing(null);
+  assert.deepEqual(drawn.drawing, (await compute.diagnostic('obs/leiden', plot.of.diagnostic)).plot);
+  const offered = drawn.of.pick;
+  if (offered.length > 0) {
+    const again = await compute.diagnosticTarget({ result: 'obs/leiden', pick: [offered[0]] });
+    assert.deepEqual((await again.drawing(null)).of.pick, offered);
+  }
+  const odd = await compute.diagnosticTarget({ result: 'obs/leiden', pick: [{ key: 'no-such-pick', value: 'x' }] });
+  await assert.rejects(odd.drawing(null), error => error instanceof ActionRefused && error.code === 'bad-params');
+  await assert.rejects(compute.diagnosticTarget({ result: 'obs/leiden', diagnostic: 'no-such-plot' }), error => error instanceof ActionRefused && error.code === 'no-target' && error.message.includes(plot.of.diagnostic));
 });
 
 test('a ladder is one step: Undo takes every rung back and Redo brings them, computing nothing; out of date names every rung; a rung is made again and run again as a run of its resolution', async t => {

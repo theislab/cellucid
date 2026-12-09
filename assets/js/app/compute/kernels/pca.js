@@ -22,7 +22,11 @@
  *   selection is read); a stored total is the matrix input's `totals`.
  * - `elements`: the scores as `X_pca`, the loadings on every gene of the
  *   axis read as float32 (0 outside the selection, scanpy's `PCs`), the
- *   record scanpy writes (`uns['pca']`).
+ *   record scanpy writes (`uns['pca']`), with what scanpy's leaves out and
+ *   a projection onto the components reads: each gene's mean the values
+ *   were centred by (`mean`, when centred) and the divisor they were scaled
+ *   by (`std`, when scaled), float32 on every gene of the axis, NaN outside
+ *   the selection.
  * - `summary`: the components, the rank, the variance explained, the elbow.
  * - `ended`: a matrix read as counts that held a value that is not one,
  *   or one read as stored that held a value that is not finite.
@@ -145,7 +149,12 @@ export const PCA_KERNEL = Object.freeze({
         ...(values === LOG1P && !summed ? { matrix: { step: pca, parts: { totals: 'totals' }, optional: {} } } : {}),
       },
       gives: { latent: { step: pca, parts: { values: 'scores' } } },
-      reads: { loadings: { step: pca, output: 'loadings' }, variance: { step: pca, output: 'variance' }, ratio: { step: pca, output: 'ratio' } },
+      reads: {
+        loadings: { step: pca, output: 'loadings' }, variance: { step: pca, output: 'variance' }, ratio: { step: pca, output: 'ratio' },
+        // The centre and the scale the record keeps, where the components are of them.
+        ...(zero_center ? { means: { step: pca, output: 'means' } } : {}),
+        ...(scale ? { stds: { step: pca, output: 'stds' } } : {}),
+      },
     };
   },
 
@@ -174,10 +183,20 @@ export const PCA_KERNEL = Object.freeze({
     const params = { zero_center: resolved.params.zero_center, use_highly_variable: mask === 'highly_variable', mask_var: mask };
     // scanpy records the layer it read; a matrix of the dataset's own (X, raw.X) names none.
     if (inputs.matrix.key !== null) params.layer = inputs.matrix.key;
+    const record = { params, variance: Float32Array.from(read.variance), variance_ratio: Float32Array.from(read.ratio) };
+    // Each selected gene's centre and divisor at its var position, rounded to float32 once; a gene outside the selection
+    // has none (NaN).
+    const onAxis = values => {
+      const out = new Float32Array(genes).fill(NaN);
+      for (let g = 0; g < positions.length; g++) out[positions[g]] = values[g];
+      return out;
+    };
+    if (read.means !== undefined) record.mean = onAxis(read.means);
+    if (read.stds !== undefined) record.std = onAxis(read.stds);
     return {
       latent: { array: { values: arrays.latent.values, shape: [shape.cells, k] } },
       loadings: { array: { values: loadings, shape: [genes, k] } },
-      record: { value: { params, variance: Float32Array.from(read.variance), variance_ratio: Float32Array.from(read.ratio) } },
+      record: { value: record },
     };
   },
 

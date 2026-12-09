@@ -308,7 +308,10 @@ export function v3Pipeline(codecs, type, rank, what, { inner = false } = {}) {
           if (endian !== undefined && endian !== 'little' && endian !== 'big') {
             throw new ZarrFormatError(`${what}: the bytes codec endian must be 'little' or 'big'.`);
           }
-          if (endian === undefined && hasByteOrder(type)) {
+          // A record (structured) type with no endian is read little-endian, as zarr-python reads one: zarr-python
+          // 3.1 wrote its record arrays so (anndata's `rank_genes_groups`). A multi-byte number or text with none is
+          // refused, as zarr-python refuses it.
+          if (endian === undefined && type.form !== 'compound' && hasByteOrder(type)) {
             throw new ZarrFormatError(`${what}: the bytes codec needs an endian for multi-byte elements.`);
           }
           if (type.form === 'vlen') throw new ZarrFormatError(`${what}: variable-length strings need a vlen codec, not bytes.`);

@@ -976,6 +976,15 @@ const RECORDS = {
       method: about(T.text, 'The method that made it.'),
       recipe: about(T.object, 'Everything its values depend on: the method, its parameters, its inputs, the cells, the seed and the keys.'),
       keys: about(list(T.text), 'The elements of it the object holds, each as slot/key (obs/leiden, obsm/X_umap, raw.var/highly_variable), <modality>:slot/key for a modality\'s (rna:obsm/X_pca).'),
+      follows: about(list(record('FollowedLabeling')), 'Of those, each element by the categories of the labeling its result read (a graph of groups, each group\'s size), with that labeling: what every later apply holds it to, whether or not its step mounts the result.'),
+    },
+  },
+  FollowedLabeling: {
+    description: 'The labeling an element of a computed result is by (its structure follows a labeling): the obs column and its categories, in order, as computed.',
+    fields: {
+      key: about(T.text, 'The element, as AppliedComputed\'s keys name it (uns/paga, rna:uns/paga).'),
+      groups: about(T.text, 'The obs column it was computed by (of the element\'s modality for a modality\'s).'),
+      categories: about(list(T.text), 'That column\'s categories, in order, as computed.'),
     },
   },
   AnalysisProvenance: {

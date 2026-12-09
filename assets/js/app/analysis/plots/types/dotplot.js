@@ -9,6 +9,12 @@
  * Genes given as named sets are bracketed and labeled above the plot. The
  * matrix plot is the same table as colored cells without the sizes.
  *
+ * The dots are drawn as one image by the point layer (`point-layer.js`), from
+ * their positions, sizes and colors, at Plotly's pixels, sizes and colors:
+ * Plotly holds the two ends of each axis, the colors (for its color bar) and
+ * the hover texts, and its hover finds a dot as it finds an SVG marker. An SVG
+ * download holds the dots as that image.
+ *
  * The plot is laid out for the size it is drawn at (`viewport`): the names
  * shrink and turn to fit their rows and columns, and the color bar and the
  * size legend stand in a column right of the plot, placed in pixels, so no
@@ -37,6 +43,7 @@
  */
 
 import { PlotFactory, PlotRegistry, BasePlot, COMMON_HOVER_STYLE } from '../plot-factory.js';
+import { POINT_LAYER } from '../point-layer.js';
 import { getPlotTheme } from '../../shared/plot-theme.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { bytesOfHex } from '../../../../utils/hex-color.js';
@@ -144,6 +151,9 @@ function largestDot(data) {
 function tickText(value) {
   return Number.isFinite(value) ? String(Number(value.toPrecision(3))).replace('-', '−') : '';
 }
+
+/** The gap between a row's name and the plot, in px. */
+const ROW_NAME_GAP = 6;
 
 /** The smallest names, in px: below this they would not be read. */
 const SMALLEST_NAME_SIZE = 7;
@@ -433,6 +443,8 @@ const dotplotDefinition = {
   name: 'Dot plot',
   description: 'Mean expression and fraction of cells expressing, per gene and group',
   supportedTypes: ['group_summary'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): a dot is a gene's mean and share in a group.
+  marks: 'groups',
   supportedLayouts: ['single'],
   supportsLegend: false,
   // Every gene and group is named; the labels shrink to fit instead.
@@ -516,26 +528,30 @@ const dotplotDefinition = {
 
     const dotMax = dotMaxFraction(data.fraction);
     const largest = largestDot(data);
-    const x = [];
-    const y = [];
-    const size = [];
-    const color = [];
-    const text = [];
+    const dots = geneCount * groupCount;
+    const x = new Float64Array(dots);
+    const y = new Float64Array(dots);
+    const size = new Float64Array(dots);
+    const color = new Array(dots);
+    const text = new Array(dots);
     for (let gene = 0; gene < geneCount; gene++) {
       for (let group = 0; group < groupCount; group++) {
         const at = gene * groupCount + group;
-        x.push(swap ? group : gene);
-        y.push(swap ? gene : group);
-        size.push(dotDiameter(data.fraction[at], dotMax, largest));
-        color.push(Number.isFinite(data.color[at]) ? data.color[at] : null);
-        text.push(dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group]));
+        x[at] = swap ? group : gene;
+        y[at] = swap ? gene : group;
+        size[at] = dotDiameter(data.fraction[at], dotMax, largest);
+        color[at] = Number.isFinite(data.color[at]) ? data.color[at] : null;
+        text[at] = dotHoverText(data, gene, group, escapedGenes[gene], escapedGroups[group]);
       }
     }
     const traces = [{
       type: 'scatter',
       mode: 'markers',
-      x,
-      y,
+      // The dots on the point layer (module overview); Plotly holds the two ends of each axis.
+      x: [0, (swap ? groupCount : geneCount) - 1],
+      y: [0, (swap ? geneCount : groupCount) - 1],
+      _cellucidPointLayer: POINT_LAYER,
+      _cellucidPoints: { x, y },
       text,
       hovertemplate: '%{text}<extra></extra>',
       hoverlabel: COMMON_HOVER_STYLE,
@@ -577,19 +593,29 @@ const dotplotDefinition = {
       domain: [0, 1],
       tickangle: frame.tickangle,
       automargin: false,
+      // Every name has its room in the margin (`frameOf`): none passes the plot's edge, so Plotly need not
+      // measure each to hide those that would.
+      ticklabeloverflow: 'allow',
       showgrid: false,
       zeroline: false,
       tickfont,
       range: [-0.6, across.length - 0.4]
     };
-    // Row 0 at the top.
-    // The row names are drawn as annotations: Plotly leaves out tick labels
-    // of a crowded axis on its own, and every row must be named.
+    // Row 0 at the top. Every row is named by its tick: the ticks are the
+    // rows themselves (`tickmode: 'array'`), each name has its room in the
+    // margin (`frameOf`), and no name is hidden for passing the plot's edge.
+    // Plotly sets a name off the axis by its tick's length: an outside tick of
+    // ROW_NAME_GAP px in no color puts each name where it stands.
     layout.yaxis = {
       ...ticks(down),
-      showticklabels: false,
       showgrid: false,
       zeroline: false,
+      automargin: false,
+      ticklabeloverflow: 'allow',
+      ticks: 'outside',
+      ticklen: ROW_NAME_GAP,
+      tickcolor: 'rgba(0, 0, 0, 0)',
+      tickfont,
       range: [down.length - 0.4, -0.6]
     };
     layout.annotations = [];
@@ -666,13 +692,6 @@ const dotplotDefinition = {
       });
     }
     layout.shapes = shapes;
-    for (const [index, label] of down.entries()) {
-      layout.annotations.push({
-        xref: 'paper', x: 0, xanchor: 'right', xshift: -6,
-        yref: 'y', y: index, yanchor: 'middle',
-        text: escapeHtml(label), showarrow: false, font: tickfont
-      });
-    }
     layout.margin = { ...frame.margin };
     return layout;
   },

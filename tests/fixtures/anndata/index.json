@@ -6033,6 +6033,267 @@
    ]
   },
   {
+   "path": "anndata-0.12.19-zarr-3.1.4/index_named.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/index_named.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "index_named",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "index:named"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_cat_numeric.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_cat_numeric.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_cat_numeric",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:categorical",
+    "categorical:numeric"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_categoricals.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_categoricals.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_categoricals",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:categorical",
+    "ordered-categorical",
+    "categorical:missing",
+    "categorical:unused"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_nullable_bool.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_nullable_bool.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_nullable_bool",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:nullable-boolean"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_nullable_int.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_nullable_int.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_nullable_int",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:nullable-integer"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_nullable_string.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_nullable_string.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_nullable_string",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:nullable-string"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_numeric_dtypes.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_numeric_dtypes.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_numeric_dtypes",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:numeric",
+    "var:numeric",
+    "dtype:all-numeric"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/obs_strings_edge.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/obs_strings_edge.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "obs_strings_edge",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "obs:string",
+    "strings:edge"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/raw_sparse_more_genes.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/raw_sparse_more_genes.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "raw_sparse_more_genes",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "raw",
+    "raw:more-genes",
+    "X:dense"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/scanpy_like.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/scanpy_like.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "scanpy_like",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "X:csr",
+    "layers",
+    "raw",
+    "obsm",
+    "varm",
+    "obsp",
+    "uns",
+    "categorical",
+    "ordered-categorical"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/shape_0_obs.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/shape_0_obs.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "shape_0_obs",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "shape:0-obs"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/uns_basic.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/uns_basic.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "uns_basic",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "uns",
+    "uns:nested",
+    "uns:arrays"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/uns_recarray.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/uns_recarray.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "uns_recarray",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "uns:recarray"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/x_absent.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/x_absent.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "x_absent",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "X:absent",
+    "layers"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/x_csc_float32.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/x_csc_float32.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "x_csc_float32",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "X:csc",
+    "dtype:float32"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/x_csr_float32.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/x_csr_float32.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "x_csr_float32",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "X:csr",
+    "dtype:float32"
+   ]
+  },
+  {
+   "path": "anndata-0.12.19-zarr-3.1.4/x_dense_float32.v3.zarr.zip",
+   "expected": "anndata-0.12.19-zarr-3.1.4/x_dense_float32.v3.zarr.expected.json",
+   "writer": "anndata-0.12.19-zarr-3.1.4",
+   "variant": "x_dense_float32",
+   "format": "zarr",
+   "zarr_format": 3,
+   "reader": {
+    "expect": "read"
+   },
+   "covers": [
+    "X:dense",
+    "dtype:float32"
+   ]
+  },
+  {
    "path": "anndata-0.6.22.post1/index_duplicates.h5ad",
    "expected": "anndata-0.6.22.post1/index_duplicates.h5ad.expected.json",
    "writer": "anndata-0.6.22.post1",

@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  LIBRARY_RECORD_VERSION, RECENT_DATASETS, createLibrary, forgetMyDatasets, nextRecord, openCellsOf, readRecord,
+  LIBRARY_RECORD_VERSION, RECENT_DATASETS, createLibrary, forgetMyDatasets, listMyDatasets, nextRecord, openCellsOf, readRecord,
   recordDatasetOpened, reopenRequestOf, shownDatasetFacts,
 } from '../assets/js/app/library/my-datasets.js';
 import { indexedDbKeyValueStore } from '../assets/js/utils/indexed-db-store.js';
@@ -289,12 +289,15 @@ test('a browser that gives no IndexedDB, or one the page cannot open, keeps the 
   assert.equal(warned.length, 1, 'said once, in the console');
 });
 
-test('recorded by the page from the dataset shown; a notebook\'s dataset is not', async () => {
+test('recorded by the page from the dataset shown; a notebook\'s dataset is not; the list read right after an opening holds it', async () => {
   const library = createLibrary({ store: mapStore(), now: () => NOW });
   assert.equal(await recordDatasetOpened(manager({ sourceType: 'jupyter', id: 'host' }), { counted: true, library }), null);
   const record = await recordDatasetOpened(manager({ sourceType: 'local-demo', id: 'suo', name: 'Suo' }), { counted: true, library });
   assert.equal(record.name, 'Suo');
   assert.deepEqual((await library.list()).map(entry => entry.id), ['suo']);
+  // The page records an opening without waiting for it (`reload.js`): a list asked for at once still holds it.
+  void recordDatasetOpened(manager({ sourceType: 'local-demo', id: 'pancreas', name: 'Pancreas' }), { counted: true, library });
+  assert.deepEqual((await listMyDatasets(library)).map(entry => entry.id).sort(), ['pancreas', 'suo']);
 });
 
 test('forgotten: the record and its file\'s handle; its saved states only when asked', async () => {

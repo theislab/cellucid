@@ -26,15 +26,15 @@ test('label purity is the method whose kernel this file validates', () => {
 });
 
 test('label purity: its recipe records the labeling, its key follows it, and a run with no labeling is refused in its words', () => {
-  const shape = { cells: 100, entriesMost: 900, labeling: { key: 'cell_type', categories: 4 } };
+  const shape = { cells: 100, entriesMost: 900, labelings: { labels: { key: 'cell_type', categories: 4 } } };
   const defaults = PURITY.options.defaults();
   assert.deepEqual(PURITY.kernel.resolve(defaults, shape), { params: { labels: 'cell_type', boundary: 0.5 }, seed: null, columns: {} });
-  const at = (labels, options = {}, number = 1) => keysAt(PURITY, { params: { ...defaults, ...options, ...PURITY.kernel.resolve({ ...defaults, ...options }, { ...shape, labeling: { key: labels, categories: 3 } }).params }, number }).written;
+  const at = (labels, options = {}, number = 1) => keysAt(PURITY, { params: { ...defaults, ...options, ...PURITY.kernel.resolve({ ...defaults, ...options }, { ...shape, labelings: { labels: { key: labels, categories: 3 } } }).params }, number }).written;
   assert.deepEqual(at('cell_type'), { purity: 'cell_type_purity' });
   assert.deepEqual(at('cell_type', {}, 2), { purity: 'cell_type_purity_2' });
   assert.deepEqual(at('cell_type', { key_added: 'mine' }), { purity: 'mine' });
   assert.deepEqual(at('rna:cell_type'), { purity: 'rna_cell_type_purity' });
-  assert.throws(() => PURITY.kernel.resolve(defaults, { ...shape, labeling: null }), error => {
+  assert.throws(() => PURITY.kernel.resolve(defaults, { ...shape, labelings: { labels: null } }), error => {
     assert.ok(error instanceof KernelRefusal && error.code === 'no-labels');
     assert.match(plainSentence(refusalSentence(PURITY, error)), /no categorical field/);
     return true;
@@ -47,7 +47,7 @@ test('label purity against numpy on Pancreas: each cell\'s purity bit for bit, o
   for (const reference of REFERENCE.purity) {
     const { codes, categories } = await readCodes(data.reader, reference.labels, REFERENCE.cells);
     assert.deepEqual(categories, reference.categories);
-    const { made } = runAlone(PURITY, {}, { cells: REFERENCE.cells, entriesMost: data.entries, labeling: { key: reference.labels, categories: categories.length } }, {
+    const { made } = runAlone(PURITY, {}, { cells: REFERENCE.cells, entriesMost: data.entries, labelings: { labels: { key: reference.labels, categories: categories.length } } }, {
       labels: { key: reference.labels, parts: { codes }, categories },
       graph: { key: 'connectivities', parts: data.graph },
     });
@@ -63,7 +63,7 @@ test('label purity against numpy on Pancreas: each cell\'s purity bit for bit, o
 
 test('label purity of no labelled cell: no purity, the numbers finite, a note saying why', () => {
   const graph = { indptr: Int32Array.of(0, 1, 2), indices: Int32Array.of(1, 0), data: Float32Array.of(1, 1) };
-  const { made } = runAlone(PURITY, {}, { cells: 2, entriesMost: 2, labeling: { key: 'cell_type', categories: 2 } }, {
+  const { made } = runAlone(PURITY, {}, { cells: 2, entriesMost: 2, labelings: { labels: { key: 'cell_type', categories: 2 } } }, {
     labels: { key: 'cell_type', parts: { codes: Int32Array.of(-1, -1) }, categories: ['a', 'b'] },
     graph: { key: 'connectivities', parts: graph },
   });

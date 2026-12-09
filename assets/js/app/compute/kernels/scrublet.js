@@ -100,7 +100,7 @@ const SCORES = 6;
 export const LEFT_OUT = Object.freeze({ cells: 'cells', pairs: 'pairs', genes: 'genes' });
 
 /** How many samples a recipe reads: its sample field's categories (the plan reads them first), else one. */
-const samplesOf = (resolved, shape) => (resolved.params.batch_key === false ? 1 : Math.max(1, shape.labeling?.categories ?? 1));
+const samplesOf = (resolved, shape) => (resolved.params.batch_key === false ? 1 : Math.max(1, shape.labelings.samples?.categories ?? 1));
 
 /** Whether a sample of `cells` cells draws its doublets at `ratio`: at least one, and no more than its pairs. */
 const drawable = (cells, ratio) => {
@@ -243,13 +243,13 @@ export const SCRUBLET_KERNEL = Object.freeze({
   sizedBy: Object.freeze({
     roles: Object.freeze(['samples']),
     /**
-     * @param {{cells: number, labeling?: {categories: number}|null}} shape
+     * @param {{cells: number, labelings: {samples: {categories: number}|null}}} shape
      * @param {{samples: Int32Array|null}} read - In the scope's order
      * @returns {Generator<undefined, {scope: number, cells: number[]}, void>}
      */
     *sizes(shape, read) {
       if (read.samples === null) return { scope: shape.cells, cells: [shape.cells] };
-      const cells = new Array(Math.max(1, shape.labeling?.categories ?? 1)).fill(0);
+      const cells = new Array(Math.max(1, shape.labelings.samples?.categories ?? 1)).fill(0);
       const codes = read.samples;
       for (let from = 0; from < codes.length; from += SIZING_CELLS) {
         const to = Math.min(codes.length, from + SIZING_CELLS);
@@ -264,7 +264,7 @@ export const SCRUBLET_KERNEL = Object.freeze({
 
   /**
    * @param {{params: Object, seed: number}} resolved
-   * @param {{cells: number, expression: {genes: number}, labeling?: {categories: number}|null, sized?: {scope: number, cells: number[]}|null}} shape
+   * @param {{cells: number, expression: {genes: number}, labelings: {samples: {categories: number}|null}, sized?: {scope: number, cells: number[]}|null}} shape
    */
   chain(resolved, shape) {
     const { params } = resolved;
@@ -461,7 +461,7 @@ function exampleRun(matrix, { samples, single = -1 }) {
     return (sample + 1) % samples;
   });
   const shape = {
-    cells: n, labeling: samples === null ? null : { key: 'sample', categories: samples },
+    cells: n, labelings: { samples: samples === null ? null : { key: 'sample', categories: samples } },
     expression: { genes: matrix.genes, selected: matrix.genes, entries: matrix.byRows.indices.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
   };
   const sizes = SCRUBLET_KERNEL.sizedBy.sizes(shape, { samples: codes });

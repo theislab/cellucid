@@ -34,6 +34,8 @@ import { describeProvenance, staleReasons } from '../assets/js/app/analysis/shar
 import { quoteName } from '../assets/js/app/actions/targets/names.js';
 import { toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
+import { createPictureReads } from '../assets/js/app/reads/pictures.js';
+import { withDefaults } from '../assets/js/app/actions/schema.js';
 import { RESULT_DATA_TAGS } from '../assets/js/app/agent/bridge/relay-protocol.js';
 import {
   AGENT_DATA_STORAGE_KEY, SUMMARIES_ONLY_LABEL, createAgentDataStore, createShapeTracker, dataScopeNow,
@@ -42,6 +44,7 @@ import { selectionContext, selectionOf, sameSelection, selectionLabel } from '..
 import { modelMessages, appendMessage, createConversation } from '../assets/js/app/agent/chat/conversation.js';
 import { parameterFacts } from '../assets/js/app/history/exports/step-text.js';
 import { METHODS, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
+import { DIAGNOSTIC_BUILDERS } from '../assets/js/app/compute/diagnostics.js';
 
 /**
  * Keys named like a statistic that are not of cells: a setting's or an option's bounds,
@@ -56,7 +59,7 @@ const NOT_CELL_STATISTICS = Object.freeze({
     .filter(([, keys]) => keys.length > 0)),
 });
 import { INPUT_KINDS, parameterGrid, resolvedParams, withheldParams } from '../assets/js/app/compute/methods/define-method.js';
-import { embeddingsRead } from '../scripts/generate-compute-reference.mjs';
+import { embeddingsRead, labelingsRead, referenceRead } from '../scripts/generate-compute-reference.mjs';
 import { createExpressionDomain, transformOutcome } from '../assets/js/app/state/domains/expression.js';
 import { FIXED_TARGET, RAW_VALUES, describeValues, transformKey, transformKeyWords } from '../assets/js/data/expression-transform.js';
 
@@ -202,12 +205,14 @@ test('every single-cell statistic a summary read names is classified (a minimum,
   assert.ok(tabled.has('analysis.result') && tabled.has('compute.result'));
 });
 
-test('names and summaries only: a computed result\'s medians, their deviations and the thresholds placed from them are left out of its numbers and its tables; counts and the variance stay', () => {
+test('names and summaries only: a computed result\'s medians, their deviations and the thresholds placed from them are left out of its numbers and its tables, and a table of the cells\' own places whole; counts and the variance stay', () => {
   const answer = {
     result: 'obs/outlier', summary: { cells: 5, outliers: 1, no_deviation: 1, median_total: 2400, median_genes: null },
     tables: [
       { id: 'thresholds', columns: ['group', 'metric', 'cells', 'median', 'mad', 'lower', 'upper'], rows: [['A', 'log1p_total_counts', 5, 7.8, 0.2, 6.8, 8.8]], of: 1 },
       { id: 'variance', columns: ['component', 'variance', 'variance_ratio', 'cumulative'], rows: [['PC1', 4, 0.4, 0.4]], of: 1 },
+      // Where a reference mapping's cells land: a bin of their places may hold one cell, its edges their extremes.
+      { id: 'placement', page: null, columns: ['axis_1', 'axis_2', 'mapped_share', 'reference_share'], rows: [['-4.92', '6.92', 0.2, 0]], of: 1 },
     ],
   };
   const { json, leftOut } = withoutSingleCellStatistics('compute.result', answer);
@@ -215,7 +220,12 @@ test('names and summaries only: a computed result\'s medians, their deviations a
   assert.deepEqual(json.tables[0].rows, [['A', 'log1p_total_counts', 5]]);
   assert.deepEqual(json.tables[1], answer.tables[1]);
   assert.deepEqual(json.summary, { cells: 5, outliers: 1, no_deviation: 1, median_total: null, median_genes: null });
-  assert.deepEqual(leftOut.sort(), ['lower', 'mad', 'median', 'median_total', 'upper']);
+  assert.deepEqual(leftOut.sort(), ['lower', 'mad', 'median', 'median_total', 'the placement table', 'upper']);
+  // The tables left out whole are those of a diagnostic whose rows are the marks of a plot of cells, its picture refused
+  // the same way.
+  const cellTables = Object.entries(DIAGNOSTIC_BUILDERS).filter(([, builder]) => builder.rows === 'cells');
+  assert.deepEqual(cellTables.map(([id]) => id), ['placement']);
+  for (const [id, builder] of cellTables) assert.equal(builder.marks, 'cells', id);
   // Of every method's numbers, those declared one cell's value are withheld: QC metrics' two medians, the 1st
   // percentile of neighbors' recall, the cell a pseudotime found as its root (the extreme of a component), the
   // cell Palantir's starts at (the edge of the space nearest it), and batch mixing's median LISIs and the scores
@@ -247,6 +257,9 @@ const sentText = result => result.content.filter(item => item.type === 'text').m
  */
 const holdsNumber = (text, value) => new RegExp(`(?<![\\d.])${String(Math.trunc(value)).replace(/\B(?=(\d{3})+$)/g, ',?')}(?!\\d)`).test(text);
 
+/** The labeling a recipe's checks group the cells by, told by role to each labeling a method reads. */
+const CLUSTERS = Object.freeze({ key: 'clusters', categories: 3 });
+
 /** A median target no other number of these steps holds. */
 const MEDIAN_TARGET = Object.freeze({ rule: 'median', sum: 2471.5, cells: 40000 });
 
@@ -270,13 +283,13 @@ test('names and summaries only: a number the guard withholds reaches an agent by
   // Every recipe of every method on counts normalized to the median target, as a run resolves one.
   const shape = {
     cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
-    labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
+    distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   for (const [method, asked] of METHODS.flatMap(each => parameterGrid(each).map(point => [each, point]))) {
     const definition = catalog.get(method.action);
     let recipe;
     try {
-      recipe = method.kernel.resolve(asked, { ...shape, embeddings: embeddingsRead(method, asked) }).params;
+      recipe = method.kernel.resolve(asked, { ...shape, embeddings: embeddingsRead(method, asked), labelings: labelingsRead(method, asked, CLUSTERS), ...referenceRead(method, asked, shape, { labeling: CLUSTERS }) }).params;
     } catch (error) {
       if (error instanceof RangeError) continue;
       throw error;
@@ -367,12 +380,12 @@ async function historyPage() {
   });
   const shape = {
     cells: 800, width: 20, entriesMost: 32_000, genesSelected: 200, target_sum: MEDIAN_TARGET.sum, totals: { source: 'summed' },
-    labeling: { key: 'clusters', categories: 3 }, distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
+    distances: true, expression: { genes: 200, selected: 200, entries: 16_000, orientation: 'genes', holdsCounts: true, varAxis: 'var' },
   };
   let made = 0;
   for (const method of METHODS.filter(each => ['qc-metrics', 'highly-variable-genes'].includes(each.id))) {
     dispatcher.provide(method.action, params => {
-      const recipe = method.kernel.resolve(params, shape).params;
+      const recipe = method.kernel.resolve(params, { ...shape, labelings: labelingsRead(method, params, CLUSTERS), ...referenceRead(method, params, shape, { labeling: CLUSTERS }) }).params;
       const summary = {};
       for (const entry of method.summary) {
         if (entry.when !== null && entry.when(resolvedParams(method, params, recipe)) !== true) continue;
@@ -618,6 +631,56 @@ test('earlier results the chat sends again under the switch: what may hold value
   const sent = modelMessages(conversation, { contentOf: result => earlierResultContent(tools.get(result.name) ?? null, result) });
   assert.equal(JSON.stringify(sent).includes('7.25'), false);
   assert.ok(JSON.stringify(modelMessages(conversation)).includes('7.25'), 'free reading sends it as it was');
+});
+
+/** A PNG's signature and IHDR saying `width` × `height`. */
+function pngHead(width, height) {
+  const bytes = new Uint8Array(33);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+  new DataView(bytes.buffer).setUint32(16, width);
+  new DataView(bytes.buffer).setUint32(20, height);
+  return bytes;
+}
+
+test('names and summaries only: a plot\'s picture of groups reaches the agent as an image under the switch, sent again as it was; one of cells is refused; one taken before the switch is withheld', async () => {
+  const catalog = getActionCatalog();
+  const drawn = [];
+  const pictures = {
+    draw: async (drawing, options) => { drawn.push(drawing); return new Blob([pngHead(options.width, options.height)], { type: 'image/png' }); },
+    marksOf: async plotType => ({ barplot: 'groups', scatterplot: 'cells' })[plotType],
+  };
+  const plotOf = plotType => ({
+    title: 'Composition', of: { kind: 'analysis', analysis: 'composition', in: 'panel', pages: [], fields: [], label: 'x' },
+    stale: false, reasons: [], notes: [], marks: null, numbers: 'analysis_result', file: 'composition',
+    drawing: async () => ({ drawing: { plotType, pageData: [], options: {} } }),
+  });
+  const shown = { current: plotOf('barplot') };
+  const reads = createPictureReads({ definition: catalog.get('analysis.picture'), analysisTarget: () => async () => shown.current, diagnosticTarget: () => null, pictures });
+  const actions = {
+    async dispatch(type, params, meta) {
+      if (type === 'analysis.picture') return { outcome: await reads.picture(withDefaults(catalog.get(type).params, params), { signal: null, meta }), step: null };
+      return { outcome: { options: {} }, step: null };
+    },
+  };
+  const tools = toolIndexOf(catalog);
+  const call = summariesOnly => runToolCall({
+    actions, tools, name: 'analysis_picture', args: { analysis: 'composition' }, agent: 'Claude', turn: 't', signal: null, scopeOf: () => ({ summariesOnly }),
+  });
+  const groups = await call(true);
+  assert.equal(groups.result.isError, false);
+  assert.deepEqual(groups.result.content.map(item => item.type), ['text', 'image']);
+  assert.equal(JSON.parse(resultDataOf(groups.result.content[0].text)).marks, 'groups');
+  assert.deepEqual(earlierResultContent(catalog.get('analysis.picture'), { ...groups.result, summariesOnly: groups.summariesOnly }), groups.result.content);
+  // Taken with free reading, then the switch is turned on: withheld whole (its plot was drawn of the agent's choices).
+  const before = await call(false);
+  assert.match(earlierResultContent(catalog.get('analysis.picture'), { ...before.result, summariesOnly: before.summariesOnly })[0].text, /withheld/);
+  // A plot of cells.
+  shown.current = plotOf('scatterplot');
+  const drawnBefore = drawn.length;
+  const cells = await call(true);
+  assert.equal(cells.result.isError, true);
+  assert.match(cells.result.content[0].text, /single cell/);
+  assert.equal(drawn.length, drawnBefore, 'it is not drawn');
 });
 
 test('a refusal\'s names go out marked as data where the sentence was built, escaped: none can close the mark', async () => {

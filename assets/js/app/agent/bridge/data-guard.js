@@ -1,9 +1,10 @@
 /**
  * @fileoverview What a tool result may carry of the data while the dataset
  * shown is set to "Agents see names and summaries only" (`../data-scope.js`):
- * names, counts, settings and statistics of groups, never a value of a
- * single cell, a statistic that is one cell's own value, a picture, or a
- * summary of a group an agent shaped by naming cells. Pure; applied by the
+ * names, counts, settings and statistics of groups and pictures of plots of
+ * groups, never a value of a single cell, a statistic that is one cell's own
+ * value, a picture that draws single cells, or a summary of a group an agent
+ * shaped by naming cells. Pure; applied by the
  * one tool call both ways in run (`tool-call.js`), so the chat bar and the
  * connector are guarded alike.
  *
@@ -13,6 +14,12 @@
  *
  * - `cells` (`CELL_LEVEL_READS`): values of single cells, or a picture of the
  *   plot (it draws each cell). Refused before it runs, with one sentence.
+ * - A picture of a plot (`analysis.picture`, `PICTURES_BY_MARKS`) is of the
+ *   class its marks are (what one mark of its plot stands for, the plot
+ *   type's or the diagnostic's `marks`): a picture whose marks are groups is
+ *   a summary, sent with its image; one whose marks are cells is refused by
+ *   its read before it draws (`cellPictureRefusal`, told the switch by
+ *   `meta.summariesOnly`), and its image is never sent under the switch.
  * - `summaries` (`SUMMARY_READS`, an analysis's settings, every move or edit
  *   of the history, `OUTSIDE_RESULTS`, a change that declares no result, a
  *   computation, `COMPUTE_RESULTS`: its step answers the numbers its method
@@ -55,6 +62,7 @@ import { quoteName } from '../../actions/targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
 import { TARGET_SUM, groupingField, medianTargetSum } from '../../compute/methods/define-method.js';
+import { DIAGNOSTIC_BUILDERS } from '../../compute/diagnostics.js';
 import { isSteplessEffect } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
@@ -72,6 +80,8 @@ export const SUMMARY_READS = Object.freeze(new Set([
   'camera.framing', 'camera-path.get',
   'settings.list', 'figure-export.get', 'layout.get', 'datasets.list', 'dataset.open', 'history.saved.open',
   'analysis.list', 'analysis.result',
+  // A picture of a plot whose marks are groups (`PICTURES_BY_MARKS`; one of cells is refused by the read itself).
+  'analysis.picture',
   // An analysis's settings (`analysis.<name>.get`, one per analysis with options).
   ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => `analysis.${mode.name}.get`),
   'history.get', 'history.summary', 'history.step', 'history.diff', 'history.stale', 'history.search',
@@ -97,13 +107,43 @@ const COMPUTE_RESULTS = Object.freeze(new Set([...METHODS.map(method => method.a
  * The acts outside the state (effect `outside`) whose results are names,
  * sizes, counts and links, never a value of a cell or a picture: the file a
  * person receives is told by its name and size; what is removed or
- * published, by what it was.
+ * published, by what it was; a result made here, by its name and how long
+ * it took.
  */
 export const OUTSIDE_RESULTS = Object.freeze(new Set([
   'history.share', 'history.save', 'history.saved.delete', 'history.report', 'history.anndata.save',
   'my-datasets.forget', 'dataset.share-link', 'stored.remove',
-  'figure.export', 'cells.export', 'field.export', 'analysis.export', 'annotation.publish',
+  'figure.export', 'cells.export', 'field.export', 'analysis.export', 'annotation.publish', 'compute.make',
 ]));
+
+/**
+ * The reads whose picture is of the class of its marks (`json.marks`: what
+ * one mark of the plot stands for): a picture of groups is a summary and its
+ * image is sent under the switch; a picture of cells is refused by the read
+ * before it draws (`cellPictureRefusal`), and its image, were one drawn, is
+ * never sent.
+ */
+const PICTURES_BY_MARKS = Object.freeze(new Set(['analysis.picture']));
+
+/**
+ * Whether the pictures of a result made under the switch are sent: those of
+ * a read whose marks are groups (`PICTURES_BY_MARKS`); never any other.
+ * @param {{type: string}} definition
+ * @param {unknown} json - The result's JSON
+ */
+export function picturesSent(definition, json) {
+  return PICTURES_BY_MARKS.has(definition.type) && json !== null && typeof json === 'object' && /** @type {{marks?: unknown}} */ (json).marks === 'groups';
+}
+
+/**
+ * The sentence a picture read refuses with under the switch when the plot
+ * it would draw marks single cells (code `summaries-only`), before it draws.
+ * @param {{type: string, title: string}} definition
+ * @param {string} instead - The read that gives the plot's summary
+ */
+export function cellPictureRefusal(definition, instead) {
+  return refusalSentence(definition, `its plot draws a mark for each cell, so its picture would send values of single cells (${instead} gives the plot's numbers by group)`);
+}
 
 /** Whether an action answers with its result rather than a step (a read, a move of the history, a dataset opened, an act outside the state). */
 function answersWithResult(definition) {
@@ -167,6 +207,15 @@ function refusalSentence(definition, why) {
  */
 export const SINGLE_CELL_COLUMN = /(^|_)(min|max|minimum|maximum|median|mad|lower|upper|quantile|percentile|q\d+)(_|$)/i;
 
+/**
+ * The diagnostics whose table is a row a mark of a plot of single cells
+ * (`compute/diagnostics.js` `DIAGNOSTIC_BUILDERS`, `rows: 'cells'`: a bin of
+ * the cells' places may hold one cell, and its edges are their extremes):
+ * `compute.result` sends its diagnostics' tables without them, as the picture
+ * of the same diagnostic is refused.
+ */
+const CELL_TABLES = Object.freeze(new Set(Object.entries(DIAGNOSTIC_BUILDERS).filter(([, builder]) => builder.rows === 'cells').map(([id]) => id)));
+
 /** The summary numbers of `methods` each declares one cell's own value (`define-method.js` `cellValue`), each once. */
 function cellValueKeys(methods) {
   return [...new Set(methods.flatMap(method => method.summary.filter(entry => entry.cellValue).map(entry => entry.key)))];
@@ -185,8 +234,9 @@ const COMPUTED_TARGET = Object.freeze({ at: Object.freeze(['resolved', TARGET_SU
  * The single-cell statistics each summary read's result holds: object keys
  * (`keys`, anywhere in the result), values at a path (`paths`, each `{at,
  * when?(value, holder)}`: a number, or words that say one, left out where
- * `when` holds of it and the record holding it, or always), and
- * table columns (`columns` with `rows`); `words(sent)`: the words the result
+ * `when` holds of it and the record holding it, or always),
+ * table columns (`columns` with `rows`) and whole tables of a list of them
+ * (`tables`: the ids of the entries of a `tables` list left out); `words(sent)`: the words the result
  * says of them, said again from what is sent (a computation's notes, by its
  * method). The label of a step said from its
  * outcome is said from it without them (`stepAsSent`).
@@ -226,6 +276,7 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
   'compute.result': Object.freeze({
     keys: Object.freeze(cellValueKeys(METHODS)),
     columns: SINGLE_CELL_COLUMN,
+    tables: CELL_TABLES,
     words: withheld => (Array.isArray(withheld.notes) && withheld.summary !== null && typeof withheld.summary === 'object'
       ? { notes: resultMethodOf(withheld.method).notes(withheld.summary) } : {}),
   }),
@@ -246,6 +297,8 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
  *   stale): the expression values the genes are read in, a median target
  *   said without its sum (`data/expression-transform.js` `describeValues`,
  *   the provenance's words);
+ * - `analysis.picture`: a picture whose marks are single cells is refused
+ *   before it is drawn (`cellPictureRefusal`);
  * - the history's reads, its report as text and the moves that answer with
  *   a replay's report or the lines of what differs: every step as the
  *   guard lets it out (`stepAsSent`), every line of the expression values
@@ -256,6 +309,8 @@ export const SINGLE_CELL_STATISTICS = Object.freeze({
  */
 export const SAID_FOR_THE_READER = Object.freeze(new Set([
   'compute.list', 'compute.result',
+  // A picture refuses a plot of single cells before it draws.
+  'analysis.picture',
   'field.summary', 'analysis.list', 'analysis.result', ...ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => `analysis.${mode.name}.get`),
   'history.get', 'history.step', 'history.stale', 'history.search', 'history.diff', 'history.methods', 'history.report',
   'history.verify', 'history.branch.without', 'history.branch.apply', 'history.replay', 'history.journal.undo',
@@ -263,7 +318,8 @@ export const SAID_FOR_THE_READER = Object.freeze(new Set([
 
 /**
  * `json` (a summary read's result) without its single-cell statistics: each
- * listed key's value null, each listed column gone from the table. Returns
+ * listed key's value null, each listed column gone from the table, each
+ * listed table gone from its list. Returns
  * the result and the names left out (none: the same object).
  * @param {string} type
  * @param {unknown} json
@@ -303,6 +359,13 @@ export function withoutSingleCellStatistics(type, json) {
         setOwnDataProperty(out, key, null);
       } else {
         setOwnDataProperty(out, key, walk(item));
+      }
+    }
+    if (rule.tables && Array.isArray(out.tables)) {
+      const kept = out.tables.filter(table => !(table !== null && typeof table === 'object' && rule.tables.has(table.id)));
+      if (kept.length < out.tables.length) {
+        for (const table of out.tables) if (!kept.includes(table)) leftOut.add(`the ${table.id} table`);
+        out.tables = kept;
       }
     }
     if (rule.columns && Array.isArray(out.columns) && Array.isArray(out.rows)) {
@@ -361,6 +424,15 @@ export function statisticsLeftOutNote(names) {
 const cellsField = params => (params.cells !== null && typeof params.cells === 'object' ? [params.cells.field] : []);
 const cellsPage = params => (typeof params.cells === 'string' && params.cells.startsWith('page:') ? [params.cells.slice('page:'.length)] : []);
 
+/** The analyses with settings to read (`analysis.<name>.get`): those with an options form. */
+const SETTINGS_READ = new Set(ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => mode.name));
+
+/** The read of an analysis's settings where a read names it (`in`). */
+const analysisSettingsRead = params => ({ type: `analysis.${params.analysis}.get`, params: params.in === undefined ? {} : { in: params.in } });
+
+/** The strings of a list an outcome holds; none for anything else. */
+const stringList = value => (Array.isArray(value) ? value.filter(item => typeof item === 'string') : []);
+
 /**
  * The groups a value summary is of, by read: what to check against what an
  * agent shaped (`scope.shaped`). `fields`, `pages`: from its parameters
@@ -387,7 +459,14 @@ export const SHAPED_INPUTS = Object.freeze({
   'compute.result': Object.freeze({ fields: params => (params.by === undefined ? [] : [params.by]) }),
   'vector-field.summary': Object.freeze({ fields: params => [params.by?.key] }),
   'analysis.result': Object.freeze({
-    inputs: params => [{ type: `analysis.${params.analysis}.get`, params: params.in === undefined ? {} : { in: params.in } }],
+    inputs: params => [analysisSettingsRead(params)],
+  }),
+  // A plot's picture: an analysis's by its settings (an analysis with a form) and the pages and fields it is drawn
+  // of; a diagnostic's by the fields its groups are of. Each as the picture's `of` says it.
+  'analysis.picture': Object.freeze({
+    fields: (params, outcome) => stringList(outcome?.of?.fields),
+    pages: (params, outcome) => stringList(outcome?.of?.pages),
+    inputs: params => (typeof params.analysis === 'string' && SETTINGS_READ.has(params.analysis) ? [analysisSettingsRead(params)] : []),
   }),
 });
 
@@ -416,7 +495,7 @@ export function shapedRefusal(definition, params, scope, inputs = [], outcome = 
   const fields = (rule.fields?.(params, outcome) ?? []).filter(key => typeof key === 'string');
   const named = stringsOf(inputs);
   const shapedField = [...fields, ...named].find(key => scope.shaped.field(key));
-  const pages = (rule.pages?.(params) ?? []).filter(name => typeof name === 'string');
+  const pages = (rule.pages?.(params, outcome) ?? []).filter(name => typeof name === 'string');
   const shapedPage = [...pages, ...named].find(name => scope.shaped.page(name));
   const what = shapedField !== undefined ? `the field ${quoteName(shapedField)}` : shapedPage !== undefined ? `the page ${quoteName(shapedPage)}` : null;
   if (what === null) return null;

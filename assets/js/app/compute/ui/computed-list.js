@@ -75,7 +75,7 @@ import { countNoun, formatCount, formatCountOf, formatSignificant } from '../../
 import { upperFirst } from '../../../utils/text-case.js';
 import { markCell } from '../../ui/modules/cell-pick.js';
 import { resultsMadeBy } from '../computed-value.js';
-import { tableCsv } from '../diagnostics.js';
+import { diagnosticFileName, tableCsv } from '../diagnostics.js';
 import { STRUCTURES } from '../structures.js';
 import { dispatchShowAction } from '../landing.js';
 import { queueLine } from './family-row.js';
@@ -158,8 +158,6 @@ export function rootCellOf(result) {
   return Number.isSafeInteger(cell) && /** @type {number} */ (cell) >= 0 ? /** @type {number} */ (cell) : null;
 }
 
-/** The file name of a result's diagnostic: the result's name and the diagnostic's id, safe as a file name. */
-const diagnosticFileName = (result, id) => `${result.replace(/[^A-Za-z0-9._-]+/g, '_')}_${id}`;
 
 /**
  * Fill a table's body in chunks of rows (the first at once, so it is never

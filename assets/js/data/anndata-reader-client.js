@@ -27,6 +27,17 @@
  * `readVarNames` likewise, so the adapter's identity checks hold across the
  * worker boundary.
  *
+ * A client opened as a **reference** (`open(…, {reference})`: a second
+ * dataset a computation reads beside the shown one, `app/compute/reference.js`)
+ * is the page's in nothing: it never clears or writes the page's read
+ * activity log, takes the next opening's cell subset request, reads or writes
+ * what the page remembers of a host's link, sets the page's download
+ * concurrency, adopts or ends the spare worker, tells the page's matrix-share
+ * listeners or speaks in the page's opening progress. Its worker is its own
+ * (the factory's), counted by the memory budget under `reference`, its
+ * download concurrency is its own (`requestConcurrency`), and its reads count
+ * into a Transfers entry of its own (`referenceTransferKey`).
+ *
  * @module data/anndata-reader-client
  */
 
@@ -61,6 +72,45 @@ import { isHandoff } from './kept/computed-format.js';
 import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
 import { notMadeOf } from './kept/not-made.js';
 import { folderFilesAfter } from '../formats/zarr/stores/directory.js';
+
+/**
+ * What a reader opens, as the function that names it makes it for every
+ * opening of it (the page's and a reference's): a sample
+ * (`sources/anndata-catalog.js` `readerSourceOf`), a link
+ * (`link-source.js` `readerSourceOfLink`), a Cellucid server's dataset
+ * (`served-anndata.js` `servedReaderSource`), a file of this computer.
+ *
+ * @typedef {Object} ReaderSource
+ * @property {Object} source - What `AnnDataReaderClient.open` takes
+ * @property {{format: string|null, layout: 'file'|'zip'|'folder'}|null} expect - What the source says it is
+ * @property {boolean} fromLink - Opened from a link (a refusal's advice is a link's), else from this computer
+ * @property {string|null} datasetId - The id its opener serves it under (a catalog's entry, a dataset of My datasets)
+ * @property {string|null} defaultDatasetId - The id of a file that states none (a link's)
+ * @property {string} title - Its name before its file is read
+ * @property {{name: string, url?: string, filename?: string, citation?: string}} attribution - What the Dataset box
+ *   names its source
+ * @property {{key: string, why: string, mode: 'in-place'|'download', total: number|null}|null} transfer - The
+ *   Transfers entry its reads count into (`transfer-log.js`), but its label; null for a source on this computer
+ * @property {ReadonlyArray<Object>} resources - Its files read whole (`whole-download.js` `wholeFileOf`), for
+ *   `afterWholeFileOpened`
+ * @property {Readonly<Object>} [defaults] - The launch defaults its server states beside the file
+ *   (`requireAnnDataLaunchDefaults`), which override the file's own; only a Cellucid server's dataset states them
+ */
+
+/**
+ * How a reader with a Transfers entry of its own (a reference's,
+ * {@link referenceTransferKey}) has a reader source count its bytes: the
+ * function that makes the source tells `begin` the entry (a
+ * `ReaderSource`'s `transfer` and its title) before it downloads any file
+ * whole, and counts every whole download under `keyOf(url)`. Without one
+ * (the page's openings, which begin their entry before the source is
+ * made), a download counts under its URL.
+ *
+ * @typedef {Object} TransferCounting
+ * @property {(transfer: {key: string, why: string, mode: 'in-place'|'download', total: number|null},
+ *   title: string) => void} begin
+ * @property {(url: string) => string} keyOf
+ */
 
 /**
  * What is transferred with an element spec posted to the reader: the port
@@ -257,6 +307,15 @@ export function setAnnDataReaderWorkerFactory(factory) {
 }
 
 /** A gene column's array of its own for one more caller of the gene. */
+/** `value` with every object and array in it frozen. */
+function deepFrozen(value) {
+  if (value !== null && typeof value === 'object' && !ArrayBuffer.isView(value)) {
+    for (const item of Object.values(value)) deepFrozen(item);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 /** The listing of obsm column fields before a dataset is open: none. */
 const NO_OBSM_FIELDS = Object.freeze({ fields: Object.freeze([]), unlisted: Object.freeze([]) });
 
@@ -327,6 +386,18 @@ export function rebuildReaderError(record) {
 /**
  * One reader worker and the dataset open in it.
  */
+/**
+ * The key a reference's reads are counted under in Transfers
+ * (`transfer-log.js`): an entry of its own, never the page's entry of the
+ * same file, whose totals the page's worker sends.
+ *
+ * @param {string} url
+ * @returns {string}
+ */
+export function referenceTransferKey(url) {
+  return `reference:${url}`;
+}
+
 export class AnnDataReaderClient {
   constructor() {
     this._worker = null;
@@ -386,15 +457,61 @@ export class AnnDataReaderClient {
     this._unfinishedStores = new Set();
     /** Asks the person to pick one of a file's objects (`open()`'s `choose`). */
     this._choose = null;
+    /** Whether this client was opened as a reference (`open()`'s `reference`): the page's in nothing. */
+    this._reference = false;
+    /** Requests the open source answers at once, as its worker last reported (`requestConcurrency`). */
+    this._requestConcurrency = null;
+    /** A reference opening's whole-read notices (`notices`): said by whoever holds it, never on the page. */
+    this._notices = [];
+  }
+
+  /**
+   * How many requests the open source answers at once, as its worker last
+   * reported (Infinity for a source on this computer); null before it is
+   * open. A reference's downloads are bounded by this, never by the page's
+   * (`fetch-scheduler.js` `setSourceRequestConcurrency`).
+   * @returns {number|null}
+   */
+  get requestConcurrency() {
+    return this._requestConcurrency;
+  }
+
+  /** What a reference opening's reads said up front (a whole-file read and why), in order. @returns {string[]} */
+  get notices() {
+    return [...this._notices];
+  }
+
+  /**
+   * What the worker filed the opened source under (`anndata/open.js`: a
+   * remote file's identity with its version, a picked file's name, size and
+   * time, a folder's files), or null before it is open or for a source with
+   * none (`formats/io/identity.js` says what names a version).
+   * @returns {Readonly<Object>|null}
+   */
+  get identity() {
+    return this._snapshot?.identity ?? null;
+  }
+
+  /**
+   * The source's request concurrency as its worker reports it: kept here,
+   * and the page's download scheduler follows it unless this is a reference.
+   * @private
+   */
+  _noteRequestConcurrency(value) {
+    if (value === undefined) return;
+    this._requestConcurrency = value;
+    if (!this._reference) setSourceRequestConcurrency(value);
   }
 
   _ensureWorker() {
     if (this._closed) throw new Error('No AnnData file is open. Call open() first.');
     if (this._worker !== null) return this._worker;
-    const worker = takeSpareWorker() ?? workerFactory();
+    // The spare was started for the page's next opening: a reference never takes it.
+    const worker = (this._reference ? null : takeSpareWorker()) ?? workerFactory();
     // The page's memory state goes first, so the worker's budgets are the
-    // page's from its first request; its reports come back (`memory-budget.js`).
-    this._memory = connectMemoryWorker(worker);
+    // page's from its first request; its reports come back (`memory-budget.js`),
+    // a reference's under its own name.
+    this._memory = connectMemoryWorker(worker, this._reference ? { label: 'reference' } : undefined);
     // Whether the worker ever spoke: one that never did and reports an
     // error is a script that did not load, not a stray error of a live one.
     let heard = false;
@@ -513,6 +630,8 @@ export class AnnDataReaderClient {
         this._setGeneSample(message.sample ?? null);
         if (this._snapshot?.cellSubset != null && message.cellSubset != null) this._snapshot.cellSubset.genes = message.cellSubset.genes ?? null;
       }
+      // The page reads its genes again on the cells a pass made (`app/matrix-share-notices.js`): a reference's are not its.
+      if (this._reference) return;
       const { event, ...rest } = message;
       matrixShareListeners.notify({ client: this, event, ...rest, ...(message.error === undefined ? {} : { error: rebuildReaderError(message.error) }) });
       return;
@@ -520,8 +639,9 @@ export class AnnDataReaderClient {
     if (message?.event === 'whole-read') {
       // Up front, before the file is read: it cannot be read in parts, how
       // much is read, and what becomes of it (or that an earlier read's
-      // store opens instead).
-      getOpeningProgress().notice(wholeReadNote(message));
+      // store opens instead). A reference's is its holder's to say.
+      if (this._reference) this._notices.push(wholeReadNote(message));
+      else getOpeningProgress().notice(wholeReadNote(message));
       return;
     }
     if (message?.event === 'choose') {
@@ -575,7 +695,9 @@ export class AnnDataReaderClient {
     }
     if (message?.event === 'activity') {
       // What one read operation fetched and decoded, for the read activity
-      // log and the console.
+      // log and the console: the shown dataset's (a reference's bytes are in
+      // the Transfers log, under its own entry).
+      if (this._reference) return;
       const { event: _event, ...activity } = message;
       getReadActivityLog().record(activity);
       return;
@@ -583,8 +705,9 @@ export class AnnDataReaderClient {
     if (message?.event === 'link') {
       const { event: _event, ...measurement } = message;
       this._link = Object.freeze(measurement);
-      // What the host delivered, kept for the next opening's sizing (`host-link-memory.js`).
-      rememberHostLink(this._linkHost, measurement);
+      // What the host delivered, kept for the next opening's sizing (`host-link-memory.js`):
+      // the page's openings', which a reference's reads beside them would skew.
+      if (!this._reference) rememberHostLink(this._linkHost, measurement);
       return;
     }
     if (message?.event === 'piece') {
@@ -608,28 +731,29 @@ export class AnnDataReaderClient {
       return;
     }
     if (message?.event === 'transfer') {
+      const url = this._reference ? referenceTransferKey(message.url) : message.url;
       if (typeof message.retrying === 'string') {
         // A request made again after a transient failure.
-        getTransferLog().retrying(message.url, message.retrying);
+        getTransferLog().retrying(url, message.retrying);
         return;
       }
       if (message.waiting !== undefined) {
         // A wait the host named (its request budget, a Retry-After), or its end (null).
-        getTransferLog().waiting(message.url, typeof message.waiting === 'string' ? message.waiting : null);
+        getTransferLog().waiting(url, typeof message.waiting === 'string' ? message.waiting : null);
         return;
       }
       if (message.arriving === true) {
         // Bytes of a request still under way: the read is alive.
-        getTransferLog().arriving(message.url);
+        getTransferLog().arriving(url);
         return;
       }
       // A remote file's running totals, for the Transfers log.
-      getTransferLog().record(message.url, {
+      getTransferLog().record(url, {
         bytes: message.bytes,
         requests: message.reads,
         absolute: true,
       });
-      if (message.requestConcurrency !== undefined) setSourceRequestConcurrency(message.requestConcurrency);
+      this._noteRequestConcurrency(message.requestConcurrency);
       return;
     }
     const pending = this._pending.get(message?.id);
@@ -832,9 +956,18 @@ export class AnnDataReaderClient {
    *
    * @param {Object} source
    * @param {{expect?: {format: string, layout: 'file'|'zip'|'folder'}|null,
-   *          choose?: ((choice: {question: string, options: string[]}) => Promise<number>)|null}} [options]
+   *          fromLink?: boolean,
+   *          choose?: ((choice: {question: string, options: string[]}) => Promise<number>)|null,
+   *          reference?: {cellSubset?: Object|null}|null}} [options]
+   *   `fromLink`: opened from a link (a refusal's advice is a link's).
    *   `choose`: asks the person which object of a file holding several to
-   *   open (an `.rda` of several Seurat objects); resolves to its index
+   *   open (an `.rda` of several Seurat objects); resolves to its index.
+   *   `reference`: open it as a reference, a dataset read beside the shown
+   *   one, with the cells `cellSubset` names (a cell subset request,
+   *   `cell-subset-policy.js`; null: every cell): the page's in nothing
+   *   (the module's header), and exactly as the page opens it otherwise, so
+   *   every format reads and every refusal reads the same. A client is a
+   *   reference from its first opening, or never.
    * @returns {Promise<{name: string, format: string, layout: string, zarrVersion: 2|3|null,
    *   conversion: import('./anndata/transcode/session.js').Conversion|null, notes: string[], interruptedSave: boolean}>}
    *   `conversion`: for a format read once into this browser (`.rds`, a
@@ -844,23 +977,37 @@ export class AnnDataReaderClient {
    *   folder holds the journal of a save into it that did not finish
    *   (`anndata/write/in-place.js`), which the next save finishes
    */
-  async open(source, { expect = null, fromLink = false, choose = null } = {}) {
+  async open(source, { expect = null, fromLink = false, choose = null, reference = null } = {}) {
+    const asReference = reference !== null && reference !== undefined;
+    // Its worker is counted, and its events heard, as what it was started for.
+    if ((this._snapshot !== null || this._worker !== null) && asReference !== this._reference) {
+      throw new Error('A reader opened as a reference opens references only, and the page\'s reader never opens one.');
+    }
+    this._reference = asReference;
     this._choose = choose;
-    // The log follows the dataset being opened, from its first read.
-    getReadActivityLog().clear();
-    // Which cells to open: the next opening's request, else the tab's
-    // (`cell-subset-policy.js`); one that does not name exact cells (a
-    // session's) may open a first view and grow (`progressive-open.js`).
-    const requested = takeCellSubsetRequest();
-    const cellSubset = requested.mode === 'kept' ? requested : { ...requested, progressive: progressiveRequest() };
+    this._notices = [];
+    // Which cells to open: a reference's own; else the next opening's
+    // request, else the tab's (`cell-subset-policy.js`); one that does not
+    // name exact cells (a session's) may open a first view and grow
+    // (`progressive-open.js`). The read activity log follows the shown
+    // dataset being opened, from its first read.
+    let cellSubset;
+    if (asReference) {
+      cellSubset = requireCellSubsetRequest(reference.cellSubset ?? { mode: 'all' });
+    } else {
+      getReadActivityLog().clear();
+      const requested = takeCellSubsetRequest();
+      cellSubset = requested.mode === 'kept' ? requested : { ...requested, progressive: progressiveRequest() };
+    }
     const request = { source, expect, fromLink };
     this._linkHost = hostOf(source);
     // The page's tab: a store kept for one tab only is reopened by it alone.
-    // What the host delivered on earlier visits sizes the opening until its
-    // own reads measure more, and the pace of this visit (one an earlier
-    // visit kept starts it) spaces its requests, here (a provider's own
-    // requests) and in the worker (`host-link-memory.js` `hostLinkSeed`).
-    const hostLink = hostLinkSeed(this._linkHost);
+    // What the host delivered on earlier visits sizes the page's opening
+    // until its own reads measure more, and the pace of this visit (one an
+    // earlier visit kept starts it) spaces its requests, here (a provider's
+    // own requests) and in the worker (`host-link-memory.js` `hostLinkSeed`).
+    // A reference sizes its reads from what it measures itself.
+    const hostLink = asReference ? null : hostLinkSeed(this._linkHost);
     const snapshot = await this._call('open', { ...request, cellSubset, tab: THIS_TAB, hostLink });
     this._adoptSnapshot(request, snapshot);
     return {
@@ -896,7 +1043,8 @@ export class AnnDataReaderClient {
     // A live worker reads again through the source it holds; only a worker
     // started anew (the one before was ended) is sent the source.
     const sent = this._worker === null ? request : { ...request, source: null, heldSource: true };
-    const snapshot = await this._callWith({ signal }, 'open', { ...sent, cellSubset, tab: THIS_TAB, reopen: true, hostLink: hostLinkSeed(this._linkHost) });
+    const hostLink = this._reference ? null : hostLinkSeed(this._linkHost);
+    const snapshot = await this._callWith({ signal }, 'open', { ...sent, cellSubset, tab: THIS_TAB, reopen: true, hostLink });
     this._adoptSnapshot(request, snapshot);
     return snapshot.cellSubset ?? null;
   }
@@ -914,8 +1062,8 @@ export class AnnDataReaderClient {
       tab: THIS_TAB,
     };
     // The page's download scheduler runs as many background reads at once
-    // as this source answers (`fetch-scheduler.js`).
-    if (snapshot.requestConcurrency !== undefined) setSourceRequestConcurrency(snapshot.requestConcurrency);
+    // as this source answers (`fetch-scheduler.js`); a reference keeps its own.
+    this._noteRequestConcurrency(snapshot.requestConcurrency);
     // Another dataset, or other bytes: the worker let the results of the one before go.
     if (snapshot.sameVersion !== true) {
       this._forgetComputedHeld();
@@ -926,6 +1074,7 @@ export class AnnDataReaderClient {
       ...snapshot,
       obsKeys: Object.freeze([...snapshot.obsKeys]),
       obsmFields: frozenListing(snapshot.obsmFields),
+      identity: snapshot.identity == null ? null : deepFrozen(snapshot.identity),
     });
   }
 
@@ -2295,6 +2444,19 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * Fill an array a computation holds with a dense varm array of a gene
+   * axis, whole: a row a gene (`compute-reads.js` `fillVarmRows`).
+   *
+   * @param {string} key
+   * @param {{modality?: string|null, axis?: 'var'|'raw', target: Object, owner?: string|null, signal?: AbortSignal|null}} options
+   * @returns {Promise<{rows: number, columns: number}>}
+   */
+  fillVarmRows(key, { signal = null, ...options }) {
+    this._requireOpen();
+    return this._callWith({ signal, transfer: specTransfer(options, false) }, 'fillVarmRows', key, options);
+  }
+
+  /**
    * How many genes a boolean var column of a gene axis marks
    * (`compute-reads.js` `varFlagCount`).
    *
@@ -2645,8 +2807,9 @@ export class AnnDataReaderClient {
     this._reopening = null;
     this._forgetComputedHeld();
     // Closed before it started a worker: the open a spare was started for
-    // was abandoned, so the spare goes too.
-    if (worker === null) releaseSpareAnnDataReaderWorker();
+    // was abandoned, so the spare goes too. A reference never adopts the
+    // spare: the page's next opening still wants it.
+    if (worker === null && !this._reference) releaseSpareAnnDataReaderWorker();
     if (this._onPageHide !== null) {
       window.removeEventListener('pagehide', this._onPageHide);
       this._onPageHide = null;

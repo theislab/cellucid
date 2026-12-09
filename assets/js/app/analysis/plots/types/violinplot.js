@@ -199,6 +199,8 @@ const violinplotDefinition = {
   name: 'Violin plot',
   description: 'Compare value distributions with density visualization',
   supportedTypes: ['continuous'],
+  // What one mark stands for (`plot-picture.js` `marksOf`): its points and the ends of its shape are single cells' values.
+  marks: 'cells',
   supportedLayouts: ['side-by-side', 'grouped', 'overlay'],
 
   defaultOptions: {

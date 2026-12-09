@@ -23,6 +23,10 @@ import { cellsToOpenRequestOf } from '../assets/js/app/actions/targets/cells-to-
 import { forgetSeenAddresses, isSeenAddress, noteSeenAddress, noteSeenAddressesIn } from '../assets/js/app/ui/modules/seen-addresses.js';
 import { decide, DEFAULT_PERMISSIONS, PERMISSION_MODES, normalizePermissions, permissionsForAgent } from '../assets/js/app/agent/presence/permissions.js';
 import { mcpToolsOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
+import { OpeningProgress } from '../assets/js/data/opening-progress.js';
+import { SignInSteps } from '../assets/js/data/sources/auth/sign-in.js';
+import { TransferLog } from '../assets/js/data/transfer-log.js';
+import { waitingOnPerson } from './helpers/person-wait.mjs';
 
 const SAMPLES = Object.freeze([
   { id: 'suo', name: 'Developing human immune system (Suo)', cells: 561947, genes: 5103 },
@@ -406,6 +410,56 @@ test('a whole-file download of the agent\'s own opening is asked about with its 
   assert.equal(asked.length, 0);
 });
 
+test('what an agent\'s opening asks the person (which object to open, a sign-in) is its dispatch\'s wait on them; another opening\'s is not', async t => {
+  const p = page();
+  t.after(p.remove);
+  p.dispatcher.setConfirmer(() => true);
+  const signIn = new SignInSteps();
+  // The question of an R file's objects is the opening's own (`OpeningProgress` `choose`).
+  const file = new OpeningProgress({ log: { subscribe: () => () => {}, snapshot: () => [] }, transfers: new TransferLog({ console: null }) });
+  const asked = [];
+  let answered = null;
+  p.onOpening = async record => {
+    const layer = file.begin({ title: 'objects.rda' });
+    asked.push(layer.choose({ question: 'Which object?', options: ['a', 'b'] }));
+    // A private file of a link: the sign-in step the provider asks for.
+    asked.push(signIn.request({ account: 'google', kind: 'sign-in', text: 'Sign in to open this file.', action: 'Sign in', act: async () => 'token' }));
+    const [object, token] = await Promise.all(asked);
+    layer.end();
+    answered = { object, token, record };
+    return true;
+  };
+  const opened = p.dispatcher.dispatch('dataset.open', { name: 'https://drive.example/objects.rda' }, { origin: 'agent', agent: 'Claude' });
+  await p.dispatcher.idle();
+  assert.equal(asked.length, 2, 'idle resolved once the opening asked the person both questions');
+  assert.equal(answered, null, 'and before they answered');
+  assert.equal(waitingOnPerson(), true, 'the page waits on the person meanwhile');
+  file.snapshot().choice.choose(1);
+  signIn.run(signIn.list()[0].id);
+  const { outcome } = await opened;
+  assert.equal(outcome.name, 'Linked data');
+  assert.deepEqual([answered.object, answered.token], [1, 'token']);
+  assert.equal(waitingOnPerson(), false);
+
+  // An opening someone else started meanwhile (the person's own pick) asks for itself: the agent's dispatch, still
+  // opening its own, is busy with it, not waiting on the person.
+  let release;
+  p.onOpening = () => new Promise(resolve => { release = resolve; });
+  const second = p.dispatcher.dispatch('dataset.open', { name: 'pancreas' }, { origin: 'agent', agent: 'Claude' });
+  while (release === undefined) await new Promise(resolve => setImmediate(resolve));
+  p.opening.begin();
+  const theirs = signIn.request({ account: 'google', kind: 'expired', text: 'Sign in again.', action: 'Sign in again', act: async () => 'again' });
+  let idle = false;
+  const idled = p.dispatcher.idle().then(() => { idle = true; });
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(idle, false, 'their question is not the agent\'s dispatch\'s');
+  signIn.run(signIn.list()[0].id);
+  assert.equal(await theirs, 'again');
+  release(false);
+  await assert.rejects(second, error => error.code === 'not-opened');
+  await idled;
+});
+
 test('the datasets to open: the samples, My datasets with what an agent can open, and the one open now', async t => {
   const p = page({ granted: false, current: { sourceType: 'local-demo', id: 'he', name: 'Developing human lung (He)', identity: 'he', cells: 9 } });
   t.after(p.remove);
@@ -663,7 +717,8 @@ test('the permission kind is asked in every preset that runs anything, refused r
   const document = catalogDocument(getActionCatalog());
   const opener = document.actions.find(action => action.type === 'dataset.open');
   assert.equal(opener.opensLinks, true);
-  assert.deepEqual(document.actions.filter(action => action.opensLinks).map(action => action.type), ['dataset.open']);
+  // Opening a dataset, a method that reads a dataset beside the open one (its reference), and a result of one made again.
+  assert.deepEqual(document.actions.filter(action => action.opensLinks).map(action => action.type), ['compute.ingest', 'compute.make', 'dataset.open']);
   // The tool list never changes with the settings: its description says the rule, the agent is told the setting apart.
   const tool = mcpToolsOf(document).find(each => each.name === 'dataset_open');
   assert.match(tool.description, /A link, accession or server the person has not typed, pasted or opened in this tab is asked of them first/);

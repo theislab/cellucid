@@ -5,8 +5,8 @@
  * The library is only loaded when the Page Analysis module is first used.
  *
  * RENDERING POLICY:
- * - Every 2D Cartesian scatter trace uses Plotly's SVG `scatter` renderer.
- * - Plotly heatmaps that explicitly select `heatmapgl` require WebGL2.
+ * - Every 2D Cartesian scatter trace uses Plotly's SVG `scatter` renderer,
+ *   and every heatmap its SVG `heatmap`: no analysis plot draws with WebGL.
  * - A trace renderer is selected once before execution and is never changed to a
  *   different renderer after failure.
  *
@@ -18,7 +18,7 @@
 // =============================================================================
 
 /**
- * @typedef {'scatter'|'scatter3d'|'heatmapgl'|'heatmap'|'histogram'|'box'|'violin'|'bar'|'pie'} TraceType
+ * @typedef {'scatter'|'heatmap'|'histogram'|'box'|'violin'|'bar'|'pie'} TraceType
  * Plotly trace types used by the analysis module.
  */
 
@@ -76,6 +76,8 @@ import { attachPlotlyHints, hidePlotlyNativeHints } from './plotly-hints.js';
 import { failedLoad } from '../../app-code.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { versionedAssetUrl } from '../../asset-url.js';
+import { bytesOfBase64 } from '../../../utils/byte-text.js';
+import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 import { applyThemeToAllPlots, getPlotTheme, invalidatePlotThemeCache } from '../shared/plot-theme.js';
 
 // Keep Plotly charts in sync with the active CSS theme.
@@ -89,68 +91,8 @@ if (typeof window !== 'undefined') {
 let plotlyLoadPromise = null;
 let plotlyLoaded = false;
 
-// WebGL2 verification state
-let _webgl2Verified = false;
-let _webgl2Available = false;
-
 /** The sole current Plotly renderer for every 2D Cartesian scatter trace. */
 export const PLOTLY_2D_SCATTER_TRACE_TYPE = 'scatter';
-
-/**
- * Verify WebGL2 support.
- *
- * Two-dimensional scatter plots do not use WebGL. Explicit WebGL plot types
- * and compute backends still use this capability guard.
- *
- * @throws {Error} If WebGL2 is not supported
- */
-function requireWebGL2() {
-  if (!isWebGL2Available()) {
-    throw new Error('WebGL2 is required for GPU acceleration.');
-  }
-}
-
-/**
- * Check if WebGL2 is available (does not throw)
- * @returns {boolean}
- */
-function isWebGL2Available() {
-  if (_webgl2Verified) return _webgl2Available;
-
-  _webgl2Verified = true;
-
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-
-    // A context lost as it is made (a browser whose graphics process was
-    // reset) draws nothing either.
-    if (!gl || gl.isContextLost()) {
-      _webgl2Available = false;
-      gl?.getExtension('WEBGL_lose_context')?.loseContext();
-      return false;
-    }
-
-    _webgl2Available = true;
-
-    // Clean up context
-    const ext = gl.getExtension('WEBGL_lose_context');
-    if (ext) ext.loseContext();
-  } catch (_err) {
-    _webgl2Available = false;
-  }
-
-  return _webgl2Available;
-}
-
-/**
- * Get the preferred heatmap trace type.
- * @returns {'heatmapgl'|'heatmap'}
- */
-export function getHeatmapTraceType() {
-  requireWebGL2();
-  return 'heatmapgl';
-}
 
 /**
  * Check if Plotly is already loaded
@@ -258,14 +200,72 @@ export function purgePlot(container) {
 }
 
 /**
- * Safe wrapper for Plotly.downloadImage
- * @param {HTMLElement} container
- * @param {Object} options
- * @returns {Promise<void>}
+ * The size a plot's image file is drawn at, in CSS px: the plot panel's PNG
+ * and SVG downloads and an agent's export of a plot (`analysis.export`), the
+ * plot laid out again at it.
  */
-export async function downloadImage(container, options) {
+export const IMAGE_FILE_SIZE = Object.freeze({ width: 1200, height: 800 });
+
+/** The image formats a plot is taken in, with the type of each one's file. */
+const IMAGE_TYPES = Object.freeze({ png: 'image/png', svg: 'image/svg+xml;charset=utf-8' });
+
+/**
+ * A plot's SVG made a PNG as Plotly's own `svgToImg` makes it (a canvas of
+ * `scale` device pixels per CSS px, read back frequently, the SVG drawn over
+ * it whole, encoded as a PNG data URL), with the SVG loaded from a data URL,
+ * the way Plotly loads it in Safari. Plotly loads it from a Blob URL in other
+ * engines, and Firefox parses an SVG image from a Blob URL on the page's
+ * thread, past a frame for a plot carrying a point layer's PNG (developer
+ * doc 40). One way, every engine.
+ *
+ * @param {string} svg
+ * @param {number} width - CSS px
+ * @param {number} height - CSS px
+ * @param {number} scale
+ * @returns {Promise<string>} The PNG's base64
+ */
+async function pngOfSvg(svg, width, height, scale) {
+  const image = new Image();
+  const loaded = new Promise((resolve, reject) => {
+    image.onload = resolve;
+    image.onerror = () => reject(new Error('The plot\'s SVG did not load as an image'));
+  });
+  image.src = `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  await loaded;
+  const canvas = document.createElement('canvas');
+  canvas.width = scale * width;
+  canvas.height = scale * height;
+  canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+}
+
+/**
+ * A plot as an image file: `Plotly.toImage` lays the plot out again at
+ * `width` × `height` CSS px on a copy of its own (the plot shown is left as it
+ * is), waits for what it draws (the point layer's images, `gd._promises`),
+ * and serializes it; a PNG is that SVG rasterized at `scale` device pixels
+ * per CSS px (`pngOfSvg`). The bytes are the ones Plotly's own download
+ * writes (its `imageDataOnly` answer, as its file saver makes a file of it).
+ *
+ * @param {HTMLElement} container - A drawn plot (its graph div)
+ * @param {{format: 'png'|'svg', width: number, height: number, scale?: number}} options
+ * @returns {Promise<Blob>}
+ */
+export async function imageOf(container, { format, width, height, scale = 1 }) {
+  const type = Object.hasOwn(IMAGE_TYPES, format) ? IMAGE_TYPES[format] : null;
+  if (type === null) throw new RangeError(`A plot is taken as png or svg, not ${String(format)}`);
+  for (const [name, value] of Object.entries({ width, height, scale })) {
+    if (!Number.isFinite(value) || value <= 0) throw new RangeError(`A plot's image ${name} must be a positive number`);
+  }
   const Plotly = await loadPlotly();
-  return Plotly.downloadImage(container, options);
+  // The copy is a draw of its own: the thread is handed back first, so it is not one task with whatever came just
+  // before (a picture's draw of the same plot).
+  await yieldToMacrotask();
+  if (format === 'svg') {
+    return new Blob([await Plotly.toImage(container, { format, width, height, scale, imageDataOnly: true })], { type });
+  }
+  const svg = await Plotly.toImage(container, { format: 'svg', width, height, imageDataOnly: true });
+  return new Blob([bytesOfBase64(await pngOfSvg(svg, width, height, scale))], { type });
 }
 
 /**

@@ -3766,6 +3766,11 @@ export class BaseAnnDataAdapter {
     return this._loader.fillVarFlags(key, options);
   }
 
+  /** Fill an array a computation holds with a dense varm array of a gene axis, whole: a row a gene. */
+  fillVarmRows(key, options) {
+    return this._loader.fillVarmRows(key, options);
+  }
+
   /** How many genes a boolean var column of a gene axis marks. */
   varFlagCount(key, options) {
     return this._loader.varFlagCount(key, options);

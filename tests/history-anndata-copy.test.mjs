@@ -248,6 +248,29 @@ test('the golden apply sequence: every plan row for row, one after another on th
   assert.deepEqual(analysesApplied(state.cellucid).map(entry => [entry.key, entry.provenance.cells]), Object.keys(expected.apply.analyses).map(key => [key, expected.dataset.n_obs]));
 });
 
+test('the golden chains: on a fresh object, each tip\'s computed and renamed-column rows one after another, and the record of computed results the last apply leaves', async () => {
+  const { session, valueOf } = await golden();
+  assert.deepEqual(expected.apply.chains.map(chain => chain.name), ['held', 'renamed']);
+  for (const chain of expected.apply.chains) {
+    const state = goldenTarget();
+    // The object's own records (what the copy renames is the writer's: `anndata-copy-contract.test.mjs`).
+    if (chain.seed !== null) state.cellucid = structuredClone(chain.seed);
+    for (const entry of chain.steps) {
+      const where = `${chain.name}, ${entry.name}`;
+      const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
+      assert.deepEqual({ tracker: choice.tracker.id, branch: choice.branch, step: choice.step }, entry.expect, `${where}: the step chosen`);
+      const made = await planAnnDataCopy({
+        choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state, valueOf(choice, 'computed')),
+        sessionSha256: expected.sha256, version: '0.9.7', appliedAt: '2026-11-05T10:00:00.000Z', overwrite: false,
+      });
+      assert.deepEqual(plain(made.plan.rows).filter(row => row.kind === 'computed' || row.kind === 'column-renamed'), entry.rows, `${where}: the rows`);
+      assert.equal(made.provenance !== null, entry.applied, `${where}: applied`);
+      applyChanges(state, made.changes, made.computed.written, valueOf(choice, 'computed'));
+    }
+    assert.deepEqual(computedApplied(state.cellucid), chain.computed, `${chain.name}: the record of computed results`);
+  }
+});
+
 test('the with rule: the tip that prepares the counts, on a dataset that holds an obsm[\'X_pca\'] of its own, writes neither that latent space nor its loadings and record', async () => {
   const { session, valueOf } = await golden();
   const entry = expected.apply.with;
@@ -431,7 +454,7 @@ test('computed elements: written where the dataset lacks the key, never over a k
   // An element an earlier apply wrote from another computation: kept without overwrite, replaced with it.
   const earlier = goldenTarget();
   earlier.elements.add('obsm/X_umap_2');
-  const other = { id: 'f'.repeat(64), method: 'umap', recipe: { method: 'umap' }, keys: ['obsm/X_umap_2', 'uns/umap_old'] };
+  const other = { id: 'f'.repeat(64), method: 'umap', recipe: { method: 'umap' }, keys: ['obsm/X_umap_2', 'uns/umap_old'], follows: [] };
   earlier.cellucid = { [COMPUTED_KEY]: JSON.stringify([other]) };
   const kept = rowsOf(await plan(earlier));
   assert.equal(kept['obsm/X_umap_2'].status, 'not-applied');
@@ -941,7 +964,11 @@ test('the follows rule: a graph of groups and its sizes are written only where t
   // The column holds the categories: written, and recorded as Cellucid's.
   const written = await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh());
   assert.deepEqual(written.rows, both('write'));
-  assert.deepEqual(JSON.parse(written.made.changes.cellucid[COMPUTED_KEY])[0].keys, ['uns/paga', 'uns/leiden_sizes']);
+  // The record keeps, with each element by the groups, the labeling it was computed by: what a later apply holds it to.
+  assert.deepEqual(JSON.parse(written.made.changes.cellucid[COMPUTED_KEY])[0], {
+    id: PAGA, method: 'paga', recipe: { method: 'paga', scope: { cells: null, n: 6 } }, keys: ['uns/paga', 'uns/leiden_sizes'],
+    follows: [{ key: 'uns/paga', groups: 'leiden', categories: ['0', '1', '2'] }, { key: 'uns/leiden_sizes', groups: 'leiden', categories: ['0', '1', '2'] }],
+  });
   // A category the session renames counts as itself.
   assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays([], [renamed('2', 'two')]))).rows, both('write'));
   // Two categories the session merges: other categories, so neither is written, and neither is recorded.
@@ -1001,7 +1028,9 @@ test('the follows rule: a graph of groups and its sizes are written only where t
       if (slot === 'uns' && modality === undefined) state.uns.set(key, [1]);
       else state.elements.add(name);
     }
-    state.cellucid = { [COMPUTED_KEY]: JSON.stringify([{ id: PAGA, method: 'paga', recipe: { method: 'paga' }, keys }, ...more]) };
+    // Each element by the groups of leiden's categories, with that labeling, as the apply that wrote it recorded it.
+    const follows = keys.map(key => ({ key, groups: 'leiden', categories: ['0', '1', '2'] }));
+    state.cellucid = { [COMPUTED_KEY]: JSON.stringify([{ id: PAGA, method: 'paga', recipe: { method: 'paga' }, keys, follows }, ...more]) };
     return state;
   };
   const mergedNote = staleNote(['0', '1', '2'], ['0', '2']);
@@ -1018,9 +1047,36 @@ test('the follows rule: a graph of groups and its sizes are written only where t
   const removedState = holding();
   applyChanges(removedState, stale.made.changes);
   assert.ok(!removedState.uns.has('paga') && !removedState.uns.has('leiden_sizes'));
+  // A step that no longer mounts the result: held to the column by the labeling the object's record keeps. Kept while
+  // the column holds those categories (a category renamed counts as itself), taken off the object by the apply that
+  // merges two of them, and out of the record; one the object does not hold, or holds of its own, is left as it is.
+  assert.deepEqual((await rowsOf([], holding(), overlays([], [renamed('2', 'two')]))).rows, []);
+  const unmounted = await rowsOf([], holding(), merge);
+  assert.deepEqual(unmounted.rows, both('remove', mergedNote));
+  assert.deepEqual([unmounted.made.changes.uns.paga, unmounted.made.changes.uns.leiden_sizes], [null, null]);
+  assert.equal(unmounted.made.changes.cellucid[COMPUTED_KEY], '[]');
+  const notHeld = holding();
+  notHeld.uns.delete('paga');
+  assert.deepEqual((await rowsOf([], notHeld, merge)).rows, [['uns/leiden_sizes', 'remove', mergedNote]]);
+  // A category an earlier apply renamed counts as itself, whether or not this step renames it too.
+  const renamedEarlier = holding();
+  renamedEarlier.columns.set('leiden', { ...renamedEarlier.columns.get('leiden'), categories: ['0', '1', 'two'] });
+  renamedEarlier.cellucid[HISTORY_APPLIED_KEY] = JSON.stringify([{
+    session_sha256: '0'.repeat(64), tracker: 't-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10', branch: 'b0', step: 's1', applied_at: '2026-11-05T10:00:00.000Z', cellucid_version: '0.9.7',
+    package: 'python', columns: [], renamed: [{ kind: 'category', column: 'leiden', from: '2', to: 'two' }], skipped: [], expression: null, session: null,
+  }]);
+  assert.deepEqual((await rowsOf([], renamedEarlier)).rows, []);
+  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], renamedEarlier)).rows, both('unchanged'));
+  assert.deepEqual((await rowsOf([], renamedEarlier, merge)).rows, both('remove', staleNote(['0', '1', '2'], ['0', '2'])));
+  // Another result of the step under the key, not applied over the earlier one's: the earlier one held to its column.
+  const OTHER = 'e'.repeat(64);
+  assert.deepEqual((await rowsOf([abstraction(OTHER, 'leiden', ['0', '1', '2'])], holding(), merge)).rows, [
+    ...both('not-applied', "An earlier apply wrote uns['paga'] from another computation; overwrite replaces it.").map(([name, status, note]) => [name, status, name === 'uns/paga' ? note : note.replace("uns['paga']", "uns['leiden_sizes']")]),
+    ...both('remove', mergedNote),
+  ]);
   // Its grouping a clustering an earlier apply wrote, replaced with overwrite by one of other categories: removed.
   const L0 = 'd'.repeat(64);
-  const replacing = holding(undefined, [{ id: L0, method: 'leiden', recipe: { method: 'leiden' }, keys: ['obs/leiden'] }]);
+  const replacing = holding(undefined, [{ id: L0, method: 'leiden', recipe: { method: 'leiden' }, keys: ['obs/leiden'], follows: [] }]);
   // A computed column as the page presents it: the dataset's, or a modality's under `<modality>:<key>`.
   const fourGroups = { computedColumn: async ({ key }) => (key === 'leiden' || key === 'rna:leiden' ? { ...foreign.columns.get('leiden') } : null) };
   assert.deepEqual((await rowsOf([clustering(LEIDEN, 'leiden'), abstraction(PAGA, 'leiden', ['0', '1', '2'])], replacing, overlays(), fourGroups, { overwrite: true })).rows, [
@@ -1028,7 +1084,7 @@ test('the follows rule: a graph of groups and its sizes are written only where t
     ...both('remove', staleNote(['0', '1', '2'], ['0', '1', '2', '3'])),
   ]);
   // A modality's own, its modality's grouping replaced: taken out of the modality's uns.
-  const modalHolding = holding(['rna:uns/paga', 'rna:uns/leiden_sizes'], [{ id: L0, method: 'leiden', recipe: { method: 'leiden' }, keys: ['rna:obs/leiden'] }]);
+  const modalHolding = holding(['rna:uns/paga', 'rna:uns/leiden_sizes'], [{ id: L0, method: 'leiden', recipe: { method: 'leiden' }, keys: ['rna:obs/leiden'], follows: [] }]);
   modalHolding.elements.add('rna:obs/leiden');
   const modalClustering = { ...clustering(LEIDEN, 'leiden'), elements: clustering(LEIDEN, 'leiden').elements.map(element => ({ ...element, modality: 'rna' })) };
   const modalStale = await rowsOf([modalClustering, abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modalHolding, overlays(), fourGroups, { overwrite: true });
@@ -1214,7 +1270,7 @@ function earlierSave(state, name, id, { mark = id, held = true } = {}) {
 
 /** What the folder's computed record says an earlier save wrote: `entries` as `[id, keys]`. */
 function computedRecord(state, ...entries) {
-  state.cellucid = { ...(state.cellucid ?? {}), [COMPUTED_KEY]: JSON.stringify(entries.map(([id, keys]) => ({ id, method: 'pca', recipe: { method: 'pca' }, keys }))) };
+  state.cellucid = { ...(state.cellucid ?? {}), [COMPUTED_KEY]: JSON.stringify(entries.map(([id, keys]) => ({ id, method: 'pca', recipe: { method: 'pca' }, keys, follows: [] }))) };
 }
 
 test('a save into the folder: what it lacks is written, an element an earlier save into it wrote is replaced, the folder\'s own never, and an element the state removed since is removed', async () => {

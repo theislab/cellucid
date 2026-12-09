@@ -69,36 +69,30 @@ import { isCancellation, cancel, cancelled } from '../utils/abort.js';
 const LINK_SOURCE_TYPE = 'link';
 
 /**
- * Open one remote AnnData file completely, as a candidate. Its dataset id
- * is the one the file states (`uns['cellucid']['id']`), else the link's.
+ * Open what a link's reader source names completely, as a candidate (an
+ * AnnData source, `anndata-file-source.js`). Its dataset id is the one the
+ * file states (`uns['cellucid']['id']`), else the link's.
  *
- * @param {Object} file - An entry from `describeRemoteFile`, its `resource`
- *   the remote file or, for a host that serves only whole files, the
- *   downloaded `File`
+ * @param {import('./anndata-reader-client.js').ReaderSource} read - `readerSourceOfOpening`'s
  * @param {AbortSignal} signal - Stops the opening where it is
  * @returns {Promise<{source: Object, metadata: DatasetMetadata}>}
  */
-async function openAnnDataFile(file, signal) {
+async function openReaderSource(read, signal) {
   const source = createAnnDataFileSource();
-  const identitySource = {
-    name: file.attribution.title,
-    url: file.attribution.url,
-    filename: file.name,
-    ...(typeof file.attribution.citation === 'string'
-      ? { citation: file.attribution.citation }
-      : {}),
+  const options = {
+    signal,
+    defaultDatasetId: read.defaultDatasetId,
+    name: read.title,
+    preferFileName: true,
+    description: '',
+    source: read.attribution,
+    expect: read.expect,
   };
   try {
-    await source.loadFile(file.resource, {
-      signal,
-      defaultDatasetId: file.id,
-      name: file.title,
-      preferFileName: true,
-      description: '',
-      source: identitySource,
-      expect: file.format,
-    });
-    // The id the file states (`uns['cellucid']['id']`), else the link's.
+    if (read.source.file !== undefined) await source.loadFile(read.source.file, options);
+    else if (read.source.files instanceof Map) await source.loadRemoteFileSet(read.source, options);
+    else await source.loadRemoteFolder(read.source, options);
+    await afterWholeFileOpened(read.resources, source.describeStorage()?.conversion ?? null);
     return { source, metadata: await source.getMetadata(source.datasetId) };
   } catch (error) {
     source.clear();
@@ -107,64 +101,325 @@ async function openAnnDataFile(file, signal) {
 }
 
 /**
- * Open several files on a host that make one dataset (a GEO MatrixMarket
- * sample: `describeRemoteFileSet`), as a candidate.
+ * The Transfers entry (`transfer-log.js`) a provider's opening reads into:
+ * its file, its store folder, the folder of a set's files or the catalog.
  *
- * @param {{id: string, rootName: string, title: string, format: Object, attribution: Object, files: Map}} set
- * @param {AbortSignal} signal - Stops the opening where it is
- * @returns {Promise<{source: Object, metadata: DatasetMetadata}>}
+ * @param {Object} opening - What the provider opened (`provider.open`)
+ * @returns {{key: string, label: string, why: string, mode?: 'in-place'|'download', total?: number|null}}
  */
-async function openRemoteFileSet(set, signal) {
-  const source = createAnnDataFileSource();
-  try {
-    await source.loadRemoteFileSet({ files: set.files, rootName: set.rootName }, {
-      signal,
-      defaultDatasetId: set.id,
-      name: set.title,
-      preferFileName: true,
-      description: '',
-      source: { name: set.attribution.title, url: set.attribution.url, filename: set.rootName },
-      expect: set.format,
-    });
-    return { source, metadata: await source.getMetadata(source.datasetId) };
-  } catch (error) {
-    source.clear();
-    throw error;
+function transferOfOpening(opening) {
+  if (opening.file) {
+    return {
+      key: opening.file.resource.url,
+      label: opening.file.title,
+      why: opening.file.transport === 'download'
+        ? `downloading the whole file: ${downloadReason(opening.file.resource, 'its host')}`
+        : 'reading on demand: only what each view needs',
+      mode: opening.file.transport === 'download' ? 'download' : 'in-place',
+      // A content-coded file arrives decoded: its size is not the stated one.
+      total: opening.file.resource.contentCoded === true ? null : opening.file.resource.size,
+    };
   }
+  if (opening.store) {
+    return { key: opening.store.url, label: opening.store.title, why: 'reading on demand: only the chunks each view needs' };
+  }
+  if (opening.files) {
+    return {
+      // Every file of the set is in this folder.
+      key: new URL('.', opening.files.files.values().next().value.url).href,
+      label: opening.files.title,
+      why: 'reading the lists and cell tables first, then the matrix once from its start (a MatrixMarket matrix ' +
+        'has no index to read parts of), keeping the rows of the cells genes are read for',
+      mode: 'download',
+      total: [...opening.files.files.values()].reduce((sum, file) => sum + file.size, 0),
+    };
+  }
+  return { key: opening.catalog.baseUrl, label: opening.title, why: 'reading on demand: each dataset when it is chosen' };
 }
 
 /**
- * Open one Zarr store folder on a web host, as a candidate.
+ * What the reader opens for a provider's opening of one file, store folder
+ * or set of files (`AnnDataReaderClient.open`), as every opening of it uses
+ * it: the page's (`LinkDataSource`) and a reference's
+ * (`readerSourceOfLink`). A file its host serves only whole is downloaded
+ * once (or opens from what an earlier visit kept of it,
+ * `whole-download.js`); a member of a set its host content-codes likewise,
+ * unless the set's own store is kept.
  *
- * @param {{url: string, name: string, title: string, id: string, attribution: Object, version?: string, key?: string}} store -
- *   `version`: what names the store's content, when its provider says (a commit it is read at);
- *   `key`: where it is whatever its version, when its address names the version read (a link at a commit)
- * @param {AbortSignal} signal - Stops the opening where it is
- * @returns {Promise<{source: Object, metadata: DatasetMetadata}>}
+ * @param {Object} opening - What the provider opened (`provider.open`): `file`, `store` or `files`
+ * @param {{signal?: AbortSignal|null, progress?: {step?: Function, notice?: Function, confirmWhole?: Function|null}|null,
+ *   counting?: import('./anndata-reader-client.js').TransferCounting|null}} [options] -
+ *   `progress`: where a whole download says its steps and who is asked before it starts (the opening under way
+ *   and the page's gate by default); `counting`: a
+ *   reader's Transfers entry of its own, begun before anything is downloaded whole
+ * @returns {Promise<import('./anndata-reader-client.js').ReaderSource>}
  */
-async function openZarrFolder(store, signal) {
-  if (typeof store.id !== 'string' || store.id.length === 0 || store.id.includes('/')) {
-    throw new TypeError('A Zarr store id must be a non-empty string without "/" (it becomes anndata://<id>/).');
-  }
-  const source = createAnnDataFileSource();
-  try {
-    await source.loadRemoteFolder({
-      url: store.url,
-      name: store.name,
-      ...(typeof store.version === 'string' ? { version: store.version } : {}),
-      ...(typeof store.key === 'string' ? { key: store.key } : {}),
-    }, {
-      signal,
+async function readerSourceOfOpening(opening, { signal = null, progress = null, counting = null } = {}) {
+  const { label, ...named } = transferOfOpening(opening);
+  const transfer = Object.freeze({ mode: 'in-place', total: null, ...named });
+  counting?.begin(transfer, label);
+  const transferKeyOf = counting === null ? url => url : counting.keyOf;
+  const common = { fromLink: true, datasetId: null, transfer };
+  if (opening.store) {
+    const { store } = opening;
+    if (typeof store.id !== 'string' || store.id.length === 0 || store.id.includes('/')) {
+      throw new TypeError('A Zarr store id must be a non-empty string without "/" (it becomes anndata://<id>/).');
+    }
+    return Object.freeze({
+      ...common,
+      source: Object.freeze({
+        url: store.url,
+        name: store.name,
+        ...(typeof store.version === 'string' ? { version: store.version } : {}),
+        ...(typeof store.key === 'string' ? { key: store.key } : {}),
+      }),
+      // A folder is what its content says it is.
+      expect: null,
       defaultDatasetId: store.id,
-      name: store.title,
-      preferFileName: true,
-      description: '',
-      source: { name: store.attribution.title, url: store.attribution.url, filename: store.name },
+      title: store.title,
+      attribution: Object.freeze({ name: store.attribution.title, url: store.attribution.url, filename: store.name }),
+      resources: Object.freeze([]),
     });
-    return { source, metadata: await source.getMetadata(source.datasetId) };
+  }
+  if (opening.files) {
+    // A member its host content-codes is downloaded whole first (the rest
+    // are read once each, from the start), or opens from its kept copy;
+    // none is, when the set's own store is kept.
+    const setIdentity = matrixMarketSetIdentity(opening.files.files);
+    const kept = setIdentity === null ? null : await keptStoreManifest(setIdentity);
+    const storeKept = kept !== null && kept.whole !== false;
+    const files = new Map();
+    for (const [name, member] of opening.files.files) {
+      files.set(name, member.contentCoded === true && !storeKept
+        ? await wholeFileOf(member, {
+          signal,
+          opening: progress === null ? null : { ...progress, step: text => progress.step?.(`${name}: ${text}`) },
+          transferKey: transferKeyOf(member.url),
+        })
+        : member);
+    }
+    const set = opening.files;
+    return Object.freeze({
+      ...common,
+      source: Object.freeze({ files, rootName: set.rootName }),
+      expect: set.format,
+      defaultDatasetId: set.id,
+      title: set.title,
+      attribution: Object.freeze({ name: set.attribution.title, url: set.attribution.url, filename: set.rootName }),
+      resources: Object.freeze([...files.values()]),
+    });
+  }
+  if (opening.file) {
+    const { file } = opening;
+    // The host serves no part of the file: all of it, once (or what an
+    // earlier visit kept of it).
+    const whole = file.transport === 'download';
+    const resource = whole
+      ? await wholeFileOf(file.resource, { format: file.format?.format ?? null, signal, opening: progress, transferKey: transferKeyOf(file.resource.url) })
+      : file.resource;
+    return Object.freeze({
+      ...common,
+      source: Object.freeze({ file: resource }),
+      expect: file.format,
+      defaultDatasetId: file.id,
+      title: file.title,
+      attribution: Object.freeze({
+        name: file.attribution.title,
+        url: file.attribution.url,
+        filename: file.name,
+        ...(typeof file.attribution.citation === 'string' ? { citation: file.attribution.citation } : {}),
+      }),
+      resources: Object.freeze(whole ? [resource] : []),
+    });
+  }
+  throw new TypeError('A provider opening read by one reader holds a file, a store or a file set.');
+}
+
+/**
+ * What a link opens, as the provider says it (`provider.open`), with the
+ * link's canonical and public locators. A provider's refusal (a record with
+ * several files, a folder link, a host that ignores ranges) is written for
+ * the person who pasted the link, so it is marked explained and said as it
+ * is; whatever is said names the link by its public form.
+ *
+ * @param {import('./sources/registry.js').ProviderRegistry} registry
+ * @param {string} input - Pasted text, a `?data=` value or a name of My datasets' link
+ * @param {AbortSignal|null} signal
+ * @param {{step: (text: string) => void}} progress - Where the provider's steps are said
+ * @returns {Promise<{provider: Object, value: string, locator: string, publicLocator: string, opening: Object}>}
+ */
+async function providerOpeningOf(registry, input, signal, progress) {
+  let publicLocator = null;
+  // Whatever is said while the link is resolved -- its steps, a refusal --
+  // names it by its public form: the text as pasted, the provider's value
+  // and its locator never appear in it, whichever provider wrote the text
+  // (a OneDrive share id carries its share link whole).
+  let shown = text => text;
+  let provider = null;
+  try {
+    const resolved = registry.resolve(input);
+    provider = resolved.provider;
+    const { value, locator } = resolved;
+    publicLocator = resolved.publicLocator;
+    const publicValue = provider.publicValue(value);
+    const raws = [[input.trim(), publicLocator], [locator, publicLocator], [value, publicValue]]
+      .filter(([raw, shownAs]) => raw !== '' && raw !== shownAs)
+      .sort((left, right) => right[0].length - left[0].length);
+    shown = text => (typeof text === 'string' ? raws.reduce((said, [raw, shownAs]) => said.split(raw).join(shownAs), text) : text);
+    // Asked of the provider at every opening, never taken from an earlier
+    // one: the version it names is the source's now (`remote-file.js`).
+    // A bare web address is its own host: the probe that follows names it.
+    progress.step(provider.id === 'url' ? 'Finding the file' : `Finding the file on ${provider.label}`);
+    const opening = await provider.open(value, { signal, onStep: text => progress.step(shown(text)) });
+    return { provider, value, locator, publicLocator, opening };
   } catch (error) {
-    source.clear();
+    if (provider !== null && provider.id !== 'url' && isUnanswered(error) && error.code === BYTE_SOURCE_FAILURES.NETWORK) {
+      // A provider's host lets other websites read it: no answer a page
+      // may read is no connection, a failing host, or one refusing this
+      // network for now (an "unusual traffic" page without CORS headers).
+      throw unansweredProviderError(provider, error, shown);
+    }
+    const fault = hostFaultOf(error);
+    if (fault !== null) {
+      // Who is at fault, named with the provider the host serves ("NCBI
+      // GEO (ftp.ncbi.nlm.nih.gov)"), whichever layer met it.
+      throw hostFaultFailure(providerFault(provider, { ...fault, what: shown(error.details.hostFault?.what ?? input.trim()) }),
+        { input: publicLocator, cause: hostFaultCause(error) });
+    }
+    if (error instanceof DataSourceError) {
+      // A provider's refusal names what it was given; it is kept, and
+      // logged, as the link's public form.
+      error.message = shown(error.message);
+      error.details = {
+        ...error.details,
+        ...(Object.hasOwn(error.details ?? {}, 'input') && publicLocator !== null ? { input: publicLocator } : {}),
+        explained: true,
+      };
+    }
     throw error;
+  }
+}
+
+/**
+ * A link's catalog folder: its `datasets.json`, checked
+ * (`sources/anndata-catalog.js`), as an `AnnDataCatalog` that reads nothing
+ * until asked. A folder without one is told what a folder link has to hold;
+ * one whose host gives no answer a page may read is said as a file's is.
+ *
+ * @returns {Promise<AnnDataCatalog>}
+ */
+async function catalogOfLink(baseUrl, title, signal, { askOnce = false, provider = null } = {}) {
+  let validated;
+  try {
+    validated = await fetchAnnDataCatalog(baseUrl, LINK_SOURCE_TYPE, signal, { askOnce });
+  } catch (error) {
+    if (error?.code !== DataSourceErrorCode.NOT_FOUND) {
+      // No answer this page may read: said as a file's would be.
+      throw await unreadableAtLinkError(provider, {
+        url: `${baseUrl}${CATALOG_FILENAME}`,
+        name: CATALOG_FILENAME,
+        format: null,
+        // A catalog opens from its host only: what it lists can open from a download.
+        nextStep: 'Ask its owner to let other websites read it (CORS headers), or download a dataset it lists and ' +
+          'open it from your computer (Open… › File…).',
+      }, error, signal);
+    }
+    // The commonest mistake: a link to a page, a file listing or the wrong
+    // folder. Say what a folder link has to hold.
+    throw explainedFailure(
+      `${baseUrl} holds no ${CATALOG_FILENAME}, so it is not a dataset catalog. Link to the folder ` +
+      `that holds ${CATALOG_FILENAME} (an address ending in "/"), to a Zarr store folder, or to ` +
+      `one file: ${openableNamesText({ layouts: ['file', 'zip'] })}.`,
+      DataSourceErrorCode.NOT_FOUND,
+      LINK_SOURCE_TYPE,
+      { url: `${baseUrl}${CATALOG_FILENAME}`, cause: error }
+    );
+  }
+  return new AnnDataCatalog({ baseUrl, catalog: validated, sourceType: LINK_SOURCE_TYPE, sourceName: title });
+}
+
+/**
+ * A failure met while opening a link, said by who is at fault: a read its
+ * host did not answer as it should is a host fault (`hostFaultFailure`),
+ * named with the provider the host serves, never Cellucid's failure.
+ *
+ * @param {unknown} thrown
+ * @param {{provider: Object|null, reading: string|null, shown: string}} about - `reading`: what was being read
+ * @returns {unknown}
+ */
+function linkFaultOf(thrown, { provider, reading, shown }) {
+  const fault = hostFaultOf(thrown);
+  const said = thrown?.details?.hostFault ?? null;
+  return fault !== null && (said === null || (fault.service === null && provider !== null && provider.id !== 'url'))
+    ? hostFaultFailure(providerFault(provider, { ...fault, what: said?.what ?? reading }), { input: shown, cause: hostFaultCause(thrown) })
+    : thrown;
+}
+
+/**
+ * A link's opening failure as its caller reports it: a cancellation, a
+ * source's refusal or an explained failure as it is; anything else said as
+ * the link's failure, a network failure only when a request got no answer
+ * (`fetchOnce`: no connection, an answer without CORS headers, a stall).
+ */
+function linkFailureOf(error, shown) {
+  if (isCancellation(error) || error instanceof DataSourceError || isExplainedFailure(error)) return error;
+  return new DataSourceError(
+    `Failed to open ${shown}: ${error?.message ?? error}`,
+    isUnanswered(error) ? DataSourceErrorCode.NETWORK_ERROR : undefined,
+    LINK_SOURCE_TYPE,
+    { input: shown, originalError: error?.message }
+  );
+}
+
+/**
+ * What the reader opens for a link (`AnnDataReaderClient.open`), as the page
+ * opens it: the provider's opening, a whole download where the host serves
+ * no parts, a catalog folder's dataset (`datasetId`, the one My datasets
+ * keeps for it, when the catalog lists it; else its default). For a reader
+ * that is not the page's dataset (a reference a computation maps onto,
+ * `app/compute/reference.js`): nothing is said in the page's opening
+ * progress (`progress` hears the steps, and its `confirmWhole` is asked
+ * before a file is downloaded whole), and `explain` says a failure of the
+ * opening that follows exactly as the page says it.
+ *
+ * @param {string} input - A link, an accession, or My datasets' link of one
+ * @param {{registry?: import('./sources/registry.js').ProviderRegistry, signal?: AbortSignal|null,
+ *   progress?: {step?: (text: string) => void, notice?: (text: string|null) => void, confirmWhole?: Function|null}|null,
+ *   datasetId?: string|null, counting?: import('./anndata-reader-client.js').TransferCounting|null}} [options] -
+ *   `counting`: the reader's Transfers entry of its own, begun before anything is downloaded whole
+ * @returns {Promise<import('./anndata-reader-client.js').ReaderSource & {locator: string, publicLocator: string,
+ *   provider: string, explain: (error: unknown, signal: AbortSignal|null) => Promise<unknown>}>}
+ */
+export async function readerSourceOfLink(input, { registry = getProviderRegistry(), signal = null, progress = null, datasetId = null, counting = null } = {}) {
+  const said = { step: text => progress?.step?.(text), notice: text => progress?.notice?.(text), confirmWhole: progress?.confirmWhole ?? null };
+  const shown = registry.publicFormOf(input);
+  let provider = null;
+  let reading = shown;
+  try {
+    const opened = await providerOpeningOf(registry, input, signal, said);
+    provider = opened.provider;
+    const { opening } = opened;
+    reading = opening.title;
+    let read;
+    if (opening.catalog) {
+      // A catalog folder opens on the dataset named, else its default, as `dataset.open` shows it.
+      const catalog = await catalogOfLink(opening.catalog.baseUrl, opening.title, signal, { provider });
+      const chosen = datasetId !== null && catalog.has(datasetId) ? datasetId : catalog.defaultDatasetId;
+      read = await catalog.readerSourceOf(chosen, { signal, opening: said, counting });
+    } else {
+      read = await readerSourceOfOpening(opening, { signal, progress: said, counting });
+    }
+    const locator = typeof opening.locator === 'string' ? formatLocator(provider, opening.locator) : opened.locator;
+    const publicLocator = typeof opening.locator === 'string' ? publicLocatorOf(provider, opening.locator) : opened.publicLocator;
+    const explainOpening = async (error, openingSignal) => {
+      const unreadable = read.source.url !== undefined && read.source.files === undefined && read.source.file === undefined
+        ? await unreadableAtLinkError(provider, { url: read.source.url, name: read.source.name, format: folderFormatOfName(read.source.name) }, error, openingSignal)
+        : error;
+      return linkFailureOf(linkFaultOf(unreadable, { provider, reading: read.title, shown }), shown);
+    };
+    return Object.freeze({ ...read, locator, publicLocator, provider: provider.id, explain: explainOpening });
+  } catch (thrown) {
+    throw linkFailureOf(linkFaultOf(thrown, { provider, reading, shown }), shown);
   }
 }
 
@@ -279,38 +534,7 @@ export class LinkDataSource {
    * @private
    */
   async _loadCatalog(baseUrl, title, signal, { askOnce = false, provider = null } = {}) {
-    let validated;
-    try {
-      validated = await fetchAnnDataCatalog(baseUrl, this.type, signal, { askOnce });
-    } catch (error) {
-      if (error?.code !== DataSourceErrorCode.NOT_FOUND) {
-        // No answer this page may read: said as a file's would be.
-        throw await unreadableAtLinkError(provider, {
-          url: `${baseUrl}${CATALOG_FILENAME}`,
-          name: CATALOG_FILENAME,
-          format: null,
-          // A catalog opens from its host only: what it lists can open from a download.
-          nextStep: 'Ask its owner to let other websites read it (CORS headers), or download a dataset it lists and ' +
-            'open it from your computer (Open… › File…).',
-        }, error, signal);
-      }
-      // The commonest mistake: a link to a page, a file listing or the wrong
-      // folder. Say what a folder link has to hold.
-      throw explainedFailure(
-        `${baseUrl} holds no ${CATALOG_FILENAME}, so it is not a dataset catalog. Link to the folder ` +
-        `that holds ${CATALOG_FILENAME} (an address ending in "/"), to a Zarr store folder, or to ` +
-        `one file: ${openableNamesText({ layouts: ['file', 'zip'] })}.`,
-        DataSourceErrorCode.NOT_FOUND,
-        this.type,
-        { url: `${baseUrl}${CATALOG_FILENAME}`, cause: error }
-      );
-    }
-    const catalog = new AnnDataCatalog({
-      baseUrl,
-      catalog: validated,
-      sourceType: this.type,
-      sourceName: title,
-    });
+    const catalog = await catalogOfLink(baseUrl, title, signal, { askOnce, provider });
     try {
       return { catalog, datasets: await catalog.describe(signal) };
     } catch (error) {
@@ -329,47 +553,17 @@ export class LinkDataSource {
       const { catalog, datasets } = await this._loadCatalog(opening.catalog.baseUrl, opening.title, signal, { provider });
       return { catalog, annData: null, datasets };
     }
-    if (opening.store) {
-      let annData;
-      try {
-        annData = await openZarrFolder(opening.store, signal);
-      } catch (error) {
-        throw await unreadableAtLinkError(provider, {
-          url: opening.store.url,
-          name: opening.store.name,
-          format: folderFormatOfName(opening.store.name),
-        }, error, signal);
-      }
-      return { catalog: null, annData, datasets: [annData.metadata] };
+    const read = await readerSourceOfOpening(opening, { signal, progress });
+    let annData;
+    try {
+      annData = await openReaderSource(read, signal);
+    } catch (error) {
+      // A store folder's first read is its own probe: no answer a page may read is said as a file's is.
+      throw opening.store
+        ? await unreadableAtLinkError(provider, { url: opening.store.url, name: opening.store.name, format: folderFormatOfName(opening.store.name) }, error, signal)
+        : error;
     }
-    if (opening.files) {
-      // A member its host content-codes is downloaded whole first (the rest
-      // are read once each, from the start), or opens from its kept copy;
-      // none is, when the set's own store is kept.
-      const setIdentity = matrixMarketSetIdentity(opening.files.files);
-      const kept = setIdentity === null ? null : await keptStoreManifest(setIdentity);
-      const storeKept = kept !== null && kept.whole !== false;
-      const files = new Map();
-      for (const [name, member] of opening.files.files) {
-        files.set(name, member.contentCoded === true && !storeKept
-          ? await wholeFileOf(member, { signal, opening: { ...progress, step: text => progress.step(`${name}: ${text}`) } })
-          : member);
-      }
-      const annData = await openRemoteFileSet({ ...opening.files, files }, signal);
-      await afterWholeFileOpened(files.values(), annData.source.describeStorage()?.conversion ?? null);
-      return { catalog: null, annData, datasets: [annData.metadata] };
-    }
-    if (opening.file) {
-      let resource = opening.file.resource;
-      const format = opening.file.format?.format ?? null;
-      // The host serves no part of the file: all of it, once (or what an
-      // earlier visit kept of it).
-      if (opening.file.transport === 'download') resource = await wholeFileOf(resource, { format, signal, opening: progress });
-      const annData = await openAnnDataFile({ ...opening.file, resource }, signal);
-      if (opening.file.transport === 'download') await afterWholeFileOpened([resource], annData.source.describeStorage()?.conversion ?? null);
-      return { catalog: null, annData, datasets: [annData.metadata] };
-    }
-    throw new TypeError('A provider opening must hold a catalog, a file, a store or a file set.');
+    return { catalog: null, annData, datasets: [annData.metadata] };
   }
 
   /**
@@ -401,7 +595,8 @@ export class LinkDataSource {
     // go with an opening that fails before its reader took it.
     let providerOpening = null;
     try {
-      const { provider, locator: asked, publicLocator: askedPublic, opening } = await this._openProvider(
+      const { provider, locator: asked, publicLocator: askedPublic, opening } = await providerOpeningOf(
+        this._registry,
         input,
         owner.controller.signal,
         progress
@@ -416,38 +611,7 @@ export class LinkDataSource {
       const locator = typeof opening.locator === 'string' ? formatLocator(provider, opening.locator) : asked;
       const publicLocator = typeof opening.locator === 'string' ? publicLocatorOf(provider, opening.locator) : askedPublic;
       progress.rename(opening.title);
-      transfer = getTransferLog().begin(opening.file
-        ? {
-            key: opening.file.resource.url,
-            label: opening.file.title,
-            why: opening.file.transport === 'download'
-              ? `downloading the whole file: ${downloadReason(opening.file.resource, 'its host')}`
-              : 'reading on demand: only what each view needs',
-            mode: opening.file.transport === 'download' ? 'download' : 'in-place',
-            // A content-coded file arrives decoded: its size is not the stated one.
-            total: opening.file.resource.contentCoded === true ? null : opening.file.resource.size,
-          }
-        : opening.store
-          ? {
-              key: opening.store.url,
-              label: opening.store.title,
-              why: 'reading on demand: only the chunks each view needs',
-            }
-          : opening.files
-            ? {
-                // Every file of the set is in this folder.
-                key: new URL('.', opening.files.files.values().next().value.url).href,
-                label: opening.files.title,
-                why: 'reading the lists and cell tables first, then the matrix once from its start (a MatrixMarket matrix ' +
-                  'has no index to read parts of), keeping the rows of the cells genes are read for',
-                mode: 'download',
-                total: [...opening.files.files.values()].reduce((sum, file) => sum + file.size, 0),
-              }
-            : {
-              key: opening.catalog.baseUrl,
-              label: opening.title,
-              why: 'reading on demand: each dataset when it is chosen',
-            });
+      transfer = getTransferLog().begin(transferOfOpening(opening));
       loaded = await this._load(opening, owner.controller.signal, progress, provider);
       this._assertOperation(owner, 'Opening a link');
       // Named after what was opened: the dataset, or how many a catalog holds
@@ -488,40 +652,18 @@ export class LinkDataSource {
       // A read its host did not answer as it should is said by who is at
       // fault (`hostFaultFailure`), named with the provider the host serves,
       // never as Cellucid's failure.
-      const fault = progress.cancelled ? null : hostFaultOf(thrown);
-      const said = thrown?.details?.hostFault ?? null;
-      const error = progress.cancelled
-        ? openingCancelledError(shown)
-        : fault !== null && (said === null || (fault.service === null && opened !== null && opened.id !== 'url'))
-          ? hostFaultFailure(providerFault(opened, { ...fault, what: said?.what ?? reading }),
-            { input: shown, cause: hostFaultCause(thrown) })
-          : thrown;
+      const error = progress.cancelled ? openingCancelledError(shown) : linkFaultOf(thrown, { provider: opened, reading, shown });
       if (transfer !== null) {
         getTransferLog().finish(transfer, { error });
         transfer = null;
       }
       progress.fail(error);
       // The caller reports the outcome (the Connect control, startup, a
-      // session reopening its dataset), as for every other source.
-      if (
-        isCancellation(error) ||
-        error instanceof DataSourceError ||
-        isExplainedFailure(error)
-      ) {
-        throw error;
-      }
-      // Only a request that got no answer is a network failure, as the one
-      // transport labels it (`fetchOnce`: no connection, an answer without
-      // CORS headers, a stall); anything else (a reader refusing what it
-      // read, a programming error whose message names "network") keeps its
-      // own message.
-      const unanswered = isUnanswered(error);
-      throw new DataSourceError(
-        `Failed to open ${shown}: ${error?.message ?? error}`,
-        unanswered ? DataSourceErrorCode.NETWORK_ERROR : undefined,
-        this.type,
-        { input: shown, originalError: error?.message }
-      );
+      // session reopening its dataset), as for every other source. Only a
+      // request that got no answer is a network failure; anything else (a
+      // reader refusing what it read, a programming error whose message
+      // names "network") keeps its own message.
+      throw linkFailureOf(error, shown);
     } finally {
       loaded?.annData?.source.clear();
       loaded?.catalog?.close();
@@ -529,66 +671,6 @@ export class LinkDataSource {
         releaseSourceAccessesOf({ file: providerOpening.file?.resource ?? null, files: providerOpening.files?.files ?? null });
       }
       this._finishOperation(owner, { failed: !adopted });
-    }
-  }
-
-  /**
-   * Resolve a link and ask its provider where the bytes are. A provider's
-   * refusal (a record with several files, a folder link, a host that ignores
-   * ranges) is written for the person who pasted the link, so it is marked
-   * explained and shown as it is.
-   *
-   * @private
-   */
-  async _openProvider(input, signal, progress) {
-    let publicLocator = null;
-    // Whatever is said while the link is resolved -- its steps, a refusal --
-    // names it by its public form: the text as pasted, the provider's value
-    // and its locator never appear in it, whichever provider wrote the text
-    // (a OneDrive share id carries its share link whole).
-    let shown = text => text;
-    let provider = null;
-    try {
-      const resolved = this._registry.resolve(input);
-      provider = resolved.provider;
-      const { value, locator } = resolved;
-      publicLocator = resolved.publicLocator;
-      const publicValue = provider.publicValue(value);
-      const raws = [[input.trim(), publicLocator], [locator, publicLocator], [value, publicValue]]
-        .filter(([raw, shownAs]) => raw !== '' && raw !== shownAs)
-        .sort((left, right) => right[0].length - left[0].length);
-      shown = text => (typeof text === 'string' ? raws.reduce((said, [raw, shownAs]) => said.split(raw).join(shownAs), text) : text);
-      // Asked of the provider at every opening, never taken from an earlier
-      // one: the version it names is the source's now (`remote-file.js`).
-      // A bare web address is its own host: the probe that follows names it.
-      progress.step(provider.id === 'url' ? 'Finding the file' : `Finding the file on ${provider.label}`);
-      const opening = await provider.open(value, { signal, onStep: text => progress.step(shown(text)) });
-      return { provider, value, locator, publicLocator, opening };
-    } catch (error) {
-      if (provider !== null && provider.id !== 'url' && isUnanswered(error) && error.code === BYTE_SOURCE_FAILURES.NETWORK) {
-        // A provider's host lets other websites read it: no answer a page
-        // may read is no connection, a failing host, or one refusing this
-        // network for now (an "unusual traffic" page without CORS headers).
-        throw unansweredProviderError(provider, error, shown);
-      }
-      const fault = hostFaultOf(error);
-      if (fault !== null) {
-        // Who is at fault, named with the provider the host serves ("NCBI
-        // GEO (ftp.ncbi.nlm.nih.gov)"), whichever layer met it.
-        throw hostFaultFailure(providerFault(provider, { ...fault, what: shown(error.details.hostFault?.what ?? input.trim()) }),
-          { input: publicLocator, cause: hostFaultCause(error) });
-      }
-      if (error instanceof DataSourceError) {
-        // A provider's refusal names what it was given; it is kept, and
-        // logged, as the link's public form.
-        error.message = shown(error.message);
-        error.details = {
-          ...error.details,
-          ...(Object.hasOwn(error.details ?? {}, 'input') && publicLocator !== null ? { input: publicLocator } : {}),
-          explained: true,
-        };
-      }
-      throw error;
     }
   }
 

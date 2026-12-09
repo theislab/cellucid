@@ -68,6 +68,7 @@ import { DOMAIN_IDS, PER_VIEW_DOMAINS, REREADING_DOMAINS, domainName, withDerive
 import { ActionRefused } from '../actions/dispatcher.js';
 import { ParamsNotUpgradable, outsideActOf, upgradeParams } from '../actions/catalog.js';
 import { abortReason, awaitWithSignal, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { claimWaitsOnPerson } from '../../utils/person-wait.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
   createBy, createGroup, createStep, HISTORY_ID_PATTERNS, HISTORY_SENTENCES, idNumber, idOf, nameKey, nameProblem, OUTSIDE_CHANGE_TYPE,
@@ -158,7 +159,9 @@ export function renamedIds(value, names) {
  *   person?: () => (string|null),
  *   openSaved?: ((id: string) => Promise<object>)|null,
  *   reapplyMs?: (type: string) => (number|null),
- * }} options - `reapplyMs`: what applying a recorded step of an action again in its place costs where that is not
+ *   cellsNamed?: ((name: string, options: {signal: AbortSignal|null}) => Promise<ArrayLike<number>>)|null,
+ * }} options - `cellsNamed`: the open cells of the dataset shown with an obs name (a replay keeps a cell named
+ *   so where one has it, `replay.js` `withoutCellsElsewhere`), or null where none is read; `reapplyMs`: what applying a recorded step of an action again in its place costs where that is not
  *   what the step took when it was recorded (an action that prepares finds its result, its long work not done
  *   again), or null; `offDomains`: the domains History settings switched off (camera, layout); `recordNewTrackers`:
  *   Settings › Record history for new datasets; `person`: the name the person chose to record, or null;
@@ -169,7 +172,7 @@ export function renamedIds(value, names) {
 export function createHistory({
   dispatcher, domains, dataset, newTrackerId, now = () => Date.now(), pool = createValuePool(),
   offDomains = () => [], recordNewTrackers = () => true, person = () => null, openSaved = null,
-  nextTask = onNextMacrotask, reapplyMs = () => null,
+  nextTask = onNextMacrotask, reapplyMs = () => null, cellsNamed = null,
 }) {
   if (typeof newTrackerId !== 'function') throw new TypeError('The history needs newTrackerId()');
   const catalog = dispatcher.catalog;
@@ -212,8 +215,11 @@ export function createHistory({
    * null: the person acting, a replay, a session.
    */
   let exclusiveHeavy = null;
-  /** Each own action's dispatch signal → its `ctx.heavy` (`exclusive` finds it by the signal it is given). */
-  const heavyOfSignal = new WeakMap();
+  /**
+   * Each own action's dispatch signal → its `ctx.heavy` and `ctx.waitOnPerson`
+   * (`exclusive` finds them by the signal it is given).
+   */
+  const askersOfSignal = new WeakMap();
   let restoringDepth = 0;
   let observedTail = Promise.resolve();
   /** Each observed change waiting for the work it set off → the domains it touches, with what follows them. */
@@ -625,9 +631,12 @@ export function createHistory({
    * its turn, it never runs, as an action stopped at the
    * dispatcher's gate never does, and its caller hears so at once; a move
    * passes it on to its restore (stopped there, what was shown comes back
-   * and the caller hears once it has).
+   * and the caller hears once it has). What its restores ask the person (a
+   * sign-in window while cells are read again) is its action's wait on them
+   * (`ctx.waitOnPerson`, claimed through `utils/person-wait.js`).
    */
-  function exclusive(task, { signal = null, heavy = signal === null ? null : (heavyOfSignal.get(signal) ?? null) } = {}) {
+  function exclusive(task, { signal = null, heavy = signal === null ? null : (askersOfSignal.get(signal)?.heavy ?? null) } = {}) {
+    const waitOnPerson = signal === null ? null : (askersOfSignal.get(signal)?.waitOnPerson ?? null);
     let started = false;
     const run = exclusiveTail.then(async () => {
       throwIfAborted(signal);
@@ -646,9 +655,11 @@ export function createHistory({
       const { promise: done, resolve: release } = promiseWithResolvers();
       exclusiveDone = done;
       exclusiveHeavy = heavy;
+      const unclaim = waitOnPerson === null ? () => {} : claimWaitsOnPerson(() => waitOnPerson);
       try {
         return await task();
       } finally {
+        unclaim();
         exclusiveHeavy = null;
         exclusiveBusy = false;
         sweep();
@@ -1698,8 +1709,10 @@ export function createHistory({
    * (the file there stored what this one lacks) has it applied first, a step
    * of its own that replays none (`dispatcher.js`, required actions). On
    * another dataset a step naming one cell by its position (a root) is
-   * applied without it, and its entry's note says so
-   * (`replay.js` `withoutCellsElsewhere`).
+   * applied without it, one naming it by its obs name keeps it where an open
+   * cell there has that name (`cellsNamed`) and is applied without it
+   * otherwise, and its entry's note says so (`replay.js`
+   * `withoutCellsElsewhere`).
    * Returns the report (`ReplayEntry[]`).
    */
   async function replaySteps(tracker, steps, { source, mapping = null, signal = null, onStep = null, made = new Map(), keptSteps = /** @type {(id: string) => boolean} */ (() => false), values = null, failures = null, foreign = null }) {
@@ -1773,8 +1786,18 @@ export function createHistory({
         say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
         continue;
       }
-      // One cell named by its position (a root, beside its category) is another cell here: the step applies without it.
-      const elsewhere = sameDataset ? { params: prepared.params, cleared: [] } : withoutCellsElsewhere(definition, prepared.params);
+      // One cell named by its position (a root, beside its category) is another cell here, one named by a name no open
+      // cell here has is none: the step applies without it. A lookup of a name that fails is the step's answer here.
+      let elsewhere;
+      try {
+        elsewhere = sameDataset ? { params: prepared.params, cleared: [] } : await withoutCellsElsewhere(definition, prepared.params, { cellsNamed, signal });
+      } catch (error) {
+        if (destroyed || signal?.aborted) { say(step, 'stopped'); continue; }
+        const reason = error?.message || String(error);
+        failures?.push({ step, error });
+        say(step, 'unmatched', (await keepUnmatched(tracker, step, reason, replayOf)).id, reason);
+        continue;
+      }
       const note = elsewhere.cleared.length === 0 ? null : cellsLeftOutNote(elsewhere.cleared, source?.dataset?.name ?? null);
       const named = stepParamsIn(definition, elsewhere.params, made, id => keptSteps(id) && tracker.steps.has(id) && isOnPath(tracker, id, tracker.headId));
       if (named.missing !== undefined) {
@@ -2790,11 +2813,16 @@ export function createHistory({
     get destroyed() { return destroyed; },
   };
 
-  // Each own action's `ctx.heavy` is found by its signal when it runs exclusively (`exclusive`).
+  // Each own action's `ctx.heavy` and `ctx.waitOnPerson` are found by its signal when it runs exclusively (`exclusive`).
   const removers = Object.entries(ownActions)
     .filter(([type]) => catalog?.has?.(type) === true)
     .map(([type, handler]) => dispatcher.provide(type, (params, ctx = {}) => {
-      if (ctx.signal != null && typeof ctx.heavy === 'function') heavyOfSignal.set(ctx.signal, ctx.heavy);
+      if (ctx.signal != null) {
+        askersOfSignal.set(ctx.signal, {
+          heavy: typeof ctx.heavy === 'function' ? ctx.heavy : null,
+          waitOnPerson: typeof ctx.waitOnPerson === 'function' ? ctx.waitOnPerson : null,
+        });
+      }
       return handler(params, ctx);
     }));
   for (const [type, estimate] of estimators) {
