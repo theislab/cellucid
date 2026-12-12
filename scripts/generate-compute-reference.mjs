@@ -27,7 +27,7 @@ import { toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { optionValuesWords } from '../assets/js/app/analysis/options/option-schema.js';
 import { METHODS, METHOD_FAMILIES, methodOf, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import {
-  ADVANCED_GROUP, INPUT_KINDS, follower, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
+  ADVANCED_GROUP, INPUT_KINDS, follower, instanceRole, isSharedOption, keysAt, parameterGrid, referenceLanguage, referenceName, referenceOf, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import { LANDINGS, OUTSIDE_RULES, STRUCTURES, STRUCTURE_ENCODINGS } from '../assets/js/app/compute/structures.js';
 import { upperFirst } from '../assets/js/utils/text-case.js';
@@ -88,7 +88,9 @@ const STATED_LABELING = Object.freeze({ key: 'clusters', categories: 2 });
 /**
  * The labelings a plan of `method` reads at the options `asked`, by its
  * inputs' roles (`shape.labelings`): `labeling` for each, none for one whose
- * option says none (`false`) or is hidden at `asked`. What the method
+ * option says none (`false`) or is hidden at `asked`; a list of labelings
+ * one a key it names (its Automatic one), by its instance's role
+ * (`labels.0`), and nothing where it says none. What the method
  * contract and the data guard's checks hand a kernel too.
  *
  * @param {{inputs: ReadonlyArray<{role: string, kind: string, option: string|null}>, options: {isVisible: Function}}} method
@@ -98,8 +100,14 @@ const STATED_LABELING = Object.freeze({ key: 'clusters', categories: 2 });
  * @returns {Record<string, {key: string, categories: number|null}|null>}
  */
 export function labelingsRead(method, asked, labeling = STATED_LABELING, source = 'open') {
-  return Object.fromEntries(method.inputs.filter(input => input.kind === 'labeling' && (input.source ?? 'open') === source)
-    .map(input => [input.role, asked[input.option] === false || !method.options.isVisible(input.option, asked) ? null : labeling]));
+  return Object.fromEntries(method.inputs.filter(input => ['labeling', 'labelings'].includes(input.kind) && (input.source ?? 'open') === source)
+    .flatMap(input => {
+      const none = asked[input.option] === false || !method.options.isVisible(input.option, asked);
+      if (input.kind === 'labeling') return [[input.role, none ? null : labeling]];
+      if (none) return [];
+      const keys = asked[input.option] ?? [labeling.key];
+      return keys.map((key, at) => [instanceRole(input.role, at), { ...labeling, key }]);
+    }));
 }
 
 /** The decomposition a stated reference's latent space is of: scanpy's PCA of every gene, its record keeping no means. */

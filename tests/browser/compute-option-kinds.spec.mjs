@@ -167,6 +167,8 @@ const drawForm = page => page.evaluate(async () => {
 const record = page => page.evaluate(() => window.__optionKinds.form.getValue());
 /** The value of the `<option>` a labeling's explicit none is drawn as (`render-options-form.js`): no field's key. */
 const EXPLICIT_NONE = '\u0000none';
+/** The value of the `<option>` that opens several labelings as toggles (`render-options-form.js`): no field's key. */
+const SEVERAL = '\u0000several';
 const dispatchProblems = (page, value) => page.evaluate(given => window.__optionKinds.dispatchProblems(given), value);
 const optionTexts = select => select.locator('option').evaluateAll(options => options.map(option => [option.value, option.textContent, option.disabled]));
 
@@ -320,6 +322,96 @@ test('a labeling a person must name asks for one, its explicit none a choice bes
   await expect(samples).toHaveValue('');
 });
 
+test('several labelings: one select as a labeling\'s, each field a list of one, and Several… opens the fields as toggles; the last one on stays on; Run takes the list', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  const { header } = await openRows(page, 'compute-option-kinds-labelings');
+  await header('clustering').click();
+  await page.evaluate(async () => {
+    const { renderOptionsForm } = await import('/assets/js/app/analysis/ui/components/render-options-form.js');
+    const { defineOptions } = await import('/assets/js/app/analysis/options/option-schema.js');
+    const { sharedTipKey } = await import('/assets/js/app/compute/methods/define-method.js');
+    const { optionParamSchema } = await import('/assets/js/app/actions/definitions/analysis.js');
+    const { schemaProblem } = await import('/assets/js/app/actions/schema.js');
+    const schema = defineOptions({
+      id: 'carried', groups: [],
+      options: [{
+        key: 'labels', kind: 'labelings', automatic: 'cluster', label: 'Labels carried', tip: sharedTipKey('cells'), group: 'essentials', default: null,
+        explicitNone: { label: 'None', means: 'no labels carried' },
+      }],
+    });
+    // The context stands in for the row's: Automatic reads cell_type; three categorical fields.
+    const fields = ['cell_type', 'coarse', 'sample'];
+    const context = {
+      labelingChoices: () => ({ automatic: 'Automatic: cell_type', reads: 'cell_type', choices: fields.map(value => ({ value, label: value })) }),
+      labelingRefusal: key => (fields.includes(key) ? null : 'no such field'),
+    };
+    const host = document.createElement('div');
+    host.className = 'compute-family';
+    host.dataset.family = 'carried';
+    document.querySelector('#analysis-panel-clustering').append(host);
+    const form = renderOptionsForm({ schema, value: schema.defaults(), context });
+    host.append(form.root);
+    window.__carried = {
+      form,
+      context,
+      problems: record => [schemaProblem(optionParamSchema(schema.entry('labels'), { labelled: false }), record.labels, 'labels'), ...schema.validate(record, context).errors].filter(problem => problem !== null),
+    };
+  });
+  const form = page.locator('.compute-family[data-family="carried"]');
+  const at = { at: '.compute-family[data-family="carried"]' };
+  const select = form.getByRole('combobox', { name: 'Labels carried', exact: true });
+  const toggles = form.getByRole('group', { name: 'Labels carried' });
+  const toggle = name => toggles.getByRole('button', { name, exact: true });
+  const value = () => page.evaluate(() => window.__carried.form.getValue().labels);
+  const problems = () => page.evaluate(() => window.__carried.problems(window.__carried.form.getValue()));
+
+  // Automatic first, saying what it reads; None; each field; Several… last. No toggles until it is chosen.
+  expect(await optionTexts(select)).toEqual([
+    ['', 'Automatic: cell_type', false], [EXPLICIT_NONE, 'None', false], ['cell_type', 'cell_type', false], ['coarse', 'coarse', false], ['sample', 'sample', false],
+    [SEVERAL, 'Several…', false],
+  ]);
+  await expect(toggles).toBeHidden();
+  expect(await value()).toBeNull();
+  // One field: a list of one, which the action and the options take; None: false.
+  await select.selectOption('coarse');
+  expect(await value()).toEqual(['coarse']);
+  expect(await problems()).toEqual([]);
+  await select.selectOption({ label: 'None' });
+  expect(await value()).toBe(false);
+  // Several…, from None: the field Automatic reads is the first on, and it cannot be turned off while alone.
+  await select.selectOption({ label: 'Several…' });
+  await expect(toggles).toBeVisible();
+  expect(await value()).toEqual(['cell_type']);
+  // The data read again while Several… is open on its one field (a reference's keys arriving): it stays open.
+  await page.evaluate(() => window.__carried.form.setContext({ ...window.__carried.context }));
+  await expect(select).toHaveValue(SEVERAL);
+  await expect(toggles).toBeVisible();
+  await expect(toggle('cell_type')).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle('cell_type')).toBeDisabled();
+  await toggle('coarse').click();
+  expect(await value()).toEqual(['cell_type', 'coarse']);
+  expect(await problems()).toEqual([]);
+  await expect(toggle('cell_type')).toBeEnabled();
+  await look(page, testInfo, 'option-kinds-labelings-several', 'clustering', at);
+  // Off again, in the order turned on; the select stays on Several… while its toggles are open.
+  await toggle('cell_type').click();
+  expect(await value()).toEqual(['coarse']);
+  await expect(select).toHaveValue(SEVERAL);
+  await toggle('sample').click();
+  expect(await value()).toEqual(['coarse', 'sample']);
+  // A list set from outside (a session) is drawn as it holds: several as toggles, one as its field, Automatic as such.
+  await page.evaluate(() => window.__carried.form.setValue({ labels: ['sample', 'cell_type'] }));
+  await expect(select).toHaveValue(SEVERAL);
+  await expect(toggle('sample')).toHaveAttribute('aria-pressed', 'true');
+  await expect(toggle('coarse')).toHaveAttribute('aria-pressed', 'false');
+  await page.evaluate(() => window.__carried.form.setValue({ labels: ['coarse'] }));
+  await expect(select).toHaveValue('coarse');
+  await expect(toggles).toBeHidden();
+  await page.evaluate(() => window.__carried.form.setValue({ labels: null }));
+  await expect(select).toHaveValue('');
+  await look(page, testInfo, 'option-kinds-labelings-automatic', 'clustering', at);
+});
+
 test('every option kind the schema knows is drawn as a control a person can reach', async ({ page }) => {
   await openPlotHarness(page);
   const drawn = await page.evaluate(async () => {
@@ -331,7 +423,7 @@ test('every option kind the schema knows is drawn as a control a person can reac
       select: { choices: two, default: 'a' }, segmented: { choices: two, default: 'a' }, flags: { choices: two, default: [] },
       number: { default: 1 }, boolean: { default: false }, text: { default: '' }, groups: { default: { mode: 'all' } },
       'gene-sets': { default: [] }, variable: { types: ['continuous_obs'], default: null }, cells: { default: 'all' },
-      labeling: { automatic: 'sample', default: null }, numbers: { nullable: true, default: null },
+      labeling: { automatic: 'sample', default: null }, labelings: { automatic: 'cluster', default: null }, numbers: { nullable: true, default: null },
     };
     const schema = defineOptions({
       id: 'every-kind', groups: [],
@@ -572,7 +664,22 @@ test('a root is a category\'s earliest cell, a cell picked on the plot or one fo
     const states = form.locator('[data-option="terminal_states"]');
     await expect(states.getByRole('combobox', { name: 'Terminal states: field' })).toHaveValue('sample');
     expect(await value('terminal_states')).toBeNull();
-    await states.locator('.group-picker-toggle').click();
+    // The list opens with the cursor in its search, and what is typed in the task that opened it (a tool, an agent,
+    // a fast typist) stays there once the list has finished opening (its `toggle` event, a task later).
+    const typed = await states.locator('.group-picker-toggle').evaluate(async toggle => {
+      toggle.click();
+      const panel = document.getElementById(toggle.getAttribute('aria-controls'));
+      const search = panel.querySelector('input[type="search"]');
+      const focused = document.activeElement === search;
+      search.value = 's2';
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+      await new Promise(resolve => panel.addEventListener('toggle', resolve, { once: true }));
+      return { focused, kept: search.value };
+    });
+    expect(typed).toEqual({ focused: true, kept: 's2' });
+    await expect(page.getByRole('checkbox', { name: /^s2/ })).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: /^s1/ })).toHaveCount(0);
+    await page.getByRole('searchbox', { name: 'Search categories' }).fill('');
     const s1 = page.getByRole('checkbox', { name: /^s1/ });
     await s1.check();
     expect(await value('terminal_states')).toEqual({ field: 'sample', categories: ['s1'] });

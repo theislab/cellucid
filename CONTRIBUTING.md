@@ -311,6 +311,7 @@ What to run when:
 | Before the change is called done | `npm run test:browser:smoke` (every engine), and `npm run test:browser:smoke:other -- --project=chromium` (the application served the other way: below) | about 20 minutes with one worker, then about 6 |
 | When a piece of work is complete | `npm test` and `npm run test:browser -- --project=chromium` | 2 minutes, then every spec in one engine |
 | Before `main` is pushed | `npm run test:browser` in Firefox and WebKit too | CI runs the same on every push |
+| When a writer or a reader of AnnData has changed | `node scripts/generate-round-trip-cases.mjs --check`, the files `tests/anndata-round-trip*.test.mjs`, and each package's round-trip test (`CELLUCID_ROUND_TRIP_TIER`: `core`, `full` or `heavy`) | `npm run test:core` runs the core cases; those that cross into Python and R need both packages, as CI's `viewers` job has them |
 | When what a timed test times has changed | `CELLUCID_BROWSER_SET=alone npm run test:browser -- --project=chromium`, one engine a run, on a machine running nothing else | the tests that compare a time with a price or a budget: no other run, CI's included, holds them |
 
 A host decides whether Cellucid's pages are cross-origin isolated: it sends
@@ -357,15 +358,23 @@ The four workflow specs (`compute-workflow-counts.spec.mjs`,
 `compute-workflow-trajectory.spec.mjs`, `compute-workflow-embeddings.spec.mjs`
 and `compute-workflow-refine.spec.mjs`, workflow 3 on Suo) share
 `tests/browser/helpers/compute-workflow.mjs`: a row run priced and timed,
-values read by original position, the session saved, the price rule. Lane B's
-acceptance (`compute-quality.spec.mjs`) runs its methods from their rows with
+values read by original position, the session saved, the price rule. The quality
+methods' acceptance (`compute-quality.spec.mjs`) runs its methods from their rows with
 the same helper, and the specs that save into a folder of this computer in
 place (`anndata-in-place.spec.mjs`, `compute-quality.spec.mjs`,
 `compute-workflow-refine.spec.mjs`) open it from the private file system
-through `tests/browser/helpers/private-folder.mjs`. Every spec that opens Suo
-at full size opens it through `tests/browser/helpers/suo-sample.mjs` (by its
-link or from its folder, every cell open), and CI's `viewers` job runs those
-in its part `suo`.
+through `tests/browser/helpers/private-folder.mjs`; its page side (writing a
+folder into the private file system, answering the folder picker, copying a
+folder out) is `tests/browser/helpers/private-folder-page.mjs`, which imports
+no test runner, so the documentation's capture tool uses it too. Every spec
+that opens Suo at full size opens it through
+`tests/browser/helpers/suo-sample.mjs` (by its link or from its folder, every
+cell open) and carries the tag `@suo` (`SUO_TAG`; the helper fails a test
+without it); CI's `viewers` job runs those in its part `suo`.
+
+A browser run leaves nothing in the temporary folder: what it writes there,
+WebKit's website data included, is in `cellucid-p<pid>`, removed when it
+ends. The folder of a run killed outright is removed by the next browser run.
 
 ### The type check
 

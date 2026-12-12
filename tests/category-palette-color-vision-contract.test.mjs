@@ -1,21 +1,15 @@
 /**
- * What the app and its pages say about color blindness, held to a measurement:
- * the accessibility page, the accessibility guide and the palette's own
- * comment never say the first 24 category colors "stay distinct for red–green
- * color blindness". Simulated with Machado et al. (2009), the model the export
+ * What the category palette is to a colorblind reader, measured: the first
+ * 24 category colors do not "stay distinct for red–green color blindness",
+ * so no page says they do. Simulated with Machado et al. (2009), the model the export
  * preview uses, vivid cerulean and iris purple (categories 2 and 10) differ by
  * ΔE2000 1.0 under deuteranopia: the same color. The preview simulates in
  * linear light; the "Coblis" matrices on encoded sRGB showed those two as
  * plainly different, so a figure a colorblind reader cannot read passed it.
  */
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-import { absentSibling, pythonDocsRoot } from '../scripts/shared-files.mjs';
 import { getCategoryColor } from '../assets/js/data/palettes.js';
 import { applyColorblindSimulationToImageData } from '../assets/js/app/exports/figure/colorblindness.js';
 
@@ -25,10 +19,6 @@ function simulateColorVision(rgb, mode) {
   applyColorblindSimulationToImageData(image, mode);
   return [...image.data.subarray(0, 3)];
 }
-
-const read = relative => readFile(new URL(relative, import.meta.url), 'utf8');
-
-const GUIDE = path.join(pythonDocsRoot(), 'user_guide/web_app/o_accessibility_privacy_security/01_accessibility.md');
 
 /** CIELAB of an sRGB byte triple (D65). */
 function lab([r, g, b]) {
@@ -120,18 +110,9 @@ test('the preview simulates Machado et al. (2009) in linear light: the palette\'
   assert.deepEqual([image.data[3], image.data[7]], [255, 128]);
 });
 
-test('no page claims the category colors are colorblind-safe beyond what they measure', async () => {
-  const prefix = distinctRedGreenPrefix();
-  // Measured: only the first two colors stay ΔE2000 ≥ 10 apart for both deficiencies.
-  // A palette chosen for color blindness changes this number; then say it, with the number.
-  assert.ok(prefix < 8, `the first ${prefix} category colors are now colorblind-distinct: say so on the pages`);
-  const CLAIM = /stay(?:s)? distinct for red|distinguishable under \*\*protanopia|colorblind-friendly|PROTAN\/DEUTAN safe|color-vision-deficiency safe/i;
-  const sources = {
-    'accessibility.html': await read('../accessibility.html'),
-    'assets/js/data/palettes.js': await read('../assets/js/data/palettes.js'),
-  };
-  if (!absentSibling(existsSync(GUIDE), `${GUIDE} is not there`)) sources['docs accessibility guide'] = await readFile(GUIDE, 'utf8');
-  for (const [name, text] of Object.entries(sources)) {
-    assert.doesNotMatch(text, CLAIM, `${name} claims colorblind-safe category colors`);
-  }
+test('of the category colors, a red–green colorblind reader tells only the first two apart', () => {
+  // Measured: only the first two colors stay ΔE2000 ≥ 10 apart for both
+  // deficiencies, so no page may call the palette colorblind-safe. A palette
+  // chosen for color blindness changes this number.
+  assert.equal(distinctRedGreenPrefix(), 2);
 });

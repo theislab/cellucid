@@ -381,13 +381,15 @@ export function createGoogleAuth({
    * window, and what it resolves with ends the step. A failure it throws
    * offers the button again, as a failed sign-in does.
    *
-   * @param {{kind: 'sign-in'|'expired'|'pick', text: string, subject?: string|null, signal?: AbortSignal|null}} step
+   * @param {{kind: 'sign-in'|'expired'|'pick', text: string, subject?: string|null, signal?: AbortSignal|null,
+   *   claims?: Array<Function>|null}} step
    *   `subject`: the file the work is about, when it is about one (requests
-   *   join a step only for the same file)
+   *   join a step only for the same file); `claims`: the asking reader's
+   *   claims of the wait (`SignInSteps.request`)
    * @param {(googleWindow: GoogleWindow, signal: AbortSignal) => Promise<unknown>} work
    * @returns {Promise<unknown>} What `work` resolved with
    */
-  function inWindow({ kind, text, subject = null, signal = null }, work) {
+  function inWindow({ kind, text, subject = null, signal = null, claims = null }, work) {
     const refusal = whyNoSignIn();
     if (refusal !== null) return Promise.reject(new GoogleSignInError(refusal, 'NOT_AVAILABLE'));
     return steps.request({
@@ -398,6 +400,7 @@ export function createGoogleAuth({
       action: STEP_ACTIONS[kind],
       act: attempt => windowAttempt(work, attempt),
       signal,
+      claims,
     });
   }
 
@@ -405,13 +408,14 @@ export function createGoogleAuth({
    * A valid token: the stored one, or one the person signs in for through
    * the step `kind` (`sign-in` or `expired`).
    *
-   * @param {{kind?: 'sign-in'|'expired', text?: string, signal?: AbortSignal|null}} [options]
+   * @param {{kind?: 'sign-in'|'expired', text?: string, signal?: AbortSignal|null, claims?: Array<Function>|null}} [options]
+   *   `claims`: the asking reader's claims of the wait (`SignInSteps.request`)
    * @returns {Promise<string>}
    */
-  async function authorize({ kind = 'sign-in', text = 'Sign in to Google to open this file.', signal = null } = {}) {
+  async function authorize({ kind = 'sign-in', text = 'Sign in to Google to open this file.', signal = null, claims = null } = {}) {
     const token = validToken();
     if (token !== null) return token;
-    return /** @type {Promise<string>} */ (inWindow({ kind, text, signal }, googleWindow => googleWindow.signIn()));
+    return /** @type {Promise<string>} */ (inWindow({ kind, text, signal, claims }, googleWindow => googleWindow.signIn()));
   }
 
   /**

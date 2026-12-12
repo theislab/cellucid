@@ -404,7 +404,7 @@ export const PAGA = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the
   // program: measured on Suo's stored graph by its cell types and on a planted graph of 1,100 groups (developer
-  // doc 40). A run is one worker, so the transport changes nothing of it.
+  // doc 40, the trajectory's numerics). A run is one worker, so the transport changes nothing of it.
   rates: {
     shared: { count: 6, connect: 15, tree: 30, layout: 5 },
     handed: { count: 6, connect: 15, tree: 30, layout: 5 },

@@ -87,11 +87,8 @@ test('the point shader maps a stored slot back to its source index before any pe
   for (const line of elsewhere) {
     assert.doesNotMatch(line, /texelFetch|u_alphaTex|u_lodIndexTex/, line);
   }
-  // The renderer binds the store order's slot map whenever the per-cell
-  // alpha texture is read from a store holding any slot out of source order.
-  const bind = HighPerfRenderer.prototype._bindPointAlpha.toString();
-  assert.match(bind, /alphaTexture !== null && order !== null && order\.orderedSlots > 0 \? order : null/);
-  assert.match(bind, /u_orderedSlots, permutation !== null \? permutation\.orderedSlots : 0/);
+  // That the renderer binds the slot map for every per-cell read is its
+  // behaviour, held in snapshot-alpha-texture-transaction.test.mjs.
 });
 
 function silenceCalculationNotifications(t) {

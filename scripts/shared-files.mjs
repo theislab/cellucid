@@ -134,6 +134,17 @@ export const SHARED_FILES = Object.freeze([
     'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_mudata.expected.json`,
     'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_mudata.expected.json`,
   }),
+  // The categoricals golden: the awkward categorical columns relabeled, merged and renamed, each column as an apply leaves it.
+  shared('tests/fixtures/history-golden-categoricals.cellucid-session', GOLDEN, {
+    'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_categoricals.cellucid-session`,
+    'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_categoricals.cellucid-session`,
+  }),
+  shared('tests/fixtures/history-golden-categoricals.expected.json', GOLDEN, {
+    'cellucid-python': `${PYTHON_FIXTURES}/history_golden/history_golden_categoricals.expected.json`,
+    'cellucid-r': `${R_FIXTURES}/history_golden/history_golden_categoricals.expected.json`,
+  }),
+  // The round-trip case table reads the goldens above, so it is made after them.
+  fixture('anndata-round-trip.json', 'scripts/generate-round-trip-cases.mjs'),
   // Files in the layouts anndata wrote before 0.8 (`scripts/generate-legacy-anndata-fixtures.py`, run with those versions).
   ...OLDER_ANNDATA.map(name => shared(`tests/browser/fixtures/${name}`, null, {
     'cellucid-python': `${PYTHON_FIXTURES}/older_anndata/${name}`,

@@ -5,7 +5,9 @@
  * (`POINT_SPRITE_GLSL` in every vertex shader that draws cells, highlight
  * rings and centroids), picking (`rendering/picking.js`) and the figure
  * export (`app/ui/modules/figure-export/utils/point-size.js`, and the export
- * rasterizer, which runs the same shaders): its size and the cap on it.
+ * rasterizer, which runs the same shaders): its size and the cap on it; and
+ * how much of a pixel its antialiased disc covers (`POINT_RIM_GLSL`, in every
+ * fragment shader that draws a cell's disc and in the density ink's deposit).
  *
  * A sprite is `mix(u_pointSize, u_pointSize · pointScale / eyeDepth, a)`
  * pixels (a: the perspective size scaling), clamped to
@@ -109,5 +111,38 @@ uniform float u_pointScale;
 float pointSpriteSize(float eyeDepth) {
   float perspectiveSize = (u_pointSize * u_pointScale) / max(eyeDepth, 0.001);
   return clamp(mix(u_pointSize, perspectiveSize, u_sizeAttenuation), ${POINT_SPRITE_MIN_PX.toFixed(1)}, u_pointSizeMax);
+}
+`;
+
+/**
+ * GLSL for every fragment shader that draws a cell as an antialiased disc
+ * (the point looks drawn without depth, sculpted, and the density ink's
+ * deposit, `rendering/ink/ink-shaders.js`). Splice it at global scope.
+ *
+ * `discCoverage(r2, radiusPx)` is the share of the pixel at squared sprite
+ * radius `r2` (0 at the centre, 1 at the rim) the disc covers: 1 inside,
+ * falling across one pixel centred on the edge, 0 beyond. MSAA cannot smooth
+ * this edge itself, because a fragment shader runs once per pixel and a
+ * discard (or a zero alpha) removes every sample of it, so a hard-edged disc
+ * is a jagged staircase on a DPR-1 screen, antialiasing on or off.
+ * `(1 - r^2) / 2` is the distance from the edge in sprite units to first
+ * order, exact at the rim where it matters. The ramp is one pixel wide from a
+ * radius of four pixels up and narrows below that (`rimSharpness`): a disc of
+ * a few pixels has no edge to smooth, and softening it would only fade the
+ * smallest points of a dense embedding. The radius comes from the vertex
+ * shader rather than from screen-space derivatives, which are undefined along
+ * a sprite's edge, where a 2x2 quad straddles pixels the point does not cover.
+ */
+export const POINT_RIM_GLSL = `
+// Pixels per unit of (1 - r^2) / 2 across the disc rim: one pixel wide from a
+// radius of four pixels, narrower below so the smallest points stay crisp
+// (rendering/point-sprite.js).
+float rimSharpness(float radiusPx) {
+  return 0.5 * max(radiusPx, 8.0 - radiusPx);
+}
+
+// The share of the pixel at squared sprite radius r2 the disc covers.
+float discCoverage(float r2, float radiusPx) {
+  return clamp((1.0 - r2) * rimSharpness(radiusPx) + 0.5, 0.0, 1.0);
 }
 `;

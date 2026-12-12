@@ -189,7 +189,7 @@ test.describe('where a converted object is kept, with storage and without it', (
     await expect(page.locator('#dataset-details-list dt:text-is("Read in parts") + dd')).toHaveText(/cellucid_prepare\(\) in R, cellucid\.prepare\(\) in Python/);
     await expect(notRead).toHaveText([
       'assays$RNA@scale.data (15 KB): Cellucid does not use it.',
-      'reductions$pca@feature.loadings (3.5 KB): Cellucid does not use it.',
+      'reductions$pca@feature.loadings (3.0 KB): Cellucid does not use it.',
       'reductions$pca@feature.loadings.projected (3.5 KB): Cellucid does not use it.',
       'reductions$pca@jackstraw (4.8 KB): Cellucid does not use it.',
       'commands (7.4 KB): Cellucid does not use it.',

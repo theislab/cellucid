@@ -221,6 +221,36 @@ function householderQr(work, q, n, p) {
   }
 }
 
+/**
+ * The values a design's rank is found in (`designRank`) for `n` rows and
+ * `p` columns: a QR slot.
+ */
+export const designRankLength = qrLength;
+
+/**
+ * Where `designRank` reads the n × p matrix of a slot at `q`: column-major,
+ * column j's rows at j·n. The caller writes it there.
+ */
+export const designRankMatrixAt = qrMatrixAt;
+
+/**
+ * The rank of the n × p matrix written at `designRankMatrixAt(q, p)`, by R's
+ * `qr` rule (LINPACK `dqrdc2`, `QR_TOLERANCE`): the one rule a design's rank
+ * is told by wherever it is, in limma's fit, in edgeR's residual degrees of
+ * freedom and in a design checked before a run. The matrix is reduced in
+ * place.
+ *
+ * @param {Float64Array} work - `designRankLength(n, p)` values from `q`
+ * @param {number} q
+ * @param {number} n
+ * @param {number} p
+ * @returns {number}
+ */
+export function designRank(work, q, n, p) {
+  householderQr(work, q, n, p);
+  return work[q + QR_RANK];
+}
+
 /** Qᵀy in place, y the slot's row count of values at `at` (the "effects" of R's lm.fit). */
 function applyQt(work, q, y, at) {
   const n = work[q + QR_ROWS];

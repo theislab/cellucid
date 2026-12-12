@@ -37,6 +37,23 @@ export const PREPARE_CELLS = 600;
 export const NO_FIELDS_FILE = path.join(FIXTURES, '..', '..', 'fixtures', 'compute', 'synthetic-counts.h5');
 export const NO_FIELDS_CELLS = 3000;
 
+/** A price's time as a line says it before a run: an estimate, or not known yet where nothing is measured. */
+export const TIMED = /^(estimate|unknown)$/;
+
+/**
+ * A row's status line is a price: the methods it makes first (space-separated ids, none by default), its time (an
+ * `estimate` by default, a `ceiling`, `computed` or `unknown`) and, where given, its cells. Read from the keys the
+ * line carries beside its words (`family-row.js` `priceKeys`); waits until the line is that price.
+ *
+ * @param {import('@playwright/test').Locator} status - The row's `.compute-status`
+ * @param {{first?: string, time?: string|RegExp, cells?: number}} [price]
+ */
+export async function expectPriced(status, { first = '', time = 'estimate', cells } = {}) {
+  await expect(status).toHaveAttribute('data-first', first);
+  await expect(status).toHaveAttribute('data-time', time);
+  if (cells !== undefined) await expect(status).toHaveAttribute('data-cells', String(cells));
+}
+
 /**
  * The parts of the Analysis panel's rows that are one line each: none is wider than its box, and none takes two
  * lines. Compute's rows, and what an analysis says of its own state (why Run is off, a setting that names a field

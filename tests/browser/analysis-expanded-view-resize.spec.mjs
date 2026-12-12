@@ -33,11 +33,13 @@ async function openDataset(page) {
 }
 
 /**
- * Open an expanded view the way an analysis does: from a control inside the
- * docked Detailed analysis, so its sizes are Detailed's.
+ * Open an expanded view the way an analysis does: a click on a control inside
+ * the docked Detailed analysis, which names itself the view's opener, so its
+ * sizes are Detailed's (a click leaves the control unfocused in WebKit).
  */
 async function openView(page) {
   await page.evaluate(async url => {
+    if (document.querySelector('.spec-opener') !== null) return;
     const { createAnalysisModal, openModal } = await import(url);
     const region = document.querySelector('.analysis-mode-content[data-mode="detailed"]');
     const opener = document.createElement('button');
@@ -46,11 +48,13 @@ async function openView(page) {
     opener.textContent = 'Open';
     region.hidden = false;
     region.appendChild(opener);
-    opener.focus();
-    const modal = createAnalysisModal();
-    window.__specModal = modal;
-    openModal(modal);
+    opener.addEventListener('click', () => {
+      const modal = createAnalysisModal();
+      window.__specModal = modal;
+      openModal(modal, { opener });
+    });
   }, MODAL_URL);
+  await page.locator('.spec-opener').click();
   const content = page.locator('.analysis-modal.open .analysis-modal-content');
   await expect(content).toBeVisible();
   // The open transition scales the box; measure once it is over.
@@ -59,9 +63,11 @@ async function openView(page) {
   return content;
 }
 
+/** Close it as a person does; the focus is back on the control that opened it. */
 async function closeView(page) {
   await page.keyboard.press('Escape');
   await expect(page.locator('.analysis-modal')).toHaveCount(0);
+  await expect(page.locator('.spec-opener')).toBeFocused();
 }
 
 function layout(content) {

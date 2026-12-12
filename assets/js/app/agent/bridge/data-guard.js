@@ -46,9 +46,11 @@
  * `createShapeTracker`) are refused as the groups of a value summary
  * (`SHAPED_INPUTS`): a field summarized by such a field, an analysis
  * computed on such a page or grouped by such a field, a computation on such
- * a page or on categories of such a field, a computed result's columns
- * tabled by such a field. Groups of the dataset's categories and groups the
- * person made stay summarizable.
+ * a page or on categories of such a field, a computed result's numbers,
+ * tables and pictures where it was computed on or grouped by such groups or
+ * is tabled by such a field (its `of`, `compute/methods/index.js`
+ * `resultGroups`), and a labeling computed of such groups. Groups of the
+ * dataset's categories and groups the person made stay summarizable.
  *
  * What it does not do: a summary of a very small group the person or the
  * data defines (a narrow range, a filter, a rare category) can still reveal
@@ -61,7 +63,7 @@
 import { quoteName } from '../../actions/targets/names.js';
 import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
-import { TARGET_SUM, groupingField, medianTargetSum } from '../../compute/methods/define-method.js';
+import { TARGET_SUM, cellsNamedBy, groupingFields, medianTargetSum } from '../../compute/methods/define-method.js';
 import { DIAGNOSTIC_BUILDERS } from '../../compute/diagnostics.js';
 import { isSteplessEffect } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
@@ -420,9 +422,9 @@ export function statisticsLeftOutNote(names) {
 
 // ----------------------------------------------------------- Shaped groups
 
-/** The field and the page a computation's `cells` names (`option-schema.js`, kind `cells`): `{field, categories}`, `page:<name>`. */
-const cellsField = params => (params.cells !== null && typeof params.cells === 'object' ? [params.cells.field] : []);
-const cellsPage = params => (typeof params.cells === 'string' && params.cells.startsWith('page:') ? [params.cells.slice('page:'.length)] : []);
+/** The field and the page a computation's `cells` names (`define-method.js` `cellsNamedBy`), each as a list of none or one. */
+const cellsField = params => [cellsNamedBy(params.cells).field].filter(key => key !== null);
+const cellsPage = params => [cellsNamedBy(params.cells).page].filter(name => name !== null);
 
 /** The analyses with settings to read (`analysis.<name>.get`): those with an options form. */
 const SETTINGS_READ = new Set(ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => mode.name));
@@ -443,20 +445,27 @@ const stringList = value => (Array.isArray(value) ? value.filter(item => typeof 
  * kind says whether it does, `INPUT_KINDS` `groups`: a labeling, a root's
  * field, terminal states' field): one named, before it runs; a labeling
  * left to Automatic, once it ran, as its outcome says it resolved
- * (`labelings`). A computed result read back with `by` summarizes its
+ * (`labelings`). A computed result read back summarizes its numbers over
+ * the groups its outcome says it is of (`of`: the fields its inputs group
+ * cells by, the field or page its cells were named by), and with `by` its
  * columns over that field's groups.
  */
 export const SHAPED_INPUTS = Object.freeze({
   ...Object.fromEntries(METHODS.map(method => [method.action, Object.freeze({
     fields: (params, outcome) => [
       ...cellsField(params),
-      ...method.inputs.filter(input => input.option !== null).map(input => groupingField(input.kind, params[input.option])).filter(key => key !== null),
+      ...method.inputs.filter(input => input.option !== null).flatMap(input => groupingFields(input.kind, params[input.option])),
       ...(Array.isArray(outcome?.labelings) ? outcome.labelings : []),
     ],
     pages: cellsPage,
   })])),
   'field.summary': Object.freeze({ fields: params => [params.by?.key, params.within?.field?.key].filter(key => key !== undefined) }),
-  'compute.result': Object.freeze({ fields: params => (params.by === undefined ? [] : [params.by]) }),
+  // A computed result's numbers and tables: over the field `by` names, and over the groups the result is of, as its
+  // outcome names them (`of`: the fields its inputs group cells by, the field or page its cells were named by).
+  'compute.result': Object.freeze({
+    fields: (params, outcome) => [...(params.by === undefined ? [] : [params.by]), ...stringList(outcome?.of?.fields)],
+    pages: (params, outcome) => stringList(outcome?.of?.pages),
+  }),
   'vector-field.summary': Object.freeze({ fields: params => [params.by?.key] }),
   'analysis.result': Object.freeze({
     inputs: params => [analysisSettingsRead(params)],

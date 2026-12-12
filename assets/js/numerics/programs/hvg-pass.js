@@ -714,7 +714,7 @@ export const HVG_PASS = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
   rates: {
     shared: { rows: 370, census: 17, gsum: 30, genes: 21, finish: 430, order: 450, fit: 65, clip: 2600, totalsOfSlots: 21, shares: 830, secondRows: 76, secondGenes: 48, batchStats: 280 },
     handed: { rows: 950, census: 28, gsum: 46, genes: 35, finish: 710, order: 530, fit: 100, clip: 4700, totalsOfSlots: 35, shares: 1300, secondRows: 81, secondGenes: 67, batchStats: 500 },

@@ -39,14 +39,19 @@
  * thrown: the dataset stays usable and the record is listed with why it is
  * not drawn.
  *
- * Pure: no store, no reader; importable in Node, a worker and the page.
+ * A step of Compute reads a record as parts (a UMAP's PAGA start): what it
+ * is read as and how large it is are `ABSTRACTION_PARTS`, which the
+ * structure of a graph of groups names.
+ *
+ * Pure: no store, no reader of its own; importable in Node, a worker and
+ * the page.
  *
  * @module data/anndata/paga-record
  */
 
 import { symmetricCsrFromLines } from '../connectivity-edges.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { allocateTypedArray, isTypedArray } from '../../utils/large-arrays.js';
 
 /** The members of a group graph's record the app reads, by scanpy's names. */
 export const ABSTRACTION_MEMBERS = Object.freeze({
@@ -165,19 +170,8 @@ function shapeOfValue(value) {
     connectivities: matrixShape(value[ABSTRACTION_MEMBERS.connectivities]),
     tree: matrixShape(value[ABSTRACTION_MEMBERS.tree]),
     transitions: matrixShape(value[ABSTRACTION_MEMBERS.transitions]),
-    pos: pos === undefined ? null : { shape: Array.isArray(pos?.shape) ? [...pos.shape] : isNumberList(pos) ? [pos.length] : [] },
+    pos: pos === undefined ? null : { shape: Array.isArray(pos?.shape) ? [...pos.shape] : isTypedArray(pos) ? [pos.length] : [] },
   };
-}
-
-/**
- * Whether a leaf of `readUns` is a one-dimensional array of numbers: a typed
- * array as read. A `DataView` is a view of bytes, not of numbers.
- *
- * @param {unknown} value
- * @returns {value is ArrayLike<number> & ArrayBufferView}
- */
-function isNumberList(value) {
-  return ArrayBuffer.isView(value) && !(value instanceof DataView);
 }
 
 /** A weight of a record, checked: finite and not negative. */
@@ -359,6 +353,72 @@ export function pagaAligned({ key, groups, n, recorded = null, again = 'Compute 
   if (n === count) return null;
   return `uns['${key}'] has ${formatCountOf(n, 'group')}; ${column} has ${formatCountOf(count, 'category', 'categories')}.`;
 }
+
+/** The parts a graph of groups is read as (`ABSTRACTION_PARTS`). */
+const ABSTRACTION_PART_NAMES = Object.freeze(['edgeA', 'edgeB', 'edgeW', 'pos']);
+
+/**
+ * A graph of groups as a step of Compute reads it: as parts, not whole
+ * (`app/compute/structures.js` `Structure.record` names this reader). The
+ * plan, the price and the run ask it how large a record is and what each
+ * part holds, so none of them knows a member of the record.
+ *
+ * - `parts`: what the record is read as, each an array: `edgeA`, `edgeB`,
+ *   `edgeW` (its connectivities' upper triangle, `GroupEdges`) and `pos`
+ *   (its places, row-major). Each cell's group is read from the obs column
+ *   the record follows, not from the record.
+ * - `read(adapter, key, options)`: `uns[key]` (of `options.modality`) as
+ *   the reader presents it, checked, with whether its groups still hold
+ *   (the adapter's `readPaga`); null when `uns` holds nothing there.
+ * - `decode(value, {key})`: a value as `readUns` reads it, checked (`pagaRecord`).
+ * - `groupsOf(record)`: the obs column its groups are the categories of.
+ * - `sizeOf(record)`: `{groups, edges, dimensions}`, the dimensions of its
+ *   places null where it holds none.
+ * - `sizeMost(lengths)`: the most a record holds whose maker declares the
+ *   elements of its connectivities' rows (`indptr`, `indices`) and of its
+ *   places (`pos`), before it is made: its rows hold each edge both ways.
+ * - `partOf(record, part)`: a part's array; null for places it holds none of.
+ */
+export const ABSTRACTION_PARTS = Object.freeze({
+  parts: ABSTRACTION_PART_NAMES,
+  /**
+   * @param {{readPaga: (key: string, options: Object) => Promise<Object|null>}} adapter
+   * @param {string} key
+   * @param {{modality: string|null, signal: AbortSignal|null}} options
+   */
+  read: (adapter, key, options) => adapter.readPaga(key, options),
+  decode: pagaRecord,
+  /** @param {PagaRecord} record */
+  groupsOf: record => record.groups,
+  /**
+   * @param {PagaRecord} record
+   * @returns {{groups: number, edges: number, dimensions: number|null}}
+   */
+  sizeOf: record => ({ groups: record.n, edges: record.connectivities.a.length, dimensions: record.pos === null ? null : record.pos.dimensions }),
+  /**
+   * @param {Readonly<Record<string, number>>} lengths - The elements of each part its maker declares: `indptr`, `indices`, `pos`
+   * @returns {{groups: number, edges: number, dimensions: number|null}}
+   */
+  sizeMost({ indptr, indices, pos }) {
+    const groups = indptr - 1;
+    // Half the entries at most, and no more than the pairs of its groups.
+    return { groups, edges: Math.min(Math.floor(indices / 2), (groups * (groups - 1)) / 2), dimensions: groups === 0 ? null : pos / groups };
+  },
+  /**
+   * @param {PagaRecord} record
+   * @param {string} part - One of `parts`
+   * @returns {Uint32Array|Float32Array|Float64Array|null}
+   */
+  partOf(record, part) {
+    switch (part) {
+      case 'edgeA': return record.connectivities.a;
+      case 'edgeB': return record.connectivities.b;
+      case 'edgeW': return record.connectivities.w;
+      case 'pos': return record.pos?.values ?? null;
+      default: throw new RangeError(`A graph of groups is read as ${ABSTRACTION_PART_NAMES.join(', ')}, not '${part}'.`);
+    }
+  },
+});
 
 /**
  * What a person does once an element by a labeling's groups is no longer by

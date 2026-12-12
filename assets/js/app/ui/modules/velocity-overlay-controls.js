@@ -60,6 +60,25 @@ export const SWITCH_UNAVAILABLE = Object.freeze({
 });
 
 /**
+ * What the overlay's information line says, as the key it carries beside its
+ * words (`data-reason`): nothing to say, a vector field loading, a failure,
+ * on with no field chosen, the field chosen not bound to the embedding shown,
+ * no field bound to it, a field to select before turning it on, or the
+ * embeddings it is drawn on.
+ */
+export const OVERLAY_INFO = Object.freeze({
+  none: '',
+  loading: 'loading',
+  failed: 'failed',
+  noFieldChosen: 'no-field-chosen',
+  notDrawnHere: 'not-drawn-here',
+  notBoundHere: 'not-bound-here',
+  selectField: 'select-field',
+  available: 'available',
+});
+const OVERLAY_INFO_REASONS = new Set(Object.values(OVERLAY_INFO));
+
+/**
  * Every overlay slider's input: its dom key, whether it moves in whole
  * steps, the label its control shows (a rejected value names the control the
  * person sees) and its range, as `index.html` gives them
@@ -614,11 +633,17 @@ export function initVelocityOverlayControls(options) {
     setControlAvailability(fieldSelect, reason);
   }
 
-  function setInfo(message) {
+  /**
+   * @param {string} message
+   * @param {string} reason - One of `OVERLAY_INFO`: what the line says, as a key
+   */
+  function setInfo(message, reason) {
     if (typeof message !== 'string') {
       throw new TypeError('Vector field overlay information must be a string.');
     }
+    if (!OVERLAY_INFO_REASONS.has(reason)) throw new RangeError(`Unknown overlay information "${String(reason)}".`);
     infoEl.textContent = message;
+    infoEl.dataset.reason = reason;
   }
 
   /** Stop drawing: the overlay is off in the viewer, and the settings stay as they are set. */
@@ -692,7 +717,7 @@ export function initVelocityOverlayControls(options) {
       setSwitchUnavailable(SWITCH_UNAVAILABLE.noField);
       setFieldSelectUnavailable(SWITCH_UNAVAILABLE.noField);
       settings.hidden = true;
-      setInfo('');
+      setInfo('', OVERLAY_INFO.none);
       return;
     }
     const boundLabels = embeddingNames(fields.flatMap(field => field.layoutKeys));
@@ -717,18 +742,18 @@ export function initVelocityOverlayControls(options) {
 
     if (loading) return;
     if (failure !== null) {
-      setInfo(failure);
+      setInfo(failure, OVERLAY_INFO.failed);
     } else if (on && chosen === null) {
-      setInfo('Not drawn: choose a vector field.');
+      setInfo('Not drawn: choose a vector field.', OVERLAY_INFO.noFieldChosen);
     } else if (on && !boundHere(chosen)) {
       const names = embeddingNames(chosen.layoutKeys);
-      setInfo(`Not drawn here: ${chosen.label} is bound to ${oneOf(names)}; show ${names.length === 1 ? 'it' : 'one of them'} in this view.`);
+      setInfo(`Not drawn here: ${chosen.label} is bound to ${oneOf(names)}; show ${names.length === 1 ? 'it' : 'one of them'} in this view.`, OVERLAY_INFO.notDrawnHere);
     } else if (!hasForDim) {
-      setInfo(`Vector fields are bound to ${embeddingList}. Show one of them in this view to enable.`);
+      setInfo(`Vector fields are bound to ${embeddingList}. Show one of them in this view to enable.`, OVERLAY_INFO.notBoundHere);
     } else if (chosen === null) {
-      setInfo(`Available on ${embeddingList}. Select a vector field before enabling the overlay.`);
+      setInfo(`Available on ${embeddingList}. Select a vector field before enabling the overlay.`, OVERLAY_INFO.selectField);
     } else {
-      setInfo(`Available on ${embeddingList}.`);
+      setInfo(`Available on ${embeddingList}.`, OVERLAY_INFO.available);
     }
   }
 
@@ -767,7 +792,7 @@ export function initVelocityOverlayControls(options) {
     failure = null;
     setSwitchUnavailable(SWITCH_UNAVAILABLE.loading);
     setFieldSelectUnavailable(SWITCH_UNAVAILABLE.loading);
-    setInfo('Loading vector field…');
+    setInfo('Loading vector field…', OVERLAY_INFO.loading);
     try {
       if (!(await ensureFieldForShownLayouts(owner, field))) return;
       viewer.setVectorFieldOverlayEnabled(true);
@@ -988,7 +1013,7 @@ export function initVelocityOverlayControls(options) {
           'Velocity overlay availability sync failed with a non-Error value.'
         );
         try {
-          setInfo(failure);
+          setInfo(failure, OVERLAY_INFO.failed);
         } catch (infoError) {
           collectFailure(
             infoError,

@@ -295,6 +295,18 @@ async function installWalker(page) {
       return clean(element.title || element.getAttribute('placeholder') || element.value || '');
     }
 
+    /**
+     * The name a control is known by: its name, but for a toggle named by nothing but its text that opens a
+     * labelled panel (a group picker's "All 3 categories", "alpha, beta"): its text is the choice it shows, which the
+     * controls walked change and no load of the history puts back, so it is known by what it opens.
+     */
+    function steadyName(element) {
+      const panel = element.getAttribute('aria-haspopup') === 'dialog' ? document.getElementById(element.getAttribute('aria-controls') ?? '') : null;
+      const named = element.hasAttribute('aria-label') || element.hasAttribute('aria-labelledby') || element.labels?.length > 0;
+      const opens = panel?.getAttribute('aria-label') ?? '';
+      return !named && opens.trim() !== '' ? `opens ${clean(opens)}` : nameOf(element);
+    }
+
     /** The stable ids around a control, nearest first. */
     function placesOf(element) {
       const places = [];
@@ -331,7 +343,7 @@ async function installWalker(page) {
           // Counts and times in a name follow the state and the clock ("40 cells. Keep only
           // some…", "Step 3: …, just now", "…, 1 minute ago": the State panel's `formatAgo`):
           // a key does not.
-          const steady = nameOf(element)
+          const steady = steadyName(element)
             .replace(/\b(?:just now|\d+ (?:minute|hour|day)s? ago)\b/g, '<when>')
             .replace(/\d[\d,.]*/g, '#');
           const base = `${placesOf(element)[0] ?? 'page'} › ${roleOf(element)} "${steady}"`;

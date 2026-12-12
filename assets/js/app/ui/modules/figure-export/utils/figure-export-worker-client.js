@@ -36,6 +36,7 @@ import { PieceSender, placeArrays } from '../../../../../utils/large-arrays.js';
 import { registerIdleWorkers } from '../../../../../workers/idle-retirement.js';
 import { fromWire } from '../../../../../utils/error-wire.js';
 import { abortReason, awaitWithSignal, onAbort } from '../../../../../utils/abort.js';
+import { SHADER_QUALITY_TRAITS } from '../../../../../rendering/shader-quality.js';
 
 function createDefaultWorker() {
   return noteWorkerScript(startWorker(figureExportWorkerScript(), { type: 'module' }), figureExportWorkerScript());
@@ -480,6 +481,42 @@ export function requestDrawnCells(session, {
 }
 
 /**
+ * The paper a plot's point pass is drawn over (`rasterizePointsWebgl`'s
+ * `paper`): the figure's background, when nothing else lies beneath the
+ * points (an opaque background, and no reference layer: grid, studio
+ * backdrop or backdrop look) and the look resolves a density over what lies
+ * beneath (the density ink, as the screen resolves it over its background).
+ * Null otherwise: the pass is drawn over transparent and composited.
+ *
+ * @param {object} options
+ * @param {{shaderQuality: string, bgColor: Float32Array}} options.renderState -
+ *   the render state the points are drawn with (its `bgColor` the figure's
+ *   paper, `applyExportBackgroundToRenderState`)
+ * @param {string} options.background - the figure's background choice
+ * @param {object|null} options.referenceGrid - the reference layer's
+ *   appearance (`readActiveReferenceGridAppearance`), null for none
+ * @returns {Float32Array|null}
+ */
+export function pointPassPaper({ renderState, background, referenceGrid }) {
+  if (!SHADER_QUALITY_TRAITS[renderState.shaderQuality].ink) return null;
+  if (background === 'transparent' || referenceGrid !== null) return null;
+  return renderState.bgColor;
+}
+
+/**
+ * A view's density ink (`RasterInk`) as a session request carries it: its
+ * cells' positions on the colour map cross once per file, as every
+ * per-cell array does; null for every other look.
+ *
+ * @param {ReturnType<typeof openFigureExportWorkerSession>} session
+ * @param {object|null} ink
+ */
+function shareInk(session, ink) {
+  if (ink === null) return null;
+  return { ...ink, values: session.share(ink.values) };
+}
+
+/**
  * `rasterizePointsWebgl` options as a session request carries them.
  *
  * @param {ReturnType<typeof openFigureExportWorkerSession>} session
@@ -502,6 +539,7 @@ export function pointRasterArgs(session, {
   emphasizeSelection,
   selectionMutedOpacity,
   pointLayers = null,
+  paper = null,
 }) {
   return {
     positions: session.share(positions),
@@ -510,7 +548,7 @@ export function pointRasterArgs(session, {
     transparency: session.share(transparency),
     lodMembership: shareLodMembership(session, lodMembership),
     drawOrder: session.share(drawOrder),
-    renderState: pointPassRenderState(renderState),
+    renderState: { ...pointPassRenderState(renderState), ink: shareInk(session, renderState.ink) },
     outputWidthPx,
     outputHeightPx,
     viewRect01,
@@ -520,6 +558,7 @@ export function pointRasterArgs(session, {
     emphasizeSelection,
     selectionMutedOpacity,
     pointLayers,
+    paper,
   };
 }
 

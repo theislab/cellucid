@@ -367,7 +367,7 @@ export function withRangeCache(source, key, address = null) {
       if (keeping) keep(key, offset, bytes, address);
       return bytes;
     }
-    options.onHeld?.();
+    options.onHeld?.(length - parts.reduce((sum, part) => sum + part.end - part.start, 0));
     const fetched = await Promise.all(parts.map(part => source.read(part.start, part.end - part.start, options)));
     const out = allocateTypedArray(Uint8Array, length, 'Read bytes');
     for (const piece of held) out.set(piece.bytes, piece.start - offset);

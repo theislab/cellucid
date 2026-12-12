@@ -13,6 +13,7 @@
  *         {
  *           "id": "<id>",
  *           "path": "<relative URL>",
+ *           "version": "<what names a store folder's content>",
  *           "session": {"path": "<relative URL>", "bytes": <n>, "sha256": "<hex>"},
  *           "citation": {"text": "<how to cite it>", "url": "<http(s) address>"},
  *           "license": "<its licence>"
@@ -30,6 +31,16 @@
  *   format names (`data/input-formats.js`: an `.h5ad`, a zipped Zarr store
  *   `.zarr.zip`, a `.loom`, …). It is written in canonical URL encoding (`cell%20atlas`),
  *   without `.`, `..`, a query or a fragment.
+ * - `version` (optional, a store folder's only) names the content of the
+ *   store: a trimmed nonempty text that two different contents never share
+ *   (Cellucid's sample catalog writes each store's digest, made by the build
+ *   that wrote it). A folder on a web host has no version of its own (its
+ *   host's validators say when one file was written, not what the folder
+ *   holds), so only under the one its catalog names is what is read and
+ *   computed of it kept for a later visit, and what is kept of another
+ *   version is stale (`data/anndata/open.js`, `source.version`). A file has
+ *   a version of its own, its host's or its provider's, so a file entry names
+ *   none.
  * - `session` (optional) is the dataset's default view: a `.cellucid-session`
  *   file applied when the dataset is opened from the catalog, with its exact
  *   byte length and lowercase SHA-256, which pin it to this catalog.
@@ -225,7 +236,7 @@ export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
   const urls = new Set();
   const datasets = catalog.datasets.map((entry, index) => {
     const label = `datasets[${index}]`;
-    requireCatalogKeys(entry, ['id', 'path'], ['session', 'name', 'citation', 'license'], label, sourceType);
+    requireCatalogKeys(entry, ['id', 'path'], ['version', 'session', 'name', 'citation', 'license'], label, sourceType);
     // Its name as a person reads it (the dataset's own, `uns['cellucid']['name']`): what the picker
     // and the opening say before its file is read, so neither shows the dataset's id.
     if (Object.hasOwn(entry, 'name') && (typeof entry.name !== 'string' || entry.name.trim() === '' || entry.name !== entry.name.trim())) {
@@ -259,6 +270,12 @@ export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
     }
     if (urls.has(url)) throw invalidCatalog(`dataset '${entry.id}' path is listed twice`, sourceType);
     urls.add(url);
+    if (Object.hasOwn(entry, 'version')) {
+      if (form.layout !== 'folder') {
+        throw invalidCatalog(`dataset '${entry.id}' names a version, which only a store folder's entry names: a file's version is its host's or its provider's`, sourceType);
+      }
+      if (!isTrimmedText(entry.version)) throw invalidCatalog(`dataset '${entry.id}' version must name the store's content, a trimmed nonempty text`, sourceType);
+    }
     let session = null;
     if (Object.hasOwn(entry, 'session')) {
       requireCatalogKeys(entry.session, ['path', 'bytes', 'sha256'], [], `dataset '${entry.id}' session`, sourceType);
@@ -281,6 +298,7 @@ export function validateAnnDataCatalog(catalog, baseUrl, sourceType) {
       name: lastSegment(entry.path),
       title: entry.name ?? null,
       form,
+      version: entry.version ?? null,
       session,
       citation,
       license: entry.license ?? null,
@@ -480,7 +498,8 @@ export class AnnDataCatalog {
     // visits). A listing never asks a provider (one request each).
     const routed = listing ? null : await providerSourceOf(entry, signal, opening, transferKeyOf);
     if (routed !== null) return routed;
-    if (entry.form.layout === 'folder') return { url: entry.url, name: entry.name };
+    // A store folder is known across visits by the version its catalog names, else by this opening alone.
+    if (entry.form.layout === 'folder') return { url: entry.url, name: entry.name, ...(entry.version === null ? {} : { version: entry.version }) };
     let described = this._resources.get(entry.id);
     if (described === undefined || described.abandoned) {
       const work = new SharedWork(workSignal => describeRemoteFile({

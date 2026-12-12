@@ -74,7 +74,7 @@
  * whatever else the visit measured: the opening's reads cannot measure it
  * (`formats/io/link.js` `passRequestMs`), so a revisit's first pass is
  * priced at the host's pace, where a host never visited has none and its
- * first pass is priced at its round trips (measured: 40_decisions_compute.md).
+ * first pass is priced at its round trips (measured: developer doc 40, the matrix pass).
  * It is kept as measured, never scaled by the round trips: it is a floor
  * of what a request of a pass costs, and binds only where the host's own
  * pace is slower than its round trips over the requests under way (a
@@ -102,7 +102,7 @@
  * requests of background work alone) stays as measured: it is the host's own
  * pace for such work (a server answering one request at a time, the reader
  * thread taking each answer in), not a moment of the machine, and it holds
- * from a pass's first block to its last (measured: 40_decisions_compute.md).
+ * from a pass's first block to its last (measured: developer doc 40, the matrix pass).
  * A tunnel to a remote server (`ssh -L`) is a loopback
  * address too and is priced so: its first gene is read for every open cell
  * unless that is past the gene time even at a disk's rate. A notebook kernel's host (the widget's,

@@ -84,8 +84,8 @@ let nextRun = 1;
  * @param {Record<string, MessagePort>} [run.feeds] - The port each input's pieces come from
  * @param {string[]} [run.links] - The inputs an earlier run of the chain left in the arena
  * @param {Record<string, MessagePort>} [run.drains] - The port each output's pieces go to
- * @param {string[]} [run.keep] - The earlier outputs (`step:name`) member 0 still hands out: those the arena holds as
- *   their steps left them (`chain.js` `heldOutputsAt`)
+ * @param {string[]} [run.keep] - The earlier outputs (`step:name`) member 0 still hands out, and each member keeps its
+ *   window of where they are held by rows: those the chain holds as their steps left them (`chain.js` `heldOutputsAt`)
  * @param {Record<string, MessagePort>} [run.spills] - By output stream: the port its rows go to as each block is whole
  *   (`member.js`), one for every output stream the run spills (its slots hold fewer blocks than it has)
  * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} [run.streams] - The cut of each stream the program reads
@@ -93,12 +93,13 @@ let nextRun = 1;
  *   By stream: what fills it hears of the gang (`free`, `landed`) and how its pieces reach member 0 (`deliver`, set here)
  * @param {AbortSignal|null} [run.signal]
  * @param {((progress: {phase: string, a: number[], calls: number}) => void)|null} [run.onProgress]
- * @returns {Promise<{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number}}>}
+ * @returns {Promise<{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number, rows: number}}>}
  *   Member 0's answer: `phaseMs` its time on each phase once a call's block was whole, `waitMs` its time waiting for
  *   each stream's blocks, `exchanges` each exchange of owned state it made (`<exchange>:<buffer>`) and its time on
  *   them; and `held`, what the gang's members held as they held it, summed: the arenas they made for this run, the
  *   scratch they made, the most each held at once of its streams' shares, the arrays each held for its calls, and the
- *   largest piece of an input one was fed (`member.js`), what a plan counts of them (`chain.js`)
+ *   largest piece of an input one was fed, and the most each held by rows beside its arena (`member.js`): what a plan
+ *   counts of them (`chain.js`)
  */
 export async function runGang(program, {
   params, S, layout, ends, transport, restart, zero = false, module = null, kind = { memory: program.wasm, wide: false }, chain, holders = 0, step = 0,
@@ -115,7 +116,8 @@ export async function runGang(program, {
     if (source === 'output' && !held && spills[name] === undefined) throw new TypeError(`Program '${program.id}' spills its output stream '${name}' (its slots hold fewer blocks than it has), and is handed no port its blocks go to.`);
   }
 
-  const base = { run: nextRun++, program: program.id, params, S, layout, zero, members, transport, module, step, streams, memory: kind.memory, wide: kind.wide, chain };
+  // Every member is told what the chain keeps: member 0 its outputs to hand out, each member its windows of outputs held by rows.
+  const base = { run: nextRun++, program: program.id, params, S, layout, zero, members, transport, module, step, streams, memory: kind.memory, wide: kind.wide, chain, keep };
   const control = shared ? makeControl(program, S, members) : null;
   /** Whether a member's message for another, or a stream's piece, is still passed on: until the run is over. */
   let passing = true;
@@ -161,7 +163,7 @@ export async function runGang(program, {
     const transfer = [];
     if (member === 0) {
       const arenaTo = arenaPorts.filter(channel => channel !== null).map(channel => channel.port1);
-      Object.assign(start, { feeds, links, drains, keep, spills, arenaTo });
+      Object.assign(start, { feeds, links, drains, spills, arenaTo });
       transfer.push(...Object.values(feeds), ...Object.values(drains), ...Object.values(spills), ...arenaTo);
     } else if (arenaPorts[member] !== null) {
       start.arenaFrom = arenaPorts[member].port2;
@@ -184,13 +186,14 @@ export async function runGang(program, {
   // A member leaves its run early only when a unit failed in another, whose run then fails.
   if (outcome.answers.some(answer => answer.stopped === true)) throw new InternalError(`The gang of program '${program.id}' stopped though no member failed.`);
   // What the gang held, as its members held it: summed over them.
-  const held = { arena: 0, scratch: 0, streams: 0, calls: 0, feeds: 0 };
+  const held = { arena: 0, scratch: 0, streams: 0, calls: 0, feeds: 0, rows: 0 };
   for (const answer of outcome.answers) {
     held.arena += answer.held.arena;
     held.scratch += answer.held.scratch;
     held.streams += answer.held.streams;
     held.calls += answer.held.calls;
     held.feeds = Math.max(held.feeds, answer.held.feeds);
+    held.rows += answer.held.rows;
   }
   return /** @type {any} */ ({ ...outcome.answers[0], held });
 }

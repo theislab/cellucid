@@ -3,12 +3,53 @@
  * accessibility.html, assets/auth/callback.html, assets/auth/google.html) are the brand card in the
  * visitor's theme, fit a phone without sideways scrolling, and show keyboard
  * focus (assets/css/README.md, "Site Design Principles";
- * tests/site-pages-design-contract.test.mjs holds their markup). The app's
- * footer reaches the reading pages, each in a new tab so the app keeps its
- * state.
+ * tests/site-pages-design-contract.test.mjs holds their markup). Each is
+ * styled by the app's own stylesheets, never a copy. The screens the app shows
+ * when it cannot run (a browser too old, its code not loading, JavaScript
+ * off) are the same card. The app's footer reaches the reading pages, each in
+ * a new tab so the app keeps its state.
  */
-import { expect, test } from './helpers/test.mjs';
+import { closeContextWithApplicationRetirement, closePageWithApplicationRetirement, expect, newContextWithoutJavaScript, test } from './helpers/test.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
+import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
+
+/** Every stylesheet the page loaded, imports followed (their paths), and the layer order it declares first. */
+function loadedStylesheets(page) {
+  return page.evaluate(() => {
+    const paths = new Set();
+    let layers = null;
+    const walk = sheet => {
+      if (sheet.href !== null) paths.add(new URL(sheet.href).pathname);
+      for (const rule of sheet.cssRules) {
+        if (layers === null && typeof CSSLayerStatementRule === 'function' && rule instanceof CSSLayerStatementRule) layers = [...rule.nameList];
+        if (rule instanceof CSSImportRule && rule.styleSheet !== null) walk(rule.styleSheet);
+      }
+    };
+    for (const sheet of document.styleSheets) walk(sheet);
+    return { paths: [...paths].sort(), layers };
+  });
+}
+
+/**
+ * The brand card `screen` shows, as drawn: its parts, any inline style in it,
+ * whether everything else on the page is out of reach, and the card's look.
+ */
+function brandCard(screen) {
+  return screen.evaluate(element => {
+    const part = selector => element.querySelector(selector) !== null;
+    const card = element.querySelector('.welcome-content');
+    const look = card === null ? null : getComputedStyle(card);
+    return {
+      fixed: element.classList.contains('page-screen') && element.classList.contains('page-screen-fixed'),
+      parts: ['.welcome-content', '.welcome-header .welcome-logo', '.welcome-title', '.welcome-intro', '.welcome-links'].filter(part),
+      inlineStyle: [element, ...element.querySelectorAll('*')].filter(node => node.hasAttribute('style')).length,
+      othersInert: [...document.body.children].filter(child => !child.contains(element) && child.tagName !== 'SCRIPT' && child.tagName !== 'NOSCRIPT').every(child => child.inert),
+      look: look === null ? null : [look.backgroundColor, look.borderRadius, look.boxShadow, look.fontFamily],
+    };
+  });
+}
+
+const CARD_PARTS = ['.welcome-content', '.welcome-header .welcome-logo', '.welcome-title', '.welcome-intro', '.welcome-links'];
 
 const PAGES = [
   ['/404.html', 'Page not found'],
@@ -108,4 +149,58 @@ test('the footer keeps its links to one quiet line and opens each page in a new 
     expect(response.status()).toBe(200);
     expect(await response.text()).toContain(`class="welcome-title">${heading}</h1>`);
   }
+});
+
+test('each standalone page is styled by the app\'s own stylesheets, in their one layer order', async ({ page }) => {
+  await page.goto('/');
+  const app = await loadedStylesheets(page);
+  expect(app.layers).not.toBeNull();
+  for (const [address] of PAGES) {
+    await page.goto(address);
+    await expect(page.locator('h1.welcome-title')).toBeVisible();
+    const own = await loadedStylesheets(page);
+    // Its entry point is the page stylesheet; every sheet that imports is one the app loads.
+    expect(own.paths, `${address} loads the page stylesheet`).toContain('/assets/css/page.css');
+    expect(own.paths.filter(sheet => sheet !== '/assets/css/page.css' && !app.paths.includes(sheet)), `${address} loads no stylesheet the app does not`).toEqual([]);
+    expect(own.layers, `${address} declares the app's layer order`).toEqual(app.layers);
+  }
+});
+
+test('the screens shown when the app cannot run are the brand card, with no inline style, the app out of reach', async ({ page, browser }) => {
+  await page.goto('/404.html');
+  const reference = await brandCard(page.locator('main.page-screen'));
+  expect(reference.parts).toEqual(CARD_PARTS);
+
+  await test.step('a browser too old for Cellucid', async () => {
+    const older = await browser.newPage();
+    await older.addInitScript(() => { AbortSignal.any = undefined; });
+    await older.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`, { waitUntil: 'domcontentloaded' });
+    const screen = older.locator('#cellucid-startup-failure');
+    await expect(screen).toBeVisible();
+    const card = await brandCard(screen);
+    expect(card).toEqual({ fixed: true, parts: CARD_PARTS, inlineStyle: 0, othersInert: true, look: reference.look });
+    await closePageWithApplicationRetirement(older);
+  });
+
+  await test.step('code that does not load', async () => {
+    const failing = await browser.newPage();
+    await failing.route('**/assets/js/utils/deadline.js?v=*', route => route.abort());
+    await failing.goto(`/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`, { waitUntil: 'domcontentloaded' });
+    const screen = failing.locator('#cellucid-startup-failure');
+    await expect(screen).toHaveAttribute('data-failure', 'code');
+    const card = await brandCard(screen);
+    expect(card).toEqual({ fixed: true, parts: CARD_PARTS, inlineStyle: 0, othersInert: true, look: reference.look });
+    await closePageWithApplicationRetirement(failing);
+  });
+
+  await test.step('JavaScript off', async () => {
+    const context = await newContextWithoutJavaScript(browser);
+    const off = await context.newPage();
+    await off.goto('/');
+    const screen = off.locator('.page-screen').filter({ hasText: 'Cellucid needs JavaScript' });
+    await expect(screen).toBeVisible();
+    const card = await brandCard(screen);
+    expect({ ...card, othersInert: undefined }).toEqual({ fixed: true, parts: CARD_PARTS, inlineStyle: 0, othersInert: undefined, look: reference.look });
+    await closeContextWithApplicationRetirement(context);
+  });
 });

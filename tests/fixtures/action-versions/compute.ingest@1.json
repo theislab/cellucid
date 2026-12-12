@@ -9,7 +9,29 @@
       "labels": null,
       "matrix": null,
       "n_epochs": null,
-      "n_neighbors": 15,
+      "n_neighbors": null,
+      "n_pcs": null,
+      "random_state": 0,
+      "reference": null,
+      "reference_cells": null,
+      "reference_kind": "any",
+      "reference_modality": null,
+      "reference_pcs": null,
+      "show": false,
+      "weigh": "uniform"
+    },
+    {
+      "cells": "all",
+      "center": "query",
+      "embedding": null,
+      "if_exists": "replace",
+      "key_added": null,
+      "labels": [
+        "x"
+      ],
+      "matrix": null,
+      "n_epochs": null,
+      "n_neighbors": null,
       "n_pcs": null,
       "random_state": 0,
       "reference": null,
@@ -29,27 +51,7 @@
       "labels": null,
       "matrix": null,
       "n_epochs": null,
-      "n_neighbors": 15,
-      "n_pcs": null,
-      "random_state": 0,
-      "reference": null,
-      "reference_cells": null,
-      "reference_kind": "any",
-      "reference_modality": null,
-      "reference_pcs": null,
-      "show": false,
-      "weigh": "uniform"
-    },
-    {
-      "cells": "all",
-      "center": "query",
-      "embedding": null,
-      "if_exists": "replace",
-      "key_added": null,
-      "labels": null,
-      "matrix": null,
-      "n_epochs": null,
-      "n_neighbors": 15,
+      "n_neighbors": null,
       "n_pcs": null,
       "random_state": 0,
       "reference": null,
@@ -74,7 +76,7 @@
       "labels": null,
       "matrix": null,
       "n_epochs": null,
-      "n_neighbors": 15,
+      "n_neighbors": null,
       "n_pcs": null,
       "random_state": 0,
       "reference": null,
@@ -169,11 +171,16 @@
             "type": "boolean"
           },
           {
-            "minLength": 1,
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
             "type": [
-              "string",
+              "array",
               "null"
-            ]
+            ],
+            "uniqueItems": true
           }
         ]
       },
@@ -194,9 +201,12 @@
         ]
       },
       "n_neighbors": {
-        "default": 15,
+        "default": null,
         "minimum": 1,
-        "type": "integer"
+        "type": [
+          "integer",
+          "null"
+        ]
       },
       "n_pcs": {
         "default": null,

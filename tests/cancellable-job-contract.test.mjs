@@ -112,6 +112,35 @@ test('a cancelled job aborts its signal with an AbortError and is never a failur
   assert.equal(notifications.calls.filter(call => call[0] === 'fail' || call[0] === 'error').length, 0);
 });
 
+test('a job whose work answers a cancel runs on once asked: it ends as its work says, done or cancelled', async t => {
+  onVirtualTime(t);
+  for (const answer of ['done', 'cancelled']) {
+    const notifications = fakeNotifications();
+    let cancels = 0;
+    const job = new CancellableJob({
+      title: 'Saving', notifications, log: fakeLog(), notifyAfterMs: 0, answersCancel: true, successNotice: true, onCancel: () => cancels++,
+    });
+    await elapse(t, 0);
+    notifications.calls[0][3].onCancel();
+    assert.equal(job.signal.aborted, true, 'the work is asked to stop');
+    assert.equal(isCancellation(job.signal.reason), true);
+    assert.equal(job.state, 'running', 'it runs until its work answers');
+    assert.equal(cancels, 1);
+    if (answer === 'done') {
+      job.succeed('Saved into the folder.');
+      assert.equal(job.state, 'done');
+      assert.deepEqual(notifications.calls.at(-1), ['complete', 'n1', 'Saved into the folder.']);
+    } else {
+      job.cancel();
+      assert.equal(job.state, 'running', 'asked again, it still waits on its work');
+      job.fail(job.signal.reason);
+      assert.equal(job.state, 'cancelled', 'its work stopped: the job ends cancelled');
+      assert.deepEqual(notifications.calls.at(-1), ['dismiss', 'n1']);
+    }
+    assert.equal(cancels, 1, 'asked once');
+  }
+});
+
 test('a job failing with an AbortError is cancelled; a real failure says why once', async t => {
   onVirtualTime(t);
   const notifications = fakeNotifications();
@@ -130,6 +159,18 @@ test('a job failing with an AbortError is cancelled; a real failure says why onc
   await elapse(t, 0);
   shown.fail(new Error('Worker died'));
   assert.deepEqual(notifications.calls.at(-1), ['fail', 'n1', 'Markers failed: Worker died']);
+
+  // A failure with a code is told with it as the card's key, on a card of its own and on the job's card alike.
+  const keyed = [];
+  notifications.error = (message, options) => keyed.push(['error', options.reason]);
+  notifications.fail = (id, message, options) => keyed.push(['fail', options.reason]);
+  const changed = () => Object.assign(new Error('The folder changed'), { code: 'INTERRUPTED_CHANGED' });
+  new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: Infinity }).fail(changed());
+  const saving = new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: 0 });
+  await elapse(t, 0);
+  saving.fail(changed());
+  new CancellableJob({ title: 'Save', notifications, log: fakeLog(), notifyAfterMs: Infinity }).fail(new Error('No code'));
+  assert.deepEqual(keyed, [['error', 'INTERRUPTED_CHANGED'], ['fail', 'INTERRUPTED_CHANGED'], ['error', undefined]]);
 });
 
 test('a quick job shows no notification; a long one is updated and completed', async t => {

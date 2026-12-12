@@ -1,14 +1,13 @@
 /**
- * The plot canvas is `tabindex="0"`, which makes it the first Tab stop in the
- * document. An unnamed first stop is the first thing a screen-reader user meets
- * on every load, so the name, the role that permits the name, and the
- * description all have to be present in the shipped markup.
- *
- * The description host is pinned deliberately. A collapsed `<details>` hides its
- * content with `content-visibility`, which drops the whole subtree out of the
- * accessibility tree, so pointing `aria-describedby` into the Keyboard
- * Shortcuts panel yields no description at all while that panel is shut. The
- * host has to be an element that is always rendered.
+ * The plot canvas is the first Tab stop in the document, and a screen reader
+ * hears its description on every focus with no visible panel to check it
+ * against. That the canvas is named, described, a group, and described by a
+ * host the closed Keyboard Shortcuts panel does not drop is what a browser
+ * computes: `canvas-accessible-name.spec.mjs` reads it in each engine (and
+ * Chromium's own tree). Here: what the description says, as the served page
+ * holds it, against the keys the panel lists and the modes each answers
+ * (`NAVIGATION_KEY_MODES`, the table the viewer moves the camera by:
+ * `keyboard-shortcut-table-contract.test.mjs` drives it).
  */
 
 import assert from 'node:assert/strict';
@@ -17,129 +16,17 @@ import test from 'node:test';
 
 import { SHORTCUT_GROUPS } from '../assets/js/app/ui/onboarding/shortcut-table.js';
 import { NAVIGATION_KEYS, NAVIGATION_KEY_MODES } from '../assets/js/rendering/navigation-keys.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
-const INDEX_URL = new URL('../index.html', import.meta.url);
-const ACCESSIBILITY_CSS_URL = new URL(
-  '../assets/css/base/_accessibility.css',
-  import.meta.url
-);
-const VIEWER_URL = new URL('../assets/js/rendering/viewer.js', import.meta.url);
+const servedPage = parsePage(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
 
-const [indexSource, accessibilityCss, viewerSource] = await Promise.all([
-  readFile(INDEX_URL, 'utf8'),
-  readFile(ACCESSIBILITY_CSS_URL, 'utf8'),
-  readFile(VIEWER_URL, 'utf8')
-]);
-
-/* Comments are blanked rather than removed so every offset stays comparable
-   with the source file, while markup quoted inside a comment cannot be read as
-   markup. */
-const indexHtml = indexSource.replace(/<!--[\s\S]*?-->/g, comment =>
-  comment.replace(/[^\n]/g, ' ')
-);
-
-function attributeValue(attributes, name) {
-  const value = attributes.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1];
-  return value === undefined ? null : value;
-}
-
-function escapeRegExp(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Every `<details>…</details>` span in the document, by character offset. */
-function detailsRanges(html) {
-  const ranges = [];
-  const tags = /<(\/?)details\b[^>]*>/g;
-  let depth = 0;
-  let start = -1;
-  for (let match = tags.exec(html); match !== null; match = tags.exec(html)) {
-    if (match[1] === '') {
-      if (depth === 0) start = match.index;
-      depth += 1;
-    } else {
-      depth -= 1;
-      if (depth === 0) ranges.push([start, match.index + match[0].length]);
-    }
-  }
-  assert.equal(depth, 0, 'index.html <details> elements must be balanced');
-  return ranges;
-}
-
-function elementWithId(html, id) {
-  const match = html.match(
-    new RegExp(`<(\\w+)\\b([^>]*?)\\bid="${escapeRegExp(id)}"([^>]*)>`)
-  );
-  assert.ok(match, `index.html must contain one element with id="${id}"`);
-  const duplicate = html.match(
-    new RegExp(`\\bid="${escapeRegExp(id)}"`, 'g')
-  );
-  assert.equal(duplicate.length, 1, `id="${id}" must be unique`);
-  return {
-    tagName: match[1],
-    attributes: `${match[2]} ${match[3]}`,
-    index: match.index
-  };
-}
-
-const canvas = elementWithId(indexHtml, 'glcanvas');
-
-test('the plot canvas is a named, described first Tab stop', () => {
-  assert.equal(canvas.tagName, 'canvas');
-  assert.equal(attributeValue(canvas.attributes, 'tabindex'), '0');
-
-  // <canvas> has no implicit ARIA role, so naming it is only well defined once
-  // an explicit role that permits a name is present. `img` contradicts a
-  // focusable, keyboard-operable element and makes descendants presentational;
-  // `application` changes how a screen reader routes every key, which is a
-  // product decision rather than a maintenance fix.
-  assert.equal(attributeValue(canvas.attributes, 'role'), 'group');
-
-  const label = attributeValue(canvas.attributes, 'aria-label');
-  assert.match(label ?? '', /\S/, 'the canvas must carry a non-empty name');
-  assert.equal(
-    attributeValue(canvas.attributes, 'aria-labelledby'),
-    null,
-    'one naming mechanism only'
-  );
-
-  const describedBy = attributeValue(canvas.attributes, 'aria-describedby');
-  assert.match(
-    describedBy ?? '',
-    /^\S+$/,
-    'the canvas must reference exactly one description host'
-  );
-
-  const host = elementWithId(indexHtml, describedBy);
-  assert.match(
-    attributeValue(host.attributes, 'class') ?? '',
-    /(?:^|\s)sr-only(?:\s|$)/,
-    'the description host must be the shared screen-reader-only utility'
-  );
-  assert.match(
-    accessibilityCss,
-    /^\.sr-only\s*\{/m,
-    'the .sr-only utility the description host relies on must exist'
-  );
-
-  for (const [start, end] of detailsRanges(indexHtml)) {
-    assert.ok(
-      host.index < start || host.index >= end,
-      'the description host must not sit inside a <details>: a collapsed ' +
-      '<details> is content-visibility:hidden, and Chromium then computes no ' +
-      'description for the canvas at all'
-    );
-  }
-});
-
-/** The description host's text, whitespace-collapsed as a reader hears it. */
+/** The canvas's description, as a reader hears it. */
 function describedText() {
-  const describedBy = attributeValue(canvas.attributes, 'aria-describedby');
-  const body = indexHtml
-    .slice(indexHtml.indexOf('>', elementWithId(indexHtml, describedBy).index) + 1)
-    .split('</p>')[0];
-  assert.match(body, /\S/, 'the description host must not be empty');
-  return body.replace(/\s+/g, ' ').trim();
+  const canvas = servedPage.getElementById('glcanvas');
+  const host = servedPage.getElementById(canvas.getAttribute('aria-describedby'));
+  assert.notEqual(host, null, 'the canvas names its description host');
+  assert.match(host.spokenText, /\S/, 'the description host must not be empty');
+  return host.spokenText;
 }
 
 /** Standalone single characters are the keys the description names. */
@@ -218,27 +105,11 @@ test('every key the canvas description names is a key the shortcuts panel lists'
  * visible panel to check it against, so the claims are pinned to the handlers.
  */
 
-/** The body of one `viewer.js` per-frame navigation update. */
-function viewerFunctionBody(name, nextName) {
-  const start = viewerSource.indexOf(`function ${name}(`);
-  const end = viewerSource.indexOf(`function ${nextName}(`);
-  assert.ok(
-    start !== -1 && end > start,
-    `viewer.js must still define ${name} before ${nextName}`
-  );
-  const body = viewerSource.slice(start, end);
-  assert.ok(body.length > 200, `${name} must still have an implementation`);
-  return body;
-}
-
-const freeflyBody = viewerFunctionBody('updateFreefly', 'updateOrbitPlanarKeys');
-
 test('the movement keys are not described as orbit and pan only', () => {
   // Every one of W A S D moves the free-fly camera, so a description that
   // offers only the orbit and planar behaviors hides a whole navigation mode.
   for (const movement of ['forward', 'left', 'back', 'right']) {
     assert.ok(NAVIGATION_KEY_MODES[movement].includes('free'), `free-fly must still move on ${movement}`);
-    assert.match(freeflyBody, new RegExp(`keyShare\\('${movement}'\\)`), `free-fly must still read ${movement}`);
   }
   assert.deepEqual(['forward', 'left', 'back', 'right'].flatMap(movement => NAVIGATION_KEYS[movement]), ['KeyW', 'KeyA', 'KeyS', 'KeyD']);
 
@@ -252,15 +123,10 @@ test('the movement keys are not described as orbit and pan only', () => {
 });
 
 test('the zoom keys are described as the two modes that answer them', () => {
-  // `updateFreefly` reads no zoom key, so an unqualified "= and - zoom" is a
+  // Free-fly answers no zoom key, so an unqualified "= and - zoom" is a
   // gesture the app ignores in one of its three navigation modes.
   for (const movement of ['zoomIn', 'zoomOut']) {
-    assert.doesNotMatch(
-      freeflyBody,
-      new RegExp(`keyShare\\('${movement}'\\)`),
-      `free-fly now reads ${movement}: the description may drop its scope clause`
-    );
-    assert.deepEqual(NAVIGATION_KEY_MODES[movement], ['orbit', 'planar']);
+    assert.deepEqual(NAVIGATION_KEY_MODES[movement], ['orbit', 'planar'], `free-fly answers ${movement}: the description may drop its scope clause`);
   }
   assert.deepEqual(NAVIGATION_KEYS.zoomIn, ['Equal', 'BracketRight'], 'orbit and planar must still zoom in on = and ]');
 

@@ -1,182 +1,166 @@
+// It imports the Playwright config, which names the run in the environment (CELLUCID_BROWSER_TEST_RUN).
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 
+import { expand, matrixCells, readWorkflow, runsIn } from './helpers/workflow.mjs';
+
+/** The words of a step's command in `cell` (`matrixCells`), its expressions given their values. */
+const wordsOf = (step, cell) => expand(step.run ?? '', cell).split(/\s+/).filter(Boolean);
+/** The script `npm run` runs in `words`, or null. */
+const npmScript = words => {
+  const at = words.findIndex((word, index) => word === 'npm' && words[index + 1] === 'run');
+  return at === -1 ? null : words[at + 2];
+};
+/** Whether `words` run the browser suite, whole or in shards (`npm run test:browser…`). */
+const runsBrowsers = words => String(npmScript(words)).startsWith('test:browser');
+/** The steps of `job` that run in `cell` while the job's status is `status`. */
+const stepsIn = (job, cell, status = 'success') => job.steps.filter(step => runsIn(step, { ...cell, status }));
+/** Every cell of `job` on every event the workflow runs on: a push, a pull request, the schedule and a dispatch. */
+const everyCell = (workflow, id) => Object.keys(workflow.on).flatMap(event => matrixCells(id, workflow.jobs[id], event));
+
 test('browser CI shards every engine with bounded process generations', async () => {
-  const [workflow, playwrightConfig, packageJson] = await Promise.all([
-    readFile(
-      new URL('../.github/workflows/test.yml', import.meta.url),
-      'utf8',
-    ),
-    readFile(
-      new URL('../playwright.config.mjs', import.meta.url),
-      'utf8',
-    ),
+  const workflow = readWorkflow('test.yml');
+  const [{ default: playwrightConfig }, packageJson] = await Promise.all([
+    import('../playwright.config.mjs'),
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
+  const browsers = workflow.jobs.browsers;
+  const { matrix } = browsers.strategy;
 
-  assert.match(
-    workflow,
-    /name: \$\{\{ matrix\.os \}\} \/ \$\{\{ matrix\.browser \}\} \/ shard \$\{\{ matrix\.shard \}\}/,
-  );
   // Pushes and pull requests shard every engine on Linux plus WebKit on
   // macOS; the nightly schedule and manual dispatch shard every engine on
-  // every operating system.
-  assert.match(workflow, /schedule:\n\s+- cron: "[^"]+"\n\s+workflow_dispatch:/);
+  // every operating system (WebKit on Linux and macOS, its two ports).
+  assert.ok(workflow.on.schedule.every(({ cron }) => typeof cron === 'string' && cron.length > 0), 'the workflow runs on a schedule');
+  assert.ok(Object.hasOwn(workflow.on, 'workflow_dispatch'), 'the workflow runs on a dispatch');
+  const pairs = cells => [...new Set(cells.map(({ matrix: cell }) => `${cell.os} ${cell.browser}`))].sort();
+  const onPush = ['ubuntu-latest chromium', 'ubuntu-latest firefox', 'ubuntu-latest webkit', 'macos-latest webkit'].sort();
+  const everywhere = ['ubuntu-latest', 'macos-latest', 'windows-latest'].flatMap(os => ['chromium', 'firefox', 'webkit'].map(browser => `${os} ${browser}`))
+    .filter(pair => pair !== 'windows-latest webkit').sort();
+  assert.deepEqual(pairs(matrixCells('browsers', browsers, 'push')), onPush);
+  assert.deepEqual(pairs(matrixCells('browsers', browsers, 'pull_request')), onPush);
+  assert.deepEqual(pairs(matrixCells('browsers', browsers, 'schedule')), everywhere);
+  assert.deepEqual(pairs(matrixCells('browsers', browsers, 'workflow_dispatch')), everywhere);
   // The shards are the matrix's own list, every share of one count: how many is the shard-capacity contract's
-  // to hold (`browser-shard-capacity-contract`), and everything else here follows the list.
-  const { readWorkflow } = await import('./helpers/workflow.mjs');
-  const { matrix } = readWorkflow('test.yml').jobs.browsers.strategy;
-  assert.equal(
-    matrix.os,
-    '${{ fromJSON((github.event_name == \'schedule\' || github.event_name == \'workflow_dispatch\') && \'["ubuntu-latest", "macos-latest", "windows-latest"]\' || \'["ubuntu-latest"]\') }}',
-    'every operating system on the schedule and on dispatch, Linux on a push',
-  );
-  assert.deepEqual(matrix.browser, ['chromium', 'firefox', 'webkit']);
+  // to hold (`browser-shard-capacity-contract`), and everything else here follows the list. Each engine on each
+  // system runs every shard once.
   const shards = matrix.shard;
   assert.deepEqual(shards, Array.from({ length: shards.length }, (_, at) => `${at + 1}/${shards.length}`), 'the shards are every share of one count');
   const [firstShard] = shards;
-  // Every push runs macOS WebKit in every shard, and nothing else is added.
-  assert.deepEqual(matrix.include, shards.map(shard => ({ os: 'macos-latest', browser: 'webkit', shard })), 'every push runs macOS WebKit in every shard');
-  assert.match(
-    workflow,
-    /browsers:[\s\S]*?timeout-minutes: 75[\s\S]*?strategy:\n\s+fail-fast: false/,
-  );
-  assert.match(playwrightConfig, /fullyParallel: false,/);
-  assert.match(playwrightConfig, /workers: 1,/);
-  assert.doesNotMatch(workflow, /--workers(?:=|\s)/);
-
-  const shardArguments = workflow.match(
-    /--shard=\$\{\{ matrix\.shard \}\}/g,
-  ) ?? [];
-  assert.equal(
-    shardArguments.length,
-    3,
-    'the headed Linux-Firefox and headless browser partitions and the control walk must all shard',
-  );
-  assert.match(
-    workflow,
-    /if: matrix\.browser == 'firefox' && runner\.os == 'Linux'\n\s+run: >-\n\s+xvfb-run --auto-servernum --\n\s+npm run test:browser:bounded --\n\s+--project=firefox\n\s+--headed\n\s+--shard=\$\{\{ matrix\.shard \}\}/,
-  );
-  assert.match(
-    workflow,
-    /if: matrix\.browser != 'firefox' \|\| runner\.os != 'Linux'\n\s+run: >-\n\s+npm run test:browser:bounded --\n\s+--project=\$\{\{ matrix\.browser \}\}\n\s+--shard=\$\{\{ matrix\.shard \}\}/,
-  );
-  assert.doesNotMatch(
-    workflow,
-    /npm run test:browser --[\s\S]{0,160}?--shard=/,
-    'no full shard may retain one accumulating browser process',
-  );
-  assert.doesNotMatch(
-    workflow,
-    /test:browser:isolated/,
-    'no shard may return to one browser and server process per file',
-  );
-  assert.equal(
-    JSON.parse(packageJson).scripts['test:browser:bounded'],
-    'node scripts/run-browser-shard-bounded.mjs',
-  );
-
-  // The two full-suite conditions are a complete, disjoint partition: Linux
-  // Firefox remains headed under Xvfb; every other cell is headless. Both
-  // use the same bounded process runner. The WebGL2 runtime is recorded
-  // once per engine and operating system (its log line names the GL
-  // implementation the cell ran on), not once per shard.
-  assert.match(
-    workflow,
-    new RegExp(`if: matrix\\.browser == 'firefox' && runner\\.os == 'Linux' && matrix\\.shard == '${firstShard}'\\n\\s+run: >-\\n\\s+xvfb-run --auto-servernum --\\n\\s+npm run test:browser --\\n\\s+--project=firefox\\n\\s+--headed\\n\\s+tests/browser/webgl2-runtime\\.spec\\.mjs`),
-  );
-  assert.match(
-    workflow,
-    new RegExp(`if: \\(matrix\\.browser != 'firefox' \\|\\| runner\\.os != 'Linux'\\) && matrix\\.shard == '${firstShard}'\\n\\s+run: >-\\n\\s+npm run test:browser --\\n\\s+--project=\\$\\{\\{ matrix\\.browser \\}\\}\\n\\s+tests/browser/webgl2-runtime\\.spec\\.mjs`),
-  );
-  // A red job keeps the host's picture beside Playwright's: the kernel log
-  // on Linux, sockets and memory on Windows, memory and graphics on macOS.
-  for (const os of ['Linux', 'Windows', 'macOS']) {
-    assert.match(
-      workflow,
-      new RegExp(`if: failure\\(\\) && runner\\.os == '${os}'`),
-      `a failed ${os} job records its host state`,
-    );
+  for (const event of Object.keys(workflow.on)) {
+    const cells = matrixCells('browsers', browsers, event);
+    for (const pair of pairs(cells)) {
+      assert.deepEqual(cells.filter(({ matrix: cell }) => `${cell.os} ${cell.browser}` === pair).map(({ matrix: cell }) => cell.shard), shards, `${event}: ${pair} runs every shard once`);
+    }
   }
-  assert.doesNotMatch(
-    workflow,
-    /run: npm run test:browser -- --project=/,
-    'no unsharded full browser suite may remain',
-  );
+  const cells = everyCell(workflow, 'browsers');
+  for (const event of Object.keys(workflow.on)) {
+    const names = matrixCells('browsers', browsers, event).map(cell => expand(browsers.name, cell));
+    assert.equal(new Set(names).size, names.length, `${event}: each job is named by its cell`);
+  }
+  assert.equal(browsers['timeout-minutes'], 75);
+  assert.equal(browsers.strategy['fail-fast'], false, 'a red shard stops no other');
+
+  // One test at a time in one worker; the workflow sets no worker count of its own.
+  assert.equal(playwrightConfig.fullyParallel, false);
+  assert.equal(playwrightConfig.workers, 1);
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps ?? []) {
+      const words = String(step.run ?? '').split(/\s+/);
+      assert.ok(!words.some(word => word.startsWith('--workers')), `${id}: "${step.name}" sets no worker count`);
+      assert.ok(!words.includes('test:browser:isolated'), `${id}: "${step.name}" runs no shard as one browser and server process per file`);
+    }
+  }
+  assert.equal(JSON.parse(packageJson).scripts['test:browser:bounded'], 'node scripts/run-browser-shard-bounded.mjs');
+
+  // In each cell one step runs the cell's shard of the cell's engine in bounded process generations: headed under
+  // Xvfb for Firefox on Linux, headless everywhere else. Any other browser run names its spec files: the WebGL2
+  // runtime, recorded once an engine and system (its log line names the GL implementation the cell ran on) in
+  // the first shard, headed as the shard is.
+  for (const cell of cells) {
+    const { browser, shard } = cell.matrix;
+    const what = `${cell.github.event_name}, ${cell.matrix.os} ${browser} ${shard}`;
+    const headed = browser === 'firefox' && cell.runner.os === 'Linux';
+    const runs = stepsIn(browsers, cell).map(step => wordsOf(step, cell)).filter(runsBrowsers);
+    const sharded = runs.filter(words => npmScript(words) === 'test:browser:bounded');
+    assert.equal(sharded.length, 1, `${what}: one step runs the shard`);
+    assert.ok(sharded[0].includes(`--shard=${shard}`) && sharded[0].includes(`--project=${browser}`), `${what}: the shard is the cell's`);
+    const others = runs.filter(words => npmScript(words) !== 'test:browser:bounded');
+    for (const words of others) {
+      assert.ok(!words.some(word => word.startsWith('--shard')), `${what}: a run of named spec files is not sharded`);
+    }
+    assert.deepEqual(others.map(words => words.filter(word => word.startsWith('tests/'))), shard === firstShard ? [['tests/browser/webgl2-runtime.spec.mjs']] : [], `${what}: the WebGL2 runtime is recorded in the first shard`);
+    for (const words of [...sharded, ...others]) {
+      assert.ok(words.includes(`--project=${browser}`), `${what}: every browser run is of the cell's engine`);
+      assert.equal(words[0] === 'xvfb-run' && words.includes('--headed'), headed, `${what}: headed under Xvfb only for Firefox on Linux`);
+    }
+  }
+
+  // A red job keeps the host's picture beside Playwright's (the kernel log on Linux, sockets and memory on
+  // Windows, memory and graphics on macOS), and uploads both.
+  for (const cell of cells) {
+    const onFailure = stepsIn(browsers, cell, 'failure').filter(step => !runsIn(step, { ...cell, status: 'success' }));
+    assert.ok(onFailure.some(step => step.run && /test-results\//.test(step.run)), `a failed ${cell.runner.os} job records its host state`);
+    assert.ok(onFailure.some(step => String(step.uses).startsWith('actions/upload-artifact@') && step.with.path === 'test-results/'), `a failed ${cell.runner.os} job uploads its evidence`);
+  }
 });
 
-/** The text of the job `id` of the workflow: from its key to the next job's. */
-function jobOf(workflow, id) {
-  const job = new RegExp(`\\n  ${id}:\\n([\\s\\S]*?)(?=\\n  [a-z][a-z-]*:\\n|$)`).exec(workflow)?.[1];
-  assert.ok(job, `the workflow has the job ${id}`);
-  return job;
-}
-
 test('the control walk runs in a job of its own, a share a job, and not in the browser shards', async () => {
-  const [workflow, walkFiles] = await Promise.all([
-    readFile(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8'),
-    readdir(new URL('./browser/', import.meta.url)),
-  ]);
-  const browsers = jobOf(workflow, 'browsers');
-  const walk = jobOf(workflow, 'control-walk');
+  const workflow = readWorkflow('test.yml');
+  const walkFiles = await readdir(new URL('./browser/', import.meta.url));
+  const { jobs } = workflow;
   const shares = walkFiles.filter(file => /^control-walk-\d+-of-\d+\.spec\.mjs$/.test(file)).length;
   assert.ok(shares > 0, 'the walk has spec files');
 
   // The browser shards leave the walk out; the walk job runs it alone
   // (`playwright.config.mjs`), one shard a spec file, on Chromium.
-  const { readWorkflow } = await import('./helpers/workflow.mjs');
-  const { jobs } = readWorkflow('test.yml');
+  const walk = jobs['control-walk'];
   assert.equal(jobs.browsers.env.CELLUCID_CONTROL_WALK, 'apart');
-  assert.equal(jobs['control-walk'].env.CELLUCID_CONTROL_WALK, 'only');
-  assert.match(walk, /name: \$\{\{ matrix\.os \}\} \/ \$\{\{ matrix\.browser \}\} \/ control walk \$\{\{ matrix\.shard \}\}/);
-  assert.deepEqual(jobs['control-walk'].strategy.matrix.browser, ['chromium']);
-  const walkShards = jobs['control-walk'].strategy.matrix.shard;
+  assert.equal(walk.env.CELLUCID_CONTROL_WALK, 'only');
+  assert.deepEqual(walk.strategy.matrix.browser, ['chromium']);
   assert.deepEqual(
-    walkShards,
+    walk.strategy.matrix.shard,
     Array.from({ length: shares }, (_, index) => `${index + 1}/${shares}`),
     'the walk job runs a shard for each of the walk\'s spec files',
   );
   // The same operating systems as the browser job's, for every event.
-  assert.equal(jobs['control-walk'].strategy.matrix.os, jobs.browsers.strategy.matrix.os);
-  assert.match(walk, /timeout-minutes: 75\n\s+strategy:\n\s+fail-fast: false/);
-  assert.match(
-    walk,
-    /\n\s+run: >-\n\s+npm run test:browser:bounded --\n\s+--project=\$\{\{ matrix\.browser \}\}\n\s+--shard=\$\{\{ matrix\.shard \}\}\n/,
-  );
+  for (const event of Object.keys(workflow.on)) {
+    const systems = id => [...new Set(matrixCells(id, jobs[id], event).map(cell => cell.matrix.os))].sort();
+    assert.deepEqual(systems('control-walk'), systems('browsers').filter(os => matrixCells('browsers', jobs.browsers, event).some(cell => cell.matrix.os === os && cell.matrix.browser === 'chromium')), `${event}: the walk runs on the browser job's systems`);
+    const names = matrixCells('control-walk', walk, event).map(cell => expand(walk.name, cell));
+    assert.equal(new Set(names).size, names.length, `${event}: each walk job is named by its cell`);
+  }
+  assert.equal(walk['timeout-minutes'], 75);
+  assert.equal(walk.strategy['fail-fast'], false);
+  for (const cell of everyCell(workflow, 'control-walk')) {
+    const runs = stepsIn(walk, cell).map(step => wordsOf(step, cell)).filter(runsBrowsers);
+    assert.deepEqual(runs.map(npmScript), ['test:browser:bounded'], 'the walk runs in bounded process generations');
+    assert.ok(runs[0].includes(`--project=${cell.matrix.browser}`) && runs[0].includes(`--shard=${cell.matrix.shard}`), 'the walk job runs its cell\'s share');
+  }
 
-  // Its setup and evidence steps are the browser job's own, by alias, in
-  // the browser job's order.
-  const anchors = [...browsers.matchAll(/^ {6}- &([a-z-]+)$/gm)].map(match => match[1]);
-  assert.deepEqual(anchors, [
-    'check-out',
-    'install-node',
-    'install-dependencies',
-    'widen-windows-ports',
-    'install-linux-libraries',
-    'install-engine',
-    'record-linux-host',
-    'record-windows-host',
-    'record-macos-host',
-    'upload-failure-evidence',
-  ]);
-  const aliases = [...walk.matchAll(/^ {6}- \*([a-z-]+)$/gm)].map(match => match[1]);
-  assert.deepEqual(aliases, anchors);
-  // An artifact name is unique in a run: both jobs' evidence names its job.
-  assert.match(browsers, /name: playwright-failure-\$\{\{ github\.job \}\}-\$\{\{ strategy\.job-index \}\}-/);
+  // Its setup and evidence steps are the browser job's own, in the browser job's order.
+  const setUp = job => job.steps.filter(step => !runsBrowsers(String(step.run ?? '').split(/\s+/)));
+  assert.deepEqual(setUp(walk), setUp(jobs.browsers));
+  // An artifact name is unique in a run: no two cells of either job upload under one name.
+  const uploaded = ['browsers', 'control-walk'].flatMap(id => everyCell(workflow, id)
+    .filter(cell => cell.github.event_name === 'schedule')
+    .flatMap(cell => jobs[id].steps.filter(step => String(step.uses).startsWith('actions/upload-artifact@')).map(step => expand(step.with.name, cell))));
+  assert.equal(new Set(uploaded).size, uploaded.length, 'every failed cell uploads under a name of its own');
 });
 
 test('the walk\'s shares hold every part exactly once, and are filled by weight', async () => {
   const { LEFT_OUT, PARTS, PART_TESTS, PIECES, WALK_TESTS, readWalkWeights, walkShares } = await import('./browser/helpers/control-walk-parts.mjs');
+  const { parsePage } = await import('./helpers/parsed-page.mjs');
   const [page, walkFiles] = await Promise.all([
-    readFile(new URL('../index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../index.html', import.meta.url), 'utf8').then(parsePage),
     readdir(new URL('./browser/', import.meta.url)),
   ]);
   const shares = walkFiles.filter(file => /^control-walk-\d+-of-\d+\.spec\.mjs$/.test(file)).length;
 
   // Every section of the page is a part, or is left out whole with a reason.
-  const sections = [...page.matchAll(/<details class="accordion-section"[^>]*\bid="([^"]+)"/g)].map(match => match[1]);
+  const sections = page.querySelectorAll('details.accordion-section[id]').map(section => section.id);
   assert.ok(sections.length > 0, 'the page has sidebar sections');
   for (const section of sections) {
     const leftOut = LEFT_OUT.some(item => item.place === section && item.namePrefix === undefined && item.why);
@@ -286,8 +270,7 @@ test('the determinism specs split each list into as many parts as a file\'s boun
 /**
  * The browser specs that open a sample of the datasets' catalog, and whether each says so through the one helper
  * (`helpers/datasets-host.mjs` `skipWithoutSample`, a failure where siblings are required): a spec reads the catalog
- * through `datasets-host.mjs`, `pancreas-sample.mjs` or `suo-sample.mjs`. Those that open Suo at full size
- * (`suo-sample.mjs`) are `suo`.
+ * through `datasets-host.mjs`, `pancreas-sample.mjs` or `suo-sample.mjs`.
  */
 async function sampleSpecs() {
   const files = (await readdir(new URL('./browser/', import.meta.url))).filter(file => file.endsWith('.spec.mjs')).sort();
@@ -295,12 +278,10 @@ async function sampleSpecs() {
   const opening = files.map((file, index) => ({
     file: `tests/browser/${file}`,
     opens: /from '\.\/helpers\/(?:datasets-host|pancreas-sample|suo-sample)\.mjs'/.test(sources[index]),
-    suo: /from '\.\/helpers\/suo-sample\.mjs'/.test(sources[index]),
     skips: /\bskipWithoutSample\(test, /.test(sources[index]),
   })).filter(spec => spec.opens);
   return {
     specs: opening.map(spec => spec.file),
-    suo: opening.filter(spec => spec.suo).map(spec => spec.file),
     unsaid: opening.filter(spec => !spec.skips).map(spec => spec.file),
   };
 }
@@ -355,48 +336,51 @@ async function askingFiles(folder, ending) {
 const viewerSpecs = () => askingFiles('browser/', '.spec.mjs');
 
 test('the viewer specs run in CI against the real packages, with every interpreter they ask for named and required', async () => {
-  const [workflow, { specs, variables }, samples] = await Promise.all([
-    readFile(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8'),
-    viewerSpecs(),
-    sampleSpecs(),
-  ]);
+  const { SUO_TAG } = await import('../scripts/test-suites.mjs');
+  const workflow = readWorkflow('test.yml');
+  const [{ specs, variables }, samples] = await Promise.all([viewerSpecs(), sampleSpecs()]);
   // A spec that opens a sample skips only through the helper that fails where siblings are required.
   assert.deepEqual(samples.unsaid, [], 'specs that open a sample of the datasets\' catalog without skipWithoutSample');
   assert.ok(specs.length > 0, 'some specs run the viewer against the real packages');
 
-  // A spec that skips where it is the gate checks nothing: each is named in the
-  // workflow (the sharded jobs run every spec, and skip these), and every
-  // interpreter variable any of them reads is set there, with the viewers required.
-  for (const spec of specs) assert.ok(workflow.includes(spec), `${spec} runs in CI`);
-  for (const variable of variables) assert.match(workflow, new RegExp(`(?<![A-Z_])${variable}=`), `${variable} is set for the specs`);
-  assert.ok(workflow.includes('CELLUCID_REQUIRE_VIEWERS: "1"'), 'a missing interpreter is a failure in CI');
-
-  // Every test file the workflow names exists.
-  const named = [...new Set(workflow.match(/\btests\/[\w./-]+\.(?:mjs|js)\b/g))];
+  // Every test file a step of the workflow names exists.
+  const steps = Object.values(workflow.jobs).flatMap(job => job.steps ?? []);
+  const named = [...new Set(steps.flatMap(step => String(step.run ?? '').split(/\s+/)).filter(word => /^tests\/[\w./-]+\.(?:mjs|js)$/.test(word)))];
   const missing = named.filter(file => !existsSync(new URL(`../${file}`, import.meta.url)));
   assert.deepEqual(missing, [], 'test files the workflow runs that are not in the repository');
 
-  // The job that has the packages runs exactly those specs, whole (no shard, no retry: a retried
-  // viewer spec would hide an intermittent defect), and every contract that asks for the viewers. It runs
-  // in two parts, one browser run each: the specs that open Suo at full size in `suo` (each computes for
-  // minutes at 561,947 cells), every other in `packages`.
-  const { readWorkflow } = await import('./helpers/workflow.mjs');
-  const jobs = Object.values(readWorkflow('test.yml').jobs).filter(job => Object.hasOwn(job.env ?? {}, 'CELLUCID_REQUIRE_VIEWERS'));
-  assert.deepEqual(jobs.map(job => job.strategy.matrix.part), [['packages', 'suo']], 'the viewer job\'s parts');
-  const browserSteps = jobs.flatMap(job => job.steps).filter(step => /\bnpm run test:browser\b/.test(String(step.run ?? '')));
-  const partOf = step => /^matrix\.part == '(\w+)'$/.exec(step.if ?? '')?.[1] ?? null;
-  assert.deepEqual(browserSteps.map(partOf).sort(), ['packages', 'suo'], 'the viewer job makes one browser run a part');
-  const ranIn = Object.fromEntries(browserSteps.map(step => [partOf(step), (step.run.match(/\btests\/browser\/[\w.-]+\.spec\.mjs\b/g) ?? []).sort()]));
+  // A spec that skips where it is the gate checks nothing: the job that has the packages (the sharded jobs run every
+  // spec, and skip these) runs each, with every interpreter variable any of them reads set and the viewers required.
+  const jobs = Object.entries(workflow.jobs).filter(([, job]) => job.env?.CELLUCID_REQUIRE_VIEWERS === '1');
+  assert.equal(jobs.length, 1, 'one job runs the specs against the packages, a missing interpreter a failure');
+  const [[id, job]] = jobs;
+  const setIn = variable => Object.hasOwn(job.env, variable)
+    || job.steps.some(step => new RegExp(`(?<![A-Z_])${variable}=`).test(String(step.run ?? '')));
+  for (const variable of variables) assert.ok(setIn(variable), `${variable} is set for the specs`);
+
+  // It runs exactly those specs, whole (no shard, no retry: a retried viewer spec would hide an intermittent
+  // defect), and every contract that asks for the viewers. It runs in two parts, one browser run each, over the same
+  // files: the tests that open Suo at full size (each computes for minutes at 561,947 cells, and carries `SUO_TAG`,
+  // which Suo's opener requires) in `suo`, every other in `packages`.
+  const cells = matrixCells(id, job, 'push');
+  assert.deepEqual(cells.map(cell => cell.matrix.part), ['packages', 'suo'], 'the viewer job\'s parts');
   const asked = [...new Set([...specs, ...samples.specs])].sort();
-  assert.deepEqual(ranIn.suo, asked.filter(file => samples.suo.includes(file)), 'the part suo runs exactly the specs that open Suo at full size');
-  assert.deepEqual(ranIn.packages, asked.filter(file => !samples.suo.includes(file)), 'the part packages runs every other spec that asks for an interpreter or opens a sample');
-  for (const step of browserSteps) assert.doesNotMatch(step.run, /--shard|--retries/, 'the viewer specs run whole, never retried');
-  // Every contract that asks for an interpreter, itself or through what it imports, runs in the part `packages`.
   const contracts = await askingFiles('', '.test.mjs');
-  const packagesRuns = jobs.flatMap(job => job.steps).filter(step => partOf(step) === 'packages').map(step => String(step.run ?? ''));
-  for (const variable of contracts.variables) assert.match(workflow, new RegExp(`(?<![A-Z_])${variable}=`), `${variable} is set for the contracts`);
-  for (const file of contracts.specs) {
-    assert.ok(packagesRuns.some(run => new RegExp(`node --test\\b[^\\n]*\\b${file.replace(/\./g, '\\.')}\\b`).test(run)), `the viewer job's part packages runs ${file}`);
+  for (const variable of contracts.variables) assert.ok(setIn(variable), `${variable} is set for the contracts`);
+  for (const cell of cells) {
+    const { part } = cell.matrix;
+    const runs = stepsIn(job, cell).map(step => wordsOf(step, cell));
+    const browserRuns = runs.filter(runsBrowsers);
+    assert.equal(browserRuns.length, 1, `the part ${part} makes one browser run`);
+    const [words] = browserRuns;
+    assert.deepEqual(words.filter(word => word.startsWith('tests/browser/')).sort(), asked, `the part ${part} runs every spec that asks for an interpreter or opens a sample`);
+    const filter = words.indexOf(SUO_TAG) - 1;
+    assert.equal(words[filter], part === 'suo' ? '--grep' : '--grep-invert', `the part ${part} runs ${part === 'suo' ? 'only' : 'none of'} the tests tagged ${SUO_TAG}`);
+    assert.ok(!words.some(word => word.startsWith('--shard') || word.startsWith('--retries')), 'the viewer specs run whole, never retried');
+    // Every contract that asks for an interpreter, itself or through what it imports, runs in the part `packages`.
+    if (part !== 'packages') continue;
+    const contractRuns = runs.filter(run => run[0] === 'node' && run[1] === '--test');
+    for (const file of contracts.specs) assert.ok(contractRuns.some(run => run.includes(file)), `the viewer job's part packages runs ${file}`);
   }
 });
 

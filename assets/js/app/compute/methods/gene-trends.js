@@ -16,7 +16,7 @@ import { MATRIX_OPTION, nonFiniteSentence } from './shared.js';
 /** What it stands for: Palantir's gene trends. */
 const REFERENCE = Object.freeze({ package: 'palantir', function: 'presults.compute_gene_trends' });
 
-/** The bins the pseudotime is cut into, and the share of them each local fit spans, when told none (developer doc 40). */
+/** The bins the pseudotime is cut into, and the share of them each local fit spans, when told none (developer doc 40, the trajectory's numerics). */
 const USUAL_BINS = 100;
 const USUAL_SPAN = 0.1;
 

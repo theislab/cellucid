@@ -177,6 +177,7 @@ const REQUESTS = {
   storedOutlierQuantilesBytes: 'prices quantiles the file stores of its own fields',
   writeAnnDataCopy: 'writes the stored root, held to its twin by the copy test below',
   writeInPlace: 'writes elements of the stored root into a folder as a copy writes them (anndata-in-place-contract holds it)',
+  removeInterruptedRecord: 'removes the record an interrupted save left in the folder, which reads no element (anndata-in-place-contract holds it)',
   // A gene is read the same with elements mounted beside the matrix.
   getMatrixColumn: { calls: () => [['X', 1], ['X', 4]] },
   readVarNames: { calls: ({ axis }) => [[axis, null]] },

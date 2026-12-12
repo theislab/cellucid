@@ -14,11 +14,21 @@
  * once handed to a snapshot is frozen: it is never written again, and any view
  * that recolors from it writes a copy.
  *
+ * Each colors array also carries what coloured it, as the density ink reads
+ * it (`rendering/ink/ink-coloring.js`): the writer records it beside its
+ * write (`recordInkColoring`), and it moves with the array from view to view
+ * as the array does.
+ *
  * @module state/managers/per-cell-array-ownership
  */
 
 import { firstNonBinaryByte } from '../../../rendering/alpha-visibility.js';
 import { fillNeutralGray } from '../../../rendering/neutral-gray.js';
+import {
+  CATEGORICAL_INK_COLORING,
+  NEUTRAL_INK_COLORING,
+  requireInkColoring,
+} from '../../../rendering/ink/ink-coloring.js';
 
 /** Colors arrays handed to a snapshot view; never written again. */
 const SNAPSHOT_PUBLISHED_COLORS = new WeakSet();
@@ -40,6 +50,45 @@ const COLOR_WRITES = new WeakMap();
  */
 export function colorArrayWrites(colors) {
   return COLOR_WRITES.get(colors) ?? 0;
+}
+
+/** What coloured each colors array (`recordInkColoring`). */
+const INK_COLORINGS = new WeakMap();
+
+/**
+ * Record what coloured `colors`, as its writer wrote them.
+ *
+ * @param {Uint8Array} colors
+ * @param {import('../../../rendering/ink/ink-coloring.js').InkColoring} coloring
+ */
+export function recordInkColoring(colors, coloring) {
+  INK_COLORINGS.set(colors, requireInkColoring(coloring));
+}
+
+/**
+ * What coloured `colors`: none when every cell holds the neutral gray, the
+ * record of its writer otherwise; an array no writer recorded (colors given
+ * whole, as a session's view) mixes its colours.
+ *
+ * @param {Uint8Array} colors
+ * @returns {Readonly<import('../../../rendering/ink/ink-coloring.js').InkColoring>}
+ */
+export function inkColoringOf(colors) {
+  if (NEUTRAL_COLORS.has(colors)) return NEUTRAL_INK_COLORING;
+  return INK_COLORINGS.get(colors) ?? CATEGORICAL_INK_COLORING;
+}
+
+/**
+ * Tell a viewer what coloured a view's colors (`inkColoringOf`), which its
+ * density ink mixes by.
+ *
+ * @param {{setInkColoring?: Function}|null|undefined} viewer
+ * @param {string} viewId
+ * @param {Uint8Array} colors - the colors that view now draws
+ */
+export function publishInkColoring(viewer, viewId, colors) {
+  if (typeof viewer?.setInkColoring !== 'function') return;
+  viewer.setInkColoring(viewId, inkColoringOf(colors));
 }
 
 /**
@@ -104,6 +153,9 @@ export function writableColors(state) {
     || isHeldByInactiveView(state, colors)
   ) {
     state.colorsArray = new Uint8Array(colors);
+    // The copy holds the same colours, coloured by the same field.
+    const coloring = INK_COLORINGS.get(colors);
+    if (coloring !== undefined) INK_COLORINGS.set(state.colorsArray, coloring);
   }
   const writable = state.colorsArray;
   NEUTRAL_COLORS.delete(writable);

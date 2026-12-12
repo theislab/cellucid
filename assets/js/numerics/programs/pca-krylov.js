@@ -183,7 +183,7 @@ const PROJECT_CENTRES = Object.freeze(['given', 'own', 'none']);
  * scanpy's ARPACK (subspace overlap 0.9999, 15-neighbour overlap 0.995,
  * variance within 1e-6 where the eigen-gap is at least 1 %) on every dataset
  * measured; a spectrum whose tail is flat needs the most (measured:
- * developer doc 40).
+ * developer doc 40, the Prepare methods).
  */
 export const KRYLOV_STEPS = 10;
 
@@ -192,7 +192,7 @@ const OVERSAMPLING = 10;
 
 /**
  * What a product's or the scores' reader pays, in a block's columns, for an entry of a gene its cell's group does not
- * read: the test of the gene's place in the group (measured at Suo by sample: developer doc 40).
+ * read: the test of the gene's place in the group (measured at Suo by sample: developer doc 40, doublets).
  */
 const NON_MEMBER_COLUMNS = 12;
 
@@ -266,7 +266,7 @@ const groupWidth = (S, params, g) => (S.grouped === 1 ? params.groups[g].l : S.l
 
 /**
  * Of a unit over every group's gene groups: its group, and its gene group in that group. The group is a whole number
- * by `| 0`, so the kernels' offsets made from it index their arrays as integers in every engine (developer doc 40).
+ * by `| 0`, so the kernels' offsets made from it index their arrays as integers in every engine (developer doc 40, doublets).
  */
 const groupOfUnit = (S, u) => (u / S.groups) | 0;
 const geneGroupOfUnit = (S, u) => u % S.groups;
@@ -1815,7 +1815,7 @@ export const PCA_KRYLOV = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
   // `groups`, `residualBasis`, `groupSum` and `groupFold` are one worker's, measured in Chromium on the PBMC's
   // Pearson residuals; `census` and `variances`, of groups, on two V8 threads over 25 groups of 400 genes. `centres`,
   // `project`, `projectMean` and `projectFold` take the rates of the phases that do the same work a count

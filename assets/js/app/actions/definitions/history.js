@@ -1292,6 +1292,10 @@ export const historyActions = Object.freeze([
         type: 'boolean',
         description: 'Add to the Zarr folder the dataset was opened from on this computer instead of writing a new file: the folder\'s own elements are never touched (a rename, relabel or recolor of them is left to a copy); only what earlier saves into it wrote is replaced or removed. Refused, saying why, where that is not possible (another browser than Chrome or Edge, a file or a link, a folder not opened with Open…). False when left out.',
       },
+      overwrite: {
+        type: 'boolean',
+        description: 'In a new file, replace what an earlier apply or copy wrote with other values (a computed element of another result, a field, a gene set or a Marker genes result), as Python\'s and R\'s apply take overwrite; such a change is left out, saying so, without it. A save into the folder replaces what earlier saves into it wrote whatever this says. Left out: true for a person\'s own Save (what is shown is what is saved), else false.',
+      },
     }),
     reads: [],
     effect: 'outside',
@@ -1322,7 +1326,7 @@ export const historyActions = Object.freeze([
       left_out: { type: 'array', items: { type: 'string' }, description: 'What the copy (or the folder) does not hold of the state, or of the dataset, one sentence each.' },
     }),
     describe: params => (params.in_place === true ? 'Saved this state into the dataset\'s folder' : 'Saved an AnnData copy with this state'),
-    code: params => `save_anndata(${args(params, ['file', 'in_place'])})`,
+    code: params => `save_anndata(${args(params, ['file', 'in_place', 'overwrite'])})`,
   }),
   defineAction({
     type: 'history.report',

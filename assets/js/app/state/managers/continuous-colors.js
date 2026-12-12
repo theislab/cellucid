@@ -168,6 +168,33 @@ export function scanContinuousColumn(column) {
 }
 
 /**
+ * The rule that places a value on the colour map: `t = (v - min) / (max -
+ * min)`, or `(log10(v) - log10(min)) / (log10(max) - log10(min))` on a log
+ * scale, `0.5` on a constant domain, unclamped; NaN for a value drawn in the
+ * no-value gray (missing, non-positive on a log scale, at or below
+ * `neutralAtOrBelow`). The colours and the positions the density ink mixes
+ * (`writeContinuousPositions`) both place a value by it.
+ *
+ * @param {{min: number, max: number, scale: 'linear'|'log', neutralAtOrBelow?: number|null}} domain
+ * @returns {(value: number) => number}
+ */
+function continuousPositionRule(domain) {
+  const useLog = domain.scale === 'log';
+  const domainMin = domain.min;
+  const logMin = useLog ? log10(domainMin) : 0;
+  const denom = useLog ? (log10(domain.max) - logMin) : (domain.max - domainMin);
+  const constant = denom === 0;
+  // NaN never compares: no neutral floor.
+  const neutralAtOrBelow = domain.neutralAtOrBelow ?? NaN;
+  return (value) => {
+    if (value !== value || (useLog && value <= 0) || value <= neutralAtOrBelow) return NaN;
+    if (constant) return 0.5;
+    if (useLog) return (log10(value) - logMin) / denom;
+    return (value - domainMin) / denom;
+  };
+}
+
+/**
  * Write every cell's RGBA word for a continuous column.
  *
  * Exactly the bytes of the per-cell rule: a missing value is neutral gray; a
@@ -200,22 +227,12 @@ export function writeContinuousColors(colors, column, domain, colormap) {
       'Continuous coloring requires word-aligned colors for every cell.'
     );
   }
-  const useLog = domain.scale === 'log';
-  const domainMin = domain.min;
-  const logMin = useLog ? log10(domainMin) : 0;
-  const denom = useLog ? (log10(domain.max) - logMin) : (domain.max - domainMin);
-  const constant = denom === 0;
   const table = new Uint32Array(getColormapByteTable(colormap).buffer);
   const buckets = COLORMAP_TABLE_BUCKETS;
-
-  // NaN never compares: no neutral floor.
-  const neutralAtOrBelow = domain.neutralAtOrBelow ?? NaN;
+  const positionOf = continuousPositionRule(domain);
   const rgbOf = (value) => {
-    if (value !== value || (useLog && value <= 0) || value <= neutralAtOrBelow) return MISSING_WORD;
-    let t;
-    if (constant) t = 0.5;
-    else if (useLog) t = (log10(value) - logMin) / denom;
-    else t = (value - domainMin) / denom;
+    const t = positionOf(value);
+    if (t !== t) return MISSING_WORD;
     const x = t * buckets;
     const rgb = table[x <= 0 ? 0 : x >= buckets ? buckets : x | 0];
     if ((rgb & EXACT_SAMPLE_MASK) === 0) return rgb;
@@ -265,4 +282,51 @@ export function writeContinuousColors(colors, column, domain, colormap) {
   words.fill(UNREAD_WORD, read);
   const { indices, values } = source;
   for (let k = 0; k < values.length && indices[k] < read; k++) writeCell(indices[k], rgbOf(values[k]));
+}
+
+/**
+ * Write every cell's position on the colour map for a continuous column, as
+ * its colours place it (`continuousPositionRule`), clamped to 0..1 as the
+ * map's sampler clamps: what the density ink's mix of values reads
+ * (`rendering/ink/ink-coloring.js`). A cell drawn in the no-value gray or
+ * not read holds 0: its ink is in a lower layer, which never reads it.
+ *
+ * @param {Float32Array} positions One float a cell.
+ * @param {Float32Array|Float64Array|{length: number, indices: Uint32Array, values: Float32Array|Float64Array}} column
+ * @param {{min: number, max: number, scale: 'linear'|'log', neutralAtOrBelow?: number|null, readRows?: number|null}} domain
+ */
+export function writeContinuousPositions(positions, column, domain) {
+  const n = continuousColumnLength(column);
+  if (!(positions instanceof Float32Array) || positions.length !== n) {
+    throw new TypeError('Continuous positions are one float for every cell.');
+  }
+  const sampled = domain.readRows ?? n;
+  if (!Number.isSafeInteger(sampled) || sampled < 0 || sampled > n) {
+    throw new RangeError(`A continuous coloring's cells read must be a whole number from 0 to ${n}.`);
+  }
+  const rule = continuousPositionRule(domain);
+  const positionOf = (value) => {
+    const t = rule(value);
+    return t !== t || t <= 0 ? 0 : t >= 1 ? 1 : t;
+  };
+  const source = readableColumn(column);
+  if (isDenseColumn(source)) {
+    positions.fill(0, sampled);
+    let previous = NaN;
+    let previousPosition = 0;
+    for (let cell = 0; cell < sampled; cell++) {
+      const value = column[cell];
+      if (value !== previous) {
+        previousPosition = positionOf(value);
+        previous = value;
+      }
+      positions[cell] = previousPosition;
+    }
+    return;
+  }
+  const read = Math.min(readRowsOf(source), sampled);
+  positions.fill(positionOf(0), 0, read);
+  positions.fill(0, read);
+  const { indices, values } = source;
+  for (let k = 0; k < values.length && indices[k] < read; k++) positions[indices[k]] = positionOf(values[k]);
 }

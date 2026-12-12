@@ -54,11 +54,11 @@ import { fnv1a32 } from '../../utils/fnv1a.js';
  * @property {ReadPolicy} policy
  * @property {(offset: number, length: number, options?: {signal?: AbortSignal|null,
  *   link?: import('./link.js').LinkMeter|null, onBytes?: ((bytes: number) => void)|null,
- *   onHeld?: (() => void)|null, onFetch?: (() => void)|null,
+ *   onHeld?: ((bytes: number) => void)|null, onFetch?: (() => void)|null,
  *   onWait?: ((wait: HostWait|null) => void)|null}) => Promise<Uint8Array>} read
  *   `link`: the link the read is measured on, whose answers time a stalled
  *   request; `onBytes`: hears bytes as they arrive (negative: an attempt that
- *   failed, its bytes taken back); `onHeld`: told when some of the bytes
+ *   failed, its bytes taken back); `onHeld`: told how many of the bytes
  *   were answered from memory without a request (`range-cache.js`), so the
  *   read measures no link; `onFetch`: told when a source that first asked
  *   memory sends its request, which the link's round trip is timed from;

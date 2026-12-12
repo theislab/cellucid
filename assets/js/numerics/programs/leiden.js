@@ -734,10 +734,10 @@ export const LEIDEN = defineProgram({
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the
   // program: the geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes,
   // measured in Chromium, so the first price of either is off by the same factor at most; a phase only one of them
-  // reaches, its own (developer doc 40). The first run's own rates take their place.
+  // reaches, its own (developer doc 40, the numeric library). The first run's own rates take their place.
   // A ladder's resolutions run at once, one a worker, and each walks its graph through memory the others walk too:
   // `iterate` is stated alone and slowed by each other worker beside it, by what a ladder of Suo took a rung against
-  // one resolution alone in the same page (developer doc 40).
+  // one resolution alone in the same page (developer doc 40, the ladder).
   // A resolution runs on one worker, so the transport changes nothing of it: `report`, under the handed-over
   // worker's clock step on the PBMC, is stated as on shared memory.
   rates: {

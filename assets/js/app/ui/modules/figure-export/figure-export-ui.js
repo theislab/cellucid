@@ -31,6 +31,7 @@ import {
 import { highlightLegendEntry } from './utils/highlight-legend.js';
 import { buildSelectionBadge, drawCanvasSelectionBadge } from './utils/selection-badge.js';
 import { buildRenderModeFidelityWarnings } from '../../../exports/figure/render-mode.js';
+import { buildInkFidelityWarnings } from '../../../exports/figure/ink-fidelity.js';
 import { reducePointsByDensity } from './utils/density-reducer.js';
 import {
   matchesLodMembershipPresentation,
@@ -89,6 +90,9 @@ import { positionsRefusal, positionsUnavailableReason, requirePositions } from '
 import { debounce } from '../../../../utils/debounce.js';
 
 const PREVIEW_PRESENTATION_SETTLE_MS = 120;
+/** The preview's shape (width / height), and its bitmap's width until it is laid out (`fitPreviewBitmap`). */
+const PREVIEW_ASPECT = 3 / 2;
+const PREVIEW_BITMAP_WIDTH = 360;
 
 function previewValuesEqual(left, right) {
   if (Object.is(left, right)) return true;
@@ -696,8 +700,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   ]);
   const previewCanvas = createElement('canvas', {
     className: 'figure-export-preview',
-    width: '360',
-    height: '240',
+    width: String(PREVIEW_BITMAP_WIDTH),
+    height: String(PREVIEW_BITMAP_WIDTH / PREVIEW_ASPECT),
     role: 'img',
     ariaLabel: 'Figure export preview',
     tabIndex: -1,
@@ -1333,6 +1337,20 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     );
   }
   cleanupFns.push(presentedCleanup);
+  // A wider or narrower panel draws the preview again at its new pixels,
+  // once the resize has settled, unless a draw has fitted them meanwhile (the
+  // preview shown draws itself).
+  const redrawAtNewWidth = debounce(() => {
+    if (cleanupComplete || previewDisposed) return;
+    const cssWidth = previewCanvas.clientWidth;
+    if (cssWidth > 0 && previewCanvas.width !== Math.round(cssWidth * (window.devicePixelRatio || 1))) schedulePreviewDraw();
+  }, 80);
+  const previewResize = new ResizeObserver(() => redrawAtNewWidth());
+  previewResize.observe(previewCanvas);
+  cleanupFns.push(() => {
+    previewResize.disconnect();
+    redrawAtNewWidth.cancel();
+  });
   const nameEl = document.getElementById('dataset-name');
   if (nameEl) {
     const observer = new MutationObserver(syncAutoTitle);
@@ -1472,6 +1490,8 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
   /** @type {{ scale: number; ox: number; oy: number; viewportRect: { x: number; y: number; width: number; height: number } | null } | null} */
   let previewGeom = null;
+  /** The preview's bitmap pixels a CSS pixel (`fitPreviewBitmap`). */
+  let previewPixelsPerCss = 1;
 
   /** @type {{ mode: 'move'|'resize-nw'|'resize-ne'|'resize-sw'|'resize-se'; pointerId: number; startX: number; startY: number; start: any } | null} */
   let cropDrag = null;
@@ -2144,10 +2164,13 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
    * arrows are planned at each draw on the view's own cells, borrowed.
    */
   let previewVectorField = { key: null, field: null, pending: null };
-  /** What the preview's vector field is read for (the sample's view and embedding, the field, its colors), or null when none is shown. */
+  /**
+   * What the preview's vector field is read for (the sample's view and embedding, the field, its colors), or null
+   * when the screen draws none in the sample's view (the switch off, another embedding, a draw that failed).
+   */
   function previewVectorFieldKey(sample) {
     const shown = readShownVectorFieldOverlay(document);
-    if (shown === null || !sample) return null;
+    if (shown === null || !sample || !viewer.isVectorFieldDrawnIn(sample.viewId)) return null;
     return [sample.viewId, sample.layoutKey, shown.fieldId, shown.colormapId, state.getDatasetGeneration()].join('\u0000');
   }
 
@@ -2219,6 +2242,24 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     });
   }
 
+  /**
+   * Size the preview's bitmap to the pixels it is shown on: its CSS width
+   * times the device's pixels a CSS pixel, at the preview's 3:2. A bitmap of
+   * fixed size stretched over the panel blurs every line of the figure
+   * thinner than its own pixel away (a PAGA graph's edges and outlines are
+   * a fraction of one at the preview's scale). A canvas laid out at no width
+   * (the panel closed) keeps its bitmap.
+   */
+  function fitPreviewBitmap() {
+    const cssWidth = previewCanvas.clientWidth;
+    if (!(cssWidth > 0)) return;
+    const width = Math.round(cssWidth * (window.devicePixelRatio || 1));
+    const height = Math.round(width / PREVIEW_ASPECT);
+    if (previewCanvas.width !== width) previewCanvas.width = width;
+    if (previewCanvas.height !== height) previewCanvas.height = height;
+    previewPixelsPerCss = width / cssWidth;
+  }
+
   function drawPreview() {
     if (
       previewDisposed ||
@@ -2226,11 +2267,15 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     ) {
       return;
     }
+    // The preview rests while the camera moves (a draw reads the view's
+    // cells for its shape note); the camera's settling draws it again.
+    if (viewer.isCameraInMotion()) return;
     // Every picture of the preview says whether a panel is far from the shape
     // asked for, against the panes as they are now (a resized window, a view
     // kept or removed reaches here through the presented-state rebuild).
     syncShapeNote();
 
+    fitPreviewBitmap();
     const ctx = /** @type {CanvasRenderingContext2D|null} */ (previewCanvas.getContext('2d'));
     if (!ctx) return;
 
@@ -2494,7 +2539,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
 
     // Preview is heavily downscaled; enforce a minimum dot size in *screen pixels*
     // so points remain visible even when the exported figure is large.
-    const minPreviewRadiusPx = (1.2 / Math.max(0.0001, s)) / 2; // 1.2px diameter on screen
+    const minPreviewRadiusPx = (1.2 * previewPixelsPerCss / Math.max(0.0001, s)) / 2; // 1.2 CSS px diameter on screen
     const pointDiameters = sample.pointDiameters;
 
     // Points (preview always uses the reduced sample).
@@ -2583,7 +2628,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     requestPreviewPaga(sample);
     drawCanvasPagaOf(ctx, {
       data: { paga: previewPagaNow(sample) }, renderState: sample.renderState, plotRect,
-      crop: appliedFraming ? getCropOptionForExport() : null, background, backgroundColor, ink, fontFamily,
+      crop: appliedFraming ? getCropOptionForExport() : null, background, backgroundColor,
+      // No line thinner than a CSS pixel of the screen, as no cell is smaller than 1.2 (above).
+      leastLine: previewPixelsPerCss / s, ink, fontFamily,
       fontSizePx: baseFontSizePx, inPlotKey: !layout.pagaKeyInLegend,
     });
 
@@ -2675,9 +2722,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       const y = viewportRect.y + c.y * viewportRect.height;
       const w = c.width * viewportRect.width;
       const h = c.height * viewportRect.height;
-      const lw1 = Math.max(1, 1 / s);
-      const lw2 = Math.max(2, 3 / s);
-      const handle = Math.max(8 / s, 6);
+      const lw1 = Math.max(1, previewPixelsPerCss / s);
+      const lw2 = Math.max(2, 3 * previewPixelsPerCss / s);
+      const handle = Math.max(8 * previewPixelsPerCss / s, 6);
 
       ctx.save();
       ctx.fillStyle = 'rgba(0,0,0,0.38)';
@@ -2786,7 +2833,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     if (!vr || !cr) return null;
     if (ptLogical.x < vr.x || ptLogical.x > vr.x + vr.width || ptLogical.y < vr.y || ptLogical.y > vr.y + vr.height) return null;
 
-    const handle = Math.max(10 / Math.max(0.0001, previewGeom.scale || 1), 6);
+    const handle = Math.max(10 * previewPixelsPerCss / Math.max(0.0001, previewGeom.scale || 1), 6);
     const near = (hx, hy) => Math.abs(ptLogical.x - hx) <= handle && Math.abs(ptLogical.y - hy) <= handle;
     const x0 = cr.x;
     const y0 = cr.y;
@@ -3229,7 +3276,10 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     refusedBecause = null;
     const request = readFigureRequest();
     if (request === null) throw invalidSettingsRefusal('view.picture');
-    const notes = figureFidelityWarnings({ shaderAccurate: true }).map(warning => `${warning.title}: ${warning.detail}`);
+    // What Download would write: its SVG strategy, when it writes an SVG.
+    const downloadsSvg = ['svg', 'svg+png', 'all'].includes(downloadSelect.value);
+    const notes = figureFidelityWarnings({ shaderAccurate: true, strategy: downloadsSvg ? strategySelect.value : null })
+      .map(warning => `${warning.title}: ${warning.detail}`);
     const { blob, plot, legendMovedBelow, metadata } = await engine.renderFigure({
       ...request,
       strategy: null,
@@ -3340,10 +3390,11 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   /**
    * What the figure cannot reproduce of what the view shows (a render mode,
    * an unreadable background, an overlay; with `shaderAccurate`, a PNG's or a
-   * hybrid SVG's exact points without WebGL2): the person's dialog before a
-   * download, the agent's refusal, a picture's notes.
+   * hybrid SVG's exact points without WebGL2; the density ink with an SVG
+   * `strategy` that writes circles): the person's dialog before a download,
+   * the agent's refusal, a picture's notes.
    */
-  function figureFidelityWarnings({ shaderAccurate }) {
+  function figureFidelityWarnings({ shaderAccurate, strategy }) {
     const activeViewId = getActiveViewIdForPreview();
 
     /** @type {{ title: string; detail: string }[]} */
@@ -3378,6 +3429,12 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         });
       }
     }
+
+    // The look decides what a point is: the density ink is no circle.
+    warnings.push(...buildInkFidelityWarnings({
+      shaderQuality: getPreviewRenderStateForView(activeViewId)?.shaderQuality ?? null,
+      strategy,
+    }));
 
     // Data overlays the export cannot draw: exporting past one would publish a
     // figure that silently omits measurements the active view shows.
@@ -3424,7 +3481,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       : null;
     if (strategy === 'optimized-vector' && optimizedTargetCount === null) return null;
 
-    const warnings = figureFidelityWarnings({ shaderAccurate: needsPng || (needsSvg && strategy === 'hybrid') });
+    const warnings = figureFidelityWarnings({ shaderAccurate: needsPng || (needsSvg && strategy === 'hybrid'), strategy });
 
     if (forAction && warnings.length > 0) {
       // The person's dialog would block it: the agent hears the same words.

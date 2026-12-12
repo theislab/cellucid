@@ -345,7 +345,8 @@ for (const scenario of [
 test('program disposal detaches first and retries only the deletion that remains live', () => {
   const gl = createInitializationGl();
   const renderer = new HighPerfRenderer(gl);
-  const programs = Object.values(renderer.programs);
+  // The ink's program is linked only on entering the look.
+  const programs = Object.values(renderer.programs).filter(program => program !== null);
   const failedProgram = programs[1];
   gl._state.failProgramDeletionOnce.add(failedProgram);
 
@@ -366,6 +367,7 @@ test('program disposal detaches first and retries only the deletion that remains
     ultralight: null,
     sculpted: null,
     sculptedNoDepth: null,
+    ink: null,
   });
   assert.equal(gl._state.currentProgram, null);
   assert.equal(gl._state.live.programs.size, 1);
@@ -428,7 +430,8 @@ test('shader cleanup is liveness-aware and constructor cleanup retries only a li
 test('failed program unbinding remains retryable after program handles settle', () => {
   const gl = createInitializationGl();
   const renderer = new HighPerfRenderer(gl);
-  const programs = Object.values(renderer.programs);
+  // The ink's program is linked only on entering the look.
+  const programs = Object.values(renderer.programs).filter(program => program !== null);
   const boundProgram = renderer.activeProgram;
   gl._state.failNextProgramUnbind = true;
 

@@ -193,7 +193,11 @@ export function slotOnGeneAxis(slot, varAxis) {
   return varAxis === 'raw' && Object.hasOwn(RAW_GENE_SLOTS, slot) ? RAW_GENE_SLOTS[slot] : slot;
 }
 
-/** The slots of raw's gene axis, the values of `RAW_GENE_SLOTS`. */
+/**
+ * The slots of raw's gene axis, the values of `RAW_GENE_SLOTS`, asked of any slot name.
+ *
+ * @type {ReadonlySet<string>}
+ */
 const RAW_SLOTS = new Set(Object.values(RAW_GENE_SLOTS));
 
 /**

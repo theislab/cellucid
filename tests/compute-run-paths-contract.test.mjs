@@ -47,10 +47,11 @@ import { createResolver } from '../assets/js/app/compute/resolve.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { inputsRead } from '../assets/js/app/compute/methods/lines.js';
 import { chainOf } from '../assets/js/app/compute/price.js';
-import { COMPUTE_PART, priceChain } from '../assets/js/app/worker-pool/kernel-run.js';
+import { COMPUTE_PART } from '../assets/js/app/worker-pool/kernel-run.js';
 import { streamsFilling } from '../assets/js/data/anndata/reader/matrix-pass.js';
 import { EXACT_BELOW_CELLS } from '../assets/js/numerics/programs/neighbor-search.js';
 import { KRYLOV_STEPS } from '../assets/js/numerics/programs/pca-krylov.js';
+import { priceChain } from './helpers/chain-price.mjs';
 import { mapping, sparse } from './helpers/anndata-store.mjs';
 import { staysPending } from './helpers/settles.mjs';
 import { computeInline } from './helpers/compute-inline.mjs';
@@ -58,6 +59,7 @@ import { getWorkerPool } from '../assets/js/app/worker-pool/worker-pool.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
+import { awaitPerson, claimWaitsOnPerson, createPersonWaitClaims } from '../assets/js/utils/person-wait.js';
 import { cellSetDigest } from '../assets/js/data/cell-identity.js';
 import {
   DATASET_KEY, GROUPS, LATENT, adtMeasured, heard, keptIds, openComputePage, palantirPricedTightest, readElement, stepsOf,
@@ -91,6 +93,36 @@ test('a UMAP reads the graph a run made and starts from the latent space that gr
   const placed = await stored.act('compute.umap', { maxiter: 20 });
   assert.deepEqual(indexOf(stored.computed.value()).byId.get(placed.result).recipe.inputs.map(input => [input.key, Object.keys(input.from)[0]]), [['connectivities', 'file'], [LATENT.key, 'file'], [null, 'file']]);
   assert.equal(placed.cells, stored.n);
+});
+
+test('a sign-in a run\'s reads meet is the run\'s wait on the person, not that of an action claiming the page', async t => {
+  const page = await openComputePage(t);
+  // The shown dataset's reader, as the run's claim reaches it (`AnnDataReaderClient.claimWaitsOnPerson`; what the
+  // reader passes on is `source-access-contract`'s): its first read of the latent meets an expired sign-in.
+  const reader = createPersonWaitClaims();
+  page.adapter.claimWaitsOnPerson = claim => reader.claim(claim);
+  const read = page.adapter.fillObsmRows.bind(page.adapter);
+  const signIn = promiseWithResolvers();
+  let asked = false;
+  page.adapter.fillObsmRows = async (...args) => {
+    if (!asked) {
+      asked = true;
+      await awaitPerson(signIn.promise, { claims: reader.list() });
+    }
+    return read(...args);
+  };
+  const others = [];
+  const unclaim = claimWaitsOnPerson(() => answer => {
+    others.push(answer);
+    return answer;
+  });
+  t.after(unclaim);
+  const running = page.act('compute.neighbors', {});
+  await until(() => asked, 'the run reads the latent');
+  assert.deepEqual([reader.list().length, others.length], [1, 0], 'the run claims its reader; the action claiming the page waits for none of it');
+  signIn.resolve('token');
+  assert.equal((await running).cells, page.n);
+  assert.equal(reader.list().length, 0, 'its claim ends with its reads');
 });
 
 test('a key the file stores is never replaced; a computed key is replaced or kept as asked; a subset of the cells is its own result', async t => {

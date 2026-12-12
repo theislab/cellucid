@@ -542,9 +542,12 @@ export function rowWindowArray(real, { start, count, path = real.path, attrs = {
  * array or an Array of strings), and a read selects from them. For values a
  * layout stores in another shape and that are small next to a matrix: a
  * graph stored as coordinates, a column placed through a cell map. Nothing
- * is computed until the first read.
+ * is computed until the first read. With `computeRows(options, r0, r1)`, a
+ * read of some rows before the whole is computed computes only rows
+ * `[r0, r1)`, in the same order.
  *
  * @param {{path: string, dtype: Object, shape: number[], compute: (options: Object) => Promise<ArrayLike<unknown>>,
+ *   computeRows?: ((options: Object, r0: number, r1: number) => Promise<ArrayLike<unknown>>)|null,
  *   attrs?: Object, storedBytes?: ((options: Object) => Promise<number|null>)|null, wideIntegers?: boolean}} definition
  * @returns {Object}
  */

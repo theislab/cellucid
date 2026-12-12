@@ -22,7 +22,7 @@ import { parseInline, parseMarkdown } from './markdown.js';
 import { namedCall, saysUnchanged, toolRowText } from './work.js';
 import { FIGURE_IMAGE } from './figure-image.js';
 import { toolNameOf } from '../../actions/catalog.js';
-import { ROOT_STEP_ID, idNumber } from '../../history/model.js';
+import { ROOT_STEP_ID, stepName } from '../../history/model.js';
 import { createZipWriter } from '../../../formats/zip/writer.js';
 import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 
@@ -140,7 +140,7 @@ function codeSpan(text) {
 
 /** A figure's step as its recipe line names it ("step 12 (Leiden)", the root "the opening"). */
 function figureStepWords(step) {
-  return step.id === ROOT_STEP_ID ? 'the opening' : `step ${idNumber(step.id)} (${step.label})`;
+  return step.id === ROOT_STEP_ID ? stepName(step.id) : `${stepName(step.id)} (${step.label})`;
 }
 
 /**

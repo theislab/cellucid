@@ -10,6 +10,7 @@
  * do (`viewer-protocol.json`).
  */
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { orderedCellIdentity } from './helpers/ordered-cell-identity.mjs';
 import test from 'node:test';
 
@@ -679,8 +680,9 @@ function hostViewPage(t, { pick = null } = {}) {
   const page = { listeners: new Map(), elements: new Map(), appended: [] };
   const element = tag => {
     const made = {
-      tagName: tag.toUpperCase(), id: '', style: {}, children: [], attributes: new Map(), textContent: '',
+      tagName: tag.toUpperCase(), id: '', style: {}, children: [], attributes: new Map(), textContent: '', listeners: new Map(),
       setAttribute(name, value) { this.attributes.set(name, value); },
+      addEventListener(type, listener) { this.listeners.set(type, listener); },
       appendChild(child) { this.children.push(child); if (child.id) page.elements.set(child.id, child); return child; },
       append(...children) { for (const child of children) this.appendChild(child); },
     };
@@ -716,7 +718,8 @@ function hostViewPage(t, { pick = null } = {}) {
   const canvas = {
     addEventListener: (type, listener) => canvasListeners.set(type, listener),
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 300, height: 200 }),
-    toDataURL: () => 'data:image/png;base64,',
+    // An engine encodes the picture after the call returns.
+    toBlob: (done, type) => queueMicrotask(() => done(new Blob([Uint8Array.of(0x89, 0x50, 0x4e, 0x47)], { type }))),
   };
   const notified = [];
   const notifications = {
@@ -766,7 +769,13 @@ test('the channel\'s end freezes the view before it tells the person, and says s
   assert.equal(view.viewer.paused, 1, 'the renderer stops');
   const overlay = view.page.elements.get('cellucid-viewer-host-freeze-overlay');
   assert.ok(overlay, 'the last view stays as a still picture');
-  assert.equal(overlay.children[0].tagName, 'IMG');
+  const still = overlay.children[0];
+  assert.equal(still.tagName, 'IMG');
+  await until(() => still.src);
+  assert.match(still.src, /^blob:/, 'the picture is a PNG this page holds, not base64 text');
+  assert.equal((await resolveObjectURL(still.src)?.arrayBuffer())?.byteLength, 4);
+  still.listeners.get('load')();
+  assert.equal(resolveObjectURL(still.src), undefined, 'shown once, the PNG is let go');
   // Offers shown before cannot be answered on the frozen page: they go first.
   assert.deepEqual(view.notified, [['dismissAll'], ['error', 'Python can no longer be reached.', 'Viewer disconnected']]);
   assert.equal(overlay.children.at(-1).id, 'cellucid-viewer-host-freeze-caption', 'said on the frozen picture');

@@ -13,7 +13,7 @@
  *   is the vote of its neighbours an independent count makes of those
  *   lists (so the reference's coordinates are that projection); and, on Pancreas's stored UMAP, it lands among its own
  *   neighbours: the median cell moves less than the median distance from a
- *   cell to its k-th neighbour on the embedding (developer doc 40).
+ *   cell to its k-th neighbour on the embedding (developer doc 40, reference mapping).
  * - **Against scanpy's `tl.ingest`** on Pancreas split in two
  *   (`fixtures/compute/ingest-reference/`, `scripts/generate-ingest-reference.py`):
  *   on scanpy's own components of the reference and its stored UMAP, the
@@ -22,6 +22,11 @@
  *   and the placement's two measures (the neighbourhood kept, the labels
  *   around each placed cell) at least scanpy's lowest of five seeds, the
  *   reference's own ceiling on its embedding beside them.
+ * - **What the plan reads of the reference's records**: the placement's
+ *   curve from the record the UMAP method names for the embedding's key
+ *   (`X_umap_2`'s is `umap_2`), the default curve for another method's; the
+ *   neighbours left to Automatic, the `n_neighbors` its graph records, else
+ *   15.
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -29,7 +34,7 @@ import test from 'node:test';
 
 import { ActionRefused } from '../assets/js/app/actions/dispatcher.js';
 import { diagnosticOf, diagnosticsOf } from '../assets/js/app/compute/diagnostics.js';
-import { INGEST_KERNEL, sharedGenes } from '../assets/js/app/compute/kernels/ingest.js';
+import { INGEST_KERNEL, INGEST_NEIGHBORS, sharedGenes } from '../assets/js/app/compute/kernels/ingest.js';
 import { keysAt, outputsOf, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { INGEST } from '../assets/js/app/compute/methods/ingest.js';
 import { specOfRead } from '../assets/js/data/kept/computed-format.js';
@@ -38,6 +43,7 @@ import { removeComputedResults } from '../assets/js/data/kept/computed-results.j
 import { readHandoff } from '../assets/js/numerics/engine/handoff.js';
 import { inMemoryMatrix } from '../assets/js/numerics/pass/blocks.js';
 import { NEIGHBOR_EXACT } from '../assets/js/numerics/programs/neighbor-exact.js';
+import { umapCurve } from '../assets/js/numerics/programs/umap-layout.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
@@ -165,7 +171,7 @@ function selfRun(of) {
       cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, expression, genes: { ids, names: null },
       reference: {
         cells: matrix.rows, target_sum: 1e4, totals: { source: 'summed' }, expression, genes: { ids, names: null },
-        labelings: { labels: { key: 'cell_type', categories: categories.length } },
+        labelings: { 'labels.0': { key: 'cell_type', categories: categories.length } },
         embeddings: { embedding: { key: 'X_umap', dims: 2 } },
         decompositions: { basis: { key: 'X_pca', origin: 'stored', components, zeroCenter: true, scale: false, values: null, genes: { ids, names: null }, rows } },
       },
@@ -174,7 +180,7 @@ function selfRun(of) {
       matrix: { key: null, parts: { matrix } },
       reference_matrix: { key: null, parts: { matrix } },
       basis: { key: 'X_pca', parts: { loadings } },
-      labels: { key: 'cell_type', parts: { codes }, answers: { codes: { categories } } },
+      'labels.0': { key: 'cell_type', parts: { codes }, answers: { codes: { categories } } },
       embedding: { key: 'X_umap', parts: { values: embedding } },
     },
   };
@@ -203,7 +209,7 @@ async function exactCase(of, k) {
     assert.equal(outputs.knnDistances[cell * k], 0, `cell ${cell} is at distance 0 from its first neighbour`);
     assert.equal(outputs.knnIndices[cell * k], cell, `cell ${cell}'s first neighbour is itself`);
   }
-  const codes = projected.element.labels.column.codes;
+  const codes = projected.element['labels.0'].column.codes;
   let differing = 0;
   for (let cell = 0; cell < n; cell++) if (codes[cell] !== voteOf(outputs.knnIndices, cell, k, of.codes)) differing++;
   assert.equal(differing, 0, 'each label is the vote of its neighbours an independent count makes');
@@ -234,13 +240,15 @@ test('ingest: the genes are matched by id or by name, whichever shares more of t
   assert.deepEqual({ ...tie, at: Array.from(tie.at) }, { match: 'ids', at: [1, -1, -1], basis: 2, shared: 1, duplicated: 0 });
 });
 
-test('ingest: its keys are scanpy\'s, the confidence beside the label it is of whatever key the label takes', () => {
-  const params = { ...INGEST.options.defaults(), labels: 'cell_type', embedding: 'X_umap' };
-  assert.deepEqual(keysAt(INGEST, { params }).written, { labels: 'cell_type', confidence: 'cell_type_confidence', projection: 'X_pca', placement: 'X_umap', record: 'ingest' });
-  assert.deepEqual(keysAt(INGEST, { params, number: 2 }).written, { labels: 'cell_type_2', confidence: 'cell_type_2_confidence', projection: 'X_pca_2', placement: 'X_umap_2', record: 'ingest_2' });
+test('ingest: its keys are scanpy\'s, each labeling carried under its own key, its confidence beside it whatever key the label takes', () => {
+  const params = { ...INGEST.options.defaults(), labels: ['cell_type'], embedding: 'X_umap' };
+  assert.deepEqual(keysAt(INGEST, { params }).written, { 'labels.0': 'cell_type', 'confidence.0': 'cell_type_confidence', projection: 'X_pca', placement: 'X_umap', record: 'ingest' });
+  assert.deepEqual(keysAt(INGEST, { params, number: 2 }).written, { 'labels.0': 'cell_type_2', 'confidence.0': 'cell_type_2_confidence', projection: 'X_pca_2', placement: 'X_umap_2', record: 'ingest_2' });
   // A label of a modality's field is written under a name a store holds: the confidence follows that name.
-  const { written } = keysAt(INGEST, { params: { ...params, labels: 'rna:cell_type' } });
-  assert.equal(written.confidence, `${written.labels}_confidence`);
+  const { written } = keysAt(INGEST, { params: { ...params, labels: ['rna:cell_type', 'cell_type'] } });
+  assert.equal(written['confidence.0'], `${written['labels.0']}_confidence`);
+  assert.equal(written['labels.1'], 'cell_type');
+  assert.notEqual(written['labels.0'], written['labels.1'], 'two labelings, two keys');
 });
 
 test('ingest: its refusals, in its words', () => {
@@ -257,7 +265,7 @@ test('ingest: its refusals, in its words', () => {
     return null;
   };
   assert.equal(refused(reference => { reference.decompositions.basis.values = 'pearson_residuals'; }).code, 'pearson');
-  assert.equal(refused(reference => { reference.labelings.labels = null; reference.embeddings.embedding = null; }).code, 'no-labels-no-embedding');
+  assert.equal(refused(reference => { reference.labelings = {}; reference.embeddings.embedding = null; }).code, 'no-labels-no-embedding');
   assert.match(refused(reference => { reference.embeddings.embedding.dims = 4; }).words, /X_umap.*4 columns/);
   assert.match(refused(reference => { reference.decompositions.basis.genes = { ids: reference.genes.ids.map(id => `OTHER${id}`), names: null }; }).words, /share none of the 30 genes/);
   // The reference's own matrix read on genes its components hold no row of: it has no coordinates.
@@ -266,7 +274,7 @@ test('ingest: its refusals, in its words', () => {
   assert.match(own.words, /none of the 30 genes/);
   assert.match(refused(reference => { reference.expression = null; }).words, /no expression matrix/);
   // Neither labels nor an embedding is no refusal while one of them is read.
-  assert.equal(refused(reference => { reference.labelings.labels = null; }), null);
+  assert.equal(refused(reference => { reference.labelings = {}; }), null);
 });
 
 test('ingest: a query that is the reference (planted): bit-identical projections, itself first, the vote over its lists', async () => {
@@ -280,10 +288,78 @@ test('ingest: a query that is the reference (planted): bit-identical projections
 /** A typed array's bytes, to compare two results bit for bit. */
 const bitsOf = values => Buffer.from(values.buffer, values.byteOffset, values.byteLength);
 
+/** `run` carrying the labelings `carried` of the reference, in that order (`[key, codes, categories]` each), as its plan hands them. */
+function carrying(run, carried) {
+  const labelings = Object.fromEntries(carried.map(([key, , categories], at) => [`labels.${at}`, { key, categories: categories.length }]));
+  const inputs = Object.fromEntries(carried.map(([key, codes, categories], at) => [`labels.${at}`, { key, parts: { codes }, answers: { codes: { categories } } }]));
+  const rest = Object.fromEntries(Object.entries(run.inputs).filter(([role]) => !role.startsWith('labels.')));
+  return { shape: { ...run.shape, reference: { ...run.shape.reference, labelings } }, inputs: { ...rest, ...inputs } };
+}
+
+test('ingest: two labelings carried by one search, each voted on its own: each the vote of the same lists over its own codes, bit for bit the run that carries it alone, the projection and placement those of a run of one', async () => {
+  const of = plantedSelf(makeStream(7));
+  const run = selfRun(of);
+  const k = 9;
+  // A coarse level of the cell types: each type's half, a cell of none of none.
+  const coarseCodes = Int32Array.from(of.codes, code => (code < 0 ? -1 : code % 2));
+  const types = ['cell_type', of.codes, of.categories];
+  const coarse = ['coarse', coarseCodes, ['even', 'odd']];
+  for (const weigh of ['uniform', 'membership']) {
+    const params = { n_neighbors: k, weigh };
+    const both = await mapped(carrying(run, [types, coarse]), { ...params, labels: ['cell_type', 'coarse'] });
+    const typesAlone = await mapped(carrying(run, [types]), { ...params, labels: ['cell_type'] });
+    const coarseAlone = await mapped(carrying(run, [coarse]), { ...params, labels: ['coarse'] });
+    const what = `${weigh}`;
+    assert.deepEqual(both.entry.resolved.params.labels, ['cell_type', 'coarse'], `${what}: the recipe names both, in order`);
+    for (const [role, alone] of [['0', typesAlone], ['1', coarseAlone]]) {
+      assert.deepEqual(Array.from(both.element[`labels.${role}`].column.codes), Array.from(alone.element['labels.0'].column.codes), `${what}: labeling ${role}'s labels`);
+      assert.deepEqual(both.element[`labels.${role}`].column.categories, alone.element['labels.0'].column.categories, `${what}: labeling ${role}'s categories`);
+      assert.ok(bitsOf(both.element[`confidence.${role}`].column.values).equals(bitsOf(alone.element['confidence.0'].column.values)), `${what}: labeling ${role}'s confidence`);
+      for (const key of ['voted', 'unlabelled', 'votes_tied', 'confidence_mean', 'share_under_half']) {
+        assert.equal(both.summary[key][Number(role)], alone.summary[key][0], `${what}: labeling ${role}'s ${key}`);
+      }
+    }
+    for (const role of ['projection', 'placement']) assert.ok(bitsOf(both.element[role].array.values).equals(bitsOf(typesAlone.element[role].array.values)), `${what}: the ${role}`);
+    assert.deepEqual(both.element.record.value.labels, { cell_type: 'cell_type', coarse: 'coarse' }, `${what}: the record names each key and the reference's`);
+    if (weigh !== 'uniform') continue;
+    // Each labeling the vote of the run's own exact lists over its codes, which an independent count makes.
+    const scores = both.element.projection.array.values;
+    const n = of.matrix.rows;
+    const latent = new Float32Array(2 * n * of.components);
+    latent.set(scores, 0);
+    latent.set(scores, n * of.components);
+    const { outputs } = runInline(NEIGHBOR_EXACT, { params: { d: of.components, k, queries: n }, inputs: { latent }, kernels: kernels() });
+    for (const [role, codes] of [['0', of.codes], ['1', coarseCodes]]) {
+      const made = both.element[`labels.${role}`].column.codes;
+      let differing = 0;
+      for (let cell = 0; cell < n; cell++) if (made[cell] !== voteOf(outputs.knnIndices, cell, k, codes)) differing++;
+      assert.equal(differing, 0, `labeling ${role}: each label is the vote of its neighbours an independent count makes`);
+    }
+  }
+});
+
+test('ingest: the same two labelings give the same bits run after run, and in either order each its own', async () => {
+  const of = plantedSelf(makeStream(5));
+  const run = selfRun(of);
+  const coarseCodes = Int32Array.from(of.codes, code => (code < 0 ? -1 : code % 2));
+  const types = ['cell_type', of.codes, of.categories];
+  const coarse = ['coarse', coarseCodes, ['even', 'odd']];
+  const params = { n_neighbors: 7, weigh: 'membership' };
+  const first = await mapped(carrying(run, [types, coarse]), { ...params, labels: ['cell_type', 'coarse'] });
+  const again = await mapped(carrying(run, [types, coarse]), { ...params, labels: ['cell_type', 'coarse'] });
+  const swapped = await mapped(carrying(run, [coarse, types]), { ...params, labels: ['coarse', 'cell_type'] });
+  for (const role of ['labels.0', 'labels.1']) assert.deepEqual(Array.from(again.element[role].column.codes), Array.from(first.element[role].column.codes), role);
+  for (const role of ['confidence.0', 'confidence.1']) assert.ok(bitsOf(again.element[role].column.values).equals(bitsOf(first.element[role].column.values)), role);
+  for (const [mine, theirs] of [['0', '1'], ['1', '0']]) {
+    assert.deepEqual(Array.from(swapped.element[`labels.${theirs}`].column.codes), Array.from(first.element[`labels.${mine}`].column.codes), `labeling ${mine}, carried at ${theirs}`);
+    assert.ok(bitsOf(swapped.element[`confidence.${theirs}`].column.values).equals(bitsOf(first.element[`confidence.${mine}`].column.values)), `confidence ${mine}, carried at ${theirs}`);
+  }
+});
+
 /** Whether two runs made the same labels, confidence, projection and placement, bit for bit. */
 function sameMapping(a, b, what) {
-  assert.deepEqual(Array.from(a.element.labels.column.codes), Array.from(b.element.labels.column.codes), `${what}: the labels`);
-  for (const [role, part] of [['confidence', 'column'], ['projection', 'array'], ['placement', 'array']]) {
+  assert.deepEqual(Array.from(a.element['labels.0'].column.codes), Array.from(b.element['labels.0'].column.codes), `${what}: the labels`);
+  for (const [role, part] of [['confidence.0', 'column'], ['projection', 'array'], ['placement', 'array']]) {
     assert.ok(bitsOf(a.element[role][part].values).equals(bitsOf(b.element[role][part].values)), `${what}: the ${role}`);
   }
 }
@@ -338,7 +414,7 @@ test('ingest: its diagnostics draw the confidence of every cell by label, and wh
   const drawn = Object.fromEntries(await Promise.all(diagnosticsOf(INGEST, params).map(async each => [each.id, await diagnosticOf(result, each, reads)])));
   assert.deepEqual(Object.keys(drawn).sort(), ['confidence', 'placement']);
   // A box of every cell's confidence by its label: the table counts each label's cells as the labels column holds them.
-  const { codes, categories } = run.element.labels.column;
+  const { codes, categories } = run.element['labels.0'].column;
   assert.equal(drawn.confidence.marks, 'cells');
   for (const [group, cells] of drawn.confidence.table.rows.map(row => [row[0], row[1]])) {
     const code = categories.indexOf(group);
@@ -382,7 +458,7 @@ test('ingest: Pancreas\'s first 1,000 cells mapped onto themselves: bit-identica
     embedding: data.umap.slice(0, 2000),
   };
   // A cell lands among its own neighbours: the median distance it moves from its own place is under the median
-  // distance from a cell to its k-th nearest other cell on the embedding (developer doc 40).
+  // distance from a cell to its k-th nearest other cell on the embedding (developer doc 40, reference mapping).
   const { moved, radius } = await exactCase(of, PANCREAS.neighbors);
   t.diagnostic(`median moved ${moved}; median distance to the ${PANCREAS.neighbors}th neighbour ${radius}`);
   assert.ok(moved < radius, `the median cell moves ${moved} from its own place, its neighbours lie within ${radius}`);
@@ -424,7 +500,7 @@ async function pancreasSplit(t, params = {}) {
       cells: query.length, target_sum: PANCREAS.target_sum, totals: { source: 'summed' }, expression: expression(queryMatrix), genes: { ids, names: null },
       reference: {
         cells: reference.length, target_sum: PANCREAS.target_sum, totals: { source: 'summed' }, expression: { genes: data.genes, holdsCounts: true }, genes: { ids, names: null },
-        labelings: { labels: { key: 'cell_type', categories: data.types.categories.length } },
+        labelings: { 'labels.0': { key: 'cell_type', categories: data.types.categories.length } },
         embeddings: { embedding: { key: 'X_umap', dims: 2 } },
         decompositions: { basis: { key: 'X_pca', origin: 'stored', components, zeroCenter: true, scale: false, values: null, genes: { ids, names: null }, rows: Int32Array.from(PANCREAS.genes) } },
         curve: PANCREAS.curve,
@@ -434,7 +510,7 @@ async function pancreasSplit(t, params = {}) {
       matrix: { key: null, parts: { matrix: queryMatrix } },
       reference_matrix: { key: null, parts: { matrix: matrixOf(reference) } },
       basis: { key: 'X_pca', parts: { loadings } },
-      labels: { key: 'cell_type', parts: { codes: referenceCodes }, answers: { codes: { categories: data.types.categories } } },
+      'labels.0': { key: 'cell_type', parts: { codes: referenceCodes }, answers: { codes: { categories: data.types.categories } } },
       embedding: { key: 'X_umap', parts: { values: referencePlaced } },
     },
   };
@@ -446,7 +522,7 @@ test('ingest: Pancreas split in two, against scanpy\'s ingest: the labels and th
   if (split === null) return;
   const { of, run, query, queryCodes, referenceCodes, referencePlaced, scores, components } = split;
   assert.equal(run.summary.shared, PANCREAS.genes.length);
-  const labels = run.element.labels.column.codes;
+  const labels = run.element['labels.0'].column.codes;
   let right = 0;
   for (let cell = 0; cell < query.length; cell++) if (labels[cell] === queryCodes[cell]) right++;
   const accuracy = right / query.length;
@@ -471,9 +547,9 @@ test('ingest: Pancreas split in two, against scanpy\'s ingest: the labels and th
   for (const measure of ['kept', 'labels']) {
     assert.ok(measured[measure] >= PANCREAS.lowest[measure], `${measure}: ours ${measured[measure]} against scanpy's lowest of five seeds ${PANCREAS.lowest[measure]}`);
   }
-  // Centred by the reference's means instead (not scanpy's): said beside, held to no bar (developer doc 40).
+  // Centred by the reference's means instead (not scanpy's): said beside, held to no bar (developer doc 40, reference mapping).
   const byReference = await mapped(of, { center: 'reference' });
-  const codes2 = byReference.element.labels.column.codes;
+  const codes2 = byReference.element['labels.0'].column.codes;
   let right2 = 0;
   for (let cell = 0; cell < query.length; cell++) if (codes2[cell] === queryCodes[cell]) right2++;
   t.diagnostic(`centred by the reference's means: accuracy ${right2 / query.length}`);
@@ -512,16 +588,16 @@ test('ingest planned and run as the page runs it, onto a reference storing scanp
   const references = referencesOf(t, { 'pancreas reference': { source: pickedFolder(referenceTree, 'reference.zarr') } });
   const page = await openComputePage(t, { source: pickedFolder(queryTree, 'query.zarr'), references });
   page.dispatcher.setConfirmer(() => true);
-  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: 'cell_type', embedding: 'X_umap' });
+  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: ['cell_type'], embedding: 'X_umap' });
   const result = page.computed.value().results.find(each => each.method === INGEST.id);
   assert.ok(result !== undefined, 'a result landed');
   assert.equal(result.recipe.params.basis, 'PCs', 'the stored components are read');
   const { keys } = result.recipe;
   const read = async (slot, key) => specOfRead({ slot, key, modality: null, role: 'final' }, await readElement(page, result.id, slot, key));
   const bits = values => Buffer.from(values.buffer, values.byteOffset, values.byteLength);
-  const labels = await read('obs', keys.labels);
-  assert.deepEqual(Array.from(labels.column.codes), Array.from(run.element.labels.column.codes), 'the labels');
-  assert.ok(bits((await read('obs', keys.confidence)).column.values).equals(bits(run.element.confidence.column.values)), 'the confidence');
+  const labels = await read('obs', keys['labels.0']);
+  assert.deepEqual(Array.from(labels.column.codes), Array.from(run.element['labels.0'].column.codes), 'the labels');
+  assert.ok(bits((await read('obs', keys['confidence.0'])).column.values).equals(bits(run.element['confidence.0'].column.values)), 'the confidence');
   assert.ok(bits((await read('obsm', keys.projection)).array.values).equals(bits(run.element.projection.array.values)), 'the projection');
   assert.ok(bits((await read('obsm', keys.placement)).array.values).equals(bits(run.element.placement.array.values)), 'the placement');
   assert.equal(result.recipe.params.origin, 'stored');
@@ -575,7 +651,7 @@ test('ingest planned and run as the page runs it, onto scanpy\'s usual reference
   const references = referencesOf(t, { 'pancreas reference': { source: pickedFolder(referenceTree, 'reference.zarr') } });
   const page = await openComputePage(t, { source: pickedFolder(queryTree, 'query.zarr'), references });
   page.dispatcher.setConfirmer(() => true);
-  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: 'cell_type', embedding: 'X_umap' });
+  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: ['cell_type'], embedding: 'X_umap' });
   const result = page.computed.value().results.find(each => each.method === INGEST.id);
   assert.ok(result !== undefined, 'a result landed');
   assert.deepEqual([result.recipe.params.basis, result.recipe.params.origin, result.recipe.params.reference_values], ['PCs', 'stored', 'log1p']);
@@ -584,13 +660,13 @@ test('ingest planned and run as the page runs it, onto scanpy\'s usual reference
   const { keys } = result.recipe;
   const planned = {
     element: {
-      labels: await read('obs', keys.labels), confidence: await read('obs', keys.confidence),
+      'labels.0': await read('obs', keys['labels.0']), 'confidence.0': await read('obs', keys['confidence.0']),
       projection: await read('obsm', keys.projection), placement: await read('obsm', keys.placement),
     },
   };
   sameMapping(planned, run, 'onto the reference as scanpy keeps it');
   // scanpy's ingest of that reference (the generator's): the labels its vote over exact lists gives, at least.
-  const codes = planned.element.labels.column.codes;
+  const codes = planned.element['labels.0'].column.codes;
   let right = 0;
   for (let cell = 0; cell < codes.length; cell++) if (codes[cell] === split.queryCodes[cell]) right++;
   assert.ok(right / codes.length >= PANCREAS.exact.accuracy, `accuracy ${right / codes.length} against scanpy's ${PANCREAS.exact.accuracy}`);
@@ -612,7 +688,7 @@ test('ingest planned and run as the page runs it, onto a reference with latent s
   const references = referencesOf(t, { 'pancreas reference': { source: pickedFolder(referenceTree, 'reference.zarr') } });
   const page = await openComputePage(t, { source: pickedFolder(queryTree, 'query.zarr'), references });
   page.dispatcher.setConfirmer(() => true);
-  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: 'cell_type', embedding: 'X_umap' });
+  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: ['cell_type'], embedding: 'X_umap' });
   const result = page.computed.value().results.find(each => each.method === INGEST.id);
   assert.ok(result !== undefined, 'a result landed');
   assert.equal(result.recipe.params.origin, 'computed');
@@ -633,20 +709,21 @@ test('ingest planned and run as the page runs it, onto a reference with latent s
     inputs: { ...of.inputs, basis: { key: 'X_pca', parts: { loadings } } },
   });
   const read = async (slot, key) => specOfRead({ slot, key, modality: null, role: 'final' }, await readElement(page, result.id, slot, key));
-  assert.deepEqual(Array.from((await read('obs', result.recipe.keys.labels)).column.codes), Array.from(direct.element.labels.column.codes), 'the labels');
+  assert.deepEqual(Array.from((await read('obs', result.recipe.keys['labels.0'])).column.codes), Array.from(direct.element['labels.0'].column.codes), 'the labels');
   let right = 0;
-  const codes = direct.element.labels.column.codes;
+  const codes = direct.element['labels.0'].column.codes;
   for (let cell = 0; cell < codes.length; cell++) if (codes[cell] === split.queryCodes[cell]) right++;
   t.diagnostic(`on the components made on the reference: accuracy ${right / codes.length}`);
   // A latent named that holds no loadings is refused, in the method's words.
-  await assert.rejects(page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: 'cell_type', reference_pcs: 'X_scVI' }), /holds no principal components with their loadings/);
+  await assert.rejects(page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: ['cell_type'], reference_pcs: 'X_scVI' }), /holds no principal components with their loadings/);
 });
 
 /**
  * A planted query and reference as files a person picks: counts of `cells` cells over `genes` genes each, the
- * reference's cell types and UMAP, and (`basis`) its principal components stored with their loadings.
+ * reference's cell types and UMAP (and each of `embeddings`, its copy), (`basis`) its principal components stored
+ * with their loadings, and `uns` its records.
  */
-function plantedFiles({ cells = 160, genes = 24, components = 4, basis = true } = {}) {
+function plantedFiles({ cells = 160, genes = 24, components = 4, basis = true, embeddings = [], uns = null } = {}) {
   const rng = makeStream(19);
   const counts = () => {
     const ptr = [0];
@@ -664,10 +741,12 @@ function plantedFiles({ cells = 160, genes = 24, components = 4, basis = true } 
   };
   const ids = Array.from({ length: genes }, (_, gene) => `GENE${gene}`);
   const umap = Float32Array.from({ length: cells * 2 }, (_, at) => 4 * ((at >> 1) % 4) * (at & 1 ? -1 : 1) + rng.unit());
+  const placed = Object.fromEntries(['X_umap', ...embeddings].map(key => [key, dense(Float32Array.from(umap), [cells, 2])]));
+  const records = uns === null ? {} : { uns };
   const stored = basis ? {
-    obsm: mapping({ X_umap: dense(umap, [cells, 2]), X_pca: dense(Float32Array.from({ length: cells * components }, () => rng.unit()), [cells, components]) }),
-    extra: { varm: mapping({ PCs: dense(Float32Array.from({ length: genes * components }, () => rng.unit() - 0.5), [genes, components]) }) },
-  } : { obsm: mapping({ X_umap: dense(umap, [cells, 2]) }) };
+    obsm: mapping({ ...placed, X_pca: dense(Float32Array.from({ length: cells * components }, () => rng.unit()), [cells, components]) }),
+    extra: { varm: mapping({ PCs: dense(Float32Array.from({ length: genes * components }, () => rng.unit() - 0.5), [genes, components]) }), ...records },
+  } : { obsm: mapping(placed), extra: records };
   const reference = minimalAnnData({ nObs: cells, genes: ids, X: counts(), obs: { cell_type: categorical(Int8Array.from({ length: cells }, (_, cell) => cell % 4), ['a', 'b', 'c', 'd']) }, ...stored });
   return { reference: pickedFolder(reference, 'reference.zarr'), query: pickedFolder(minimalAnnData({ nObs: cells, genes: ids, X: counts() }), 'query.zarr') };
 }
@@ -680,8 +759,8 @@ async function mappedBytes(page, result) {
   };
   const { keys } = result.recipe;
   return {
-    labels: Array.from(specOfRead({ slot: 'obs', key: keys.labels, modality: null, role: 'final' }, await readElement(page, result.id, 'obs', keys.labels)).column.codes),
-    confidence: await read('obs', keys.confidence, 'column'),
+    labels: Array.from(specOfRead({ slot: 'obs', key: keys['labels.0'], modality: null, role: 'final' }, await readElement(page, result.id, 'obs', keys['labels.0'])).column.codes),
+    confidence: await read('obs', keys['confidence.0'], 'column'),
     projection: await read('obsm', keys.projection, 'array'),
     placement: await read('obsm', keys.placement, 'array'),
   };
@@ -693,7 +772,7 @@ for (const basis of [true, false]) {
     const references = referencesOf(t, { 'planted reference': { source: files.reference } });
     const page = await openComputePage(t, { source: files.query, references });
     page.dispatcher.setConfirmer(() => true);
-    const ran = await page.act(INGEST.action, { reference: 'planted reference', labels: 'cell_type', embedding: 'X_umap' });
+    const ran = await page.act(INGEST.action, { reference: 'planted reference', labels: ['cell_type'], embedding: 'X_umap' });
     const result = page.computed.value().results.find(each => each.id === ran.result);
     assert.equal(result.recipe.params.origin, basis ? 'stored' : 'computed');
     const first = await mappedBytes(page, result);
@@ -720,7 +799,7 @@ for (const kept of [true, false]) {
     const references = referencesOf(t, { 'planted reference': { source: files.reference } });
     const page = await openComputePage(t, { source: files.query, references });
     page.dispatcher.setConfirmer(() => true);
-    const params = { ...INGEST.options.defaults(), reference: 'planted reference', labels: 'cell_type', embedding: 'X_umap' };
+    const params = { ...INGEST.options.defaults(), reference: 'planted reference', labels: ['cell_type'], embedding: 'X_umap' };
     await page.act(INGEST.action, params);
     assert.equal(references.kept()?.title, 'planted reference', 'the page keeps the reference the run mapped onto');
     if (!kept) references.letGo();
@@ -738,6 +817,35 @@ for (const kept of [true, false]) {
   });
 }
 
+test('ingest planned onto a reference of two UMAPs and a t-SNE whose graph records its neighbours: each placement with the curve of the record its embedding\'s key names, the default curve on the t-SNE; Automatic\'s neighbours the graph\'s, else 15', async t => {
+  const number = value => array(Float64Array.of(value), { dtype: '<f8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
+  const integer = value => array(Int32Array.of(value), { dtype: '<i4', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
+  const curves = { umap: { a: 1.25, b: 0.75 }, umap_2: { a: 0.5, b: 1.5 } };
+  const curveRecord = ({ a, b }) => mapping({ params: mapping({ a: number(a), b: number(b) }) });
+  const recorded = 9;
+  const uns = mapping({
+    umap: curveRecord(curves.umap), umap_2: curveRecord(curves.umap_2),
+    tsne: mapping({ params: mapping({ perplexity: number(30) }) }),
+    neighbors: mapping({ params: mapping({ n_neighbors: integer(recorded) }) }),
+  });
+  const recipeOf = async (files, params) => {
+    const references = referencesOf(t, { 'planted reference': { source: files.reference } });
+    const page = await openComputePage(t, { source: files.query, references });
+    page.dispatcher.setConfirmer(() => true);
+    const ran = await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'planted reference', labels: ['cell_type'], ...params });
+    return page.computed.value().results.find(each => each.id === ran.result).recipe.params;
+  };
+  const files = plantedFiles({ embeddings: ['X_umap_2', 'X_tsne'], uns });
+  const fallback = umapCurve(1, 0.5);
+  for (const [embedding, curve] of [['X_umap', curves.umap], ['X_umap_2', curves.umap_2], ['X_tsne', fallback]]) {
+    const params = await recipeOf(files, { embedding });
+    assert.deepEqual({ a: params.a, b: params.b }, { a: curve.a, b: curve.b }, `the curve ${embedding} is placed with`);
+    assert.equal(params.n_neighbors, recorded, 'Automatic\'s neighbours: the graph\'s');
+  }
+  assert.equal((await recipeOf(files, { embedding: 'X_umap', n_neighbors: 5 })).n_neighbors, 5, 'neighbours given are taken');
+  assert.equal((await recipeOf(plantedFiles(), { embedding: 'X_umap' })).n_neighbors, INGEST_NEIGHBORS, 'a graph that records none: 15');
+});
+
 test('ingest made again from its recipe: its reference unreachable, it is not made, with the reason; another dataset under its name now, it is refused', async t => {
   const files = plantedFiles();
   let reachable = true;
@@ -753,7 +861,7 @@ test('ingest made again from its recipe: its reference unreachable, it is not ma
   };
   const page = await openComputePage(t, { source: files.query, references });
   page.dispatcher.setConfirmer(() => true);
-  const ran = await page.act(INGEST.action, { reference: 'planted reference', labels: 'cell_type', embedding: 'X_umap' });
+  const ran = await page.act(INGEST.action, { reference: 'planted reference', labels: ['cell_type'], embedding: 'X_umap' });
   await page.compute.queue.whenIdle();
   const record = (await keptCatalog(page.disk.environment).list()).find(each => each.id === ran.result);
   await page.computed.remove([]);
@@ -782,9 +890,9 @@ test('a result made because a read asks for its values (a session opened) asks a
     if (question.confirm !== null) asked.push([question.meta.origin, question.confirm]);
     return answer(question);
   });
-  const ran = await page.act(INGEST.action, { reference: address, labels: 'cell_type', embedding: 'X_umap' });
+  const ran = await page.act(INGEST.action, { reference: address, labels: ['cell_type'], embedding: 'X_umap' });
   const result = page.computed.value().results.find(each => each.id === ran.result);
-  const labels = result.recipe.keys.labels;
+  const labels = result.recipe.keys['labels.0'];
   // Its values gone from this browser, as in a session opened in another tab: the state names it, not made.
   const notMade = async () => {
     await page.compute.queue.whenIdle();
@@ -858,7 +966,7 @@ test('a reference named by a signed link is kept as its public form: the step, i
     return true;
   });
   // The person's own run of a link they named is not asked about it.
-  const ran = await page.act(INGEST.action, { reference: signed, labels: 'cell_type', embedding: 'X_umap' });
+  const ran = await page.act(INGEST.action, { reference: signed, labels: ['cell_type'], embedding: 'X_umap' });
   assert.deepEqual(asked, []);
   assert.equal(references.acquired.at(-1).params.reference, signed, 'the run reads through the link as given');
   const step = page.history.active.steps.get(page.history.active.headId);
@@ -894,7 +1002,7 @@ test('a recipe naming a link this tab was never given with its key (a session fi
   const planted = { [kept]: { source: files.reference, link } };
   const references = referencesOf(t, planted);
   const page = await openComputePage(t, { source: files.query, references });
-  const ran = await page.act(INGEST.action, { reference: kept, labels: 'cell_type', embedding: 'X_umap' });
+  const ran = await page.act(INGEST.action, { reference: kept, labels: ['cell_type'], embedding: 'X_umap' });
   const result = page.computed.value().results.find(each => each.id === ran.result);
   assert.equal(result.recipe.params.reference, kept);
   delete planted[kept];
@@ -939,7 +1047,7 @@ test('a reference opens on its run\'s place in the queue: the person\'s Stop sto
     if (question.detail !== null) questions.push(question);
     return answer(question);
   });
-  const params = { reference: 'planted reference', labels: 'cell_type', embedding: 'X_umap' };
+  const params = { reference: 'planted reference', labels: ['cell_type'], embedding: 'X_umap' };
 
   // The person's run, its reference opening: its row is in the queue, and Stop stops the opening.
   let entered;
@@ -984,7 +1092,7 @@ test('a reference opens on its run\'s place in the queue: the person\'s Stop sto
   await page.history.redo();
   questions.length = 0;
   answer = question => question.detail !== `It ${wholeDownloadWhat(whole)}.`;
-  const name = `obs/${page.computed.value().results.find(each => each.id === ran.result).recipe.keys.labels}`;
+  const name = `obs/${page.computed.value().results.find(each => each.id === ran.result).recipe.keys['labels.0']}`;
   await assert.rejects(page.dispatcher.dispatch('compute.make', { result: name }, agent), error => error instanceof ActionRefused && error.code === 'declined');
   assert.deepEqual(questions.map(question => [question.meta.origin, question.confirm, question.detail]), [['agent', 'large-download', `It ${wholeDownloadWhat(whole)}.`]]);
   assert.equal(openings.at(-1).downloaded, false);
@@ -1029,10 +1137,10 @@ test('a result made again from its recipe opens its reference as a run does: an 
     return true;
   });
   // The person's run: no question.
-  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: address, labels: 'cell_type', embedding: false });
+  await page.act(INGEST.action, { ...INGEST.options.defaults(), reference: address, labels: ['cell_type'], embedding: false });
   assert.deepEqual(asked, []);
   const result = page.computed.value().results.find(each => each.method === INGEST.id);
-  const name = `obs/${result.recipe.keys.labels}`;
+  const name = `obs/${result.recipe.keys['labels.0']}`;
   // Its values removed for room: listed as not made.
   const notMade = async () => {
     await page.compute.queue.whenIdle();

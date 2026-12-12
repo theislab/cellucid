@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 import { resolveBrowserTestPorts } from './scripts/browser-test-ports.mjs';
 import { BROWSER_ALONE_TAG, smokeSpecs } from './scripts/test-suites.mjs';
-import { runOutputDir } from './tests/browser/helpers/run-results.mjs';
+import { runOutputDir, webkitEnvironment } from './tests/browser/helpers/run-results.mjs';
 
 // The server this config launches reads the same environment, so both halves of
 // a run agree on the address without the port appearing twice.
@@ -122,6 +122,8 @@ export default defineConfig({
   // (`tests/browser/helpers/run-results.mjs`). Under the git-ignored
   // test-results tree.
   outputDir: runOutputDir(port),
+  // It also gives the run a scratch folder of its own, the workers' TMPDIR,
+  // removed when the run ends (`run-results.mjs`).
   globalSetup: './tests/browser/helpers/run-results.mjs',
   expect: {
     timeout: 60_000,
@@ -165,7 +167,8 @@ export default defineConfig({
     {
       name: 'webkit',
       ...ofSet('webkit'),
-      use: { ...devices['Desktop Safari'] },
+      // Its website data in the run's scratch folder (`webkitEnvironment`).
+      use: { ...devices['Desktop Safari'], launchOptions: { env: webkitEnvironment() } },
     },
   ],
   webServer: {

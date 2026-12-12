@@ -49,17 +49,19 @@ import {
   rateOn, unitReadOf, workOf,
 } from '../assets/js/numerics/program.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
+import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
+import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
 import { SharesMade } from '../assets/js/numerics/engine/share.js';
 import { below, draw, fmix32, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
 import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { assertSameRun, compareProgram } from './helpers/compare-program.mjs';
 import { promiseJobsRun, stallingFill } from './helpers/engine-events.mjs';
-import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
+import { runChainOnGang, runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import {
-  TOY_CHUNKS, TOY_DOUBLING, TOY_FLOAT_COUNTER, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_KERNELS, TOY_KERNELS_WASM, TOY_OWNED_LATE, TOY_PASS, TOY_RANKS, TOY_READS,
-  TOY_ROUNDS, TOY_ROWS_IN, TOY_ROWS_OUT, TOY_SHORT_SENDS, TOY_TRAVERSALS, TOY_TWO_CALLS, TOY_WIDTHS,
-  toyDoubling, toyRowsCut, toyKernelsTwin, toyMatrix, valueBlocks,
+  TOY_CHUNKS, TOY_DOUBLING, TOY_FLOAT_COUNTER, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_KERNELS, TOY_KERNELS_WASM, TOY_OWNED_LATE, TOY_PAIR, TOY_PAIR_LATE, TOY_PASS, TOY_RANKS, TOY_READS,
+  TOY_ROUNDS, TOY_ROWS_IN, TOY_ROWS_OUT, TOY_SHORT_SENDS, TOY_TRAVERSALS, TOY_TWO_CALLS, TOY_WIDTHS, TOY_GRAPH, TOY_GRAPH_SUM, TOY_GRAPH_SUM_WHOLE,
+  toyDoubling, toyGraphOf, toyRowsCut, toyKernelsTwin, toyMatrix, valueBlocks,
 } from './helpers/toy-programs.mjs';
 
 let gang;
@@ -1308,6 +1310,20 @@ test('a planner that tries a chain again on handed-over buffers makes each strea
   assert.equal(made.made.size, kept + 2, 'another gang, another shape: made for each');
 });
 
+test('a phase the run calls no times reads none of a stream handed over: totals that sum no gene hold less of each block than totals that sum some', () => {
+  const given = MATRIX_TOTALS.examples[0].inputs(makeStream(1));
+  for (const orientation of [0, 1]) {
+    const X = given.X.cut({ orientation });
+    const held = genes => {
+      const plan = planChain([{ program: MATRIX_TOTALS, params: {}, inputLengths: { scopeRow: 0, genes: genes.length }, streams: { X: { ...X, slots: STREAM_SLOTS } } }], { transport: 'handed', workers: 3 });
+      return plan.steps[0].streamBytes.X;
+    };
+    const none = held(new Int32Array(0));
+    const some = held(given.genes);
+    assert.ok(none < some, `${orientation === 1 ? 'by genes' : 'by rows'}: summing no gene holds ${none} bytes of the stream, summing two ${some}`);
+  }
+});
+
 test('a stream whose phases say nothing of what their units read reaches every member whole on handed-over buffers, and the first member alone on shared memory', async () => {
   const X = valueBlocks([1, 2, 3, 4, 5, 6, 7, 8.5], 3);
   const each = runInline(TOY_TRAVERSALS, { params: {}, inputs: { X } });
@@ -1395,6 +1411,67 @@ test('owned state rewritten after its gather gives other bytes on handed-over bu
     },
   });
   assert.throws(() => runInline(stray, { params: {}, inputs, guard: true }), /its own part/);
+});
+
+test('a pair read after its other was written gives other bytes guarded and on handed-over buffers; a pair is declared and written as it says', async () => {
+  const example = TOY_PAIR_LATE.examples[0];
+  const inputs = example.inputs(makeStream(1));
+  const plain = runInline(TOY_PAIR_LATE, { params: example.params, inputs });
+  assertSameRun(plain, await runOnGang(gang, TOY_PAIR_LATE, { params: example.params, inputs, members: 3, transport: 'shared' }), 'shared');
+  // Guarded, what a member holds no longer is poisoned; handed over, a member holds the other's own parts only.
+  assert.notDeepEqual([...runInline(TOY_PAIR_LATE, { params: example.params, inputs, guard: true }).outputs.out], [...plain.outputs.out], 'guarded');
+  const handed = await runOnGang(gang, TOY_PAIR_LATE, { params: example.params, inputs, members: 3, transport: 'handed' });
+  assert.notDeepEqual([...handed.outputs.out], [...plain.outputs.out], 'handed over');
+
+  const { start, round, finish } = TOY_PAIR.phases;
+  const declared = (buffers, roundPhase = {}, parts = {}) => defineProgram({
+    ...TOY_PAIR,
+    id: 'probe',
+    ...parts,
+    buffers: S => ({ ...TOY_PAIR.buffers(S), ...buffers(S) }),
+    phases: {
+      start: { units: start.units, scratch: start.scratch, run: start.run, sends: start.sends, writes: start.writes },
+      round: { units: round.units, scratch: round.scratch, run: round.run, sends: round.sends, writes: round.writes, partial: 1, ...roundPhase },
+      finish: { units: finish.units, scratch: finish.scratch, run: finish.run, sends: finish.sends, writes: finish.writes },
+    },
+  });
+  const params = TOY_PAIR.examples[0].params;
+  const pairInputs = TOY_PAIR.examples[0].inputs(makeStream(1));
+  const shaped = toy => buffersOf(toy, shapeOf(toy, params, inputLengthsOf(pairInputs)));
+  assert.doesNotThrow(() => shaped(declared(() => ({}))));
+  refusedNaming(() => shaped(declared(S => ({ B: { type: 'f64', length: 2 * S.n, role: 'state' } }))), "'A'");
+  refusedNaming(() => shaped(declared(S => ({ B: { type: 'f32', length: 2 * S.n, role: 'state', pair: { with: 'A', part: 10 } } }))), 'the same type');
+  refusedNaming(() => shaped(declared(S => ({ B: { type: 'f64', length: 2 * S.n, role: 'output', pair: { with: 'A', part: 10 } } }))), 'state');
+  refusedNaming(() => shaped(declared(() => ({ C: { type: 'f64', length: 2, role: 'state', over: 'A' } }))), 'over');
+  refusedNaming(() => shaped(declared(() => ({}), {}, { wasm: true })), 'WebAssembly');
+  // A unit writes its own part, of a phase of a unit a part and no weight.
+  const run = toy => runInline(toy, { params, inputs: pairInputs, guard: true });
+  assert.throws(() => run(declared(() => ({}), { writes: (S, a, u, P, into) => into.write(a[0] % 2 === 0 ? 'B' : 'A', 10 * u, 10 * u + 12) })), /its own part/);
+  assert.throws(() => run(declared(() => ({}), { weight: () => 1 })), /no weight/);
+  assert.throws(() => run(declared(() => ({}), { units: S => S.units + 1 })), /a unit a part/);
+  assert.throws(() => run(declared(() => ({}), { writes: (S, a, u, P, into) => into.write(u === 1 ? 'A' : 'B', 10 * u, Math.min(2 * S.n, 10 * u + 10)) })), /one of a pair at most/);
+});
+
+test('handed over, a member holds the pair\'s partner as its own parts only: the parts are the buffer once, and the plan counts each member\'s arena', () => {
+  const example = TOY_PAIR.examples[0];
+  const { arrays } = splitInputs(TOY_PAIR, example.inputs(makeStream(1)));
+  for (const workers of [1, 3, 8]) {
+    const handed = planChain([{ program: TOY_PAIR, params: example.params, inputLengths: inputLengthsOf(arrays) }], { transport: 'handed', workers });
+    const shared = planChain([{ program: TOY_PAIR, params: example.params, inputLengths: inputLengthsOf(arrays) }], { transport: 'shared', workers });
+    const [step] = handed.steps;
+    const { B } = step.specs;
+    const window = step.layout.windows.B;
+    assert.equal(window.with, 'A', `${workers}: the one declared first is held whole`);
+    assert.equal(window.length.reduce((sum, length) => sum + length, 0), B.length, `${workers}: the members' parts are the buffer once`);
+    window.first.forEach((first, m) => assert.equal(first, m === 0 ? 0 : window.first[m - 1] + window.length[m - 1], `${workers}: member ${m}'s parts follow member ${m - 1}'s`));
+    // Each member's arena is the rest of the layout and its own parts of the partner.
+    const rest = step.layout.arenas.map((bytes, m) => bytes - window.length[m] * B.Type.BYTES_PER_ELEMENT);
+    assert.ok(rest.every(bytes => bytes - rest[0] < 16 && rest[0] - bytes < 16), `${workers}: the arenas differ by the parts alone (${JSON.stringify(step.layout.arenas)})`);
+    assert.equal(handed.heldBytes - step.layout.arenas.reduce((sum, bytes) => sum + bytes, 0), Math.max(step.meshBytes + step.callBytes + step.feedBytes + step.scratchBytes), `${workers}: the plan counts each member's arena`);
+    // Shared memory and one thread lay both out whole, as before.
+    assert.deepEqual(shared.steps[0].layout.windows, {}, `${workers}: no parts on shared memory`);
+    assert.equal(shared.steps[0].layout.arenas, null);
+  }
 });
 
 test('a JavaScript program\'s arena past the buffer the engine grants lies in a WebAssembly memory, with the same bytes', t => {
@@ -1575,5 +1652,95 @@ test('an output stream\'s rows are the same held and spilled, and so is a stream
     }
   } finally {
     await wide.close();
+  }
+});
+
+test('a buffer held by rows is declared as it says: an input or an output, by row pointers of its role held whole, read by phases that say their rows', () => {
+  const graph = (buffers = {}, phase = {}, parts = {}) => program({
+    shape: () => ({ n: 8 }),
+    buffers: S => ({
+      ptr: { type: 'i32', length: S.n + 1, role: 'input' },
+      cols: { type: 'i32', length: 4 * S.n, role: 'input', held: { entries: 'ptr' } },
+      out: { type: 'i32', length: S.n, role: 'output' },
+      ...buffers,
+    }),
+    ...parts,
+  }, { rows: (S, u) => [2 * u, 2 * u + 2], ...phase });
+  const shaped = toy => buffersOf(toy, shapeOf(toy, {}, { ptr: 9, cols: 32 }));
+  assert.doesNotThrow(() => shaped(graph()));
+  refusedNaming(() => shaped(graph({ cols: { type: 'i32', length: 32, role: 'state', held: { entries: 'ptr' } } })), 'an input or an output');
+  refusedNaming(() => shaped(graph({ cols: { type: 'i32', length: 32, role: 'input', held: { entries: 'out' } } })), 'row pointers');
+  refusedNaming(() => shaped(graph({ ptr: { type: 'f32', length: 9, role: 'input' } })), 'row pointers');
+  refusedNaming(() => shaped(graph({ cols: { type: 'i32', length: 32, role: 'input', held: { entries: 'ptr', by: 2 } } })), 'held is { entries }');
+  refusedNaming(() => shaped(graph({}, { rows: undefined })), 'no phase says');
+  refusedNaming(() => shaped(graph({}, {}, { wasm: true })), 'WebAssembly');
+  refusedNaming(() => graph({}, { weight: () => 1 }), 'no weight');
+  refusedNaming(() => graph({}, { rows: 3 }), 'rows');
+});
+
+test('a graph held by rows: each member holds its own rows\' entries, fed, from the arena or from the members that wrote them, with the same bytes as one thread; one read from entry 0 gives other bytes guarded and handed over; the plan counts it beside the arenas', async () => {
+  const inputs = toyGraphOf(500, 6, 11);
+  const plain = runInline(TOY_GRAPH_SUM, { params: {}, inputs });
+  assertSameRun(plain, runInline(TOY_GRAPH_SUM, { params: {}, inputs, guard: true }), 'guarded');
+  // Read from entry 0: whole, the same; guarded and handed over, each unit and member holds its own rows' entries only.
+  const whole = runInline(TOY_GRAPH_SUM_WHOLE, { params: {}, inputs });
+  assertSameRun(plain, whole, 'whole');
+  assert.notEqual(runInline(TOY_GRAPH_SUM_WHOLE, { params: {}, inputs, guard: true }).summary.total, plain.summary.total, 'guarded');
+  assert.notEqual((await runOnGang(gang, TOY_GRAPH_SUM_WHOLE, { params: {}, inputs, members: 3, transport: 'handed' })).summary.total, plain.summary.total, 'handed over');
+  assertSameRun(plain, await runOnGang(gang, TOY_GRAPH_SUM_WHOLE, { params: {}, inputs, members: 3, transport: 'shared' }), 'shared');
+
+  const written = { program: TOY_GRAPH, params: { n: 500, degree: 6, spare: 11 }, inputLengths: {}, links: {} };
+  const linked = { indptr: { step: 0, output: 'indptr' }, indices: { step: 0, output: 'indices' }, data: { step: 0, output: 'data' } };
+  const sumOf = { program: TOY_GRAPH_SUM, params: {}, inputLengths: {}, links: linked };
+  const chains = {
+    // The reader's rows lie apart from the writer's: the members send each other theirs.
+    exchanged: [written, sumOf],
+    // A second reader reads the columns anywhere: they are whole in member 0's arena, which sends each member its rows;
+    // the weights, read by rows alone, the members send each other.
+    linked: [written, { program: GRAPH_ORDER, params: {}, inputLengths: { selfWeight: 0 }, links: { indptr: linked.indptr, indices: linked.indices } }, sumOf],
+  };
+  for (const [name, steps] of Object.entries(chains)) {
+    const last = steps.length - 1;
+    for (const transport of ['shared', 'handed']) {
+      for (const workers of [1, 2, 3]) {
+        const where = `${name}, ${workers} workers ${transport}`;
+        gang.fromNowInFlight();
+        const run = await runChainOnGang(gang, steps, { transport, workers, reads: steps.map((_, at) => (at === last ? ['sums'] : [])) });
+        assertSameRun(plain, { summary: run.summaries[last], outputs: run.outputs[last] }, where);
+        const step = run.plan.steps[last];
+        const sources = Object.values(step.held).map(buffer => buffer.source);
+        if (transport === 'shared' || workers === 1) assert.deepEqual(sources, [], `${where}: whole in the arenas`);
+        else {
+          assert.deepEqual(sources, name === 'exchanged' ? ['exchanged', 'exchanged'] : ['linked', 'exchanged'], `${where}: held by rows`);
+          assert.deepEqual(Object.keys(run.plan.steps[0].held), name === 'exchanged' ? ['indices', 'data'] : ['data'], `${where}: the writer holds an output by rows where only a reader by rows reads it`);
+          // Out of the arenas, counted beside them: what the members held is no more than the plan counts.
+          assert.equal(step.layout.at.indices, undefined, `${where}: in no arena`);
+          run.held.forEach((held, at) => assert.ok(held.rows > 0 && held.rows <= run.plan.steps[at].heldBytes, `${where}, step ${at}: held by rows ${held.rows} bytes, ${run.plan.steps[at].heldBytes} counted`));
+        }
+        assert.ok(gang.fedInFlight().most <= Math.max(...run.plan.steps.map(each => each.feedBytes)), `${where}: the pieces between members, ${gang.fedInFlight().most} bytes, against what the plan counts`);
+      }
+    }
+  }
+  // A single run on handed-over buffers holds its fed input by rows, member 0 its whole until each member has its rows.
+  for (const members of [2, 3]) {
+    const fed = await runOnGang(gang, TOY_GRAPH_SUM, { params: {}, inputs, members, transport: 'handed' });
+    assertSameRun(plain, fed, `fed, ${members} members`);
+    const entries = inputs.indices.byteLength + inputs.data.byteLength;
+    assert.ok(fed.held.rows >= entries && fed.held.rows <= 2 * entries, `fed, ${members} members: held by rows ${fed.held.rows} bytes, the entries ${entries}`);
+  }
+});
+
+test('an input member 0 sends down the gang has no more pieces under way at once than the plan counts, whatever its size', async () => {
+  // A graph of 16 MB of entries made by one step and read anywhere by the next, which every member holds whole.
+  const steps = [
+    { program: TOY_GRAPH, params: { n: 40_000, degree: 100, spare: 0 }, inputLengths: {}, links: {} },
+    { program: GRAPH_ORDER, params: {}, inputLengths: { selfWeight: 0 }, links: { indptr: { step: 0, output: 'indptr' }, indices: { step: 0, output: 'indices' } } },
+  ];
+  for (const workers of [2, 3]) {
+    let most = 0;
+    const run = await runChainOnGang(gang, steps, { transport: 'handed', workers, before: () => gang.fromNowInFlight(), after: at => { if (at === 1) most = gang.fedInFlight().most; } });
+    const linked = run.plan.steps[1].specs.indices.bytes;
+    assert.ok(most > 0 && most <= run.plan.steps[1].feedBytes, `${workers} workers: ${most} bytes of the linked input under way at once, ${run.plan.steps[1].feedBytes} counted (the input: ${linked})`);
+    assert.ok(run.plan.steps[1].feedBytes < linked, `${workers} workers: the plan counts a window of pieces, not the input`);
   }
 });

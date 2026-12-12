@@ -30,6 +30,7 @@ import {
 } from '../assets/js/app/ui/components/info-tips.js';
 
 import { methodTips } from '../assets/js/app/compute/methods/index.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const indexHtml = await readFile(path.join(ROOT, 'index.html'), 'utf8');
@@ -73,25 +74,26 @@ test('every tip the interface names is in the registry, and every entry is used'
 });
 
 test('every static info button opens a registry tip, with no inline copy', () => {
-  const buttons = [...indexHtml.matchAll(/<button\b[^>]*class="info-btn"[^>]*>/g)].map(match => match[0]);
+  const page = parsePage(indexHtml);
+  const buttons = page.querySelectorAll('button.info-btn');
   assert.ok(buttons.length >= 35);
   const live = [];
   for (const button of buttons) {
-    const controls = /aria-controls="([^"]+)"/.exec(button)?.[1];
-    assert.ok(controls, `${button} names its popover`);
+    const controls = button.getAttribute('aria-controls');
+    assert.ok(controls, `#${button.id} names its popover`);
     // Empty, but for the live lines its component keeps current (how a
     // setting was chosen, what a tool needs first).
-    const popover = new RegExp(
-      `<div id="${controls}" class="info-tooltip"[^>]*data-info-tip="[^"]+"[^>]*hidden>`
-      + '((?:<p id="[a-z0-9-]+" class="info-tip-now" data-info-tip-live></p>)*)</div>'
-    ).exec(indexHtml);
-    assert.ok(popover, `#${controls} is an empty popover that names its registry tip`);
-    for (const [, liveId] of popover[1].matchAll(/id="([^"]+)"/g)) {
-      live.push(liveId);
+    const popover = page.getElementById(controls);
+    assert.ok(popover !== null && popover.matches('div.info-tooltip[data-info-tip]') && popover.hidden && popover.getAttribute('data-info-tip') !== '',
+      `#${controls} is a hidden popover that names its registry tip`);
+    assert.equal(popover.textContent.trim(), '', `#${controls} holds no copy of its own`);
+    for (const line of popover.children) {
+      assert.ok(line.matches('p.info-tip-now[data-info-tip-live]') && line.children.length === 0, `#${controls}: #${line.id} is a live line`);
+      live.push(line.id);
     }
   }
   assert.deepEqual(live.sort(), ['color-by-unlisted', 'empty-view-notes', 'highlight-tool-hint', 'hp-antialias-status', 'hp-performance-status']);
-  assert.doesNotMatch(indexHtml, /info-tooltip-content|info-step/, 'tip text lives in the registry only');
+  assert.deepEqual(page.querySelectorAll('.info-tooltip-content, .info-step'), [], 'tip text lives in the registry only');
 });
 
 test('every tip has a title, a body and docs links named by their target', () => {
@@ -168,6 +170,7 @@ const PINNED_LINKS = [
   'd_fields_coloring_legends/08_cell_info#what-the-card-shows',
   'c_core_interactions/03_render_modes_points_vs_volumetric_smoke#choose-the-representation-before-tuning-it',
   'c_core_interactions/03_render_modes_points_vs_volumetric_smoke#points-mode',
+  'c_core_interactions/03_render_modes_points_vs_volumetric_smoke#density-ink',
   'c_core_interactions/03_render_modes_points_vs_volumetric_smoke#smoke-controls-exact-current-inventory',
   'c_core_interactions/03_render_modes_points_vs_volumetric_smoke#what-is-rebuilt-and-when',
   'c_core_interactions/03_render_modes_points_vs_volumetric_smoke#what-the-smoke-cloud-shows',

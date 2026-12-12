@@ -125,6 +125,14 @@ export function domainDescription(id) {
 }
 
 /**
+ * A domain's owner: what `createDomainRegistry` documents, member by member.
+ *
+ * @typedef {{capture: Function, restore: Function, settle?: Function, describe?: Function,
+ *   canonical?: Function, absent?: Function, partRead?: Function, partMade?: Function, part?: Function,
+ *   named?: boolean, holds?: Function}} DomainOwner
+ */
+
+/**
  * The registry the page fills at startup: one owner per domain.
  *
  * An owner whose values carry generated parts (ids from a counter that is
@@ -198,8 +206,8 @@ export function domainDescription(id) {
  * something its owner has already let go. Between the two, `capture()`
  * answers the value put back.
  * @returns {{
- *   provide: (id: string, owner: {capture: Function, restore: Function, settle?: Function, describe?: Function, canonical?: Function, absent?: Function, partRead?: Function, partMade?: Function, part?: Function}) => () => void,
- *   owner: (id: string) => {capture: Function, restore: Function, settle?: Function, describe?: Function, canonical?: Function, absent?: Function, partRead?: Function, partMade?: Function, part?: Function},
+ *   provide: (id: string, owner: DomainOwner) => () => void,
+ *   owner: (id: string) => DomainOwner,
  *   has: (id: string) => boolean,
  *   settle: (ids: Iterable<string>) => Promise<void>,
  *   missing: () => string[],

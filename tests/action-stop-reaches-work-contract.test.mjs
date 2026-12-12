@@ -10,17 +10,25 @@
  *   or its coordinates, it throws why at once and publishes nothing;
  * - a field copied (`duplicateField`, under `field.duplicate`): stopped
  *   while its source field is read, nothing is made;
- * - a kept view given a branch's state (`view.keep` with `branch`): the
- *   per-view domains' restores get the action's signal;
  * - the history report's pictures (`history.report`): stopped, no further
  *   step is shown, the jump under way ends and the step shown before comes
  *   back before the report ends as a cancellation.
+ *
+ * That each action hands its own signal to these is held where the action
+ * is driven: the embedding actions in `representation-controls-contract`,
+ * `view.keep` with a branch in `view-controls-owner-derivation-contract`,
+ * `history.saved.open` in `dataset-open-action`, `history-dataset-histories`
+ * and `session-dataset-source-contract`, and on the page itself (the copy in
+ * `browser/actions-fields.spec`, the report in
+ * `browser/agent-person-features.spec`, the saved state's restore in
+ * `browser/agent-chat-history-trackers.spec`).
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 import { DataStateViewMethods } from '../assets/js/app/state/managers/view-manager.js';
+import { DataStateMappingMethods } from '../assets/js/app/state/managers/mapping-manager.js';
+import { createViewsDomain } from '../assets/js/app/state/domains/views.js';
 import { FieldOverlayPublicMethods } from '../assets/js/app/state/managers/field/overlay-public.js';
 import { createHistorySharing } from '../assets/js/app/ui/modules/state/share.js';
 import { abortReason, cancelled, onAbort } from '../assets/js/utils/abort.js';
@@ -34,8 +42,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-const source = path => readFileSync(new URL(`../assets/js/${path}`, import.meta.url), 'utf8');
-
 /** A 2-cell page whose live view shows `2d`; `3d`'s coordinates arrive when `positions` resolves. */
 function representationState(positions) {
   const published = [];
@@ -46,11 +52,18 @@ function representationState(positions) {
     getPositions: () => positions,
     getViewLayout: id => viewLayouts.get(id),
     getDefaultLayout: level => (level === 3 ? '3d' : '2d'),
+    getOpeningLayout: level => (level === 3 ? '3d' : '2d'),
+    getEnabledLayoutsForDimension: level => Object.keys(layouts).filter(key => layouts[key] === level).map(layoutKey => ({ layoutKey })),
+    resolveRepresentation: ref => (ref.columns.length === 3 ? '3d' : '2d'),
+    viewLayouts,
     isEnabled: () => true,
     pinLayout: () => () => {},
     setViewLayout: (id, key) => { published.push(['layout', id, key]); viewLayouts.set(id, key); },
   };
   const state = Object.assign(Object.create(DataStateViewMethods.prototype), {
+    // An embedding named by its key (the representation picker's, an action's) is the mapping's to show.
+    setViewEmbeddingRef: DataStateMappingMethods.prototype.setViewEmbeddingRef,
+    _unusableEmbeddings: new Map(),
     activeViewId: 'live',
     centroidColors: null,
     centroidLabels: [],
@@ -98,16 +111,73 @@ test('a view\'s embedding stopped while its coordinates are read ends at once an
   await assert.rejects(state.setViewRepresentation('live', '2d', { followsDefault: true, signal: 'stop' }), /exactly one boolean "followsDefault"/);
 });
 
-test('every embedding change of an action or a restore passes its signal down to the coordinates', () => {
-  const controls = source('app/ui/modules/representation-controls.js');
-  for (const call of ['setViewEmbeddingRef(viewId, embedding, { signal })', 'showDefaultRepresentation(viewId, dimension, { signal })', 'cycleRepresentation(viewId, dimension, { signal })']) {
-    assert.ok(controls.includes(call), call);
+test('every embedding change of the state, stopped while it waits for its turn or its coordinates, ends at once and publishes nothing', async () => {
+  // What the representation picker and its actions call (`representation-controls-contract` holds that each action
+  // gives its own signal): an embedding named by its key, a dimension's default, and the next one of a dimension.
+  const changes = [
+    ['an embedding by its key', (state, signal) => state.setViewEmbeddingRef('live', { key: 'X_umap_3d', columns: [0, 1, 2] }, { signal })],
+    ['a dimension\'s default', (state, signal) => state.showDefaultRepresentation('live', 3, { signal })],
+    ['the next of a dimension', (state, signal) => state.cycleRepresentation('live', 3, { signal })],
+  ];
+  for (const [what, change] of changes) {
+    const coordinates = deferred();
+    const { state, published, viewLayouts } = representationState(coordinates.promise);
+    const stop = new AbortController();
+    const changing = change(state, stop.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    const reason = STOP();
+    stop.abort(reason);
+    assert.equal((await outcomeOf(changing)).error, reason, `${what}: ends as the stop says`);
+    assert.deepEqual(published, [], `${what}: nothing published`);
+    assert.equal(viewLayouts.get('live'), '2d', what);
   }
-  assert.ok(source('app/state/domains/views.js').includes('{ followsDefault: wanted.followsDefault, signal });'), 'the views domain\'s restore passes its signal');
-  const manager = source('app/state/managers/view-manager.js');
-  assert.match(manager, /await awaitWithSignal\(this\._dimensionChangeLock, signal\)/);
-  assert.match(manager, /await awaitWithSignal\(dimensionManager\.getPositions\(nextLayoutKey\), signal\)/);
-  assert.match(source('app/state/managers/mapping-manager.js'), /setViewEmbedding\(viewId, ref, \{ signal \}\)/);
+  // Waiting for its turn behind a change that reads its coordinates, a stopped change ends at once; the first goes on.
+  const coordinates = deferred();
+  const { state, viewLayouts } = representationState(coordinates.promise);
+  const first = state.setViewRepresentation('live', '3d', { followsDefault: true });
+  await new Promise(resolve => setImmediate(resolve));
+  const stop = new AbortController();
+  const waiting = state.setViewRepresentation('live', '2d', { followsDefault: true, signal: stop.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  const reason = STOP();
+  stop.abort(reason);
+  assert.equal((await outcomeOf(waiting)).error, reason, 'stopped while it waits for its turn');
+  coordinates.resolve(new Float32Array(6));
+  await first;
+  assert.equal(viewLayouts.get('live'), '3d', 'the change ahead of it is made');
+});
+
+test('a views restore hands its signal to each view\'s embedding: stopped while one is shown, it ends as the stop says', async () => {
+  // A history move's restore of the views domain (its Stop): one view whose embedding changes from 2d to 3d.
+  const given = [];
+  const state = {
+    getActiveViewId: () => 'live',
+    setActiveView: () => {},
+    viewContexts: new Map([['live', { followsDefault: true }]]),
+    viewFollowsDefault: () => true,
+    getViewLayoutKey: () => '2d',
+    dimensionManager: { viewLayouts: new Map([['live', '2d']]), getLayout: () => ({ provenance: null }) },
+    setViewRepresentation: (id, layoutKey, { signal }) => {
+      given.push([id, layoutKey, signal]);
+      return new Promise((_resolve, reject) => onAbort(signal, () => reject(abortReason(signal))));
+    },
+  };
+  const viewer = {
+    getSnapshotViews: () => [],
+    getViewLayout: () => ({ mode: 'single', liveViewHidden: false }),
+    getCentroidFlags: () => ({ points: false, labels: false }),
+    getViewName: () => null,
+    getCamerasLocked: () => false,
+  };
+  const views = createViewsDomain({ state, viewer, refreshUi: () => {} });
+  const wanted = { ...views.capture(), views: [{ embedding: { layout: '3d' }, followsDefault: true, centroids: { points: false, labels: false } }] };
+  const stop = new AbortController();
+  const restoring = views.restore(wanted, { signal: stop.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(given.map(([id, layoutKey, signal]) => [id, layoutKey, signal === stop.signal]), [['live', '3d', true]]);
+  const reason = STOP();
+  stop.abort(reason);
+  assert.equal((await outcomeOf(restoring)).error, reason);
 });
 
 test('a field copy stopped while its source field is read makes nothing', async () => {
@@ -137,17 +207,6 @@ test('a field copy stopped while its source field is read makes nothing', async 
   assert.equal(outcome.error, reason);
   assert.equal(made, 0);
   assert.equal(state.obsData.fields.length, 1);
-  // The action gives it its signal.
-  assert.match(source('app/ui/modules/field-selector.js'), /duplicateField\(target\.source, target\.index, name === undefined \? \{ signal \} : \{ newKey: name, signal \}\)/);
-});
-
-test('a kept view given a branch\'s state restores it under the action\'s signal', () => {
-  const views = source('app/ui/modules/view-controls.js');
-  assert.match(views, /actions\.provide\('view\.keep', async \(\{ branch, name \}, \{ signal \}\) =>/);
-  assert.match(views, /await showBranchIn\(keptId, branch, signal\)/);
-  const body = views.slice(views.indexOf('async function showBranchIn('), views.indexOf('function clearViews('));
-  assert.match(body, /owner\.restore\([^;]*\{ signal \}\)/);
-  assert.doesNotMatch(body, /signal: null/);
 });
 
 /** A tracker shown at s3 (s0 → s1 → s2 → s3); `jump` moves its head, and the jump to s2 holds until its signal aborts. */
@@ -201,26 +260,4 @@ test('a report stopped while it shows a step for a picture ends at once and come
   assert.deepEqual(jumps, [['s1', true], ['s2', true], ['s3', false]], 'no further step; the step shown before comes back, whatever stopped');
   assert.deepEqual(pictured, ['s1']);
   assert.equal(tracker.headId, 's3');
-  // The action gives the report its signal, and the panel gives a jump its caller's.
-  const panel = source('app/ui/modules/state/index.js');
-  assert.match(panel, /provide\('history\.report', \(params, \{ confirm, signal, meta \}\) => reportAction\(params, confirm, signal, meta\?\.summariesOnly === true\)\)/);
-  assert.match(panel, /sharing\.report\(\{ pictures: choice, signal, withheld: as === 'text' && summariesOnly \}\)/);
-  assert.match(panel, /jump: \(stepId, how\) => actions\.act\('history\.jump', \{ step: stepId \}, how\)/);
-});
-
-test('a saved state opened by an agent restores its history under the action\'s signal', () => {
-  // `history.saved.open`: the opening is cancelled by its Stop (`asAgentOpening`), and the history's
-  // restore after it hears the same signal down to `SessionSerializer.loadSavedHistory` (`_runOwnedRestore`).
-  assert.match(source('app/ui/modules/dataset-open-action.js'), /await store\.open\(id, \{ heavy, signal \}\)/);
-  const histories = source('app/history/dataset-history.js');
-  assert.match(histories, /open: \(id, \{ heavy = null, signal = null \} = \{\}\) => openFromList\(id, \{ heavy, signal \}\)/);
-  assert.match(histories, /async loadSaved\(source, \{ heavy = null, signal = null \} = \{\}\)/);
-  assert.match(histories, /loadSavedHistory\(\(\) => Promise\.resolve\(source\), \{ label: 'Saved state', heavy, signal \}\)/);
-  const session = source('app/ui/modules/session-controls.js');
-  assert.match(session, /function openSavedState\(id, \{ heavy = null, signal = null \} = \{\}\)/);
-  assert.match(session, /savedStates\.load\(source, \{ heavy, signal \}\)/);
-  // The page passes the options through (`main.js`, `ui-coordinator.js`).
-  assert.match(source('app/main.js'), /openSavedState: \(id, options\) => ui\.openSavedState\(id, options\)/);
-  assert.match(source('app/main.js'), /loadSavedHistory: \(open, options\) => sessionSerializer\.loadSavedHistory\(open, options\)/);
-  assert.match(source('app/ui/core/ui-coordinator.js'), /openSavedState: sessionControls\.openSavedState,/);
 });

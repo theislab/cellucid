@@ -15,6 +15,7 @@
  * median target's sum (one cell's total, `app/agent/bridge/data-guard.js`)
  * by any read, history text or analysis; the person is told it everywhere.
  */
+import { PLACES } from '../../assets/js/words/place-names.js';
 import { expect, test } from './helpers/test.mjs';
 import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
@@ -186,6 +187,8 @@ test('the switches in the section make the change at once, naming where the tota
   await openSessionSection(page, 'dataMapping');
   const section = page.locator('[data-mapping-section="expression-values"]');
   const header = section.locator('.disclosure-header');
+  // Headed with the name every message sends a person to it by.
+  await expect(header).toContainText(PLACES.expressionValues.name);
   await header.click();
   await expect(header).toHaveAttribute('aria-expanded', 'true');
   const normalize = section.locator('[data-expression-switch="normalize"]');

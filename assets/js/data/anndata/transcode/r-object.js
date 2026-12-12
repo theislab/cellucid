@@ -105,19 +105,27 @@ function notSingleCellRefusal(fileName, others, { reason = 'not-single-cell', ea
 
 /**
  * The parts of an object the pass dropped that held something
- * (`rObjectPlan`: `scale.data`, `commands`, feature loadings, …),
+ * (`rObjectPlan`: `scale.data`, `commands`, projected loadings, …),
  * one note each, named by their R path and the bytes they took in the file.
- * An empty slot (an empty matrix or list) is not mentioned.
+ * An empty slot (an empty matrix or list) is not mentioned. A part read and
+ * not shown (`unread`: a model's, as a reduction's loadings no record
+ * names) is listed in its place too, by the bytes its values hold.
  *
  * @param {Object} node - A parsed single-cell object
+ * @param {ReadonlySet<Object>} [unread]
  * @returns {string[]}
  */
-export function passedOverNotes(node) {
+export function passedOverNotes(node, unread = new Set()) {
   const notes = [];
   const seen = new Set();
   const walk = (value, where) => {
     if (value === null || typeof value !== 'object' || seen.has(value)) return;
     seen.add(value);
+    if (unread.has(value)) {
+      const bytes = value.region?.byteLength ?? value.values?.byteLength ?? 0;
+      if (bytes > 0) notes.push(`${where} (${formatBytes(bytes)}): Cellucid does not use it.`);
+      return;
+    }
     if (value.kind === 'skipped') {
       if (value.bytes !== undefined && !value.empty) {
         notes.push(`${where} (${formatBytes(value.bytes)}): Cellucid does not use it.`);
@@ -238,7 +246,7 @@ async function buildObjects(reader, fileName, space, { signal, activity }) {
       others.push(`${name} (${kind}: ${error.message})`);
       continue;
     }
-    model.notes.push(...passedOverNotes(value));
+    model.notes.push(...passedOverNotes(value, model.unread));
     const written = await writeModel(model, space, modelContext);
     const label = `${name ?? fileName} (${model.kind}, ${formatCountOf(written.nObs, 'cell')})`;
     objects.push({ name: name ?? '', label, kind: model.kind, version: model.version, notes: model.notes, written });

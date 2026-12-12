@@ -41,7 +41,6 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -50,6 +49,8 @@ import { fileURLToPath } from 'node:url';
 import { renderSecurityTxt } from '../scripts/generate-web-asset-inventory.mjs';
 import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { runHeadScript } from './helpers/head-script.mjs';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = name => readFile(path.join(ROOT, name), 'utf8');
@@ -60,6 +61,8 @@ const NOT_FOUND = await read('404.html');
 const LLMS = await read('llms.txt');
 const MANIFEST = JSON.parse(await read('site.webmanifest'));
 const SECURITY_TXT = await read('.well-known/security.txt');
+// The home page as a crawler or a link preview reads it: parsed, no script run.
+const PAGE = parsePage(INDEX);
 const READING_PAGES = ['privacy.html', 'terms.html', 'accessibility.html'];
 
 const SITE = 'https://www.cellucid.com/';
@@ -73,13 +76,18 @@ function only(pattern, text, label) {
   return matches[0][1];
 }
 
-const meta = (attribute, name) => only(
-  new RegExp(`<meta ${attribute}="${name.replace(/[.:]/g, '\\$&')}" content="([^"]+)" />`, 'g'),
-  INDEX,
-  `${attribute}=${name}`
-);
+/** The one element of `page` that `selector` selects. */
+function one(selector, page = PAGE) {
+  const found = page.querySelectorAll(selector);
+  assert.equal(found.length, 1, `exactly one ${selector}`);
+  return found[0];
+}
 
-const JSON_LD_TEXT = only(/^[ \t]*<script type="application\/ld\+json">([\s\S]*?)<\/script>/gm, INDEX, 'JSON-LD block');
+const meta = (attribute, name) => one(`meta[${attribute}="${name}"]`).getAttribute('content');
+/** A script's text exactly as served: what a Content-Security-Policy hash is taken over. */
+const scriptText = selector => one(selector).rawText;
+
+const JSON_LD_TEXT = scriptText('script[type="application/ld+json"]');
 const JSON_LD = JSON.parse(JSON_LD_TEXT);
 const node = type => {
   const nodes = JSON_LD['@graph'].filter(entry => entry['@type'] === type);
@@ -111,7 +119,7 @@ const FORMAT_TERMS = {
 };
 
 test('one canonical address everywhere', () => {
-  const canonical = only(/<link rel="canonical" href="([^"]+)" \/>/g, INDEX, 'canonical link');
+  const canonical = one('link[rel="canonical"]').getAttribute('href');
   assert.equal(canonical, SITE);
   assert.equal(meta('property', 'og:url'), canonical);
   assert.equal(APP.url, canonical);
@@ -120,7 +128,7 @@ test('one canonical address everywhere', () => {
 });
 
 test('the sitemap is dated by the build and carries nothing Google ignores', () => {
-  const buildId = only(/<meta name="cellucid-web-build-id" content="([^"]+)" \/>/g, INDEX, 'build id');
+  const buildId = meta('name', 'cellucid-web-build-id');
   assert.deepEqual(
     [...SITEMAP.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)].map(match => match[1]),
     [buildId.slice(0, 10)],
@@ -147,23 +155,23 @@ test('robots.txt lets every crawler in and names the sitemap of this host only',
 });
 
 test('a link preview finds the description, canonical, Open Graph and Twitter tags in the first 16 KiB', async () => {
-  const tags = [...INDEX.matchAll(/<meta (?:name|property)="(?:description|og:[^"]+|twitter:[^"]+)" content="[^"]*" \/>|<link rel="canonical" href="[^"]+" \/>/g)];
+  const tags = PAGE.querySelectorAll('meta[name="description"], meta[property^="og:"], meta[name^="twitter:"], link[rel="canonical"]');
   assert.ok(tags.length >= 18, `${tags.length} tags`);
-  for (const match of tags) {
-    const end = Buffer.byteLength(INDEX.slice(0, match.index + match[0].length), 'utf8');
-    assert.ok(end <= 16 * 1024, `${match[0].slice(0, 60)}... ends at byte ${end}`);
+  for (const tag of tags) {
+    const end = Buffer.byteLength(INDEX.slice(0, tag.end), 'utf8');
+    assert.ok(end <= 16 * 1024, `${tag.tagName} ${tag.getAttribute('name') ?? tag.getAttribute('property') ?? tag.getAttribute('rel')} ends at byte ${end}`);
   }
   // All of them precede the import map, whatever its size.
-  assert.ok(tags.at(-1).index < INDEX.indexOf('<script type="importmap">'));
+  assert.ok(Math.max(...tags.map(tag => tag.end)) <= one('script[type="importmap"]').start);
   for (const name of [...READING_PAGES, '404.html']) {
-    const page = await read(name);
-    const end = Buffer.byteLength(page.slice(0, page.indexOf('<meta name="description"')), 'utf8');
-    assert.ok(end > 0 && end < 16 * 1024, `${name}'s description is near the top`);
+    const text = await read(name);
+    const end = Buffer.byteLength(text.slice(0, one('meta[name="description"]', parsePage(text)).end), 'utf8');
+    assert.ok(end < 16 * 1024, `${name}'s description is near the top`);
   }
 });
 
 test('title and description name what the app is, and fit a search result', () => {
-  const title = only(/<title>([^<]+)<\/title>/g, INDEX, 'title');
+  const title = one('title').textContent;
   const description = meta('name', 'description');
   assert.match(title, /^Cellucid\b/);
   assert.match(title, /interactive single-cell data visualization/i);
@@ -228,7 +236,7 @@ test('the structured data describes the site and the web app truthfully', () => 
   for (const key of ['aggregateRating', 'review']) assert.equal(key in APP, false, key);
   // The version is the release the web app shares with the Python and R
   // packages, declared once in the head.
-  const version = only(/<meta name="cellucid-version" content="([^"]+)" \/> <!-- CELLUCID_VERSION -->/g, INDEX, 'version meta');
+  const version = meta('name', 'cellucid-version');
   assert.match(version, /^\d+\.\d+\.\d+$/);
   assert.equal(APP.softwareVersion, version);
 });
@@ -250,11 +258,17 @@ test('a citation appears in the structured data and llms.txt only with the paper
 });
 
 test('the Content-Security-Policy allows exactly the import map, the boot script, the JSON-LD block and the style gate', () => {
-  const policy = only(/<meta http-equiv="Content-Security-Policy" content="([\s\S]*?)" \/>/g, INDEX, 'CSP');
+  const policy = meta('http-equiv', 'Content-Security-Policy');
   const hashes = [...policy.matchAll(/'sha256-([A-Za-z0-9+/=]+)'/g)].map(match => match[1]);
-  const importMap = only(/^[ \t]*<script type="importmap">([\s\S]*?)<\/script>/gm, INDEX, 'import map');
-  const boot = only(/^[ \t]*<script id="cellucid-page-boot">([\s\S]*?)<\/script>/gm, INDEX, 'boot script');
-  const styleGate = only(/^[ \t]*<script id="cellucid-style-gate">([\s\S]*?)<\/script>/gm, INDEX, 'style gate');
+  const importMap = scriptText('script[type="importmap"]');
+  const boot = scriptText('script#cellucid-page-boot');
+  const styleGate = scriptText('script#cellucid-style-gate');
+  // Every inline script of the page is one the policy allows by its hash.
+  assert.deepEqual(
+    PAGE.querySelectorAll('script').filter(script => !script.hasAttribute('src')).map(script => script.rawText).sort(),
+    [importMap, boot, JSON_LD_TEXT, styleGate].sort(),
+    'the page has no other inline script',
+  );
   const expected = [importMap, boot, JSON_LD_TEXT, styleGate].map(text => createHash('sha256').update(text, 'utf8').digest('base64'));
   assert.deepEqual(
     hashes,
@@ -264,7 +278,7 @@ test('the Content-Security-Policy allows exactly the import map, the boot script
 });
 
 test('the Content-Security-Policy adds only Google Analytics to scripts, by exact path, and frames no other site', () => {
-  const policy = only(/<meta http-equiv="Content-Security-Policy" content="([\s\S]*?)" \/>/g, INDEX, 'CSP');
+  const policy = meta('http-equiv', 'Content-Security-Policy');
   const directive = name => only(new RegExp(`\\b${name} ([^;]+);`, 'g'), policy, name).trim().split(/\s+/);
   // By path, never a whole host: a Google host also serves scripts anyone
   // can publish there (Tag Manager containers, JSONP endpoints). Google's
@@ -279,10 +293,17 @@ test('the Content-Security-Policy adds only Google Analytics to scripts, by exac
       'https://www.googletagmanager.com/gtag/',
     ]
   );
-  // The one script the app loads from another site is one that path allows.
-  const gaInit = readFileSync(new URL('../assets/js/app/ui/core/ga-init.js', import.meta.url), 'utf8');
-  const tag = /`(https:\/\/www\.googletagmanager\.com\/gtag\/js)\?id=/.exec(gaInit.replace(/\s+/g, ''))?.[1];
-  assert.ok(tag !== undefined && directive('script-src').some(source => tag.startsWith(source)), 'the analytics tag is allowed by the policy');
+  // The one script the app loads from another site, on its production host,
+  // is one that path allows (the bootstrap run as the page runs it).
+  const loaded = [];
+  runHeadScript('app/ui/core/ga-init.js', {
+    URL,
+    URLSearchParams,
+    window: { location: { hostname: 'www.cellucid.com', origin: SITE.slice(0, -1), pathname: '/', search: '' } },
+    document: { referrer: '', createElement: () => ({}), head: { appendChild: node => loaded.push(node.src) } },
+  });
+  assert.equal(loaded.length, 1, 'the analytics tag is loaded once');
+  assert.ok(directive('script-src').some(source => source.startsWith('https://') && loaded[0].startsWith(source)), `the policy allows ${loaded[0]}`);
   assert.deepEqual(directive('form-action'), ["'none'"]);
   assert.deepEqual(directive('object-src'), ["'none'"]);
   assert.deepEqual(directive('base-uri'), ["'none'"]);
@@ -290,13 +311,12 @@ test('the Content-Security-Policy adds only Google Analytics to scripts, by exac
 });
 
 test('crawlable text says what Cellucid is and links out without taking Tab stops', () => {
-  const main = only(/<main class="sr-only" aria-label="About Cellucid">([\s\S]*?)<\/main>/g, INDEX, 'about region');
-  const title = only(/<title>([^<]+)<\/title>/g, INDEX, 'title');
-  assert.equal(only(/<h1>([^<]+)<\/h1>/g, main, 'h1 in the about region'), title);
+  const main = one('main.sr-only[aria-label="About Cellucid"]');
+  assert.deepEqual(PAGE.querySelectorAll('h1').filter(heading => main.contains(heading)).map(heading => heading.spokenText), [one('title').textContent], 'the about region\'s one h1 is the title');
+  const text = main.textContent;
   for (const term of [/interactive single-cell data visualization/i, /UMAP/, /3D/, /AnnData/, /Scanpy/, /Seurat/]) {
-    assert.match(main, term);
+    assert.match(text, term);
   }
-  const text = main.replace(/<[^>]+>/g, '');
   const features = APP.featureList.join('\n');
   for (const [id, terms] of Object.entries(FORMAT_TERMS)) {
     for (const term of terms) {
@@ -310,27 +330,25 @@ test('crawlable text says what Cellucid is and links out without taking Tab stop
     INPUT_FORMATS.filter(format => !format.refusal).map(format => format.id).sort(),
     'every format the app opens, and only those, is named'
   );
-  const links = [...main.matchAll(/<a href="([^"]+)"([^>]*)>/g)];
-  assert.deepEqual(links.map(match => match[1]).sort(), [CITING, DOCS, GITHUB].sort());
-  for (const [, href, rest] of links) assert.match(rest, /tabindex="-1"/, `${href} stays out of the Tab order`);
-  // The visible app links to the documentation too: the welcome card and footer.
-  assert.match(INDEX, new RegExp(`<a href="${DOCS}" target="_blank" rel="noopener noreferrer" class="welcome-btn welcome-btn-link">`));
-  assert.match(INDEX, new RegExp(`<a href="${DOCS}" target="_blank" rel="noopener noreferrer">Docs</a>`));
+  const links = main.querySelectorAll('a');
+  assert.deepEqual(links.map(link => link.getAttribute('href')).sort(), [CITING, DOCS, GITHUB].sort());
+  for (const link of links) assert.equal(link.getAttribute('tabindex'), '-1', `${link.getAttribute('href')} stays out of the Tab order`);
+  // The visible app links to the documentation too: the welcome card and the footer.
+  for (const selector of [`.welcome-btn.welcome-btn-link[href="${DOCS}"]`, `#copyright a[href="${DOCS}"]`]) {
+    const link = one(selector);
+    assert.deepEqual([link.getAttribute('target'), link.getAttribute('rel')], ['_blank', 'noopener noreferrer'], selector);
+  }
 });
 
-test('the home page links its privacy policy, terms and accessibility statement', async () => {
-  // Quiet footer links: Privacy (which Google's brand verification asks the
-  // home page for) and Terms beside Docs, Cite and GitHub, Accessibility beside
-  // the license, Contact (the project's address) beside who made it; a new tab
-  // keeps the app's state. Each line fits the narrowest sidebar (260px).
-  const footer = only(/<div id="copyright">([\s\S]*?)<\/div>/g, INDEX, 'footer');
-  assert.match(footer, /GitHub<\/a> · <a href="privacy\.html" target="_blank" rel="noopener">Privacy<\/a> · <a href="terms\.html" target="_blank" rel="noopener">Terms<\/a><\/p>/);
-  assert.match(footer, /Theis Lab<\/a> · <a href="mailto:hello@cellucid\.com">Contact<\/a><\/p>/);
-  assert.match(footer, /<p><a href="#" id="license-link">BSD 3-Clause license<\/a> · <a href="accessibility\.html" target="_blank" rel="noopener">Accessibility<\/a><\/p>/);
+test('the reading pages the footer links are each their own canonical, indexable and unlisted', async () => {
+  // The footer's links (Privacy, which Google's brand verification asks the
+  // home page for, Terms, Accessibility, Contact), each in a new tab, on one
+  // line at the narrowest sidebar: site-pages.spec.mjs walks them.
   for (const name of READING_PAGES) {
-    const page = await read(name);
-    assert.ok(page.includes(`<link rel="canonical" href="${SITE}${name}" />`), `${name} is its own canonical`);
-    assert.doesNotMatch(page, /<meta name="robots"/, `${name} is indexable`);
+    assert.ok(PAGE.querySelectorAll(`#copyright a[href="${name}"]`).length === 1, `the footer links ${name}`);
+    const page = parsePage(await read(name));
+    assert.equal(one('link[rel="canonical"]', page).getAttribute('href'), `${SITE}${name}`, `${name} is its own canonical`);
+    assert.equal(page.querySelector('meta[name="robots"]'), null, `${name} is indexable`);
     assert.ok(!SITEMAP.includes(name), `${name} is not in the sitemap`);
   }
 });
@@ -345,7 +363,7 @@ test('security.txt names the security policy\'s contact and expires a year after
   assert.equal(field.Policy, 'https://github.com/theislab/cellucid/security/policy');
   assert.equal(field.Canonical, `${SITE}.well-known/security.txt`);
   // Written by the generator from the build id, as the sitemap's date is.
-  const buildId = only(/<meta name="cellucid-web-build-id" content="([^"]+)" \/>/g, INDEX, 'build id');
+  const buildId = meta('name', 'cellucid-web-build-id');
   assert.equal(SECURITY_TXT, renderSecurityTxt(buildId).toString('utf8'), 'regenerate with `node scripts/generate-web-asset-inventory.mjs`');
   // RFC 9116: an ISO 8601 UTC time, less than a year after it was written.
   assert.match(field.Expires, /^\d{4}-\d{2}-\d{2}T00:00:00Z$/);
@@ -366,12 +384,15 @@ test('no link names the retired documentation host', async () => {
 });
 
 test('the 404 page is not indexed, keeps a strict policy and refers only to files that exist', async () => {
-  assert.match(NOT_FOUND, /<meta name="robots" content="noindex" \/>/);
-  const policy = only(/<meta http-equiv="Content-Security-Policy" content="([^"]+)" \/>/g, NOT_FOUND, '404 CSP');
+  const notFound = parsePage(NOT_FOUND);
+  assert.equal(one('meta[name="robots"]', notFound).getAttribute('content'), 'noindex');
+  const policy = one('meta[http-equiv="Content-Security-Policy"]', notFound).getAttribute('content');
   assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval|https:/);
   // GitHub Pages serves it at any depth, so every local reference is
   // root-absolute, and each one exists.
-  for (const [, url] of NOT_FOUND.matchAll(/(?:href|src)="([^"]+)"/g)) {
+  const references = notFound.querySelectorAll('[href], [src]').map(element => element.getAttribute('href') ?? element.getAttribute('src'));
+  assert.ok(references.length > 5, 'the 404 page refers to its files');
+  for (const url of references) {
     if (/^https:\/\//.test(url)) continue;
     assert.match(url, /^\//, `${url} is root-absolute`);
     // A script's `?v=` names its bytes; the file is the path before it.

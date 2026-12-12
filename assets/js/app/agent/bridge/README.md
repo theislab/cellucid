@@ -85,7 +85,9 @@ the person sees on their own screen now.
   is left out with a sentence.
 - The results of the view card's tools (`VIEW_APP.tools`) carry `_meta['cellucid/view']`:
   the dataset's name, its public link (`datasetLink`), the version and the step the history
-  stands at (`step`), which the card shows; hosts keep `_meta` from the model.
+  stands at (`step`: `{name, label}`, named as the State panel and the chat's cards name it,
+  `history/model.js` `stepName`; under the dataset's switch its label as `stepAsSent` says it),
+  which the card shows; hosts keep `_meta` from the model, but it leaves the browser.
 
 **Tests:** `tests/agent-relay-client.test.mjs`, `tests/agent-bridge.test.mjs`,
 `tests/agent-data-guard.test.mjs`, `tests/agent-calls.test.mjs`, `tests/mcp-tools-document-contract.test.mjs`,

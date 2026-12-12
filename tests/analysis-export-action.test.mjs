@@ -161,7 +161,7 @@ test('a computed result\'s diagnostic is written as its Computed details write i
   const diagnosticTarget = () => async (params, options) => {
     asked.push(params);
     return {
-      title: 'Cells per cluster', of: { kind: 'diagnostic', result: params.result, method: 'leiden', diagnostic: params.diagnostic ?? 'sizes', pick: [], fields: ['leiden'], label: 'x' },
+      title: 'Cells per cluster', of: { kind: 'diagnostic', result: params.result, method: 'leiden', diagnostic: params.diagnostic ?? 'sizes', pick: [], fields: ['leiden'], pages: [], label: 'x' },
       stale: false, reasons: [], notes: [], marks: 'groups', numbers: 'compute_result', file: 'leiden_sizes',
       drawing: async () => ({ drawing: { plotType: 'barplot', pageData: [], options: {} }, table: params.diagnostic === 'none' ? null : { columns: ['cluster', 'cells'], rows: [['0', 12], ['1, a', 3]] } }),
     };

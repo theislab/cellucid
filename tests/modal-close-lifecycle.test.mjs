@@ -80,7 +80,7 @@ test('button, backdrop, Escape, and direct close share one awaited hook', { conc
           onCloseCalls++;
         },
       });
-      openModal(modal);
+      openModal(modal, { opener: null });
 
       const directClose = closeModal(modal);
       modal.querySelector('.analysis-modal-close').dispatchEvent({
@@ -113,12 +113,15 @@ test('button, backdrop, Escape, and direct close share one awaited hook', { conc
   });
 });
 
-test('analysis modal is a <dialog> opened modally (the browser holds Tab and Escape), and restores trigger focus', { concurrency: false }, async () => {
+test('analysis modal is a <dialog> opened modally (the browser holds Tab and Escape), and gives the focus back to the control that opened it', { concurrency: false }, async () => {
   await withControlledTimers(async ({ runAllTimers }) => {
     await withFakeDOM(async ({ document }) => {
       const trigger = document.createElement('button');
       document.body.appendChild(trigger);
-      trigger.focus();
+      // A click leaves the button it pressed unfocused in WebKit: the focus is elsewhere as the view opens.
+      const elsewhere = document.createElement('button');
+      document.body.appendChild(elsewhere);
+      elsewhere.focus();
 
       const modal = createAnalysisModal();
       const title = modal.querySelector('.analysis-modal-title');
@@ -129,7 +132,7 @@ test('analysis modal is a <dialog> opened modally (the browser holds Tab and Esc
       assert.equal(modal.getAttribute('aria-labelledby'), title.id);
       assert.equal(closeButton.getAttribute('aria-label'), 'Close analysis');
 
-      openModal(modal);
+      openModal(modal, { opener: trigger });
       assert.equal(modal.open, true);
       assert.equal(modal.modal, true);
       assert.equal(document.activeElement, closeButton);
@@ -225,7 +228,7 @@ test('closing during edge resize, panel resize, or header drag restores exact in
           'important'
         );
         const modal = createAnalysisModal();
-        openModal(modal);
+        openModal(modal, { opener: trigger });
         const interactionTarget = modal.querySelector(scenario.selector);
         const pointerTarget = scenario.start(interactionTarget);
 

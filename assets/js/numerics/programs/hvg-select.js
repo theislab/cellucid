@@ -613,7 +613,7 @@ export const HVG_SELECT = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
   rates: {
     shared: { batch: 270, combine: 230 },
     handed: { batch: 410, combine: 230 },

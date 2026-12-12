@@ -40,6 +40,7 @@ import { isArrayNode, isGroup, numericDtype, stringDtype } from '../../../format
 import { AnnDataFormatError, attributeValue, elementBytes } from '../elements.js';
 import { SLAB_BYTES, axisPositionWriter, readConvertedRange, readNumbers } from '../values.js';
 import { LayoutRefusal } from './refusal.js';
+import { basisKey } from '../../data-mapping.js';
 import { isClusteringColumn } from '../transcode/tables.js';
 import {
   computedArray,
@@ -189,7 +190,7 @@ function stackedArray(path, members) {
 /** The base name an embedding stored as coordinate columns is listed by. */
 function embeddingKeyOf(base) {
   const name = base.replace(/^_+|_+$/g, '');
-  return name === '' || name === 'X' ? 'X_embedding' : (name.startsWith('X_') ? name : `X_${name}`);
+  return basisKey(name === '' || name === 'X' ? 'embedding' : name);
 }
 
 /**

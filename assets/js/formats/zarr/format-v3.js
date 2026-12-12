@@ -107,9 +107,10 @@ function zeroBase64(count) {
  * @param {string|Array} dtype
  * @param {{shuffle: boolean, level: number|null}} choice - Whether Zarr v2
  *   shuffles the array, and its deflate level (null: none)
- * @returns {Array<Object>}
+ * @returns {Array<{name: string, configuration?: Object}>}
  */
 export function v3Codecs(dtype, { shuffle, level }) {
+  /** @type {Array<{name: string, configuration?: Object}>} */
   const codecs = [serializerOf(dtype)];
   if (level === null) return codecs;
   if (shuffle) {

@@ -3,15 +3,21 @@
  * stand-in whose clock, frames, queue and memory model the test drives: the memory model is never read inside a
  * frame the measurement times, it is read at each change of what it counts (a part held for an instant is counted),
  * the run's frames are watched until they are ended, and the main-thread frames an engine says (the Long Animation
- * Frames API) are each counted under what the run was doing when the frame started.
+ * Frames API) are each counted under what the run was doing when the frame started; asked, the longest the page's
+ * thread went without answering a message to itself is timed, in every engine. The room a run is planned in is read
+ * as the planner reads it when it prices. And the one rule a run's time is held to against its price, which the scale
+ * spec and the workflow walks share.
  */
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { endFrames, installFrameWatch, measureRun, opensReference } from './browser/helpers/compute-run-measure.mjs';
+import { PRICE_FACTOR, didMostWork, endFrames, installFrameWatch, measureRun, opensReference, timeHeldToPrice } from './browser/helpers/compute-run-measure.mjs';
 
 const FRAME_MS = 16;
+
+/** What the stand-in page may use, in bytes. */
+const ALLOWANCE_BYTES = 100_000;
 
 /**
  * A page for `measureRun`: `script` is what the run does once dispatched, each item one task of the page given the
@@ -30,6 +36,8 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
   const reads = { all: 0, inFrame: 0 };
   /** The engine's main-thread frames observer, where it has one: what it has not delivered yet. */
   const observers = new Set();
+  /** The message ports open, and the messages posted to each not yet answered. */
+  const ports = new Set();
 
   /** Run every timer due by `time`, in order, then set the clock to it. */
   const advanceTo = time => {
@@ -70,6 +78,15 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
         if (entries.length > 0) observer.callback({ getEntries: () => entries });
       }
     },
+    /** The thread answers at `time` every message posted to it so far (and not those its answers post). */
+    answerAt(time) {
+      advanceTo(time);
+      for (const port of [...ports]) {
+        const posted = port.posted.splice(0);
+        for (const message of posted) port.onmessage?.({ data: message });
+      }
+    },
+    openPorts: () => ports.size,
     setComputeBytes(bytes) {
       computeBytes = bytes;
       for (const listener of memoryListeners) listener('working set');
@@ -102,9 +119,21 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
       return { release: () => { references.held -= 1; } };
     },
   };
+  class MessageChannel {
+    constructor() {
+      const port = () => ({ posted: [], onmessage: null, close() { ports.delete(this); } });
+      this.port1 = port();
+      this.port2 = port();
+      // What the second port posts, the first is answered with.
+      this.port2.postMessage = message => this.port1.posted.push(message);
+      ports.add(this.port1);
+      ports.add(this.port2);
+    }
+  }
   const scope = {
     PerformanceObserver,
-    performance: { now: () => now },
+    MessageChannel,
+    performance: { timeOrigin: 0, now: () => now },
     requestAnimationFrame(callback) {
       frameCallbacks.push(callback);
     },
@@ -124,7 +153,8 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
       now += readMs;
       if (inFrame) reads.inFrame += 1;
       const referenceParts = reference ? { 'reference-5: compute read matrix 1': computeBytes / 8, 'reference-5: computed maps 1': 11 } : {};
-      return { workingSet: { cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7, ...referenceParts } };
+      const workingSet = { cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7, ...referenceParts };
+      return { workingSet, workingSetBytes: Object.values(workingSet).reduce((sum, bytes) => sum + bytes, 0), allowanceBytes: ALLOWANCE_BYTES };
     },
     _cellucidCompute: {
       queue: {
@@ -206,8 +236,10 @@ test('the memory model is read only outside the frames the measurement times, wh
   assert.deepEqual(frames, {
     longestFrameMs: FRAME_MS + 40, longestFrameWhile: 'after the run',
     frames: { 'before the run': FRAME_MS, 'qc-flags': FRAME_MS, 'after the run': FRAME_MS + 40 },
-    // This engine does not say its main-thread frames.
-    longFrames: null,
+    // A gap over 50 ms is kept with the clock's time it began at.
+    longGaps: [{ at: new Date(7 * FRAME_MS).toISOString(), doing: 'after the run', ms: Math.round(FRAME_MS + 40) }],
+    // This engine does not say its main-thread frames, and the thread's holds were not asked for.
+    longFrames: null, held: null,
   });
   // Ended, the frames are no longer watched, and another run's may be.
   page.frameAt(10 * FRAME_MS + 40);
@@ -225,6 +257,8 @@ test('a run\'s computations are counted at each change of the memory model, and 
   assert.deepEqual(measured.steps, [{ method: 'qc-flags', reused: false, ms: 70 }]);
   assert.equal(measured.ms, 7 * FRAME_MS);
   assert.deepEqual(measured.outcome, { cells: 3 });
+  // The room is the allowance less everything the page held when the run was priced, before its chain opened.
+  assert.equal(measured.roomBytes, ALLOWANCE_BYTES - (1_000 + 9 + 7));
   assert.equal(timers.size, 0, 'no timer is left');
   assert.equal(listeners.size, 0, 'the queue is no longer listened to');
   assert.equal(memoryListeners.size, 0, 'the memory model is no longer listened to');
@@ -234,8 +268,8 @@ test('a run\'s computations are counted at each change of the memory model, and 
 
 test('a run that reads a reference is priced with it held open, as its form holds it, and its reader\'s parts are counted under its own name; the hold is let go with the run', async () => {
   const { scope, references } = standInPage(shortRun, { reference: true });
-  const measured = await measureRun({ type: 'compute.ingest', params: { reference: 'atlas', labels: 'cell_type' }, opensReference: opensReference('compute.ingest') }, scope);
-  assert.deepEqual(references.asked.map(each => [each.params, each.options]), [[{ reference: 'atlas', labels: 'cell_type', type: 'compute.ingest' }, { origin: 'form' }]]);
+  const measured = await measureRun({ type: 'compute.ingest', params: { reference: 'atlas', labels: ['cell_type'] }, opensReference: opensReference('compute.ingest') }, scope);
+  assert.deepEqual(references.asked.map(each => [each.params, each.options]), [[{ reference: 'atlas', labels: ['cell_type'], type: 'compute.ingest' }, { origin: 'form' }]]);
   assert.equal(references.held, 0, 'the reference is let go once the run ended');
   assert.equal(measured.price.ms, 90);
   assert.equal(typeof measured.referenceOpenMs, 'number');
@@ -297,6 +331,22 @@ test('each main-thread frame the engine says is counted under what the run was d
   assert.equal(observers.size, 0, 'the engine\'s frames are no longer observed');
 });
 
+test('asked, the longest the page\'s thread went without answering is timed under what was being done, to the watch\'s end', () => {
+  const { scope, page } = standInPage([]);
+  scope.__cellucidFrameWatch.start('a picture', { held: true });
+  page.answerAt(4);
+  page.answerAt(8);
+  // Held from 8 to 70 ms: a task of 62 ms.
+  page.answerAt(70);
+  scope.__cellucidFrameWatch.set('after it');
+  page.answerAt(80);
+  // The watch ends at 100 ms, 20 ms after the last answer: a hold too.
+  page.advanceTo(100);
+  const { held } = endFrames(null, scope);
+  assert.deepEqual(held, { 'a picture': 62, 'after it': 20 });
+  assert.equal(page.openPorts(), 0, 'the thread is no longer asked');
+});
+
 test('a gesture\'s search is priced and computed as the gesture asks for it, its answer the outcome', async () => {
   const { scope } = standInPage(shortRun);
   let dispatched = false;
@@ -308,3 +358,34 @@ test('a gesture\'s search is priced and computed as the gesture asks for it, its
   assert.deepEqual([measured.price.ms, measured.price.words], [40, 'searched 2']);
   assert.deepEqual(measured.steps, [{ method: 'qc-flags', reused: false, ms: 70 }]);
 });
+
+test('an exact price is held to the run\'s time within the factor both ways', () => {
+  for (const [priceMs, ms, holds] of [[1_000, 1_000, true], [1_000, 1_000 * PRICE_FACTOR, true], [1_000, 1_000 * PRICE_FACTOR + 1, false], [1_000 * PRICE_FACTOR + 1, 1_000, false], [400, 1_000, false]]) {
+    const held = timeHeldToPrice({ ms, priceMs, upTo: false, outcome: { converged: false } });
+    assert.deepEqual([held.holds, held.ceiling], [holds, false], `priced ${priceMs} ms, took ${ms} ms`);
+  }
+});
+
+test('a price "up to" is a ceiling over a run that stopped before its most work: at least the time, by any margin', () => {
+  // A run whose outcome says it settled, and one whose outcome says nothing of it (doublets' first price is bounded).
+  for (const outcome of [{ converged: true, steps: 11 }, { cells: 3 }, null]) {
+    assert.deepEqual(pick(timeHeldToPrice({ ms: 1_169, priceMs: 2_855, upTo: true, outcome })), { holds: true, ceiling: true });
+    assert.deepEqual(pick(timeHeldToPrice({ ms: 1_000, priceMs: 999, upTo: true, outcome })), { holds: false, ceiling: true });
+  }
+});
+
+test('a price "up to" over a run that did its most work is that work\'s exact price, held within the factor both ways', () => {
+  const most = { converged: false, steps: 30 };
+  assert.equal(didMostWork(most), true);
+  assert.equal(didMostWork({ converged: true }), false);
+  assert.equal(didMostWork(undefined), false);
+  // A little under the time, as a run at its most on a loaded machine is: no longer a ceiling, and within the factor.
+  assert.deepEqual(pick(timeHeldToPrice({ ms: 18_690, priceMs: 17_143, upTo: true, outcome: most })), { holds: true, ceiling: false });
+  // Far over the time, which a ceiling allows and an exact price does not.
+  assert.deepEqual(pick(timeHeldToPrice({ ms: 1_169, priceMs: 2_855, upTo: true, outcome: most })), { holds: false, ceiling: false });
+});
+
+/** What a judgement says, but its words. */
+function pick({ holds, ceiling }) {
+  return { holds, ceiling };
+}

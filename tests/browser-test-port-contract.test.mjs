@@ -20,11 +20,18 @@
  * ask it for fixtures at the old one. The specs derive every origin from
  * `tests/browser/helpers/origins.mjs`, and the sweep below keeps a new one from
  * introducing a literal.
+ *
+ * A run's scratch has the same shape again: what its workers, their browsers
+ * and the programs its specs start write in the temporary folder is a folder
+ * of the run's own, gone when the run ends, and one a run killed outright
+ * left goes when the next run starts, while a running run's stays.
  */
 
 // A case reads the run's folder in a child process, as Playwright's workers do.
 import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -377,4 +384,60 @@ test('a run clears what the earlier runs of its slot left but their failures, wh
   ].sort());
   // A slot no run has used yet.
   assert.deepEqual(await clearEarlierRuns(path.join(slot, 'unused'), current), []);
+});
+
+test('a browser run writes its scratch in a folder of its own, removed when it ends; an ended run\'s goes when the next starts', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'cellucid-run-scratch-'));
+  // A runner that is still running, and one that has ended.
+  const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], { stdio: 'ignore' });
+  t.after(() => {
+    live.kill('SIGKILL');
+    rmSync(root, { recursive: true, force: true });
+  });
+  const ended = runChild(process.execPath, ['-e', '']).pid;
+  const plant = folder => {
+    mkdirSync(path.join(root, folder, 'playwright_firefoxdev_profile-x'), { recursive: true });
+    writeFileSync(path.join(root, folder, 'playwright_firefoxdev_profile-x', 'cache'), 'x');
+  };
+  plant(`cellucid-p${ended}`);
+  plant(`cellucid-p${live.pid}`);
+  // `npm test`'s own folders are its runner's to sweep.
+  plant(`cellucid-t${ended}`);
+  plant('cellucid-r-viewer-unowned');
+
+  // Playwright's runner, in a process of its own: it names the run, runs the
+  // global setup, reports what a worker would inherit, then the teardown.
+  const runner = `
+    import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+    import os from 'node:os';
+    import path from 'node:path';
+    const results = await import(${JSON.stringify(new URL('./browser/helpers/run-results.mjs', import.meta.url).href)});
+    const teardown = await results.default({ projects: [] });
+    const scratch = results.browserTestScratch();
+    const webkitHome = results.webkitEnvironment().CFFIXED_USER_HOME;
+    writeFileSync(path.join(os.tmpdir(), 'made-in-the-run'), 'x');
+    const during = { scratch, tmpdir: os.tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, webkitHome, made: readdirSync(scratch) };
+    await teardown();
+    process.stdout.write(JSON.stringify({ ...during, left: existsSync(scratch) }));
+  `;
+  const { CELLUCID_BROWSER_TEST_SCRATCH: _inherited, ...env } = process.env;
+  const run = runChild(process.execPath, ['--input-type=module', '-e', runner], {
+    encoding: 'utf8', env: { ...env, TMPDIR: root, TEMP: root, TMP: root },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const seen = JSON.parse(run.stdout);
+  assert.equal(seen.scratch, path.join(root, `cellucid-p${run.pid}`));
+  for (const name of ['tmpdir', 'TEMP', 'TMP']) assert.equal(seen[name], seen.scratch, `${name}: the run's scratch is its temporary folder`);
+  assert.equal(path.dirname(seen.webkitHome), seen.scratch, 'WebKit keeps its website data in the run\'s scratch');
+  assert.deepEqual(seen.made, ['made-in-the-run']);
+  assert.equal(seen.left, false, 'the run\'s scratch is gone when it ends');
+  assert.deepEqual(readdirSync(root).sort(), [`cellucid-p${live.pid}`, 'cellucid-r-viewer-unowned', `cellucid-t${ended}`].sort());
+  assert.equal(existsSync(path.join(root, `cellucid-p${live.pid}`, 'playwright_firefoxdev_profile-x', 'cache')), true);
+
+  // The browsers of a run take it from the config: WebKit's home is in the
+  // scratch the workers inherit.
+  const config = (await import('../playwright.config.mjs')).default;
+  const { browserTestScratch } = await import('./browser/helpers/run-results.mjs');
+  const webkit = config.projects.find(project => project.name === 'webkit');
+  assert.equal(path.dirname(webkit.use.launchOptions.env.CFFIXED_USER_HOME), browserTestScratch());
 });

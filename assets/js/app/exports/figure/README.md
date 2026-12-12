@@ -16,7 +16,7 @@ below the interface (`tests/module-layers-contract.test.mjs`).
 | `session-settings.js` | The panel's settings as a session records them, the one reader of a recorded record (`assertFigureExportSessionSettings`, `readSavedFigureExportSettings`), and the parameters of the action `figure-export.set` (`FIGURE_EXPORT_PARAMS`, `FIGURE_EXPORT_SETTINGS`) |
 | `crop.js` | The framing crop and every normalized rectangle in viewport fractions, exact and never coerced (`assertCropRect01`, `assertNormalizedRect01`) |
 | `png-metadata.js` | The PNG's resolution (`pHYs`) and UTF-8 text (`iTXt`), written in the figure export's worker, and a PNG's sides (`pngSidesOf`) |
-| `render-mode.js`, `viewer-background.js`, `overlay-fidelity.js` | The render mode, the background and its reference layer, and the overlays, each read from the control that owns it; what the figure cannot reproduce of them, as fidelity blockers and disclosures; the words of what a figure draws of the PAGA graph (`pagaEdgesText`, `pagaDrawnText`), which the reads say too |
+| `render-mode.js`, `viewer-background.js`, `overlay-fidelity.js`, `ink-fidelity.js` | The render mode, the background and its reference layer, the overlays and the density ink, each read from the control that owns it; what the figure cannot reproduce of them, as fidelity blockers and disclosures; the words of what a figure draws of the PAGA graph (`pagaEdgesText`, `pagaDrawnText`), which the reads say too |
 | `colorblindness.js` | The preview's color-vision simulation (Machado, Oliveira and Fernandes 2009, on linear RGB); the exported figure keeps its colors |
 
 A module here imports `utils/`, `formats/`, `rendering/` and its own folder,

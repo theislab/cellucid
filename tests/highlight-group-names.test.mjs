@@ -7,11 +7,15 @@
  * On Suo, NK (Alt+click) and ILCP (Shift+Alt+click), confirmed, must not read
  * "Annotation (2 steps) (36,214 cells) (36,214)": the count twice, the content
  * nowhere, and "Create categorical" would make a category of that name.
+ * Each tool is driven to its Confirm (`helpers/highlight-tools.mjs`) and the
+ * group it made is read.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { annotationGroupName } from '../assets/js/app/ui/modules/highlight/annotation-cells.js';
+import { annotationStep, buildAnnotationTool, buildSpatialTool, CATEGORY_FIELD } from './helpers/highlight-tools.mjs';
+import { provideStubHighlightActions, settleActions } from './helpers/highlight-state-pages.mjs';
 
 const categorical = (codes, categories) => ({ kind: 'category', key: 'cell_type', categories, codes });
 
@@ -35,12 +39,36 @@ test('an annotation selection on a continuous field is named by its field and th
   assert.equal(annotationGroupName(field, [0, 3]), null, 'a value it cannot state names nothing');
 });
 
-test('no tool names a group by its count', async () => {
-  const { readFile } = await import('node:fs/promises');
-  for (const tool of ['annotation', 'lasso', 'proximity', 'knn']) {
-    const source = await readFile(new URL(`../assets/js/app/ui/modules/highlight/${tool}-selection.js`, import.meta.url), 'utf8');
-    const labels = [...source.matchAll(/label: ([^\n]+),\n/g)].map(match => match[1]);
-    assert.ok(labels.length > 0, `${tool} confirms a label`);
-    for (const label of labels) assert.doesNotMatch(label, /formatCount|steps?\b/, `${tool}: ${label}`);
+/** The labels of the groups a tool's Confirm made on its page. */
+function labelsOn(state) {
+  return state.getActivePage().highlightedGroups.map(group => group.label);
+}
+
+test('a confirmed selection is named without its count: the same name for fewer or more cells and steps', async t => {
+  const stop = [];
+  t.after(() => { for (const end of stop) end(); });
+  const spatial = async (tool, cells, steps) => {
+    const owner = buildSpatialTool(tool);
+    stop.push(provideStubHighlightActions(owner.state));
+    for (let step = 1; step <= steps; step++) owner.step(cells.slice(0, step), step);
+    owner.complete(cells, steps);
+    await settleActions();
+    stop.pop()();
+    return labelsOn(owner.state);
+  };
+  for (const tool of ['knn', 'lasso', 'proximity']) {
+    const few = await spatial(tool, [0, 1], 1);
+    const many = await spatial(tool, [0, 1, 2, 3, 5], 3);
+    assert.equal(few.length, 1, `${tool} confirms one group`);
+    assert.deepEqual(many, few, `${tool}: the name does not follow the cells or the steps`);
+    assert.doesNotMatch(few[0], /\d|\bsteps?\b|\bcells?\b/, `${tool}: ${few[0]}`);
   }
+  // An annotation is named by what it holds: two clicks, two categories.
+  const tool = buildAnnotationTool();
+  stop.push(provideStubHighlightActions(tool.stateOwner.state));
+  tool.run(() => tool.annotationStep(annotationStep({ cellIndex: 0 })));
+  tool.run(() => tool.annotationStep(annotationStep({ cellIndex: 2, mode: 'union' })));
+  tool.run(() => tool.dom.elements.get('annotation-confirm-btn').dispatch('click'));
+  await settleActions();
+  assert.deepEqual(labelsOn(tool.stateOwner.state), [annotationGroupName(CATEGORY_FIELD, [0, 1, 2, 3])]);
 });

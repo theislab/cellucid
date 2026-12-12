@@ -35,9 +35,12 @@ What is written
     reference's embedding with umap-learn's curve for spread 1 and
     min_dist 0.5 and that seed (``uns['umap']['params']``), ``Ingest``,
     ``fit``, ``neighbors(random_state=seed)``, ``map_labels('cell_type',
-    'knn')`` and ``map_embedding('umap')``. Each seed's label accuracy
-    against the mapped cells' own ``cell_type``, and its placement's two
-    measures (below).
+    'knn')`` and ``map_embedding('umap')``, umap-learn's transform drawing
+    from that seed (``transform_seed``: scanpy's ``Ingest`` leaves it at
+    umap-learn's 42 whatever the seed, and at 1,848 reference cells its
+    searches are exact, so without it the five seeds are one placement).
+    Each seed's label accuracy against the mapped cells' own
+    ``cell_type``, and its placement's two measures (below).
 ``raw``
     What the reference's ``raw`` holds (its genes: every gene of the file,
     counts) and its PCA's record (``uns['pca']['params']``): what a store of
@@ -58,12 +61,9 @@ in the projection's space that are among its 15 nearest on the placement;
 ``labels``, whether the label most of its 15 nearest reference cells on the
 placement carry is its own (a tie to the smaller code).
 
-Run in the dataset builder's environment (``.environments/datasets``, built
-from ``cellucid-datasets/requirements-build.lock``: scanpy 1.11.5,
-umap-learn 0.5.12, pynndescent 0.6.0), offline; nothing at test time
-imports it. Not in ``scripts/compute-references.lock``'s: its pynndescent
-0.7.0 leaves the index's ``n_search_trees`` unset until a query is made,
-and scanpy 1.11.5's ``Ingest`` builds its search forest from it first::
+Runs in the reference environment (``.environments/compute-references``,
+built from ``scripts/compute-references.lock``: scanpy 1.11.5, umap-learn
+0.5.12, pynndescent 0.6.0), offline; nothing at test time imports it::
 
     python scripts/generate-ingest-reference.py [--datasets ../cellucid-datasets]
     python scripts/generate-ingest-reference.py --check  # compare, write nothing
@@ -168,6 +168,7 @@ def main() -> int:
         ref.uns['umap'] = {'params': {'a': float(a), 'b': float(b), 'random_state': seed}}
         ingest = sc.tl.Ingest(ref)
         ingest.fit(query)
+        ingest._umap.transform_seed = seed
         ingest.neighbors(random_state=seed)
         ingest.map_labels('cell_type', 'knn')
         ingest.map_embedding('umap')

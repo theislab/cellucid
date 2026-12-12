@@ -127,7 +127,7 @@ test('qc-flags against Best Practices\' rule on scanpy\'s metrics, over every ce
   assert.deepEqual(FLAGS.notes(made.summary), [], 'every metric varies, over one group: nothing to say');
 });
 
-/** How far from a cut, relative to it, Best Practices' float32 code may flag a cell otherwise: float32 rounding of a cut, with room (developer doc 40). */
+/** How far from a cut, relative to it, Best Practices' float32 code may flag a cell otherwise: float32 rounding of a cut, with room (developer doc 40, the Prepare methods). */
 const FLOAT32_BAR = 1e-6;
 
 /**

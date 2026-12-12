@@ -249,7 +249,7 @@ export const GROUP_MEANS = defineProgram({
   ],
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the program:
-  // measured on one V8 thread at Suo's 561,947 cells, 24 columns and 69 groups (developer doc 40); what a call writes
+  // measured on one V8 thread at Suo's 561,947 cells, 24 columns and 69 groups (developer doc 40, the dendrogram); what a call writes
   // is a few numbers a group, so the transport changes nothing. The first run's own rates take their place.
   rates: {
     shared: { keep: 1.7, census: 1.9, sums: 5, link: 17 },

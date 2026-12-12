@@ -46,7 +46,7 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
-import { act, look } from './helpers/compute-rows.mjs';
+import { act, expectPriced, look } from './helpers/compute-rows.mjs';
 import { idle, resultsOf, runFromRow, valuesByCell } from './helpers/compute-workflow.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
@@ -280,7 +280,7 @@ test.describe('the embeddings on Pancreas', () => {
       // 2. t-SNE, its own neighbors computed first: the row says so before Run.
       const tsne = await runFromRow(page, testInfo, {
         ...STEP.tsne,
-        fill: async region => { await expect(region.locator('.compute-status')).toHaveText(/^Needs neighbors · about /); },
+        fill: async region => { await expectPriced(region.locator('.compute-status'), { first: 'neighbors' }); },
       });
       expect(Object.keys(await resultsOf(page))).toEqual(['obsp/tsne_neighbors_connectivities', 'obsm/X_tsne']);
       expect((await shown(page)).embedding, 'shown when done').toBe('X_tsne');

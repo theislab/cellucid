@@ -34,7 +34,7 @@
  * - **The page's thread holds no frame.** A column is handed to its plot as
  *   it was read (the plot type passes over what it does not draw, off this
  *   thread where the plot is of every cell), and the medians of a table are
- *   selected on an analysis worker (`COMPUTE_ORDER_STATISTICS`).
+ *   selected on an analysis worker (`order-statistics.js`).
  * - **A choice above the preview** (the metric, the group) is page chrome:
  *   `picks` says what can be chosen and what is drawn; nothing is recorded.
  * - **An input changed since the run** is drawn as it reads now; a gone
@@ -44,11 +44,9 @@
  */
 
 import { toCSVCell } from '../analysis/operations/csv-export.js';
-import { getComputeManager } from '../analysis/operations/compute-manager.js';
-import { OperationType } from '../analysis/operations/operations.js';
 import { flavorRow } from '../../numerics/programs/hvg-flavors.js';
 import { dendrogramNodes, mergesOf } from '../../numerics/hierarchy.js';
-import { quantileLinear } from '../../numerics/order-stats.js';
+import { finiteOf, medianOf, quantilesOf } from './order-statistics.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { THRESHOLD_ROLES } from './kernels/qc-flags.js';
 import { sampleKeysOf } from './kernels/scrublet.js';
@@ -155,34 +153,6 @@ function columnValues(read) {
   return out;
 }
 
-/** The finite values among `values` at the rows `keep` takes (every row when null), as float64. */
-function finiteOf(values, keep = null) {
-  const out = new Float64Array(values.length);
-  let n = 0;
-  for (let i = 0; i < values.length; i++) {
-    if ((keep === null || keep(i)) && Number.isFinite(values[i])) out[n++] = values[i];
-  }
-  return out.subarray(0, n);
-}
-
-/**
- * The median of finite values, selected on an analysis worker (two order
- * statistics averaged in that order for an even count, as numpy's and
- * `numerics/order-stats.js` `medianInPlace` take it). `values` is given
- * away: it is moved to the worker.
- *
- * @param {Float64Array} values
- * @param {AbortSignal|null} signal
- */
-async function medianOf(values, signal) {
-  const count = values.length;
-  if (count === 0) return NaN;
-  const middle = count >>> 1;
-  const positions = count % 2 === 0 ? [middle - 1, middle] : [middle];
-  const { selected } = await getComputeManager().execute(OperationType.COMPUTE_ORDER_STATISTICS, { values, positions }, { transfer: true, signal });
-  return count % 2 === 0 ? (selected[0] + selected[1]) / 2 : selected[0];
-}
-
 /** The median and the median absolute deviation (unscaled) of finite values, as QC flags take them. */
 async function medianAndMad(finite, signal) {
   const median = await medianOf(Float64Array.from(finite), signal);
@@ -193,33 +163,6 @@ async function medianAndMad(finite, signal) {
 
 /** The quartiles a by-group table gives: the first, the median and the third. */
 const QUARTILES = Object.freeze([0.25, 0.5, 0.75]);
-
-/**
- * Quantiles of finite values by numpy's linear rule (`order-stats.js`
- * `quantileLinear`, the one rule), their two order statistics each selected
- * on an analysis worker. `values` is given away: it is moved to the worker.
- *
- * @param {Float64Array} values
- * @param {ReadonlyArray<number>} probabilities - Each in [0, 1]
- * @param {AbortSignal|null} signal
- * @returns {Promise<number[]>} NaN each for no values
- */
-async function quantilesOf(values, probabilities, signal) {
-  const count = values.length;
-  if (count === 0) return probabilities.map(() => NaN);
-  // The two neighbours of each quantile's place in the order, asked once each.
-  const wanted = new Set();
-  for (const p of probabilities) {
-    const at = Math.floor((count - 1) * p);
-    wanted.add(at);
-    if (at + 1 < count) wanted.add(at + 1);
-  }
-  const positions = [...wanted].sort((a, b) => a - b);
-  const { selected } = await getComputeManager().execute(OperationType.COMPUTE_ORDER_STATISTICS, { values, positions }, { transfer: true, signal });
-  // The order statistics stand at their places: the rule reads only the two it interpolates between.
-  const sorted = Object.fromEntries(positions.map((position, at) => [position, selected[at]]));
-  return probabilities.map(p => quantileLinear(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ ({ ...sorted, length: count })), count, p));
-}
 
 /** The key a recipe wrote an output role under. */
 const keyOf = (result, role) => String(result.recipe.keys[role] ?? role);
@@ -1200,17 +1143,23 @@ async function neighborhoods(result, diagnostic, use) {
 }
 
 /**
- * The confidence of a reference mapping's labels, by label: a box of every
- * cell's confidence in each label it was given, the least confident label
- * first, the cells given none as `(no group)` (counted in the table, with
- * no box: they have no confidence).
+ * The confidence of a reference mapping's labels, by label, for the
+ * labeling chosen above the plot (one instance a labeling carried of each
+ * family the diagnostic reads): a box of every cell's confidence in each
+ * label it was given, the least confident label first, the cells given none
+ * as `(no group)` (counted in the table, with no box: they have no
+ * confidence).
  */
 async function confidenceByLabel(result, diagnostic, use) {
   const { method } = use;
-  const valuesRole = roleOfStructure(diagnostic, method, 'obs.numbers');
+  const labelsFamily = roleOfStructure(diagnostic, method, 'obs.labels');
+  const labelings = use.instances(labelsFamily);
+  const labeling = labelings.find(each => each.value === use.choice.labeling) ?? labelings[0];
+  const instanceOf = family => use.instances(family).find(each => each.value === labeling.value).role;
+  const valuesRole = instanceOf(roleOfStructure(diagnostic, method, 'obs.numbers'));
   const [confidenceRead, labelsRead] = await Promise.all([
     use.element(valuesRole),
-    use.element(roleOfStructure(diagnostic, method, 'obs.labels')),
+    use.element(labeling.role),
   ]);
   const groups = { ...groupsOfCodes(labelsRead.column), root: null };
   const grouped = valuesByGroup(columnValues(confidenceRead), groups.names.length, groups.slotOf);
@@ -1224,8 +1173,11 @@ async function confidenceByLabel(result, diagnostic, use) {
       options: { showPoints: 'none', emphasis: [] },
       valueLabel: key,
     },
-    table: { columns: [...GROUPED_NUMBERS], rows: order.map(slot => groupedNumbersRow(groups, grouped, quartiles, slot)) },
-    picks: [],
+    table: {
+      columns: [...GROUPED_NUMBERS], rows: order.map(slot => groupedNumbersRow(groups, grouped, quartiles, slot)),
+      page: { key: 'labeling', value: labeling.value, values: labelings.map(each => each.value) },
+    },
+    picks: labelings.length === 1 ? [] : [{ key: 'labeling', label: 'Labels', options: labelings.map(each => ({ value: each.value, label: each.value })), value: labeling.value }],
     notes: [],
   };
 }

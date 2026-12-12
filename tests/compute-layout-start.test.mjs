@@ -11,9 +11,12 @@
  * PCA):
  * - a PCA start of more dimensions than the latent has columns is refused
  *   before anything is read, in the method's words, with the latent's
- *   columns and the layout's dimensions;
+ *   columns and the layout's dimensions; one of more dimensions than the
+ *   directions its cells spread along (its rank: spatial coordinates stored
+ *   as x, y and 0) is refused by the run, in the method's words, with the
+ *   rank;
  * - a spectral start reads the graph's eigenvectors, one a dimension,
- *   whatever the latent's width.
+ *   whatever the latent's width or rank.
  * Every layout either start makes spreads along every axis: a start that
  * put every cell in one plane would leave the layout there, as no layout's
  * forces have a part across it.
@@ -27,6 +30,7 @@ import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { LATENT_START } from '../assets/js/numerics/programs/latent-start.js';
 import { exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
+import { formatCountOf } from '../assets/js/utils/format-units.js';
 import { KernelRefusal } from '../assets/js/numerics/refusal.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { computeInline } from './helpers/compute-inline.mjs';
@@ -48,6 +52,26 @@ const SPREAD_SHARE = 0.1;
 
 /** The latent widths each case is laid out from: fewer columns than any layout's dimensions, as many, and more. */
 const WIDTHS = [1, 2, 3, 5];
+
+/**
+ * The latents each layout is laid out from: of each width of `WIDTHS`, and
+ * two of rank 2 in more columns, as spatial coordinates are stored: (x, y,
+ * 0), and (x, 0, y, 0) far from the origin.
+ */
+const LATENTS = [
+  ...WIDTHS.map(width => ({ width, rank: width, of: rng => exampleLatent(rng, CELLS, width) })),
+  { width: 3, rank: 2, of: rng => planted(exampleLatent(rng, CELLS, 3), 3, [0, 0, null]) },
+  { width: 4, rank: 2, of: rng => planted(exampleLatent(rng, CELLS, 4), 4, [3000, null, -1500, null]) },
+];
+
+/** A latent of `width` columns, each column moved by its offset, or 0 throughout where the offset is null. */
+function planted(latent, width, offsets) {
+  for (let at = 0; at < latent.length; at++) {
+    const offset = offsets[at % width];
+    latent[at] = offset === null ? 0 : latent[at] + offset;
+  }
+  return latent;
+}
 
 /** The option of a method, or undefined where it has none. */
 const optionOf = (method, key) => method.options.entries.find(entry => entry.key === key);
@@ -91,17 +115,17 @@ test('a PCA start of more dimensions than the latent has columns is refused befo
   }
 });
 
-test('every layout that offers a start (a UMAP, a ForceAtlas2), from a latent of 1, 2, 3 or 5 columns, from either start, in 2 and 3 dimensions, spreads along every axis', () => {
+test('every layout that offers a start (a UMAP, a ForceAtlas2), from a latent of 1, 2, 3 or 5 columns or of rank 2 in 3 or 4, from either start, in 2 and 3 dimensions, spreads along every axis; a PCA start past the rank is refused with it, in the method\'s words', () => {
   const layouts = STARTED.filter(method => optionOf(method, 'init_pos') !== undefined);
   assert.ok(layouts.length > 0, `no method of ${STARTED.map(method => method.id).join(', ')} offers a choice of start (init_pos): the cases here walk none`);
   for (const method of layouts) {
     for (const options of casesOf(method)) {
-      for (const width of WIDTHS) {
+      for (const { width, rank, of } of LATENTS) {
         const rng = makeStream(3);
         const graph = exampleGraph(rng, { n: CELLS, groups: 3, degree: 6, alone: 2 });
-        const latent = exampleLatent(rng, CELLS, width);
+        const latent = of(rng);
         const shape = { cells: CELLS, width, entriesMost: graph.indices.length };
-        const what = `${method.id} ${JSON.stringify(options)} from ${width} columns`;
+        const what = `${method.id} ${JSON.stringify(options)} from ${width} columns of rank ${rank}`;
         let entry;
         try {
           entry = resolvedMethod(method.id, { ...options, maxiter: 30 }, shape);
@@ -110,7 +134,19 @@ test('every layout that offers a start (a UMAP, a ForceAtlas2), from a latent of
           assert.ok(error instanceof KernelRefusal && options.init_pos === LAYOUT_STARTS.pca && width < options.n_components, `${what}: ${error}`);
           continue;
         }
-        const [made] = computeInline([{ ...entry, arrays: { graph: { ...graph, diagonal: new Float32Array(CELLS) }, rep: { values: latent } } }]);
+        const arrays = { graph: { ...graph, diagonal: new Float32Array(CELLS) }, rep: { values: latent } };
+        if (options.init_pos === LAYOUT_STARTS.pca && rank < options.n_components) {
+          // Its columns are enough and its rank is not: the run refuses once the latent's covariance is solved.
+          assert.throws(() => computeInline([{ ...entry, arrays }]), error => {
+            assert.ok(error instanceof KernelRefusal, `${what}: ${error}`);
+            assert.deepEqual([error.code, error.facts], ['latent-rank', { columns: width, rank, dimensions: options.n_components }], what);
+            const words = refusalSentence(method, error);
+            assert.ok(words.includes(formatCountOf(rank, 'direction')), `${what}: the words name the rank: ${words}`);
+            return true;
+          });
+          continue;
+        }
+        const [made] = computeInline([{ ...entry, arrays }]);
         const embedding = made.elements.find(element => element.slot === 'obsm');
         const [rows, dim] = embedding.array.shape;
         assert.deepEqual([rows, dim], [CELLS, options.n_components], what);

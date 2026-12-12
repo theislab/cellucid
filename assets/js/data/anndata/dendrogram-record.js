@@ -27,9 +27,9 @@
  * `categories_idx_ordered` is by construction. A tree whose order is not
  * its linkage's would draw its branches crossing its leaves.
  *
- * A record's defect is the file's, said as a `problem` in words, never
- * thrown: the dataset stays usable and the plot orders as it would without
- * one, saying why.
+ * A record's defect is the file's, said as a `problem` in words and as a
+ * key (`defect`, one of `DENDROGRAM_DEFECTS`), never thrown: the dataset
+ * stays usable and the plot orders as it would without one, saying why.
  *
  * Pure: no store, no reader of its own (`readDendrogram` takes the one it
  * is handed); importable in Node, a worker and the page.
@@ -39,7 +39,7 @@
 
 import { dendrogramLeafOrder } from '../../numerics/hierarchy.js';
 import { formatCountOf } from '../../utils/format-units.js';
-import { allocateTypedArray } from '../../utils/large-arrays.js';
+import { allocateTypedArray, isTypedArray } from '../../utils/large-arrays.js';
 
 /** The members of a dendrogram's record the app reads, by scanpy's names. */
 const DENDROGRAM_MEMBERS = Object.freeze({
@@ -48,6 +48,31 @@ const DENDROGRAM_MEMBERS = Object.freeze({
   leaves: 'categories_idx_ordered',
   linkage: 'linkage',
 });
+
+/**
+ * What can be wrong with a record, each a `defect`: it is no record (`not-a-record`); its `groupby` names no one
+ * column (`groupby`); its categories or leaves are no list (`categories`, `leaves`), of other lengths (`leaf-count`),
+ * fewer than two (`too-few`), not each place once (`leaf-places`) or a category twice (`category-twice`); its linkage
+ * is of another shape (`linkage-shape`), joins what is no group or earlier node (`linkage-child`), one twice
+ * (`linkage-twice`) or one to itself (`linkage-self`), at no height (`linkage-height`), of sizes its branches do not
+ * add up to (`linkage-size`); or its leaves are not its linkage's order (`leaf-order`).
+ */
+export const DENDROGRAM_DEFECTS = Object.freeze([
+  'not-a-record', 'groupby', 'categories', 'leaves', 'leaf-count', 'too-few', 'leaf-places', 'category-twice',
+  'linkage-shape', 'linkage-child', 'linkage-twice', 'linkage-self', 'linkage-height', 'linkage-size', 'leaf-order',
+]);
+
+/** A record's defect: its words, and its key (`DENDROGRAM_DEFECTS`). */
+class RecordDefect extends RangeError {
+  /**
+   * @param {string} defect
+   * @param {string} message
+   */
+  constructor(defect, message) {
+    super(message);
+    this.defect = defect;
+  }
+}
 
 /** scanpy's key of the dendrogram of an obs column (`sc.tl.dendrogram`'s default `key_added`). */
 export const dendrogramKeyOf = groupby => `dendrogram_${groupby}`;
@@ -68,17 +93,6 @@ export const dendrogramKeyOf = groupby => `dendrogram_${groupby}`;
 /** How a member of a record is named in words: `uns['dendrogram_cell_type']['linkage']`. */
 const memberName = (key, member) => `uns['${key}']['${member}']`;
 
-/**
- * Whether a leaf of `readUns` is a one-dimensional array of numbers: a typed
- * array as read. A `DataView` is a view of bytes, not of numbers.
- *
- * @param {unknown} value
- * @returns {value is ArrayLike<number|bigint> & ArrayBufferView}
- */
-function isNumberList(value) {
-  return ArrayBuffer.isView(value) && !(value instanceof DataView);
-}
-
 /** A list of text as `readUns` reads one (a string array), else null. */
 function textList(value) {
   return Array.isArray(value) && value.every(item => typeof item === 'string') ? value : null;
@@ -93,13 +107,13 @@ function groupbyOf(value) {
 
 /**
  * The linkage matrix of `k` leaves as its four columns, checked as scipy's
- * `is_valid_linkage` checks it; throws a `RangeError` saying what is wrong.
+ * `is_valid_linkage` checks it; throws a `RecordDefect` saying what is wrong.
  */
 function linkageOf(value, k, label) {
   const shape = Array.isArray(value?.shape) ? value.shape : null;
-  const values = isNumberList(value?.$array) ? value.$array : null;
+  const values = isTypedArray(value?.$array) ? value.$array : null;
   if (values === null || shape === null || shape.length !== 2 || shape[0] !== k - 1 || shape[1] !== 4 || values.length !== 4 * (k - 1)) {
-    throw new RangeError(`${label} is ${shape === null ? 'no matrix of numbers' : shape.join(' × ')}, not ${k - 1} × 4 for ${formatCountOf(k, 'group')}.`);
+    throw new RecordDefect('linkage-shape', `${label} is ${shape === null ? 'no matrix of numbers' : shape.join(' × ')}, not ${k - 1} × 4 for ${formatCountOf(k, 'group')}.`);
   }
   const left = allocateTypedArray(Int32Array, k - 1, 'A dendrogram\'s first children');
   const right = allocateTypedArray(Int32Array, k - 1, 'A dendrogram\'s second children');
@@ -110,14 +124,14 @@ function linkageOf(value, k, label) {
     const [a, b, h, size] = [0, 1, 2, 3].map(column => Number(values[4 * s + column]));
     for (const child of [a, b]) {
       if (!Number.isSafeInteger(child) || child < 0 || child >= k + s) {
-        throw new RangeError(`${label}'s merge ${s + 1} joins ${child}, which is neither a group nor a node of an earlier merge.`);
+        throw new RecordDefect('linkage-child', `${label}'s merge ${s + 1} joins ${child}, which is neither a group nor a node of an earlier merge.`);
       }
-      if (joined[child] === 1) throw new RangeError(`${label} joins ${child < k ? `the group ${child}` : `the node ${child}`} twice.`);
+      if (joined[child] === 1) throw new RecordDefect('linkage-twice', `${label} joins ${child < k ? `the group ${child}` : `the node ${child}`} twice.`);
       joined[child] = 1;
     }
-    if (a === b) throw new RangeError(`${label}'s merge ${s + 1} joins ${a} to itself.`);
-    if (!Number.isFinite(h) || h < 0) throw new RangeError(`${label}'s merge ${s + 1} is at the height ${h}; a height is a finite number of at least 0.`);
-    if (size !== sizes[a] + sizes[b]) throw new RangeError(`${label}'s merge ${s + 1} holds ${formatCountOf(size, 'group')} where its two branches hold ${sizes[a] + sizes[b]}.`);
+    if (a === b) throw new RecordDefect('linkage-self', `${label}'s merge ${s + 1} joins ${a} to itself.`);
+    if (!Number.isFinite(h) || h < 0) throw new RecordDefect('linkage-height', `${label}'s merge ${s + 1} is at the height ${h}; a height is a finite number of at least 0.`);
+    if (size !== sizes[a] + sizes[b]) throw new RecordDefect('linkage-size', `${label}'s merge ${s + 1} holds ${formatCountOf(size, 'group')} where its two branches hold ${sizes[a] + sizes[b]}.`);
     sizes[k + s] = size;
     left[s] = a;
     right[s] = b;
@@ -130,64 +144,70 @@ function linkageOf(value, k, label) {
  * A record of `uns` as `readUns` reads it (`reader/compute-reads.js`: text,
  * lists of text, typed arrays and `{$array, shape}` leaves), checked and
  * turned into the order and the tree of its groups; `{key, groupby,
- * problem}` when it is no dendrogram's record or one that cannot be read
- * (its column's name, when it says one).
+ * problem, defect}` when it is no dendrogram's record or one that cannot be
+ * read (its column's name, when it says one).
  *
  * @param {unknown} value
  * @param {{key: string}} options - Its `uns` key, which its words name
- * @returns {DendrogramRecord|{key: string, groupby: string|null, problem: string}}
+ * @returns {DendrogramRecord|{key: string, groupby: string|null, problem: string, defect: string}}
  */
 function dendrogramRecordOf(value, { key }) {
   if (value === null || typeof value !== 'object' || Array.isArray(value) || ArrayBuffer.isView(value) || '$array' in value || '$sparse' in value || '$unread' in value) {
-    return { key, groupby: null, problem: `uns['${key}'] is no record of a dendrogram.` };
+    return { key, groupby: null, problem: `uns['${key}'] is no record of a dendrogram.`, defect: 'not-a-record' };
   }
   const record = /** @type {Record<string, unknown>} */ (value);
   const groupby = groupbyOf(record[DENDROGRAM_MEMBERS.groupby]);
   const name = member => memberName(key, DENDROGRAM_MEMBERS[member]);
   if (groupby === null) {
-    return { key, groupby: null, problem: `${name('groupby')} names no one obs column${record[DENDROGRAM_MEMBERS.groupby] === undefined ? '' : ' (a dendrogram of several columns\' combined categories orders no one field)'}.` };
+    return { key, groupby: null, problem: `${name('groupby')} names no one obs column${record[DENDROGRAM_MEMBERS.groupby] === undefined ? '' : ' (a dendrogram of several columns\' combined categories orders no one field)'}.`, defect: 'groupby' };
   }
   try {
     const ordered = textList(record[DENDROGRAM_MEMBERS.categories]);
     const leaves = record[DENDROGRAM_MEMBERS.leaves];
-    if (ordered === null) throw new RangeError(`${name('categories')} is no list of the categories.`);
-    if (!isNumberList(leaves)) throw new RangeError(`${name('leaves')} is no list of places.`);
+    if (ordered === null) throw new RecordDefect('categories', `${name('categories')} is no list of the categories.`);
+    if (!isTypedArray(leaves)) throw new RecordDefect('leaves', `${name('leaves')} is no list of places.`);
     const k = ordered.length;
-    if (leaves.length !== k) throw new RangeError(`${name('leaves')} holds ${formatCountOf(leaves.length, 'place')} for ${formatCountOf(k, 'category', 'categories')}.`);
-    if (k < 2) throw new RangeError(`uns['${key}'] holds ${formatCountOf(k, 'group')}; a dendrogram joins two or more.`);
+    if (leaves.length !== k) throw new RecordDefect('leaf-count', `${name('leaves')} holds ${formatCountOf(leaves.length, 'place')} for ${formatCountOf(k, 'category', 'categories')}.`);
+    if (k < 2) throw new RecordDefect('too-few', `uns['${key}'] holds ${formatCountOf(k, 'group')}; a dendrogram joins two or more.`);
     const order = allocateTypedArray(Int32Array, k, 'A dendrogram\'s leaf order');
     /** @type {Array<string|undefined>} */
     const categories = new Array(k);
     for (let rank = 0; rank < k; rank++) {
       const place = Number(leaves[rank]);
       if (!Number.isSafeInteger(place) || place < 0 || place >= k || categories[place] !== undefined) {
-        throw new RangeError(`${name('leaves')} is not each of the ${k} places once.`);
+        throw new RecordDefect('leaf-places', `${name('leaves')} is not each of the ${k} places once.`);
       }
       order[rank] = place;
       categories[place] = ordered[rank];
     }
-    if (new Set(ordered).size !== k) throw new RangeError(`${name('categories')} names a category twice.`);
+    if (new Set(ordered).size !== k) throw new RecordDefect('category-twice', `${name('categories')} names a category twice.`);
     const { left, right, height } = linkageOf(record[DENDROGRAM_MEMBERS.linkage], k, name('linkage'));
     const drawn = dendrogramLeafOrder(left, right, k);
     if (drawn.some((place, rank) => place !== order[rank])) {
-      throw new RangeError(`${name('leaves')} is not the order of its linkage's leaves, so its tree cannot be drawn over them.`);
+      throw new RecordDefect('leaf-order', `${name('leaves')} is not the order of its linkage's leaves, so its tree cannot be drawn over them.`);
     }
     return { key, groupby, categories: /** @type {string[]} */ (categories), order, left, right, height };
   } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    return { key, groupby, problem: error.message };
+    if (!(error instanceof RecordDefect)) throw error;
+    return { key, groupby, problem: error.message, defect: error.defect };
   }
 }
+
+/**
+ * A reader's `uns` at a path, of one modality's `uns` (null: the dataset's
+ * own); null where it holds nothing there.
+ * @typedef {(path: string[], options: {modality: string|null, signal: AbortSignal|null}) => Promise<unknown>} UnsReader
+ */
 
 /**
  * A dendrogram's record in `uns[key]` of a reader (`readUns`: a file's own
  * or a computed one the reader mounts, alike), checked
  * (`dendrogramRecordOf`); null when `uns` holds nothing at `key`.
  *
- * @param {{readUns: (path: string[], options: {modality: string|null, signal: AbortSignal|null}) => Promise<unknown>}} reader
+ * @param {{readUns: UnsReader}} reader
  * @param {string} key
  * @param {{modality?: string|null, signal?: AbortSignal|null}} [options] - `modality`: of that modality's `uns`
- * @returns {Promise<DendrogramRecord|{key: string, groupby: string|null, problem: string}|null>}
+ * @returns {Promise<DendrogramRecord|{key: string, groupby: string|null, problem: string, defect: string}|null>}
  */
 export async function readDendrogram(reader, key, { modality = null, signal = null } = {}) {
   const value = await reader.readUns([key], { modality, signal });

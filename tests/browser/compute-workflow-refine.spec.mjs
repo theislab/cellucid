@@ -47,7 +47,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { expect, test } from './helpers/test.mjs';
-import { act } from './helpers/compute-rows.mjs';
+import { act, expectPriced } from './helpers/compute-rows.mjs';
 import { idle, loadNow, openRow, resultsOf, valuesByCell } from './helpers/compute-workflow.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
@@ -55,11 +55,13 @@ import { openStarted } from './helpers/dataset-loading.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { categoriesOf, coloredBy, cutSomeCluster, headStep, largest, openDrawing, placesByCategory } from './helpers/drawing-gestures.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { answerFolderPicker, chooseSave, copyFolderOut, expectOwnFilesKept, removeFolder, saveIntoFolder, writeFolder } from './helpers/private-folder.mjs';
+import { chooseSave, expectOwnFilesKept, saveIntoFolder } from './helpers/private-folder.mjs';
+import { answerFolderPicker, copyFolderOut, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { SUO_CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo, stopServing } from './helpers/suo-sample.mjs';
 import { viewerInterpreter } from './helpers/viewer-interpreters.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
+import { SUO_TAG } from '../../scripts/test-suites.mjs';
 import { runChild } from '../helpers/sync-child.mjs';
 import { IN_PLACE_REASONS } from '../../assets/js/app/history/anndata-copy-save.js';
 
@@ -389,7 +391,7 @@ function expectReadAsComputed(read, computed, where) {
 // Suo's samples, and on the test device's default cores (a pool of two) that alone would take most of the walk's time.
 test.use({ device: { hardwareConcurrency: os.cpus().length } });
 
-test.describe('workflow 3 on Suo', () => {
+test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
   skipWithoutSample(test, 'suo');
 
   test.afterEach(async ({ page, browserName }) => {
@@ -434,7 +436,7 @@ test.describe('workflow 3 on Suo', () => {
         const run = region.locator('.compute-run');
         await expect(run).toBeEnabled();
         // Its price, as the row's line says it before Run.
-        await expect(region.locator('.compute-status')).toHaveText(/about/);
+        await expectPriced(region.locator('.compute-status'), { time: /^(estimate|ceiling)$/ });
         const said = await region.locator('.compute-status').textContent();
         const pressed = Date.now();
         await run.click();

@@ -10,11 +10,23 @@
  *   obsp: [{name, matrix}],                       // a cells × cells AnnData matrix
  *   modalities: [{name, features: string[], var: frame|null, variable: Set<string>,
  *                 cells: string[]|null,           // null: obs's cells, in obs's order
- *                 layers: [{name, build: () => Promise<matrix>}]}],   // the first is X
- *   uns: {title?, cellucid?},
+ *                 layers: [{name, build: () => Promise<matrix>}],   // the first is X
+ *                 obs?: [{name, node} | {name, column}],            // the modality's own cell columns, in obs's rows
+ *                 obsm?: [as obsm],                                  // the modality's own, in obs's rows
+ *                 uns?: {...}, cellRows?: Set<string>,
+ *                 varm?: [{name, rows, columns, values: Float64Array (row-major), names?: string[]}]}],
+ *   uns: {title?, cellucid?, ...},               // `write/element-writer.js` `unsValue`'s values
+ *   cellRows?: Set<string>,                       // the uns keys that may name a cell by its row (`r-homes.js`)
  *   notes: string[],                              // what was not read, and why
+ *   unread?: Set<Object>,                         // parsed parts read and not shown, listed with those passed over
  * }
  * ```
+ *
+ * A model of one modality is written as an AnnData: the modality's own
+ * elements join the dataset's. An `uns` value under a key of `cellRows`
+ * that is one whole number names a cell by its row: it is written as that
+ * cell's row in the store's order (`withCellRows`, the rule of
+ * cellucid-python's `with_cell_rows`).
  *
  * An AnnData matrix (cells × features) is `{format: 'csr'|'csc'|'dense',
  * shape, data, indices?, indptr?}`, each part `{values}` (host order) or
@@ -164,18 +176,21 @@ async function writeModality(writer, path, modality, context, notes, rows) {
     await writeMatrix(writer, at(`layers/${layer.name}`), matrix);
   }
   await writeFrame(writer, at('var'), modality.features, varColumns(modality), context, notes, `${modality.name} var`);
+  await writeVarm(writer, at('varm'), modality, context, notes);
   return wroteX;
 }
 
 /**
- * Write the shared `obsm`, every array's rows in priority order (as it is
- * when `priority` is null). An entry whose columns carry a table's names (a
- * fate table an apply wrote into an R object) is written as a data frame of
+ * Write an `obsm` (the dataset's, or a modality's at `path`), every array's
+ * rows of obs's (`entry.rows`) taken in `order` (`order[r]` the obs row
+ * placed at `r`; as they are when null): obs's priority order, or a
+ * modality's rows. An entry whose columns carry a table's names (a fate
+ * table an apply wrote into an R object) is written as a data frame of
  * those columns, indexed by the cells, as anndata keeps one.
  */
-async function writeObsm(writer, model, context, priority, notes) {
-  writer.dict('obsm');
-  for (const entry of model.obsm) {
+async function writeObsm(writer, path, entries, names, context, order, notes) {
+  writer.dict(path);
+  for (const entry of entries) {
     if (entry.names !== undefined) {
       const values = entry.values ?? await vectorValues(entry.node, context);
       if (values === null) continue;
@@ -183,7 +198,7 @@ async function writeObsm(writer, model, context, priority, notes) {
         name,
         column: { kind: 'numbers', values: Float64Array.from(values.subarray(at * entry.rows, (at + 1) * entry.rows)) },
       }));
-      await writeFrame(writer, `obsm/${entry.name}`, model.obs.names, columns, context, notes, `obsm['${entry.name}']`, priority?.order ?? null);
+      await writeFrame(writer, `${path}/${entry.name}`, names, columns, context, notes, `obsm['${entry.name}']`, order);
       continue;
     }
     let part = entry.values ? { values: entry.values } : null;
@@ -193,11 +208,63 @@ async function writeObsm(writer, model, context, priority, notes) {
       if (!(entry.node.kind === 'double' || part.region)) part = { values: copyTypedArray(Float64Array, await vectorValues(entry.node, context), `obsm['${entry.name}']`) };
     }
     if (part === null) continue;
-    const placed = priority === null
-      ? part
-      : await rowsInOrder(part, { rows: entry.rows, width: entry.columns, layout: 'F' }, priority.order, context.readRegion);
-    await writer.array(`obsm/${entry.name}`, { ...placed, shape: [entry.rows, entry.columns], order: 'F' });
+    const rows = order === null ? entry.rows : order.length;
+    let placed = part;
+    if (order !== null && rows === entry.rows) {
+      placed = await rowsInOrder(part, { rows: entry.rows, width: entry.columns, layout: 'F' }, order, context.readRegion);
+    } else if (order !== null) {
+      // A modality on some of obs's cells: its rows, column by column.
+      const values = part.values ?? copyTypedArray(Float64Array, await vectorValues(entry.node, context), `obsm['${entry.name}']`);
+      const out = allocateTypedArray(values.constructor, rows * entry.columns, `obsm['${entry.name}']`);
+      for (let c = 0; c < entry.columns; c++) for (let r = 0; r < rows; r++) out[c * rows + r] = values[c * entry.rows + order[r]];
+      placed = { values: out };
+    }
+    await writer.array(`${path}/${entry.name}`, { ...placed, shape: [rows, entry.columns], order: 'F' });
   }
+}
+
+/** Write a modality's gene tables under `varm` (`path`): an array of genes × columns, or a frame of named columns. */
+async function writeVarm(writer, path, modality, context, notes) {
+  for (const entry of modality.varm ?? []) {
+    if (entry.name === PREFIX_COUNTS_KEY) {
+      notes.push(`The ${modality.name} gene table ${entry.name} is named as the store's own and was not read.`);
+      continue;
+    }
+    if (entry.names === undefined) {
+      await writer.array(`${path}/${entry.name}`, { values: entry.values, shape: [entry.rows, entry.columns] });
+      continue;
+    }
+    const columns = entry.names.map((name, at) => ({
+      name,
+      column: { kind: 'numbers', values: Float64Array.from({ length: entry.rows }, (_, r) => entry.values[r * entry.columns + at]) },
+    }));
+    await writeFrame(writer, `${path}/${entry.name}`, modality.features, columns, context, notes, `${modality.name} varm['${entry.name}']`);
+  }
+}
+
+/**
+ * `uns` with each key of `keys` that holds one cell as its row -- one whole
+ * number below `position.length`, alone or as an array of one -- holding
+ * that cell's row in the store's order, `position[row]`, in its own form;
+ * every other value as it is. Rows kept in the source's order (`position`
+ * null) leave it as it is.
+ */
+function withCellRows(uns, keys, position) {
+  if (position === null || keys === undefined) return uns;
+  const out = { ...uns };
+  for (const key of keys) {
+    const value = out[key];
+    const row = typeof value === 'number' ? value : ArrayBuffer.isView(value) && !(value instanceof DataView) && value.length === 1 ? Number(value[0]) : null;
+    if (row === null || !Number.isInteger(row) || row < 0 || row >= position.length) continue;
+    out[key] = typeof value === 'number' ? position[row] : new /** @type {any} */ (value).constructor([position[row]]);
+  }
+  return out;
+}
+
+/** Write an `uns` mapping's values under `path`. */
+async function writeUns(writer, path, uns) {
+  writer.dict(path);
+  for (const [key, value] of Object.entries(uns)) await writer.unsValue(`${path}/${key}`, value);
 }
 
 /**
@@ -205,7 +272,7 @@ async function writeObsm(writer, model, context, priority, notes) {
  *
  * @param {Object} model
  * @param {import('./space.js').TranscodeSpace} space
- * @param {{readRegion: Function}} context
+ * @param {{readRegion: import('./space.js').RegionReader}} context
  * @returns {Promise<{entries: Map<string, Object>, used: Set<string>, nObs: number, nVars: number, modalities: string[], layout: 'anndata'|'mudata'}>}
  */
 export async function writeModel(model, space, context) {
@@ -219,23 +286,25 @@ export async function writeModel(model, space, context) {
   writer.group('', muData
     ? { ...encoding('MuData', '0.1.0'), axis: 0, encoder: 'cellucid' }
     : encoding('anndata', '0.1.0'));
+  // One modality: its own elements are the dataset's.
+  const single = muData ? null : model.modalities[0] ?? null;
   // Each row's original position, last: its own row number, put in priority
   // order with every other column.
-  const obsColumns = model.obs.columns.filter(entry => priority === null || entry.name !== PRIORITY_ORIGINAL_COLUMN);
+  const obsColumns = [...model.obs.columns, ...(single?.obs ?? [])].filter(entry => priority === null || entry.name !== PRIORITY_ORIGINAL_COLUMN);
   if (priority !== null) {
     const positions = allocateTypedArray(Uint32Array, nObs, 'Original cell positions');
     for (let p = 0; p < nObs; p++) positions[p] = p;
     obsColumns.push({ name: PRIORITY_ORIGINAL_COLUMN, column: { kind: 'numbers', values: positions } });
   }
   await writeFrame(writer, 'obs', model.obs.names, obsColumns, context, notes, 'obs', priority?.order ?? null);
-  await writeObsm(writer, model, context, priority, notes);
+  await writeObsm(writer, 'obsm', [...model.obsm, ...(single?.obsm ?? [])], model.obs.names, context, priority?.order ?? null, notes);
   writer.dict('obsp');
   const graphContext = { space, readRegion: context.readRegion, signal: context.signal ?? null };
   for (const { name, matrix } of model.obsp) await writeMatrix(writer, `obsp/${name}`, await graphInOrder(matrix, priority, graphContext));
-  writer.dict('uns');
-  const uns = { ...(model.uns ?? {}) };
+  const cellRows = new Set([...(model.cellRows ?? []), ...(single?.cellRows ?? [])]);
+  const uns = withCellRows({ ...(model.uns ?? {}), ...(single?.uns ?? {}) }, cellRows, priority?.position ?? null);
   if (priority !== null) uns.cellucid = { ...(uns.cellucid ?? {}), priority: priorityRecord(priority) };
-  for (const [key, value] of Object.entries(uns)) await writer.unsValue(`uns/${key}`, value);
+  await writeUns(writer, 'uns', uns);
   if (!muData) {
     const modality = model.modalities[0];
     writer.dict('varm');
@@ -250,6 +319,7 @@ export async function writeModel(model, space, context) {
     writer.dict('obsmap');
     const allFeatures = [];
     const rowOfName = new Map(model.obs.names.map((name, index) => [name, priority === null ? index : priority.position[index]]));
+    const obsIndex = new Map(model.obs.names.map((name, index) => [name, index]));
     for (const modality of model.modalities) {
       const path = `mod/${modality.name}`;
       writer.group(path, encoding('anndata', '0.1.0'));
@@ -259,8 +329,18 @@ export async function writeModel(model, space, context) {
       const rows = modality.cells === null || priority === null
         ? priority
         : modalityPriority(Float64Array.from(cells, name => rowOfName.get(name) ?? Infinity), priority.levels);
-      await writer.dataframe(`${path}/obs`, { index: rows === null ? cells : Array.from(rows.order, r => cells[r]), columns: [] });
-      for (const dict of ['obsm', 'obsp', 'varm', 'varp', 'uns']) writer.dict(`${path}/${dict}`);
+      if ((modality.obs ?? []).length === 0 && (modality.obsm ?? []).length === 0) {
+        await writer.dataframe(`${path}/obs`, { index: rows === null ? cells : Array.from(rows.order, r => cells[r]), columns: [] });
+        writer.dict(`${path}/obsm`);
+      } else {
+        // The modality's own cell columns and obsm are in obs's rows (each of its cells one of obs's, `seurat.js`): obs's row of each modality row, in the modality's order.
+        const obsRow = modality.cells === null ? null : Uint32Array.from(modality.cells, name => obsIndex.get(name));
+        const order = rows === null ? obsRow : Uint32Array.from(rows.order, r => (obsRow === null ? r : obsRow[r]));
+        await writeFrame(writer, `${path}/obs`, model.obs.names, modality.obs ?? [], context, notes, `${modality.name} obs`, order);
+        await writeObsm(writer, `${path}/obsm`, modality.obsm ?? [], model.obs.names, context, order, notes);
+      }
+      for (const dict of ['obsp', 'varm', 'varp']) writer.dict(`${path}/${dict}`);
+      await writeUns(writer, `${path}/uns`, withCellRows(modality.uns ?? {}, modality.cellRows, rows?.position ?? null));
       await writeModality(writer, path, modality, context, notes, rows);
       // One at a time: a modality of a few hundred thousand features (a
       // multiome's peaks) spread as arguments exceeds the call stack.

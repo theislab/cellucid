@@ -18,6 +18,8 @@ import {
   fetchAnnDataCatalog,
   validateAnnDataCatalog,
 } from '../assets/js/data/sources/anndata-catalog.js';
+import { AnnDataReaderClient } from '../assets/js/data/anndata-reader-client.js';
+import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
 import { openableNamesText } from '../assets/js/data/input-formats.js';
 import { undoLater } from './helpers/teardown.mjs';
@@ -49,7 +51,7 @@ test('the catalog file and schema', () => {
 
 test('a valid catalog resolves every address below its folder', () => {
   const checked = validateAnnDataCatalog(catalog([
-    { id: 'suo', path: 'suo.zarr/', session: { path: 'suo.cellucid-session', bytes: 12, sha256: SHA } },
+    { id: 'suo', path: 'suo.zarr/', version: SHA, session: { path: 'suo.cellucid-session', bytes: 12, sha256: SHA } },
     { id: 'he', path: 'files/he.h5ad' },
     { id: 'atlas', path: 'cell%20atlas.zarr.zip' },
   ], { default: 'he' }), BASE, 'local-demo');
@@ -64,6 +66,7 @@ test('a valid catalog resolves every address below its folder', () => {
   );
   assert.deepEqual(checked.datasets[0].session, { url: `${BASE}suo.cellucid-session`, bytes: 12, sha256: SHA });
   assert.equal(checked.datasets[1].session, null);
+  assert.deepEqual(checked.datasets.map(entry => entry.version), [SHA, null, null], 'a store folder names its content; nothing else does');
   assert.equal(catalogEntryForm('x.txt'), null);
 });
 
@@ -89,7 +92,11 @@ test('every other malformed catalog is refused before anything is read', () => {
     [{ schema: 2, default: 'suo', datasets: [entry], extra: 1 }, /\(unexpected: extra\)/],
     [catalog([]), /datasets must list one dataset or more/],
     [{ schema: 2, default: 'he', datasets: [entry] }, /default "he" must be the id of a listed dataset/],
-    [catalog([{ ...entry, title: 'Suo' }]), /must contain id, path and may also contain citation, license, name, session \(unexpected: title\)/],
+    [catalog([{ ...entry, title: 'Suo' }]), /must contain id, path and may also contain citation, license, name, session, version \(unexpected: title\)/],
+    // A version names a store folder's content: a file's is its host's or its provider's.
+    [catalog([{ ...entry, version: SHA }]), /dataset 'suo' names a version, which only a store folder's entry names/],
+    [catalog([{ id: 'suo', path: 'suo.zarr/', version: '' }]), /dataset 'suo' version must name the store's content, a trimmed nonempty text/],
+    [catalog([{ id: 'suo', path: 'suo.zarr/', version: 7 }]), /version must name the store's content/],
     // An entry's attribution: how to cite it, with an http(s) address, and a licence named.
     [catalog([{ ...entry, citation: 'Suo et al.' }]), /datasets\[0\]\.citation must be an object/],
     [catalog([{ ...entry, citation: { text: 'Suo et al.', doi: '10.1/x' } }]), /\(unexpected: doi\)/],
@@ -238,6 +245,31 @@ test('listing reads each file\'s metadata and uns only; choosing one opens it', 
   assert.strictEqual(await single.open('tiny-ready').then(opened => opened.source), source, 'opened once');
   single.releaseExcept(null);
   assert.equal(single.openedSource('tiny-ready'), null);
+});
+
+test('a store folder is known across visits by the version its catalog names, and only by it', async t => {
+  quiet(t);
+  serveFixtureHost(t, { prefix: BASE, root: FIXTURES });
+  const owner = new AnnDataCatalog({
+    baseUrl: BASE,
+    catalog: validateAnnDataCatalog(catalog([
+      { id: 'tiny-ready', path: 'ready.zarr/', version: SHA },
+      { id: 'unnamed', path: 'r.zarr/' },
+    ]), BASE, 'local-demo'),
+    sourceType: 'local-demo',
+    sourceName: 'Samples',
+  });
+  undoLater(t, () => owner.close());
+  const named = await owner.readerSourceOf('tiny-ready');
+  assert.deepEqual(named.source, { url: `${BASE}ready.zarr/`, name: 'ready.zarr', version: SHA });
+  const client = new AnnDataReaderClient();
+  undoLater(t, () => client.close());
+  await client.open(named.source, { expect: named.expect });
+  assert.equal(client.identity.version, SHA, 'what is kept of it is filed under the catalog\'s version');
+  assert.equal(persistsAcrossVisits(client.identity), true, 'and kept for a later visit');
+  // A folder whose catalog names no version is known by this opening alone.
+  const unnamed = await owner.readerSourceOf('unnamed');
+  assert.deepEqual(unnamed.source, { url: `${BASE}r.zarr/`, name: 'r.zarr' });
 });
 
 test('a dataset being opened is listed from its opening, not read a second time', async t => {

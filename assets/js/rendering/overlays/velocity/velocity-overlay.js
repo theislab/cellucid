@@ -1110,6 +1110,20 @@ export class VelocityOverlay extends OverlayBase {
     }
   }
 
+  /**
+   * What this overlay draws in a view showing `layoutKey`: the active
+   * field's id and its color scheme, while it is on and the field is bound
+   * there; else null (`viewer.js` compares it before and after a change).
+   *
+   * @param {string|null} layoutKey
+   * @returns {string|null}
+   */
+  drawnIn(layoutKey) {
+    if (!this.enabled || this._activeFieldId === null || typeof layoutKey !== 'string') return null;
+    if (this._fieldsById.get(this._activeFieldId)?.has(layoutKey) !== true) return null;
+    return `${this._activeFieldId}\u0000${this.config.colormapId}`;
+  }
+
   hasFieldForLayout(fieldId, layoutKey) {
     const id = validateVelocityFieldId(fieldId);
     const key = requireLayoutKey(layoutKey);
@@ -4929,22 +4943,9 @@ export class VelocityOverlay extends OverlayBase {
         `VelocityOverlay view "${key}" failed spawn-table cleanup was incomplete.`
       );
       try {
-        this.setEnabled(false);
-      } catch (cleanupError) {
-        try {
-          console.error(
-            new AggregateError(
-              [err, cleanupError],
-              'Velocity overlay preparation and shutdown both failed.'
-            )
-          );
-        } catch {
-          // Cleanup ownership is preserved by setEnabled(); diagnostics are
-          // optional and must not prevent the build from settling below.
-        }
-      }
-      try {
         if (this._failureHandler !== null) {
+          // The owner turns the overlay off, the one way that says which views
+          // stop drawing it (`viewer.js` `settleVelocityRenderFailure`).
           try {
             this._failureHandler(err);
           } catch (observerError) {
@@ -4953,6 +4954,21 @@ export class VelocityOverlay extends OverlayBase {
             });
           }
         } else {
+          try {
+            this.setEnabled(false);
+          } catch (cleanupError) {
+            try {
+              console.error(
+                new AggregateError(
+                  [err, cleanupError],
+                  'Velocity overlay preparation and shutdown both failed.'
+                )
+              );
+            } catch {
+              // Cleanup ownership is preserved by setEnabled(); diagnostics are
+              // optional and must not prevent the build from settling below.
+            }
+          }
           notifications.error(
             `Velocity overlay preparation failed: ${sayFailure(err)}`,
             { ...failureDetails(err), category: 'render' }

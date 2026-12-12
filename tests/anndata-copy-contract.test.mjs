@@ -883,6 +883,14 @@ test('an obs column renamed in place keeps its place and values; its old name is
 const textScalar = value => array([value], { dtype: '|O', shape: [], attrs: { 'encoding-type': 'string', 'encoding-version': '0.2.0' } });
 const intScalar = value => array([BigInt(value)], { dtype: '<i8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
 
+/** A plain `uns` value as anndata writes it: a mapping, a text, a number, a list of text or of numbers. */
+function unsNode(value) {
+  if (typeof value === 'string') return textScalar(value);
+  if (typeof value === 'number') return array(Float64Array.of(value), { dtype: '<f8', shape: [], attrs: { 'encoding-type': 'numeric-scalar', 'encoding-version': '0.2.0' } });
+  if (Array.isArray(value)) return value.every(item => typeof item === 'string') ? strings(value) : array(Float64Array.from(value), { dtype: '<f8' });
+  return mapping(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, unsNode(item)])));
+}
+
 test('an obs column renamed is renamed in every record of uns[\'cellucid\'] that names one, as the golden\'s "renamed" chain says, and the copy opens', async () => {
   const golden = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
   const { dataset } = golden;
@@ -898,6 +906,8 @@ test('an obs column renamed is renamed in every record of uns[\'cellucid\'] that
     obsm: mapping({ X_umap: dense(Float32Array.from(dataset.obsm.X_umap.flat()), [dataset.n_obs, 2]) }),
     extra: {
       uns: mapping({
+        // scanpy's records of its own that name the column, and one of no structure scanpy has.
+        ...Object.fromEntries(Object.entries(chain.seed_uns).map(([key, value]) => [key, unsNode(value)])),
         cellucid: mapping({
           defaults: mapping({ obsKeys: strings(seed.defaults.obsKeys), latentKey: textScalar('X_umap') }),
           outlierQuantiles: mapping({
@@ -915,9 +925,22 @@ test('an obs column renamed is renamed in every record of uns[\'cellucid\'] that
   const renames = chain.steps[0].rows.filter(row => row.kind === 'column-renamed' && dataset.obs[row.from[0]] !== undefined);
   assert.deepEqual(renames.map(row => [row.from[0], row.name]), [['leiden', 'cluster']]);
   const { bytes } = await copyToMemory(root, {
-    changes: { obs: [...renames.map(row => ({ name: row.name, from: row.from[0], column: null })), { name: 'library_size', from: 'n_counts', column: null }] },
+    changes: {
+      obs: [...renames.map(row => ({ name: row.name, from: row.from[0], column: null })), { name: 'library_size', from: 'n_counts', column: null }],
+      // What the plan names each column scanpy's records may name by (`history-anndata-copy.test.mjs` holds it).
+      groupingNames: Object.fromEntries(renames.map(row => [row.from[0], row.name])),
+    },
   });
   const copy = await openCopy(bytes);
+  // scanpy's records name the column by its new name, one keyed by it under the key of that name; the other as stored.
+  for (const [key, members] of Object.entries(chain.uns)) {
+    for (const [at, value] of Object.entries(members)) {
+      const node = copy.root.get(at === '' ? `uns/${key}` : `uns/${key}/${at}`);
+      const held = await node.read();
+      assert.deepEqual(typeof held === 'string' || typeof held === 'number' ? held : Array.from(held, Number.isFinite(value?.[0]) ? Number : item => item), value, `uns['${key}'] ${at}`);
+    }
+  }
+  for (const key of chain.uns_absent) assert.ok(!copy.root.get('uns').has(key), `no uns['${key}']`);
   const cellucid = copy.root.get('uns/cellucid');
   const read = async path => cellucid.get(path).read();
   assert.deepEqual(await read('defaults/obsKeys'), chain.cellucid.defaults.obsKeys);

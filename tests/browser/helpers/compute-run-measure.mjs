@@ -8,7 +8,11 @@
  * most. A worker's part is the page's as `<worker>: <part>`: it counts by
  * its own name; one of another dataset's reader (a reference a run maps
  * onto) by that reader's label, `reference: <part>`. A run that reads a
- * reference is priced as its form prices it, the reference held open.
+ * reference is priced as its form prices it, the reference held open. Beside
+ * the price, the room the run is planned in: what the page may use, less
+ * what it holds when the run is priced. And the one rule a run's time is held
+ * to against its price (`timeHeldToPrice`), which every spec that times a
+ * run against its price shares.
  *
  * Its frames run from the page at rest to the page at rest again
  * (`waitForPageAtRest`): a run is started on a page that is drawing nothing
@@ -64,8 +68,21 @@ import { waitForPageAtRest } from './dataset-ready.mjs';
  * `start(doing)` watches the frames from now on, each counted under what is
  * being done (`set(doing)` changes it), until `end()`, which answers the
  * longest gap between animation frames, the longest by what was being
- * done, and the main-thread frames over 50 ms (null where the engine does
+ * done, each gap over 50 ms with the clock's time it began at (`longGaps`:
+ * what the system logged then, a memory-pressure event, is matched by it),
+ * and the main-thread frames over 50 ms (null where the engine does
  * not say them).
+ *
+ * `start(doing, {held: true})` also times how long the page's thread went
+ * without answering, in every engine: a message the page posts itself over a
+ * `MessageChannel`, posted again as soon as it is answered, is answered at
+ * each turn of the thread's event loop, so the longest time between two
+ * answers is the longest the thread was held, by a task, its style, layout
+ * and paint, or the engine's own work for the page (`held`, by what was being
+ * done when the answer came; null unless asked). The messages keep the thread
+ * turning whenever it is free, so it is asked only around something short
+ * whose holds are the measure (a picture drawn), never around a run whose
+ * workers share the machine with it.
  *
  * @param {unknown} [_] - Nothing (what `page.evaluate` hands)
  * @param {any} [scope] - The page's global object (a stand-in in tests)
@@ -76,11 +93,23 @@ export function installFrameWatch(_, scope = globalThis) {
   let watch = null;
   const observes = scope.PerformanceObserver?.supportedEntryTypes?.includes('long-animation-frame') === true;
   scope.__cellucidFrameWatch = Object.freeze({
-    start(doing) {
+    start(doing, { held = false } = {}) {
       if (watch !== null) throw new Error('A run\'s frames are still watched: end them first.');
       const now = scope.performance.now();
-      watch = { doing, changes: [[now, doing]], frames: {}, longFrames: [], observer: null, last: now };
+      watch = { doing, changes: [[now, doing]], frames: {}, longGaps: [], longFrames: [], observer: null, last: now, held: null };
       const mine = watch;
+      if (held) {
+        const channel = new scope.MessageChannel();
+        mine.held = { by: {}, last: now, channel };
+        channel.port1.onmessage = () => {
+          if (watch !== mine) return;
+          const at = scope.performance.now();
+          mine.held.by[mine.doing] = Math.max(mine.held.by[mine.doing] ?? 0, at - mine.held.last);
+          mine.held.last = at;
+          channel.port2.postMessage(null);
+        };
+        channel.port2.postMessage(null);
+      }
       if (observes) {
         // Each frame over 50 ms the page's thread was held, with the script that held it longest (where it was).
         const keep = entries => {
@@ -100,6 +129,7 @@ export function installFrameWatch(_, scope = globalThis) {
       const frame = time => {
         if (watch !== mine) return;
         mine.frames[mine.doing] = Math.max(mine.frames[mine.doing] ?? 0, time - mine.last);
+        if (time - mine.last > 50) mine.longGaps.push({ at: new Date(scope.performance.timeOrigin + mine.last).toISOString(), doing: mine.doing, ms: Math.round(time - mine.last) });
         mine.last = time;
         scope.requestAnimationFrame(frame);
       };
@@ -115,6 +145,14 @@ export function installFrameWatch(_, scope = globalThis) {
       if (watch === null) throw new Error('No run\'s frames are watched.');
       const ended = watch;
       watch = null;
+      let held = null;
+      if (ended.held !== null) {
+        // The time since the last answer is a hold too, until this task, which is a turn of the thread.
+        const at = scope.performance.now();
+        held = { ...ended.held.by, [ended.doing]: Math.max(ended.held.by[ended.doing] ?? 0, at - ended.held.last) };
+        ended.held.channel.port1.close();
+        ended.held.channel.port2.close();
+      }
       if (ended.observer !== null) {
         ended.keep(ended.observer.takeRecords());
         ended.observer.disconnect();
@@ -128,7 +166,7 @@ export function installFrameWatch(_, scope = globalThis) {
       const [longestFrameWhile, longestFrameMs] = Object.entries(ended.frames).sort((a, b) => b[1] - a[1])[0] ?? ['no frame', 0];
       const longFrames = ended.observer === null ? null : ended.longFrames
         .map(({ at, ms, blockingMs, script }) => ({ doing: doingAt(at), ms: Math.round(ms), blockingMs: Math.round(blockingMs), script }));
-      return { longestFrameMs, longestFrameWhile, frames: ended.frames, longFrames };
+      return { longestFrameMs, longestFrameWhile, frames: ended.frames, longGaps: ended.longGaps, longFrames, held };
     },
   });
 }
@@ -167,6 +205,10 @@ export async function measureRun({ type, params, search = null, opensReference =
     reference?.release();
     throw error;
   }
+  // The room the run is planned in: the allowance less the working set, read as the planner reads it when it prices
+  // (`kernel-run.js` `roomBytes`).
+  const planned = scope._cellucidMemory();
+  const roomBytes = Math.max(0, planned.allowanceBytes - planned.workingSetBytes);
   let countedBytes = 0;
   /**
    * By part, its numbering left out (`compute read matrix 3`): the most it counted. A part of a worker of the
@@ -217,8 +259,8 @@ export async function measureRun({ type, params, search = null, opensReference =
     await compute.queue.whenIdle();
     return {
       referenceOpenMs,
-      price: { ms: price.ms, startMs: price.startMs, downloadBytes: price.downloadBytes, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, upTo: price.upTo, words: price.words, steps: price.steps },
-      ms, countedBytes, countedParts, sampledMs, outcome,
+      price: { ms: price.ms, startMs: price.startMs, downloadBytes: price.downloadBytes, peakBytes: price.peakBytes, workers: price.workers, transport: price.transport, estimated: price.estimated, upTo: price.upTo, bounded: price.bounded, words: price.words, steps: price.steps },
+      ms, countedBytes, countedParts, roomBytes, sampledMs, outcome,
       steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
     };
   } catch (error) {
@@ -257,6 +299,43 @@ export function opensReference(type) {
   return method !== undefined && readsAnotherDataset(method);
 }
 
+/** An exact price and the run's time are within this factor of each other, both ways. */
+export const PRICE_FACTOR = 2;
+
+/**
+ * Whether a run did the most work its recipe may: its outcome says the run did not settle (`converged` false), so an
+ * iterative step stopped at its step limit. The methods whose work the data decide (`numerics/program.js`
+ * `workAtMost`: label propagation, Palantir's refinements) say so in their outcome.
+ *
+ * @param {Object|null|undefined} outcome - The run's outcome, or its result's summary
+ * @returns {boolean}
+ */
+export const didMostWork = outcome => outcome?.converged === false;
+
+/**
+ * A run's time held to its price, by one rule. A price "up to" (`upTo`: a recipe the page has not run, whose work the
+ * data decide) is a ceiling: never under the time, and held to no factor over it, since a run may stop well before
+ * its most. A run that did that most (`didMostWork`) makes the ceiling the exact price of the work done, with no
+ * margin over it, so it is held as every exact price is: the price and the time within `PRICE_FACTOR` of each other,
+ * both ways.
+ *
+ * @param {{ms: number, priceMs: number, upTo: boolean, outcome?: Object|null}} run - `outcome`: the run's outcome,
+ *   or its result's summary
+ * @returns {{holds: boolean, ceiling: boolean, words: string}} - `ceiling`: whether it was held as a ceiling
+ */
+export function timeHeldToPrice({ ms, priceMs, upTo, outcome = null }) {
+  const taken = `took ${Math.round(ms)} ms`;
+  if (upTo && !didMostWork(outcome)) {
+    return { holds: priceMs >= ms, ceiling: true, words: `priced up to ${Math.round(priceMs)} ms, ${taken}: a ceiling, at least the time` };
+  }
+  const priced = upTo ? `priced up to ${Math.round(priceMs)} ms and did its most work` : `priced ${Math.round(priceMs)} ms`;
+  return {
+    holds: ms <= priceMs * PRICE_FACTOR && priceMs <= ms * PRICE_FACTOR,
+    ceiling: false,
+    words: `${priced}, ${taken}: within ${PRICE_FACTOR}× both ways`,
+  };
+}
+
 /**
  * Dispatch one Compute action in `page` and measure it (with `search`, the
  * search a gesture asks for it: `measureRun`): from the page at rest, to the
@@ -279,19 +358,22 @@ export async function runMeasured(page, type, params, { search = null } = {}) {
  * The frames of what `act` does in `page` (a person's gesture, a save),
  * counted under `doing`: from the page at rest, to the page at rest again.
  * Answers `act`'s answer, the time from its start to its end, and the
- * frames (`endFrames`).
+ * frames (`endFrames`); with `held`, the longest the page's thread was held
+ * as well, in every engine (`installFrameWatch`).
  *
  * @template T
  * @param {import('@playwright/test').Page} page
  * @param {string} doing
  * @param {() => Promise<T>} act
+ * @param {{held?: boolean}} [options]
  * @returns {Promise<{answer: T, ms: number, longestFrameMs: number, longestFrameWhile: string,
- *   frames: Record<string, number>, longFrames: Array<{doing: string, ms: number, blockingMs: number, script: string|null}>|null}>}
+ *   frames: Record<string, number>, longGaps: Array<{at: string, doing: string, ms: number}>, longFrames: Array<{doing: string, ms: number, blockingMs: number, script: string|null}>|null,
+ *   held: Record<string, number>|null}>}
  */
-export async function watchFrames(page, doing, act) {
+export async function watchFrames(page, doing, act, { held = false } = {}) {
   await waitForPageAtRest(page, { timeout: 240_000 });
   await page.evaluate(installFrameWatch, null);
-  await page.evaluate(what => window.__cellucidFrameWatch.start(what), doing);
+  await page.evaluate(([what, heldToo]) => window.__cellucidFrameWatch.start(what, { held: heldToo }), [doing, held]);
   const from = performance.now();
   let answer;
   try {

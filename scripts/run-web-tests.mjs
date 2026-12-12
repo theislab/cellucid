@@ -1,10 +1,13 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { Worker, setEnvironmentData } from 'node:worker_threads';
 
+import {
+  removeScratch as removeScratchFolder, runScratchFolder, scratchEnvironment, sweepEndedRuns,
+} from './lib/run-scratch.mjs';
 import { coreTestFiles } from './test-suites.mjs';
 import { TEST_STALL_MS } from './test-stall.mjs';
 import { TEST_FILE_REALM, TEST_FILE_THREAD } from './test-thread-preload.cjs';
@@ -72,33 +75,19 @@ const running = new Set();
 // passed, failed, stopped for a stall (a thread terminated, a process group
 // killed, neither able to clean up after itself) or with the run. The run's
 // folder goes when the run ends, on a signal too; one a run killed outright
-// left (its process gone) goes at the start of the next run. The names stay
-// short: a Unix socket's path under them (a Python pool's listener) has about
-// 100 bytes on macOS.
+// left (its process gone) goes at the start of the next run
+// (`scripts/lib/run-scratch.mjs`).
 const SCRATCH_PREFIX = 'cellucid-t';
 const systemScratch = os.tmpdir();
-/** Whether a process of that id is running (one of another user's is: it cannot be signalled). */
-function isRunning(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
-  }
-}
-/** Remove a scratch folder; one that cannot be removed (a file still held open on Windows) is said, not fatal to the run. */
+/** Remove a scratch folder; one that cannot be removed is said, not fatal to the run. */
 function removeScratch(folder) {
-  try {
-    rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
-  } catch (error) {
-    process.stdout.write(`# the scratch folder ${folder} could not be removed: ${error.message}\n`);
-  }
+  const error = removeScratchFolder(folder);
+  if (error !== null) process.stdout.write(`# the scratch folder ${folder} could not be removed: ${error.message}\n`);
 }
-for (const entry of readdirSync(systemScratch)) {
-  const owner = new RegExp(`^${SCRATCH_PREFIX}(\\d+)$`).exec(entry);
-  if (owner !== null && !isRunning(Number(owner[1]))) removeScratch(path.join(systemScratch, entry));
+for (const { folder, error } of sweepEndedRuns(systemScratch, SCRATCH_PREFIX)) {
+  process.stdout.write(`# the scratch folder ${folder} could not be removed: ${error.message}\n`);
 }
-const runScratch = path.join(systemScratch, `${SCRATCH_PREFIX}${process.pid}`);
+const runScratch = runScratchFolder(systemScratch, SCRATCH_PREFIX, process.pid);
 removeScratch(runScratch);
 mkdirSync(runScratch);
 process.on('exit', () => removeScratch(runScratch));
@@ -157,7 +146,7 @@ function runFile(file) {
     const inProcess = runsInOwnProcess(file);
     const scratch = path.join(runScratch, String(scratches++));
     mkdirSync(scratch);
-    const env = { ...process.env, TMPDIR: scratch, TEMP: scratch, TMP: scratch };
+    const env = { ...process.env, ...scratchEnvironment(scratch) };
     let output = '';
     let pending = '';
     // A monotonic clock: a wall clock the host steps (NTP on a CI machine

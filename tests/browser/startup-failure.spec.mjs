@@ -230,6 +230,24 @@ const LINKED_FILE = appUrl('/tests/browser/fixtures/current-ui-smoke.h5ad');
  * A server on this machine that takes every connection and never answers:
  * `inFlight` settles once the first connection has arrived.
  */
+/**
+ * Note on the page the startup phase it had entered when the application's
+ * teardown (`window._cellucidDispose`) was published: `null` before any.
+ */
+async function notePhaseOfDisposal(page) {
+  await page.addInitScript(() => {
+    let dispose;
+    Object.defineProperty(window, '_cellucidDispose', {
+      configurable: true,
+      get: () => dispose,
+      set(value) {
+        window.__phaseOfDisposal = document.documentElement.dataset.startupPhase ?? null;
+        dispose = value;
+      },
+    });
+  });
+}
+
 async function silentServer() {
   const sockets = new Set();
   let arrived = () => {};
@@ -264,6 +282,7 @@ for (const { name, search = '', held = null, address: named = null, phase, doing
 ]) {
   test(`a startup request that never answers names its phase and URL: ${name}`, async ({ page }) => {
     await holdStartupDeadlines(page);
+    await notePhaseOfDisposal(page);
     if (prepare !== null) await prepare(page);
     // Held open forever: it neither answers nor fails, the stall that would leave the page waiting with no word.
     const server = silent ? await silentServer() : null;
@@ -274,6 +293,9 @@ for (const { name, search = '', held = null, address: named = null, phase, doing
       await page.goto(`/?${opened}`, { waitUntil: 'domcontentloaded' });
       await stalled.inFlight;
       await expect(page.locator('html')).toHaveAttribute('data-startup-phase', phase);
+      // The application's teardown was published before startup's first step, so a page closed while startup
+      // waits can be retired.
+      expect(await page.evaluate(() => [window.__phaseOfDisposal, typeof window._cellucidDispose])).toEqual([null, 'function']);
       await expireStartupDeadlines(page);
       if (stops) {
         const failure = page.locator('#cellucid-startup-failure');
@@ -282,6 +304,8 @@ for (const { name, search = '', held = null, address: named = null, phase, doing
         await expect(failure).toContainText(`Startup stalled while ${doing}`);
         await expect(failure).toContainText(address);
         await expect(page.locator('html')).toHaveAttribute('data-startup-phase', phase);
+        // A startup that ends here retires the application it built.
+        await expect.poll(() => page.evaluate(() => window._cellucidViewer.isDisposalSettled())).toBe(true);
       } else {
         const failed = page.locator('.opening-overlay[data-state="failed"]');
         await expect(failed).toBeVisible();

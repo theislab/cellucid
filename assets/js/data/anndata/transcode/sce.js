@@ -7,14 +7,17 @@
  *
  * | SingleCellExperiment | AnnData |
  * | --- | --- |
- * | `colnames` / `colData` | `obs` index / `obs` columns (`Rle` columns expanded) |
- * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE`, `DiffusionMap` as `X_pca`, `X_umap`, `X_tsne`, `X_diffmap`; one an apply wrote under its key; one named `X_<name>` (zellkonverter's) as itself; any other `<name>` as `X_<name>`; a frame when its colnames are a table's |
+ * | `colnames` / `colData` | `obs` index / `obs` columns (`Rle` columns expanded); with several experiments a column `<key>_<experiment>` is that modality's `obs['<key>']` (`r-homes.js` `modalityColumns`) |
+ * | `int_colData$reducedDims` | `obsm`: scater's `PCA`, `UMAP`, `TSNE`, `DiffusionMap` as `X_pca`, `X_umap`, `X_tsne`, `X_diffmap`; one an apply wrote under its key, a modality's in that modality's `obsm`; one named `X_<name>` (zellkonverter's) as itself; any other `<name>` as `X_<name>`; a frame when its colnames are a table's, or when it is a `data.frame` of number columns (anndataR's reading of an obsm data frame) |
+ * | a `LinearEmbeddingMatrix` reducedDim (anndataR's `obsm['X_pca']` with `varm['PCs']`) | its `sampleFactors` as the reducedDim, its `featureLoadings` as the `rotation` |
+ * | a reducedDim's `rotation` | `varm['<key>']` the object's record lists with it (`varm/PCs` with `obsm/X_pca`), every gene a row (`r-homes.js`) |
  * | `int_colData$sizeFactor` (or `colData$sizeFactor`) | `obs['size_factor']` |
  * | `assays`: `logcounts`, else `counts`, else the first | `X`; the others `layers` |
- * | row names, `rowData` (`rowRanges` mcols for ranged objects) | `var` |
+ * | row names, `rowData` (`rowRanges` mcols for ranged objects) | `var`; a matrix column of it `varm['<column>']` |
  * | `int_colData$altExps` | modalities (the main experiment first) |
  * | `int_colData$colPairs` | `obsp` |
  * | `metadata$cellucid` | `uns['cellucid']` (cellucid-r's records of applies and computed results as JSON text, `annDataCellucidRecord`) |
+ * | `metadata$<key>` | `uns['<key>']` (`r-uns.js`); a modality's (`<modality>:uns/<key>` in the record) in its `uns` (`r-homes.js`) |
  *
  * Assays backed by files outside the `.rds` (HDF5Array, DelayedArray) are
  * refused with the R line that brings them in.
@@ -49,6 +52,7 @@ import {
   attribute,
   classesOf,
   dataFrameOf,
+  dimOf,
   hasClass,
   isNull,
   item,
@@ -59,7 +63,10 @@ import {
   vectorValues,
 } from './r-values.js';
 import { cellsByFeatures, describeMatrix } from './r-matrices.js';
+import { modalityColumns, modalityReductions, recordHomes, recordedElements } from './r-homes.js';
 import { RObjectRefusal } from './refusals.js';
+import { NA_INTEGER } from '../../../formats/rds/index.js';
+import { basisKey } from '../../data-mapping.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.js';
 
@@ -120,7 +127,7 @@ export function positionalColumnNames(names) {
  * @returns {string}
  */
 export function reductionKey(name, kind, recorded) {
-  return recorded.get(name) ?? (kind === 'sce' ? SCATER_KEYS.get(name) : undefined) ?? (name.startsWith('X_') ? name : `X_${name}`);
+  return recorded.get(name) ?? (kind === 'sce' ? SCATER_KEYS.get(name) : undefined) ?? basisKey(name);
 }
 
 /**
@@ -154,24 +161,29 @@ const KEY_CASES = Object.freeze([
  * and read by the prefix rule.
  *
  * @param {unknown} cellucid - The record, as `plainValue` reads it
- * @param {'sce'|'seurat'} kind
+ * @param {'sce'|'se'|'seurat'} kind
  * @param {string|null} defaultModality
  * @returns {Map<string, string>} Key by reduction name
  */
 export function recordedReductionKeys(cellucid, kind, defaultModality) {
   const out = new Map();
-  const computed = cellucid !== null && typeof cellucid === 'object' ? /** @type {any} */ (cellucid).computed : null;
-  const results = Array.isArray(computed) ? computed : computed !== null && typeof computed === 'object' ? [computed] : [];
-  for (const result of results) {
-    const keys = result?.keys;
-    for (const name of typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : []) {
-      const match = typeof name === 'string' ? /^(?:(.*):)?obsm\/(.+)$/.exec(name) : null;
-      if (match === null || (match[1] !== undefined && match[1] !== defaultModality)) continue;
-      const key = match[2];
-      out.set(kind === 'sce' && Object.hasOwn(SCATER_REDUCED_DIMS, key) ? SCATER_REDUCED_DIMS[key] : key.replace(/^X_/, ''), key);
-    }
+  for (const { slot, modality, key } of recordedElements(cellucid)) {
+    if (slot === 'obsm' && (modality === null || modality === defaultModality)) out.set(reductionName(key, kind), key);
   }
   return out;
+}
+
+/**
+ * The name an apply writes the reduction of an obsm key under: scater's
+ * for a SingleCellExperiment's (`X_pca` is `PCA`), else the key without
+ * `X_` (Seurat's `pca`).
+ *
+ * @param {string} key
+ * @param {'sce'|'se'|'seurat'} kind
+ * @returns {string}
+ */
+export function reductionName(key, kind) {
+  return kind !== 'seurat' && Object.hasOwn(SCATER_REDUCED_DIMS, key) ? SCATER_REDUCED_DIMS[key] : key.replace(/^X_/, '');
 }
 
 /** The records an R package keeps in an object's cellucid record as lists, which an AnnData keeps as JSON text. */
@@ -184,20 +196,39 @@ const JSON_TEXT_RECORDS = Object.freeze(['history_applied', 'computed', 'analyse
  * history, each computed result and its keys, each analysis written) as the
  * JSON text of a list, as cellucid-python's apply and the web app's copy
  * write them (`anndata-cellucid-metadata.js`); a computed result's keys a
- * list even when R held one. The rest as it is.
+ * list even when R held one. Their `NULL` members are JSON's null, as the
+ * history model's nullable fields are (an expression target's `cells`, an
+ * analysis provenance's `scope`); the rest (identity, launch defaults) as it
+ * is, without its `NULL` members, which `uns` keeps no member for.
  *
  * @param {unknown} record
  * @returns {unknown}
  */
 export function annDataCellucidRecord(record) {
   if (record === null || typeof record !== 'object' || Array.isArray(record)) return record;
-  const out = { ...record };
-  for (const key of JSON_TEXT_RECORDS) {
-    if (!Object.hasOwn(out, key) || typeof out[key] === 'string') continue;
-    const entries = Array.isArray(out[key]) ? out[key] : [out[key]];
+  const out = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (!JSON_TEXT_RECORDS.includes(key) || typeof value === 'string') {
+      const kept = withoutNulls(value);
+      if (kept !== null) out[key] = kept;
+      continue;
+    }
+    const entries = Array.isArray(value) ? value : [value];
     out[key] = JSON.stringify(key !== 'computed' ? entries : entries.map(entry => (
       entry !== null && typeof entry === 'object' && typeof entry.keys === 'string' ? { ...entry, keys: [entry.keys] } : entry
     )));
+  }
+  return out;
+}
+
+/** A plain value with its null members left out, at every depth. */
+function withoutNulls(value) {
+  if (Array.isArray(value)) return value.map(withoutNulls);
+  if (value === null || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, member] of Object.entries(value)) {
+    const kept = withoutNulls(member);
+    if (kept !== null) out[key] = kept;
   }
   return out;
 }
@@ -288,10 +319,51 @@ async function experiment(name, node, context, notes, nCells) {
   const nFeatures = layers[0]?.nrow ?? features?.length ?? 0;
   const ranges = attribute(node, 'rowRanges');
   const frame = await dataFrameOf(attribute(ranges, 'elementMetadata'), context) ?? await dataFrameOf(attribute(node, 'elementMetadata'), context);
+  // A matrix column of rowData is a gene table (`varm`, `r-homes.js`), not a var column.
+  const tables = new Map();
+  for (const column of frame?.columns ?? []) if (dimOf(column.node)?.length === 2) tables.set(column.name, column.node);
   return {
     features: features ?? Array.from({ length: nFeatures }, (_, i) => String(i + 1)),
     layers: layers.filter(layer => layer.nrow === nFeatures),
-    var: frame,
+    var: frame === null ? null : { ...frame, columns: frame.columns.filter(column => !tables.has(column.name)) },
+    tables,
+  };
+}
+
+/**
+ * A reducedDim as an `obsm` entry of the model with its loadings (null when
+ * it has none), or null when it holds no number a cell. A matrix is itself,
+ * its `rotation` the loadings. A `LinearEmbeddingMatrix`
+ * (SingleCellExperiment's class, which anndataR's `as_SingleCellExperiment`
+ * makes of `obsm['X_pca']` with `varm['PCs']`) is its `sampleFactors`, its
+ * `featureLoadings` the loadings when they have rows. A `data.frame` of
+ * number columns (anndataR's reading of an obsm data frame) is a table of
+ * those columns. cellucid-r's `.dataset_from` reads each the same way.
+ */
+async function reducedDimEntry(node, nCells, context) {
+  if (node?.kind === 'list' && hasClass(node, 'data.frame')) {
+    const frame = await dataFrameOf(node, context);
+    if (frame.rows !== nCells || frame.columns.length === 0) return null;
+    const values = allocateTypedArray(Float64Array, nCells * frame.columns.length, 'A reducedDim data frame');
+    for (const [at, column] of frame.columns.entries()) {
+      if (column.node?.kind !== 'double' && column.node?.kind !== 'integer') return null;
+      const read = await vectorValues(column.node, context);
+      if (read === null || read.length !== nCells) return null;
+      for (let r = 0; r < nCells; r++) values[at * nCells + r] = column.node.kind === 'integer' && read[r] === NA_INTEGER ? NaN : read[r];
+    }
+    return { rows: nCells, columns: frame.columns.length, values, names: frame.columns.map(column => column.name), loadings: null };
+  }
+  const embedding = hasClass(node, 'LinearEmbeddingMatrix');
+  const matrix = describeMatrix(embedding ? attribute(node, 'sampleFactors') : node);
+  if (matrix.kind !== 'dense' || matrix.nrow !== nCells || matrix.ncol === 0) return null;
+  const names = positionalColumnNames(matrix.colnames) ? null : matrix.colnames;
+  const loadings = attribute(node, embedding ? 'featureLoadings' : 'rotation');
+  return {
+    rows: nCells,
+    columns: matrix.ncol,
+    node: matrix.values,
+    ...(names === null ? {} : { names }),
+    loadings: loadings !== null && (dimOf(loadings)?.[0] ?? 0) > 0 ? loadings : null,
   };
 }
 
@@ -328,7 +400,7 @@ async function selfHitsGraph(hits, nCells, context) {
  * SummarizedExperiment.
  *
  * @param {Object} root
- * @param {{space: Object, readRegion: Function}} context
+ * @param {{space: Object, readRegion: import('./space.js').RegionReader}} context
  * @returns {Promise<Object>}
  */
 export async function sceModel(root, context) {
@@ -354,22 +426,44 @@ export async function sceModel(root, context) {
   const main = await experiment('', root, context, notes, nCells);
   if (main.layers.length === 0 && nCells > 0) notes.push('The main experiment has no assay Cellucid reads.');
   const mainName = scalarString(item(attribute(root, 'int_metadata'), 'mainExpName')) ?? 'main';
+  const homeKind = kind === 'SingleCellExperiment' ? 'sce' : 'se';
 
-  const uns = {};
-  const cellucid = item(attribute(root, 'metadata'), 'cellucid');
+  const experiments = [];
+  if (main.layers.length > 0) experiments.push({ name: mainName, read: main });
+  const alternatives = await dataFrameOf(internalItem('altExps'), context);
+  for (const { name, node } of alternatives?.columns ?? []) {
+    const se = attribute(node, 'se') ?? node;
+    if (!isSummarizedExperiment(se)) continue;
+    const alternative = await experiment(`altExps$${name}`, se, context, notes, nCells);
+    if (alternative.layers.length > 0) experiments.push({ name, read: alternative });
+  }
+  if (experiments.length === 0) throw new RObjectRefusal(`This ${kind} has no assay Cellucid reads in the file.`, { slot: 'assays' });
+
+  const metadata = attribute(root, 'metadata');
+  const cellucid = item(metadata, 'cellucid');
   const record = !isNull(cellucid) && cellucid !== null ? await plainValue(cellucid, context) : null;
-  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
-  const recorded = recordedReductionKeys(record, 'sce', mainName);
+  const recorded = recordedReductionKeys(record, homeKind, mainName);
+  const placed = experiments.length > 1 ? modalityReductions(recordedElements(record), homeKind, mainName) : new Map();
 
   const obsm = [];
+  const modalityObsm = new Map();
   const reduced = await dataFrameOf(internalItem('reducedDims'), context);
+  const reducedByName = new Map();
   // Two reducedDims read as one key (scater's `UMAP` beside a `umap`): the
   // first in the object's order is read, as cellucid-r reads it.
   const readAs = new Map();
   for (const { name, node } of reduced?.columns ?? []) {
-    const matrix = describeMatrix(node);
-    if (matrix.kind !== 'dense' || matrix.nrow !== nCells || matrix.ncol === 0) {
+    const read = await reducedDimEntry(node, nCells, context);
+    if (read === null) {
       notes.push(`reducedDims$${name} is not a ${nCells}-row numeric matrix and was not read.`);
+      continue;
+    }
+    const { loadings, ...entry } = read;
+    reducedByName.set(name, loadings);
+    const own = placed.get(name);
+    if (own !== undefined) {
+      if (!modalityObsm.has(own.modality)) modalityObsm.set(own.modality, []);
+      modalityObsm.get(own.modality).push({ name: own.key, ...entry });
       continue;
     }
     const key = reductionKey(name, 'sce', recorded);
@@ -378,8 +472,7 @@ export async function sceModel(root, context) {
       continue;
     }
     readAs.set(key, name);
-    const names = positionalColumnNames(matrix.colnames) ? null : matrix.colnames;
-    obsm.push({ name: key, rows: nCells, columns: matrix.ncol, node: matrix.values, ...(names === null ? {} : { names }) });
+    obsm.push({ name: key, ...entry });
   }
 
   const obsp = [];
@@ -392,29 +485,43 @@ export async function sceModel(root, context) {
     if (graph !== null) obsp.push({ name, matrix: graph });
   }
 
-  const modalities = [];
-  if (main.layers.length > 0) {
-    modalities.push({ name: mainName, features: main.features, var: main.var, variable: new Set(), cells: null, layers: main.layers });
-  }
-  const alternatives = await dataFrameOf(internalItem('altExps'), context);
-  for (const { name, node } of alternatives?.columns ?? []) {
-    const se = attribute(node, 'se') ?? node;
-    if (!isSummarizedExperiment(se)) continue;
-    const alternative = await experiment(`altExps$${name}`, se, context, notes, nCells);
-    if (alternative.layers.length === 0) continue;
-    modalities.push({ name, features: alternative.features, var: alternative.var, variable: new Set(), cells: null, layers: alternative.layers });
-  }
-  if (modalities.length === 0) throw new RObjectRefusal(`This ${kind} has no assay Cellucid reads in the file.`, { slot: 'assays' });
+  const homes = await recordHomes({
+    kind: homeKind,
+    record,
+    entries: namedItems(metadata),
+    defaultModality: mainName,
+    features: new Map(experiments.map(({ name, read }) => [name, read.features])),
+    // The reducedDim read as the reduction's key (anndataR keeps `X_pca` under its own name, scater as `PCA`).
+    loadingsOf: name => reducedByName.get(readAs.get(reductionKey(name, 'sce', recorded)) ?? name) ?? null,
+    tables: new Map(experiments.map(({ name, read }) => [name, read.tables])),
+  }, context, notes);
+  const uns = { ...homes.uns.get(null) };
+  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
 
+  const { own, byModality } = modalityColumns(obsColumns, experiments.length > 1 ? experiments.map(({ name }) => name) : []);
+  const modalities = experiments.map(({ name, read }) => ({
+    name,
+    features: read.features,
+    var: read.var,
+    variable: new Set(),
+    cells: null,
+    layers: read.layers,
+    obs: byModality.get(name) ?? [],
+    obsm: modalityObsm.get(name) ?? [],
+    uns: homes.uns.get(name) ?? {},
+    varm: homes.varm.get(name) ?? [],
+    cellRows: homes.cellRows.get(name) ?? new Set(),
+  }));
 
   return {
     kind,
     version: sceVersion(root),
-    obs: { names: obsNames, columns: obsColumns },
+    obs: { names: obsNames, columns: own },
     obsm,
     obsp,
     modalities,
     uns,
+    cellRows: homes.cellRows.get(null),
     notes,
   };
 }

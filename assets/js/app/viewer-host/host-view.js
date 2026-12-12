@@ -86,11 +86,19 @@ export function installViewerHostView({
       overlay.style.display = 'block';
       // The last frame stays as an image; everything that drew it goes
       // (the renderer and its WebGL context, the dataset's reader and
-      // caches, every worker): a stopped viewer holds one picture.
+      // caches, every worker): a stopped viewer holds one picture. The
+      // canvas's pixels are taken now and encoded as a PNG Blob off the
+      // page's thread where the engine can (`toBlob`), never as base64
+      // text; the image shows it once encoded.
       const still = document.createElement('img');
       const bounds = canvas.getBoundingClientRect();
       still.alt = 'The last view of the stopped viewer';
-      still.src = canvas.toDataURL('image/png');
+      canvas.toBlob(png => {
+        if (png === null) return;
+        const url = URL.createObjectURL(png);
+        still.addEventListener('load', () => URL.revokeObjectURL(url), { once: true });
+        still.src = url;
+      }, 'image/png');
       still.style.position = 'fixed';
       still.style.left = `${bounds.left}px`;
       still.style.top = `${bounds.top}px`;

@@ -33,11 +33,11 @@
  * file the day it lands, with no edit. That is the whole point: a restated
  * list would be the same defect one level up.
  *
- * A new *selector* is the one thing that does need an edit here, and
- * deliberately so: the parsed-markup shim below throws on a query it does not
- * implement rather than returning an empty list, because an unimplemented
- * selector answered with `[]` would silently shrink the inventory and make
- * every stale preset look current.
+ * The markup is parsed as the page's reader builds it
+ * (`helpers/parsed-page.mjs`), and a query that reader cannot answer throws
+ * rather than returning an empty list, because an unanswered selector
+ * answered with `[]` would silently shrink the inventory and make every stale
+ * preset look current.
  *
  * The comparison is the **inventory**: the set of keys and the control type
  * each key declares. Both are decided by the markup alone, and both are what
@@ -100,6 +100,7 @@ import {
 } from '../assets/js/app/session/published-default.js';
 import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
 import { createDomId } from '../assets/js/app/utils/dom-id.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const INDEX_URL = new URL('../index.html', import.meta.url);
 /**
@@ -116,261 +117,13 @@ const PRESET_CONTROL_DOMAINS = Object.freeze(['settings']);
 
 const indexHtml = await readFile(INDEX_URL, 'utf8');
 
-/* ------------------------------------------------------------------ *
- * A DOM just large enough for the queries `ui-controls.js` issues.
- *
- * `buildCurrentInventory()` uses exactly three selectors, `closest()` with one
- * attribute selector, and a handful of property reads. Anything else throws
- * rather than returning a plausible wrong answer, so a future query cannot be
- * silently mis-served by this shim.
- *
- * The tree walk is checked against an independent scan of the same file in
+/*
+ * The markup is read as the page's reader builds it (`helpers/parsed-page.mjs`).
+ * A query it cannot answer throws rather than returning an empty list, and the
+ * tree walk is checked against an independent scan of the same file in
  * `the parsed markup accounts for every control element in the file` below; a
  * walk that lost a subtree would otherwise read as "no controls were added".
- * ------------------------------------------------------------------ */
-
-const VOID_ELEMENTS = new Set([
-  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
-  'param', 'source', 'track', 'wbr',
-]);
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title']);
-
-/**
- * The HTML input types a browser keeps. `input.type` reports `text` for
- * anything else, which is what makes an unknown type indistinguishable from a
- * text box. This is the HTML specification's list, not a Cellucid policy, and
- * it decides nothing about what is serialized.
  */
-const HTML_INPUT_TYPES = new Set([
-  'button', 'checkbox', 'color', 'date', 'datetime-local', 'email', 'file',
-  'hidden', 'image', 'month', 'number', 'password', 'radio', 'range', 'reset',
-  'search', 'submit', 'tel', 'text', 'time', 'url', 'week',
-]);
-
-class ParsedElement {
-  constructor(tagName, attributes, parentElement) {
-    this.tagName = tagName;
-    this.attributes = attributes;
-    this.parentElement = parentElement;
-    this.children = [];
-    this.rawText = '';
-  }
-
-  get id() {
-    return this.attributes.id ?? '';
-  }
-
-  get classNames() {
-    return (this.attributes.class ?? '').split(/\s+/).filter(Boolean);
-  }
-
-  get type() {
-    if (this.tagName !== 'input') return this.attributes.type ?? '';
-    const declared = (this.attributes.type ?? '').toLowerCase();
-    return HTML_INPUT_TYPES.has(declared) ? declared : 'text';
-  }
-
-  get checked() {
-    return Object.hasOwn(this.attributes, 'checked');
-  }
-
-  get open() {
-    return Object.hasOwn(this.attributes, 'open');
-  }
-
-  get min() {
-    return this.attributes.min ?? '';
-  }
-
-  /** `data-*` attributes by camel-cased name, as `HTMLElement.dataset` reads them. */
-  get dataset() {
-    const entries = Object.entries(this.attributes)
-      .filter(([name]) => name.startsWith('data-'))
-      .map(([name, value]) => [
-        name.slice('data-'.length).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()),
-        value,
-      ]);
-    return Object.freeze(Object.fromEntries(entries));
-  }
-
-  get max() {
-    return this.attributes.max ?? '';
-  }
-
-  get options() {
-    return this.descendants().filter(node => node.tagName === 'option');
-  }
-
-  get value() {
-    if (this.tagName === 'option') {
-      return this.attributes.value ?? this.rawText.trim();
-    }
-    if (this.tagName === 'select') {
-      const { options } = this;
-      const selected = options.find(
-        option => Object.hasOwn(option.attributes, 'selected'),
-      );
-      if (selected !== undefined) return selected.value;
-      return options.length > 0 ? options[0].value : '';
-    }
-    return this.attributes.value ?? '';
-  }
-
-  descendants(collected = []) {
-    for (const child of this.children) {
-      collected.push(child);
-      child.descendants(collected);
-    }
-    return collected;
-  }
-
-  getAttribute(name) {
-    return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null;
-  }
-
-  closest(selector) {
-    const attributeSelector = /^\[([a-z][a-z-]*)\]$/.exec(selector);
-    if (attributeSelector === null) {
-      throw new Error(
-        `The parsed-markup shim implements closest() only for a single `
-          + `attribute selector; received ${JSON.stringify(selector)}.`,
-      );
-    }
-    for (let node = this; node !== null; node = node.parentElement) {
-      if (Object.hasOwn(node.attributes, attributeSelector[1])) return node;
-    }
-    return null;
-  }
-
-  querySelectorAll(selector) {
-    const all = this.descendants();
-    if (selector === 'input[id]') {
-      return all.filter(node => node.tagName === 'input' && node.id.length > 0);
-    }
-    if (selector === 'select[id]') {
-      return all.filter(node => node.tagName === 'select' && node.id.length > 0);
-    }
-    if (selector === 'details.accordion-section') {
-      return all.filter(
-        node => node.tagName === 'details'
-          && node.classNames.includes('accordion-section'),
-      );
-    }
-    const attributeSelector = /^\[([a-z][a-z-]*)\]$/.exec(selector);
-    if (attributeSelector !== null) {
-      return all.filter(
-        node => Object.hasOwn(node.attributes, attributeSelector[1]),
-      );
-    }
-    throw new Error(
-      `The parsed-markup shim implements querySelectorAll() only for the `
-        + `selectors ui-controls.js issues; received ${JSON.stringify(selector)}.`,
-    );
-  }
-}
-
-/** Index of the `>` that closes the tag opening at `openIndex`. */
-function findTagEnd(html, openIndex) {
-  let quote = null;
-  for (let cursor = openIndex + 1; cursor < html.length; cursor += 1) {
-    const character = html[cursor];
-    if (quote !== null) {
-      if (character === quote) quote = null;
-    } else if (character === '"' || character === "'") {
-      quote = character;
-    } else if (character === '>') {
-      return cursor;
-    }
-  }
-  return -1;
-}
-
-function parseAttributes(source) {
-  const attributes = {};
-  const pattern =
-    /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>`]+)))?/g;
-  let match;
-  while ((match = pattern.exec(source)) !== null) {
-    const name = match[1].toLowerCase();
-    if (Object.hasOwn(attributes, name)) continue;
-    attributes[name] = match[2] ?? match[3] ?? match[4] ?? '';
-  }
-  return attributes;
-}
-
-function parseHtml(html) {
-  const documentRoot = new ParsedElement('#document', {}, null);
-  let openElement = documentRoot;
-  let cursor = 0;
-
-  while (cursor < html.length) {
-    const openIndex = html.indexOf('<', cursor);
-    if (openIndex === -1) {
-      openElement.rawText += html.slice(cursor);
-      break;
-    }
-    openElement.rawText += html.slice(cursor, openIndex);
-
-    if (html.startsWith('<!--', openIndex)) {
-      const commentEnd = html.indexOf('-->', openIndex);
-      cursor = commentEnd === -1 ? html.length : commentEnd + 3;
-      continue;
-    }
-    if (html.startsWith('<!', openIndex) || html.startsWith('<?', openIndex)) {
-      const declarationEnd = html.indexOf('>', openIndex);
-      cursor = declarationEnd === -1 ? html.length : declarationEnd + 1;
-      continue;
-    }
-    if (html.startsWith('</', openIndex)) {
-      const closeEnd = html.indexOf('>', openIndex);
-      const name = html.slice(openIndex + 2, closeEnd).trim().toLowerCase();
-      let target = openElement;
-      while (target !== documentRoot && target.tagName !== name) {
-        target = target.parentElement;
-      }
-      if (target !== documentRoot) openElement = target.parentElement;
-      cursor = closeEnd === -1 ? html.length : closeEnd + 1;
-      continue;
-    }
-
-    const tagEnd = findTagEnd(html, openIndex);
-    if (tagEnd === -1) {
-      openElement.rawText += html.slice(openIndex);
-      break;
-    }
-    const tagSource = html.slice(openIndex + 1, tagEnd);
-    const nameMatch = /^([a-zA-Z][-a-zA-Z0-9:]*)/.exec(tagSource);
-    if (nameMatch === null) {
-      cursor = tagEnd + 1;
-      continue;
-    }
-    const name = nameMatch[1].toLowerCase();
-    const selfClosing = tagSource.trimEnd().endsWith('/');
-    const element = new ParsedElement(
-      name,
-      parseAttributes(tagSource.slice(nameMatch[0].length).replace(/\/$/, '')),
-      openElement,
-    );
-    openElement.children.push(element);
-    cursor = tagEnd + 1;
-
-    if (RAW_TEXT_ELEMENTS.has(name)) {
-      const closeIndex = html.toLowerCase().indexOf(`</${name}`, cursor);
-      element.rawText = closeIndex === -1
-        ? html.slice(cursor)
-        : html.slice(cursor, closeIndex);
-      cursor = closeIndex === -1 ? html.length : html.indexOf('>', closeIndex) + 1;
-      continue;
-    }
-    if (!VOID_ELEMENTS.has(name) && !selfClosing) openElement = element;
-  }
-
-  return documentRoot;
-}
-
-function findById(root, id) {
-  return root.descendants().find(node => node.id === id) ?? null;
-}
 
 /* ------------------------------------------------------------------ *
  * Deriving the inventory with the application's own collector.
@@ -391,7 +144,7 @@ function withParsedDocument(documentRoot, run) {
   globalThis.document = {
     getElementById(id) {
       if (id === 'floating-panels-root') return null;
-      return findById(documentRoot, id);
+      return documentRoot.getElementById(id);
     },
   };
   try {
@@ -408,14 +161,14 @@ function withParsedDocument(documentRoot, run) {
  *
  * @param {string} html
  * @returns {{
- *   documentRoot: ParsedElement,
- *   sidebar: ParsedElement,
+ *   documentRoot: import('./helpers/parsed-page.mjs').ParsedElement,
+ *   sidebar: import('./helpers/parsed-page.mjs').ParsedElement,
  *   controls: Record<string, { type: string }>,
  * }}
  */
 function deriveInventory(html) {
-  const documentRoot = parseHtml(html);
-  const sidebar = findById(documentRoot, 'sidebar');
+  const documentRoot = parsePage(html);
+  const sidebar = documentRoot.getElementById('sidebar');
   assert.ok(
     sidebar !== null,
     'index.html must carry #sidebar: it is the root the session serializer is '
@@ -438,7 +191,7 @@ test('every sidebar section\'s open state is the layout\'s, a section whose cont
   // settings, never the section itself: opening the State, Camera path,
   // Figure export, Community annotation or Benchmark section is a layout
   // step like any other.
-  const sections = [...indexHtml.matchAll(/<details class="accordion-section"[^>]*\bid="([^"]+)"/g)].map(match => match[1]);
+  const sections = currentMarkup.documentRoot.querySelectorAll('details.accordion-section').map(section => section.id);
   assert.ok(sections.includes('state-section') && sections.includes('cinematic-camera-section'), 'the markup names its sections');
   const layout = withParsedDocument(
     currentMarkup.documentRoot,
@@ -564,18 +317,9 @@ async function readPublishedPresets(t) {
  * ------------------------------------------------------------------ */
 
 function tagRange(html, id) {
-  const marker = `id="${id}"`;
-  const at = html.indexOf(marker);
-  assert.ok(at >= 0, `index.html must carry ${marker}`);
-  assert.equal(
-    html.indexOf(marker, at + 1),
-    -1,
-    `${marker} must appear once, or these edits would target an ambiguous tag`,
-  );
-  const start = html.lastIndexOf('<', at);
-  const end = findTagEnd(html, start);
-  assert.ok(start >= 0 && end > start, `${marker} must sit inside one tag`);
-  return { start, end: end + 1 };
+  const tagged = parsePage(html).querySelectorAll(`[id="${id}"]`);
+  assert.equal(tagged.length, 1, `index.html must carry id="${id}" once, or these edits would target an ambiguous tag`);
+  return { start: tagged[0].start, end: tagged[0].startTagEnd };
 }
 
 function insertAfterTagOf(html, anchorId, snippet) {
@@ -594,15 +338,10 @@ function removeTagOf(html, id) {
 }
 
 function insertInsideFirstSkippedBlock(html, snippet) {
-  const marker = html.indexOf('data-state-serializer-skip');
-  assert.ok(
-    marker >= 0,
-    'index.html must carry at least one data-state-serializer-skip subtree',
-  );
-  const start = html.lastIndexOf('<', marker);
-  const end = findTagEnd(html, start);
-  assert.ok(end > start, 'the skip-marked element must sit inside one tag');
-  return `${html.slice(0, end + 1)}\n${snippet}${html.slice(end + 1)}`;
+  const skipped = parsePage(html).querySelector('[data-state-serializer-skip]');
+  assert.ok(skipped !== null, 'index.html must carry at least one data-state-serializer-skip subtree');
+  const end = skipped.startTagEnd;
+  return `${html.slice(0, end)}\n${snippet}${html.slice(end)}`;
 }
 
 /**
@@ -631,7 +370,7 @@ test('the parsed markup accounts for every control element in the file', () => {
   // subtree looks exactly like "nothing was added". This compares it against a
   // scan that shares none of its logic.
   const scanTags = (tagName) => [...indexHtml.matchAll(new RegExp(`<${tagName}\\b`, 'gi'))]
-    .map(match => indexHtml.slice(match.index, findTagEnd(indexHtml, match.index) + 1));
+    .map(match => /^<(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(indexHtml.slice(match.index))[0]);
   const identifierOf = (tag) => {
     const match = /\bid\s*=\s*"([^"]*)"/.exec(tag);
     return match === null ? '' : match[1];
@@ -753,7 +492,7 @@ test('every published preset records each preference the loader accepts', async 
   // Every key of the settings inventory is a control's id (accordion
   // sections, keyed `accordion:<id>`, are the layout's).
   const preferenceElements = currentInventoryKeys
-    .map(id => findById(currentMarkup.documentRoot, id))
+    .map(id => currentMarkup.documentRoot.getElementById(id))
     .filter(element => element?.dataset.sessionPreference !== undefined);
   assert.ok(
     preferenceElements.length > 0,
@@ -788,7 +527,7 @@ test('every published preset records each preference the loader accepts', async 
 
 test('a control added to the markup fails the guard and is named', () => {
   assert.ok(
-    !indexHtml.includes(`id="${PROBE_ID}"`),
+    currentMarkup.documentRoot.getElementById(PROBE_ID) === null,
     `index.html must not already carry #${PROBE_ID}`,
   );
   const added = deriveInventory(insertAfterTagOf(
@@ -854,7 +593,7 @@ test('a control inside a skip-marked subtree does not trip the guard', () => {
     insertInsideFirstSkippedBlock(indexHtml, snippet),
   );
 
-  const probe = findById(skipped.documentRoot, PROBE_ID);
+  const probe = skipped.documentRoot.getElementById(PROBE_ID);
   assert.ok(probe !== null, 'the probe must land in the parsed markup');
   assert.ok(
     probe.closest('[data-state-serializer-skip]') !== null,

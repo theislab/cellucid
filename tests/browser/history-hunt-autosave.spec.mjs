@@ -6,7 +6,7 @@
  * continuing one saved state must not leave a saved state that reopens as
  * a history neither tab had.
  */
-import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
+import { closePageAsCrash, closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { continueWhereLeftOff, dismissWelcome } from './helpers/welcome.mjs';
 import { takeSteps, waitForHistory } from './helpers/state-history.mjs';
@@ -52,7 +52,7 @@ test('a page killed while it writes leaves a saved state that reopens as it was 
   }, steps.slice(20));
   // The tab is killed at once: no pagehide, no flush, writes under way are cut (a crash, so no
   // application retirement here; the pages opened after it are retired).
-  await page.close({ runBeforeUnload: false });
+  await closePageAsCrash(page);
   const reopened = await context.newPage();
   const errors = observeProductErrors(reopened);
   await open(reopened);

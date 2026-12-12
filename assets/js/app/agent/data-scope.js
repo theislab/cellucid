@@ -34,8 +34,12 @@
  * agent pushed (`field.push`, `field.consensus`), and what is made from them
  * (a field made from pages holding such a group, a page combined from one,
  * a copy or a rename of such a field, a group made from such a field's
- * categories or range). Groups are known by their ids (kept through undo,
- * redo and renames, never reused), fields by every name they had. It is
+ * categories or range, a computed result's labeling of cells named by such
+ * a page or field or grouped by such a field). Groups are known by their ids
+ * (kept through undo, redo and renames, never reused), fields by every name
+ * they had, and pages holding such a group by every name they had (a result
+ * or an analysis names the page it was asked of as it was then called; a
+ * page the person later calls by such a name is held to it too). It is
  * followed from the dispatcher's events for this page; a saved state loaded
  * later starts unknown.
  *
@@ -45,6 +49,8 @@
 import { getCurrentHistory, subscribeCurrentHistory } from '../history/current.js';
 import { webStorage } from '../../utils/web-storage.js';
 import { createListenerSet } from '../../utils/listener-set.js';
+import { indexOf, pageKey } from '../compute/computed-value.js';
+import { resultGroups } from '../compute/methods/index.js';
 
 export const AGENT_DATA_STORAGE_KEY = 'cellucid:agent-data';
 
@@ -202,17 +208,19 @@ const FROM_FIELD = new Set(['highlight.category', 'highlight.range']);
  *   actions: {subscribe: (listener: (event: object) => void) => () => void},
  *   state: {getHighlightPages?: () => object[]}|null,
  *   history?: () => object|null,
- * }} options
+ *   computed?: {value: () => import('../compute/computed-value.js').ComputedValue}|null,
+ * }} options - `computed`: the page's computed data, whose results' labelings are shaped when the groups their
+ *   numbers are of are (`compute/methods/index.js` `resultGroups`); null on a page that computes nothing
  */
-export function createShapeTracker({ actions, state, history = getCurrentHistory }) {
-  /** dataset key → {groups: Set<group id>, fields: Set<field key>} */
+export function createShapeTracker({ actions, state, history = getCurrentHistory, computed = null }) {
+  /** dataset key → {groups: Set<group id>, fields: Set<field key>, pages: Set<a name a shaped page had>} */
   const byDataset = new Map();
 
   function marks() {
     const key = history()?.dataset?.id ?? UNNAMED;
     let entry = byDataset.get(key);
     if (entry === undefined) {
-      entry = { groups: new Set(), fields: new Set() };
+      entry = { groups: new Set(), fields: new Set(), pages: new Set() };
       byDataset.set(key, entry);
     }
     return entry;
@@ -222,14 +230,35 @@ export function createShapeTracker({ actions, state, history = getCurrentHistory
     return (state?.getHighlightPages?.() ?? []).find(page => page.name === name) ?? null;
   }
 
+  /**
+   * Whether the page called `name` holds a group an agent shaped, or a page that held one went by that name before
+   * it was renamed or deleted (a result or an analysis asked of it names it so, whatever page is called so now).
+   */
   function pageShaped(name) {
-    const page = pageNamed(name);
-    const { groups } = marks();
-    return page !== null && (page.highlightedGroups ?? []).some(group => groups.has(group.id));
+    const { groups, pages } = marks();
+    if (pages.has(name)) return true;
+    return (pageNamed(name)?.highlightedGroups ?? []).some(group => groups.has(group.id));
   }
 
-  function fieldShaped(key) {
-    return typeof key === 'string' && marks().fields.has(key);
+  /**
+   * Whether the field `key` was shaped by an agent, or is a computed result's labeling whose numbers are of groups
+   * an agent shaped (`resultGroups`: the fields and page its cells and groups were named by), followed through what
+   * that result was computed from; `seen`: the results asked about already on this path.
+   */
+  function fieldShaped(key, seen = new Set()) {
+    if (typeof key !== 'string') return false;
+    if (marks().fields.has(key)) return true;
+    const value = computed?.value() ?? null;
+    const held = value === null ? undefined : indexOf(value).byKey.get(pageKey({ slot: 'obs', key }));
+    if (held === undefined || seen.has(held.result.id)) return false;
+    seen.add(held.result.id);
+    const { fields, pages } = resultGroups(held.result);
+    return pages.some(pageShaped) || fields.some(field => fieldShaped(field, seen));
+  }
+
+  /** Of the pages called `pageNames`, the names of those holding a group an agent shaped, kept as such pages' names. */
+  function keepShapedNames(pageNames) {
+    for (const name of pageNames) if (typeof name === 'string' && pageShaped(name)) marks().pages.add(name);
   }
 
   function markGroup(pageName, label) {
@@ -242,10 +271,15 @@ export function createShapeTracker({ actions, state, history = getCurrentHistory
   }
 
   const off = actions.subscribe(event => {
-    if (event.kind !== 'done' || event.meta?.internal) return;
-    const { type, params = {}, outcome = null } = event;
+    if (event.meta?.internal) return;
+    const { kind, type, params = {}, outcome = null } = event;
     const byAgent = event.meta?.origin === 'agent';
     try {
+      // A page renamed or deleted goes by its old name no more: a result or an analysis asked of it still names it.
+      if (kind === 'start' && (type === 'highlight.page.rename' || type === 'highlight.page.delete')) {
+        keepShapedNames(type === 'highlight.page.rename' ? [params.page] : params.pages ?? []);
+      }
+      if (kind !== 'done') return;
       if (type === 'highlight.cells' && byAgent && outcome !== null) markGroup(outcome.page, outcome.group);
       else if ((type === 'field.push' || type === 'field.consensus') && byAgent) marks().fields.add(params.key);
       else if (FROM_FIELD.has(type) && fieldShaped(params.field?.key) && outcome !== null) {
@@ -266,10 +300,10 @@ export function createShapeTracker({ actions, state, history = getCurrentHistory
   });
 
   return Object.freeze({
-    /** Whether the page `name` holds a group an agent shaped. */
+    /** Whether the page `name` holds a group an agent shaped, or a page holding one was called so. */
     page: pageShaped,
-    /** Whether the field `key` was shaped by an agent. */
-    field: fieldShaped,
+    /** Whether the field `key` was shaped by an agent, or is a computed labeling of groups one shaped. */
+    field: key => fieldShaped(key),
     destroy: off,
   });
 }

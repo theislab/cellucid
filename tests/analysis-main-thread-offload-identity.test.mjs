@@ -18,6 +18,7 @@ import {
   finiteNumbersReport
 } from '../assets/js/app/analysis/shared/number-utils.js';
 import { executeOperation } from '../assets/js/app/analysis/operations/operation-handlers.js';
+import { medianInPlace } from '../assets/js/numerics/order-stats.js';
 import { OperationType } from '../assets/js/app/analysis/operations/operations.js';
 import { runStatisticalTests } from '../assets/js/app/analysis/stats/statistical-tests.js';
 import { plotlyBoxCalc } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
@@ -154,6 +155,12 @@ test('worker operations return what the calling thread computes', () => {
     executeOperation(OperationType.COMPUTE_ORDER_STATISTICS, { values: finiteNumbers(b), positions }).selected,
     selectSorted(finiteNumbers(b), positions)
   );
+  // A median of values with gaps (NaN) among them, odd and even counts of finite ones, and none: the median of the
+  // finite ones, as the page took it on its own thread.
+  for (const values of [b, b.subarray(1), Float32Array.of(NaN, 2, -1, NaN, 5), Float32Array.of(NaN, NaN)]) {
+    const finite = Float64Array.from(values).filter(Number.isFinite);
+    assert.ok(Object.is(executeOperation(OperationType.COMPUTE_MEDIAN, { values }).median, medianInPlace(finite, finite.length)));
+  }
 });
 
 test('signature statistics of a large page are the same numbers when the median is selected elsewhere', async () => {

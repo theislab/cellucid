@@ -194,11 +194,10 @@ export function initAgentConnect(dom, {
       datasetName: () => dataSourceManager?.getCurrentMetadata?.()?.name ?? null,
       // What Share would give: a public link that opens this dataset in Cellucid, or none.
       datasetLink: () => buildShareUrl(dataSourceManager?.getCurrentSourceType?.() ?? null, globalThis.location?.href ?? ''),
-      // The step the picture is after, as the State panel's timeline names it.
+      // The step the picture is after: the step the history in use stands at.
       currentStep: () => {
         const tree = getCurrentHistory()?.active ?? null;
-        const step = tree?.steps.get(tree.headId) ?? null;
-        return step === null ? null : { id: step.id, label: step.label };
+        return tree?.steps.get(tree.headId) ?? null;
       },
       onApproval: approval => {
         knownApprovals.add(approval.code);

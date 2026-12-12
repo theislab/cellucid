@@ -10,15 +10,18 @@
  * | cells (the default assay's) | `obs` index |
  * | `meta.data` | `obs` columns |
  * | `active.ident` | `obs['active_ident']`, when not a column already |
- * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); one already named `X_<r>` as itself; one an apply wrote under its key (`sce.js` `reductionKey`, `recordedReductionKeys`); a frame of the names in its `misc$columns`; two read as one key, the first |
+ * | `meta.data` column `<key>_<assay>`, several assays | the assay's modality `obs['<key>']` (`r-homes.js` `modalityColumns`), but Seurat's own `nCount_<assay>`, `nFeature_<assay>` |
+ * | `reductions$<r>@cell.embeddings` | `obsm['X_<r>']` (column-major, read in place); one already named `X_<r>` as itself; one an apply wrote under its key (`sce.js` `reductionKey`, `recordedReductionKeys`), a modality's in that modality's `obsm`; a frame of the names in its `misc$columns`; two read as one key, the first |
+ * | `reductions$<r>@feature.loadings` | `varm['<key>']` the object's record lists with the reduction (`varm/PCs` with `obsm/X_pca`), every gene a row (`r-homes.js`) |
  * | `graphs$<g>` | `obsp['<g>']` (`csc_matrix`, exact) |
  * | `images` (Visium, FOV) | `obsm['spatial']` (pixel coordinates) |
  * | each assay | a modality, `active.assay` first (several assays: MuData layout) |
  * | assay `data` (else `counts`) | `X`; the other of the two is a layer |
  * | `meta.features` / `Assay5@meta.data` | `var`; `var.features` → `var['highly_variable']` |
  * | `misc$cellucid` | `uns['cellucid']` (cellucid-r's records as JSON text, `sce.js` `annDataCellucidRecord`) |
+ * | `misc$<key>` | `uns['<key>']` (`r-uns.js`); a modality's (`<modality>:uns/<key>` in the record) in its `uns`; a gene table the record lists as `varm['<key>']` in `varm` (`r-homes.js`) |
  * | `project.name` | `uns['title']`, unless the default `SeuratProject` |
- * | `scale.data`, `commands`, `tools`, `neighbors`, loadings, models | not read |
+ * | `scale.data`, `commands`, `tools`, `neighbors`, projected loadings, models | not read |
  *
  * Seurat v5 `Assay5` layers: `layers` (named list), `cells`/`features`
  * (`LogMap`s: which cells and features each layer holds); split layers
@@ -45,6 +48,7 @@ import {
   vectorValues,
 } from './r-values.js';
 import { assembleColumns, cellsByFeatures, describeMatrix } from './r-matrices.js';
+import { modalityColumns, modalityReductions, recordHomes, recordedElements } from './r-homes.js';
 import { RObjectRefusal } from './refusals.js';
 import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys, reductionKey } from './sce.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
@@ -52,9 +56,14 @@ import { StringIndex } from '../../../utils/string-index.js';
 
 /** Slots passed over while the file streams: never read, never kept. */
 export const SEURAT_DROPPED_SLOTS = Object.freeze([
-  '@commands', '@neighbors', '@feature.loadings', '@feature.loadings.projected', '@jackstraw',
+  '@commands', '@neighbors', '@feature.loadings.projected', '@jackstraw',
   '@scale.data', '@SCTModel.list', '@image', '@fragments', '@motifs', '@positionEnrichment', '@links',
 ]);
+
+/** Seurat's own counts of an assay's molecules and features in each cell (`nCount_RNA`, `nFeature_ADT`): the object's columns. */
+function isAssayCount(name) {
+  return /^n(Count|Feature)_./.test(name);
+}
 
 /** Seurat v5 layers passed over by name (`scale.data`, and its split pieces `scale.data.<group>`). */
 export function isDroppedSeuratLayer(name) {
@@ -253,7 +262,7 @@ function sameNames(a, b) {
  * The AnnData model of one parsed Seurat object.
  *
  * @param {Object} root
- * @param {{space: Object, readRegion: Function}} context
+ * @param {{space: Object, readRegion: import('./space.js').RegionReader}} context
  * @returns {Promise<Object>} The model (`anndata-model.js`)
  */
 export async function seuratModel(root, context) {
@@ -286,42 +295,53 @@ export async function seuratModel(root, context) {
     obsColumns.push({ name: 'active_ident', node: ident });
   }
 
-  const uns = {};
-  const project = scalarString(attribute(root, 'project.name'));
-  if (project !== null && project !== 'SeuratProject') uns.title = project;
-  const cellucid = item(attribute(root, 'misc'), 'cellucid');
+  const misc = attribute(root, 'misc');
+  const cellucid = item(misc, 'cellucid');
   const record = cellucid !== null ? await plainValue(cellucid, scoped) : null;
-  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
   const recorded = recordedReductionKeys(record, 'seurat', activeAssay);
+  // Several assays: a modality's own elements go to it when each of its cells is a cell of obs.
+  const placeable = assays.length < 2 ? [] : assays.filter(assay => assay.cells.every(cell => cellIndex.get(cell) !== undefined)).map(assay => assay.name);
+  const placed = placeable.length > 0 ? modalityReductions(recordedElements(record), 'seurat', activeAssay) : new Map();
 
   const obsm = [];
+  const modalityObsm = new Map();
+  const reductionByName = new Map();
   // Two reductions read as one key (an `umap` beside an `X_umap`): the first in the object's order is read, as
   // cellucid-r reads it.
   const readAs = new Map();
   for (const { name, value } of namedItems(attribute(root, 'reductions'))) {
     if (name === null || value?.kind !== 'S4') continue;
+    reductionByName.set(name, value);
     const embedding = describeMatrix(attribute(value, 'cell.embeddings'));
     if (embedding.kind !== 'dense' || embedding.ncol === 0) {
       notes.push(`reductions$${name} has no cell embeddings in the file.`);
       continue;
     }
-    const key = reductionKey(name, 'seurat', recorded);
-    if (readAs.has(key)) {
+    const own = placed.get(name);
+    const key = own !== undefined && placeable.includes(own.modality) ? own.key : reductionKey(name, 'seurat', recorded);
+    const into = own !== undefined && placeable.includes(own.modality) ? own.modality : null;
+    if (into === null && readAs.has(key)) {
       notes.push(`reductions$${name} is read as obsm['${key}'], as reductions$${readAs.get(key)} is, and was not read.`);
       continue;
     }
-    readAs.set(key, name);
     // Seurat names an embedding's columns by its key; a table's own names are in the reduction's misc.
     const columns = strings(item(attribute(value, 'misc'), 'columns'));
     const names = columns !== null && columns.length === embedding.ncol && !positionalColumnNames(columns) ? { names: columns } : {};
+    let entry;
     if (embedding.nrow === nObs && (embedding.rownames === null || sameNames(embedding.rownames, obsNames))) {
-      obsm.push({ name: key, rows: nObs, columns: embedding.ncol, node: embedding.values, ...names });
+      entry = { name: key, rows: nObs, columns: embedding.ncol, node: embedding.values, ...names };
     } else if (embedding.rownames !== null) {
-      obsm.push({ name: key, rows: nObs, columns: embedding.ncol, values: await placedRows(embedding, cellIndex, nObs, scoped), ...names });
+      entry = { name: key, rows: nObs, columns: embedding.ncol, values: await placedRows(embedding, cellIndex, nObs, scoped), ...names };
     } else {
       continue;
     }
-    readAs.set(key, name);
+    if (into === null) {
+      readAs.set(key, name);
+      obsm.push(entry);
+    } else {
+      if (!modalityObsm.has(into)) modalityObsm.set(into, []);
+      modalityObsm.get(into).push(entry);
+    }
   }
   const spatial = await spatialOf(root, cellIndex, nObs, scoped, notes);
   if (spatial !== null && !obsm.some(entry => entry.name === 'spatial')) obsm.push(spatial);
@@ -343,6 +363,32 @@ export async function seuratModel(root, context) {
     obsp.push({ name, matrix: { ...matrix, format: 'csc', shape: [nObs, nObs] } });
   }
 
+  const shownLoadings = new Set();
+  const homes = await recordHomes({
+    kind: 'seurat',
+    record,
+    entries: namedItems(misc),
+    defaultModality: activeAssay ?? assays[0].name,
+    features: new Map(assays.map(assay => [assay.name, assay.features])),
+    loadingsOf: name => {
+      // The reduction read as the key's (one named `X_pca`, as anndataR names it, as well as Seurat's `pca`).
+      const held = readAs.get(reductionKey(name, 'seurat', recorded)) ?? name;
+      const loadings = attribute(reductionByName.get(held) ?? null, 'feature.loadings');
+      if (loadings !== null) shownLoadings.add(held);
+      return loadings;
+    },
+    tables: new Map(),
+  }, scoped, notes);
+  // Loadings no record names as a gene table are read and not shown: listed with the parts passed over.
+  const unread = new Set([...reductionByName].filter(([name]) => !shownLoadings.has(name))
+    .map(([, reduction]) => attribute(reduction, 'feature.loadings')).filter(loadings => loadings !== null));
+  const uns = {};
+  const project = scalarString(attribute(root, 'project.name'));
+  if (project !== null && project !== 'SeuratProject') uns.title = project;
+  Object.assign(uns, homes.uns.get(null));
+  if (record !== null) uns.cellucid = annDataCellucidRecord(record);
+
+  const { own, byModality } = modalityColumns(obsColumns, placeable, isAssayCount);
   const modalities = assays.map(assay => ({
     name: assay.name,
     features: assay.features,
@@ -350,17 +396,24 @@ export async function seuratModel(root, context) {
     variable: assay.variable,
     cells: sameNames(assay.cells, obsNames) ? null : assay.cells,
     layers: assay.layers,
+    obs: byModality.get(assay.name) ?? [],
+    obsm: modalityObsm.get(assay.name) ?? [],
+    uns: homes.uns.get(assay.name) ?? {},
+    varm: homes.varm.get(assay.name) ?? [],
+    cellRows: homes.cellRows.get(assay.name) ?? new Set(),
   }));
 
   return {
     kind: 'Seurat',
     version: seuratVersion(root),
-    obs: { names: obsNames, columns: obsColumns },
+    obs: { names: obsNames, columns: own },
     obsm,
     obsp,
     modalities,
     uns,
+    cellRows: homes.cellRows.get(null),
     notes,
+    unread,
   };
 }
 

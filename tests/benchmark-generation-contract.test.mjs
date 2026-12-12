@@ -12,6 +12,7 @@ import {
   MIN_SYNTHETIC_COUNT,
   SYNTHETIC_PATTERNS
 } from '../assets/js/app/ui/modules/benchmark/generation-contract.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 function validResponse(count, overrides = {}) {
   return {
@@ -140,21 +141,14 @@ test('the point-count control and both validators enforce one rule', async () =>
     new URL('../index.html', import.meta.url),
     'utf8'
   );
-  const control = indexHtml.slice(
-    indexHtml.indexOf('<input type="number" id="benchmark-count"'),
-    indexHtml.indexOf(
-      '/>',
-      indexHtml.indexOf('<input type="number" id="benchmark-count"')
-    )
-  );
-  assert.ok(control.length > 0, 'the point-count control must exist');
-  assert.match(control, new RegExp(`\\bmin="${MIN_SYNTHETIC_COUNT}"`));
-  assert.match(control, new RegExp(`\\bmax="${MAX_SYNTHETIC_COUNT}"`));
+  const control = parsePage(indexHtml).getElementById('benchmark-count');
+  assert.ok(control !== null && control.type === 'number', 'the point-count control must exist');
+  assert.deepEqual([control.min, control.max], [String(MIN_SYNTHETIC_COUNT), String(MAX_SYNTHETIC_COUNT)]);
   // A step whose grid excludes the control's own value and every preset makes
   // the field permanently step-invalid; the count is an exact integer.
-  assert.match(control, /\bstep="1"/);
+  assert.equal(control.getAttribute('step'), '1');
 
-  const defaultValue = Number(/\bvalue="(\d+)"/.exec(control)[1]);
+  const defaultValue = Number(control.getAttribute('value'));
   assert.equal(assertSyntheticCount(defaultValue), defaultValue);
 
   const presets = [

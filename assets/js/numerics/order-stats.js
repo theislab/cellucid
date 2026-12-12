@@ -189,9 +189,10 @@ export function orderByKey(positions, from, to, keys, descending = false, ties =
  * Elements `[from, to)` of `values` sorted ascending in place, NaN after
  * every number and `−0` before `+0`: the order `TypedArray.prototype.sort`
  * gives the whole array (which sorts a whole array), for any range of it,
- * without the view a range would take (`sortRange`).
+ * without the view a range would take (`sortRange`). Integers sort the
+ * same way (they hold no NaN and no `−0`).
  *
- * @param {Float64Array|Float32Array} values
+ * @param {Float64Array|Float32Array|Int32Array} values
  * @param {number} from
  * @param {number} to
  */

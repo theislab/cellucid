@@ -58,3 +58,42 @@ export function glslFloatDeclaration(source, name, values) {
   // eslint-disable-next-line no-new-func
   return new Function(...Object.keys(values), `${BUILT_INS}\nreturn (${asJavaScript(match[1])});`)(...Object.values(values));
 }
+
+/** A 32-bit integer of GLSL (`int`), from a `BigInt`: its arithmetic wraps as the shader's does. */
+const INT_BUILT_INS = `
+  const int32 = value => BigInt.asIntN(32, value);
+  const ivec = (...values) => values.map(value => Number(int32(value)));
+  const ivec2 = ivec;
+  const ivec3 = ivec;
+  const ivec4 = ivec;
+`;
+
+/**
+ * The integer function `name(int a, ivec2 b, …)` of `source` (returning an
+ * `int` or an `ivecN`), as a JavaScript function of its parameters: an `int`
+ * a number, an `ivecN` an object of its components (`{x, y}`); it returns a
+ * number, or an array of the vector's components. The body is run on 32-bit
+ * integers, as the shader runs it: its values are `BigInt`s, so `/`
+ * truncates, `>>` keeps the sign, and each `int` local wraps to 32 bits.
+ *
+ * @param {string} source
+ * @param {string} name
+ * @returns {(...values: Array<number|Record<string, number>>) => number|number[]}
+ */
+export function glslIntFunction(source, name) {
+  const match = source.match(new RegExp(`(?:int|ivec[234]) ${name}\\(([^)]*)\\) \\{([\\s\\S]*?)\\n\\}`));
+  if (match === null) throw new Error(`The shader defines no integer ${name}().`);
+  const parameters = match[1].split(',').map(parameter => parameter.trim().split(/\s+/)).filter(words => words.length === 2);
+  const body = match[2].replaceAll(/\/\/.*$/gm, '')
+    .replaceAll(/(?<![\w.])(\d+)(?![\w.])/g, '$1n')
+    .replaceAll(/\bint\s+(\w+)\s*=\s*([^;]+);/g, 'let $1 = int32($2);');
+  // eslint-disable-next-line no-new-func
+  const run = new Function(...parameters.map(([, parameter]) => parameter), `${INT_BUILT_INS}\n${body}`);
+  const asInt = (value, type) => (type === 'int'
+    ? BigInt(value)
+    : Object.fromEntries(Object.entries(value).map(([component, each]) => [component, BigInt(each)])));
+  return (...values) => {
+    const result = run(...values.map((value, at) => asInt(value, parameters[at][0])));
+    return typeof result === 'bigint' ? Number(result) : result;
+  };
+}

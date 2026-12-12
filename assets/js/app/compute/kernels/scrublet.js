@@ -161,13 +161,18 @@ const scoresParams = (resolved, d, groups) => ({
  * `second.make`), of what the method reads of the first part: the samples
  * scored, each cell's place among them (the grouped steps) and its own
  * sample where scored (the scores), each scored sample's genes over every
- * gene of the stream, and each step's params.
+ * gene of the stream, and each step's params. A read of fewer cells than
+ * the run's (a share's, laying out the dataset's every cell at its
+ * selection: `price.js` `secondPartOf`) keeps its samples scored and their
+ * genes, each sample's cells scaled to the run's.
  */
 function secondPart(resolved, shape, read) {
   const n = shape.cells;
   const G = shape.expression.genes;
   const { scored, leftOut } = samplesScored(read.cells, read.selected, resolved.params.sim_doublet_ratio);
   if (scored.length === 0) throw new KernelRefusal('no-samples', { samples: read.cells.length, leftOut: leftOut.length, cells: n });
+  const readCells = read.kept.length;
+  const cellsOf = readCells === n ? read.cells : Array.from(read.cells, cells => Math.ceil((cells * n) / readCells));
   const U = scored.length;
   const placeOf = new Int32Array(read.cells.length).fill(-1);
   scored.forEach((sample, place) => {
@@ -176,7 +181,7 @@ function secondPart(resolved, shape, read) {
   const groupOf = new Int32Array(n);
   const sampleOf = new Int32Array(n);
   for (let cell = 0; cell < n; cell++) {
-    const sample = read.kept[cell];
+    const sample = read.kept[cell % readCells];
     const place = sample < 0 ? -1 : placeOf[sample];
     groupOf[cell] = place;
     sampleOf[cell] = place < 0 ? -1 : sample;
@@ -188,8 +193,8 @@ function secondPart(resolved, shape, read) {
     const gene = read.positions[at];
     for (let place = 0; place < U; place++) member[gene * U + place] = read.member[at * S + scored[place]];
   }
-  const pca = pcaParams(resolved, scored.map(sample => read.cells[sample]), scored.map(sample => read.selected[sample]));
-  const groups = Array.from({ length: S }, (_, sample) => (placeOf[sample] < 0 ? { cells: 0, components: 1 } : { cells: read.cells[sample], components: pca.groups[placeOf[sample]].k }));
+  const pca = pcaParams(resolved, scored.map(sample => cellsOf[sample]), scored.map(sample => read.selected[sample]));
+  const groups = Array.from({ length: S }, (_, sample) => (placeOf[sample] < 0 ? { cells: 0, components: 1 } : { cells: cellsOf[sample], components: pca.groups[placeOf[sample]].k }));
   return {
     params: { [OWN_TOTALS]: { groups: U }, [PCA]: pca, [SCORES]: scoresParams(resolved, pca.k, groups) },
     given: [

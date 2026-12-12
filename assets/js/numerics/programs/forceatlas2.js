@@ -124,20 +124,26 @@ function toleratedOf(traction, placed, tolerance, erratic) {
 }
 
 /**
- * What a vertex's walk costs, for a price, in the time of one visit (a
- * node or a point looked at) of a walk in 2D: all the rows at θ = 0 (the
- * direct sum), else `VISITS_AT_ONE[dim] · θ^−VISITS_POWER[dim]` for a large
- * layout, less on a small one, `rows / (rows + VISITS_HALF[dim])` of it
- * (the walk's visits grow with the layout and level off), never more than
- * the rows. Fitted to the walks' own counts and the page's time of them at
- * Suo, over θ 0.7 to 1.2, and at Pancreas, and checked on Suo's cells drawn
- * at 3,700 to 150,000 (developer doc 40, ForceAtlas2: a visit in 3D takes
- * from half of a 2D one's on a large layout to as long on a small one).
+ * The visits (a node or a point looked at) a vertex's walk makes, for a
+ * price: all the rows at θ = 0 (the direct sum), else
+ * `VISITS_AT_ONE[dim] · θ^−VISITS_POWER[dim]` for a large layout, less on a
+ * small one, `rows / (rows + VISITS_HALF[dim])` of it (the walk's visits
+ * grow with the layout and level off), never more than the rows. Fitted to
+ * the walks' own counts (the run's `visits`) on the page, Suo's cells drawn
+ * at 3,700 to 150,000 and Pancreas in 2D, Suo and Pancreas in 3D (developer
+ * doc 40, ForceAtlas2).
  */
-const VISITS_AT_ONE = Object.freeze({ 2: 142, 3: 143 });
+const VISITS_AT_ONE = Object.freeze({ 2: 142, 3: 251 });
 const VISITS_POWER = Object.freeze({ 2: 1.7, 3: 2.1 });
-const VISITS_HALF = Object.freeze({ 2: 2900, 3: 1850 });
+const VISITS_HALF = Object.freeze({ 2: 2900, 3: 7740 });
 const visitsOf = (rows, dim, theta) => (theta > 0 ? Math.min(rows, (VISITS_AT_ONE[dim] * theta ** -VISITS_POWER[dim] * rows) / (rows + VISITS_HALF[dim])) : rows);
+
+/**
+ * A visit's time, in the time of a visit in 2D: an octree's node holds
+ * eight children where a quadtree's holds four, and a point three
+ * coordinates (developer doc 40, ForceAtlas2).
+ */
+const VISIT_TIME = Object.freeze({ 2: 1, 3: 1.1 });
 
 export const FORCEATLAS2 = defineProgram({
   id: 'forceatlas2',
@@ -390,11 +396,13 @@ export const FORCEATLAS2 = defineProgram({
     return { summary: { vertices: S.n, placed, nonFinite: S.n - placed, iterations: S.iterations, movement, speed, visits } };
   },
 
-  // The rows, the graph's entries and the walks' cost (`visitsOf`), each iteration.
-  work: (S, params) => [
+  // The rows, the graph's entries and the walks' visits, each iteration, a visit in the time of one in 2D
+  // (`VISIT_TIME`): before a run as a walk makes them (`visitsOf`); handed a run's summary (`done`), the visits its
+  // walks made, so what a run measured is the time of a visit, whichever the layout's dimensions.
+  work: (S, params, done) => [
     { phase: 'begin', count: S.n, calls: 1 },
     ...treeWork(S, S.iterations),
-    { phase: 'repel', count: S.iterations * S.n * visitsOf(S.n, S.dim, params.theta), calls: S.iterations },
+    { phase: 'repel', count: VISIT_TIME[S.dim] * (done === undefined ? S.iterations * S.n * visitsOf(S.n, S.dim, params.theta) : done.visits), calls: S.iterations },
     { phase: 'force', count: S.iterations * (S.n + S.entriesMost), calls: S.iterations },
     { phase: 'step', count: S.iterations * S.n, calls: S.iterations },
     { phase: 'answer', count: S.n, calls: 1 },
@@ -403,10 +411,10 @@ export const FORCEATLAS2 = defineProgram({
 
   // One worker's nanoseconds for one count of each phase, as one of a gang of every worker the pool runs takes it,
   // for a price before this machine has run the program: the mean of 2D and 3D at Suo in the page, on gangs of 8, the
-  // engine's parts a run and a call taken out (developer doc 40, ForceAtlas2). The first run's own rates take their
-  // place.
+  // engine's parts a run and a call taken out; the walks' at their own visits (developer doc 40, ForceAtlas2). The
+  // first run's own rates take their place.
   rates: {
-    shared: { ...TREE_RATES.shared, begin: 85, repel: 5.2, force: 9.5, step: 15, answer: 16 },
+    shared: { ...TREE_RATES.shared, begin: 85, repel: 5.5, force: 9.5, step: 15, answer: 16 },
     handed: { ...TREE_RATES.handed, begin: 89, repel: 5.6, force: 16, step: 29, answer: 20 },
   },
 

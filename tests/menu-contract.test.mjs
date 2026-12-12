@@ -20,6 +20,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { menuKeyDown } from '../assets/js/app/ui/components/menu.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -87,12 +88,13 @@ test('a menu is built only by the shared menu module', async () => {
 
 test('the markup menus are bound by the one binder, and every menu button states its menu', async () => {
   const html = await readFile(path.join(ROOT, 'index.html'), 'utf8');
-  const menus = [...html.matchAll(/<div\b[^>]*\bid="([^"]+)"[^>]*\brole="menu"/g)].map(match => match[1]);
+  const page = parsePage(html);
+  const menus = page.querySelectorAll('[role="menu"]');
   assert.ok(menus.length > 0);
-  for (const id of menus) {
-    assert.match(html, new RegExp(`<div\\b[^>]*\\bid="${id}"[^>]*\\bclass="open-menu-list\\b`), `#${id} draws the menu look`);
+  for (const menu of menus) {
+    assert.ok(menu.matches('div.open-menu-list'), `#${menu.id} draws the menu look`);
   }
-  for (const match of html.matchAll(/<button\b[^>]*aria-haspopup="menu"[^>]*>/g)) {
-    assert.match(match[0], /aria-expanded="false"/, `a menu button says its menu is closed: ${match[0]}`);
+  for (const button of page.querySelectorAll('button[aria-haspopup="menu"]')) {
+    assert.equal(button.getAttribute('aria-expanded'), 'false', `a menu button says its menu is closed: #${button.id}`);
   }
 });

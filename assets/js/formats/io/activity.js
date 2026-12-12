@@ -95,6 +95,8 @@ export class ReadActivity {
     this.status = 'running';
     this.requests = 0;
     this.bytesFetched = 0;
+    /** Bytes read that this machine held already, so no request fetched them (`held`). */
+    this.bytesHeld = 0;
     this.bytesPlanned = 0;
     this.bytesExpected = 0;
     this.cacheHits = 0;
@@ -128,6 +130,17 @@ export class ReadActivity {
     // Bytes arriving: whatever a host asked to wait for is over.
     if (bytes > 0) this.waitingFor = null;
     this._changed();
+  }
+
+  /**
+   * Bytes the operation read that this machine held: the page's memory
+   * (`range-cache.js`) or this browser's kept parts (`kept-parts.js`).
+   * Counted only, as `spent` is.
+   *
+   * @param {number} bytes
+   */
+  held(bytes) {
+    this.bytesHeld += bytes;
   }
 
   /**

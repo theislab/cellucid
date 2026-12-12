@@ -59,7 +59,7 @@
  *   (`handoff.js` `PASSED_PIECE_BYTES`). A member holds about the bytes it
  *   writes in a call, whatever the number of members: a message to each peer
  *   would hold them once for each, sent and received, and copy them once a
- *   peer (measured: 40_decisions_compute.md). A call whose units write
+ *   peer (measured: developer doc 40, the engine and the worker gang). A call whose units write
  *   scattered elements runs whole on member 0.
  *
  *   A message for a peer goes to whoever started the gang, which passes it
@@ -73,7 +73,24 @@
  *   buffer; a piece that came over its port, longer than the page passes on,
  *   cut), which copies it and passes it on, and so on down the gang: nothing
  *   is cloned. An input an earlier run of the chain made is in member 0's
- *   arena, which sends it down the gang the same way. A stream's block is
+ *   arena, which sends it down the gang the same way. Member 0 has no more
+ *   than `PASSED_WINDOW` pieces under way down the gang at once: the last
+ *   member says it has each (`Credit`), so an input of any size is a few
+ *   pieces between members, as the plan counts them (`chain.js`
+ *   `feedBytesOf`).
+ *
+ *   **A buffer held by rows** (`held.js`): each member holds the entries
+ *   of its own rows outside its arena, in a window of their length. An
+ *   input's window is made once its row pointers are whole on the member,
+ *   and filled from member 0 (which takes a fed one whole first, or reads a
+ *   linked one in its arena, and sends each member its rows' entries) or
+ *   from every member (exchanged: each sends each peer what the writer's
+ *   units made on it of the peer's rows), each sender with no more than
+ *   `PASSED_WINDOW` pieces under way. An output's window is made as the
+ *   call that writes it starts, the hull of what the member's units of it
+ *   declare, and none of it crosses: the member keeps it, past the run, for
+ *   the one later step that reads it. A unit of a phase that says rows is
+ *   handed the windows, indexed from their first entries (`from`). A stream's block is
  *   delivered to each member apart, each its share (`share.js`: the entries
  *   the units it runs read), which it holds outside its arena in buffers the
  *   size of the share, given back when the slot takes its next block and
@@ -89,6 +106,19 @@
  *   Owned state (`../program.js`) is posted by nobody in a call that owns
  *   it: unit `u` runs on the same member in every such call, so its part
  *   stays there. A `gather` sends each member's parts to member 0 only.
+ *
+ *   **A pair** (`../program.js` `pairOf`): a member holds the buffer of the
+ *   pair written last whole, and its own parts of the other, in its arena's
+ *   tail (`layout.js` `chainLayout`). A call that writes one of them is
+ *   handed its own parts of it to write and the other, whole, to read
+ *   (`PairsHeld`). Once its units are through, its parts are copied into
+ *   the whole buffer, which the read one no unit needs any more, and from
+ *   then on the whole buffer is the one written. A ring's piece that comes
+ *   before then waits at the member, unwritten and not passed on, with
+ *   every piece after it of the run's calls, in the order they came: a
+ *   member writes into the whole buffer only once its own units have read
+ *   it, and passes nothing on ahead of a piece it holds. The pieces under
+ *   way are no more for it: each lies at one member at a time.
  *
  *   A call that overwrites its block in place (`../program.js`
  *   `Phase.overwrites`) is run whole by every member, over the share of the
@@ -162,14 +192,16 @@
  * @module numerics/engine/member
  */
 
+import { formatCountOf } from '../../utils/format-units.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import {
   FoldTile, READ_AXES, SCATTERED, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, foldTileOf, heldBlockOf, isResident, mergeParts, outputLengths,
-  outputStreamsOf, requireCounters, requireSent, rowsHead, sendsOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
+  outputStreamsOf, pairWrittenBy, requireCounters, requireSent, rowsHead, sendsOf, startPlan, streamHeadOf, streamPlansOf, tilesOf, unitReadOf, unitStep, unitsOf,
 } from '../program.js';
 import { Control } from './control.js';
-import { PASSED_PIECE_BYTES, openSender, pieceLength, placePiece, receiveArray, sendArray } from './handoff.js';
+import { PASSED_PIECE_BYTES, PASSED_WINDOW, openSender, pieceLength, placePiece, receiveArray, sendArray } from './handoff.js';
+import { entriesOf } from './held.js';
 import { CallBuffers, callViewsOf, nameHeldTraversal } from './inline.js';
 import { FoldTiles, RangeList, WrittenRanges, makeArena, ownedBytes, releasePiece, slotViewsOf, unitWritesInto, viewsOf } from './layout.js';
 import { ScratchHeld } from './scratch.js';
@@ -191,9 +223,11 @@ const ZERO_UNIT_BYTES = 2 ** 25;
 
 /**
  * What this worker keeps for each chain of runs: its arena (on shared
- * memory the gang's one), and on member 0 the outputs it is still handing
- * out. Kept until the worker is ended: that is what gives the arena back.
- * @type {Map<string, {arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>}>}
+ * memory the gang's one), on member 0 the outputs it is still handing
+ * out, and by output held by rows (`<step>:<output>`) the window its units
+ * wrote, for the step that reads it (`held.js`). Kept until the worker is
+ * ended: that is what gives the arena back.
+ * @type {Map<string, {arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>, rows: Map<string, {values: any, from: number}>}>}
  */
 const held = new Map();
 
@@ -284,7 +318,7 @@ const LEND = 2;
  * unit, makes a promise and its continuation for each unit, which is garbage
  * on the member's thread, and an engine may hold a thread's garbage up to
  * about the size of the buffers the thread holds before it collects any
- * (developer doc 40, the gang's garbage).
+ * (developer doc 40, the engine and the worker gang: the gang's garbage).
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {import('../program.js').PhaseCall} call
@@ -351,10 +385,47 @@ function heldSlotsOf(specs, layout) {
 }
 
 /**
+ * Pieces a member has sent other members and not yet heard they have: it
+ * sends the next once there are fewer than `PASSED_WINDOW` (`take`), and
+ * the member a piece ends at says it has it (`{ took }`, `give`). What the
+ * gang holds of an input's pieces between members is so bounded, whatever
+ * the input's size (`chain.js` `feedBytesOf`).
+ */
+class Credit {
+  constructor() {
+    this.free = PASSED_WINDOW;
+    /** @type {Array<() => void>} */
+    this.waiting = [];
+  }
+
+  /** @returns {Promise<void>|null} Null: a piece may go now */
+  take() {
+    if (this.free > 0) {
+      this.free--;
+      return null;
+    }
+    return new Promise(resolve => this.waiting.push(resolve));
+  }
+
+  give() {
+    const next = this.waiting.shift();
+    if (next === undefined) this.free++;
+    else next();
+  }
+}
+
+/**
  * What a member is fed: the run's inputs that are not linked, copied into
  * its arena as their pieces come (to member 0 from whoever fills them; on
  * handed-over buffers from the member before it), each piece then passed on
- * to the next member where there is one (`onward`); and its streams' blocks,
+ * to the next member where there is one (`onward`), member 0 sending no
+ * more than its `Credit` lets be under way, which the last member gives
+ * back as it copies each; the windows of its buffers held by rows
+ * (`held.js`), each from member 0 (fed, or linked to an output whole in
+ * member 0's arena: member 0 sends each member its rows' entries once the
+ * row pointers are whole there) or from every member (exchanged: each
+ * sends each peer what it holds of the peer's rows), copied into a window
+ * made once the row pointers are whole here; and its streams' blocks,
  * from whoever fills them: on shared memory into member 0's slots of the
  * one arena, handed over each member's share into the slots it holds
  * (`holds`). It says when every input is whole, and when a block is whole in
@@ -376,8 +447,16 @@ class Intake {
    *   null: none is fed after this one
    * @param {((stream: string, block: number) => void)|null} ready - Says block `block` of `stream` is whole in its slot
    * @param {(stream: string, block: number) => void} landed - Says block `block` of `stream` is in this member's slot
+   * @param {{toPeer?: ((peer: number, message: Object, transfer?: Transferable[]) => void)|null, held?: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>, sources?: Record<string, any>}} [rows] -
+   *   Handed over: how it posts a peer, its buffers held by rows (`layout.js` `Layout.held`), and by such input where its
+   *   entries come from: on member 0, a linked one's output in the arena; on every member, an exchanged one's window of
+   *   the output the writer's units made here (`{values, from}`)
    */
-  constructor(start, specs, v, slots, holds, resident, onward, ready, landed) {
+  constructor(start, specs, v, slots, holds, resident, onward, ready, landed, { toPeer = null, held = {}, sources = {} } = {}) {
+    this.member = start.member;
+    this.members = start.members;
+    this.toPeer = toPeer;
+    this.credit = new Credit();
     this.specs = specs;
     this.v = v;
     this.slots = slots;
@@ -401,12 +480,65 @@ class Intake {
     this.heldMost = 0;
     /** The largest piece of an input it was fed: what it holds of it while it places it (`place`). */
     this.fedMost = 0;
-    /** The inputs not whole yet. @type {Set<string>} */
+    /** The inputs not whole yet, and those whole here. @type {Set<string>} */
     this.missing = new Set();
+    this.wholeHere = new Set();
     for (const spec of Object.values(specs)) if (spec.role === 'input') this.missing.add(spec.name);
+    this.held = held;
+    this.sources = sources;
+    /**
+     * By input held by rows: its window here once the row pointers are whole (its entries `[from, from + length)`),
+     * the entries copied into it, the senders that said they are through and how many will, and the pieces that came
+     * before the window was made, with who sent them.
+     * @type {Record<string, {values: any, from: number, filled: number, dones: number, senders: number, early: Array<[Object, number]>}>}
+     */
+    this.windows = {};
+    for (const [name, buffer] of Object.entries(held)) {
+      if (this.specs[name].role !== 'input') continue;
+      this.windows[name] = { values: null, from: 0, filled: 0, dones: 0, senders: buffer.source === 'exchanged' ? this.members : 1, early: [] };
+    }
+    /** Member 0, by input held by rows that it is fed: the whole of it as it comes, and whether it has all come. @type {Record<string, {values: any, whole: boolean}>} */
+    this.whole0 = {};
+    /**
+     * What it holds by rows beside its arena now (windows, member 0's whole fed inputs, and what the writer of an
+     * exchanged one made here until it is sent), and the most at once.
+     */
+    this.rowsNow = 0;
+    this.rowsMost = 0;
+    /** What this member sends of windows held by rows: a run ends only once it is through, or its peers would wait. @type {Promise<void>[]} */
+    this.sending = [];
+    for (const [name, buffer] of Object.entries(held)) if (buffer.source === 'exchanged') this.holdRows(sources[name].values.byteLength);
     this.inputs = /** @type {{promise: Promise<void>, resolve: () => void, reject: (reason: unknown) => void}} */ (promiseWithResolvers());
     if (this.missing.size === 0) this.inputs.resolve();
     if (start.member === 0) this.feed(start.feeds ?? {}, start.links ?? [], start.transport === 'shared');
+  }
+
+  /** Count `bytes` more (or fewer) held by rows here. */
+  holdRows(bytes) {
+    this.rowsNow += bytes;
+    this.rowsMost = Math.max(this.rowsMost, this.rowsNow);
+  }
+
+  /**
+   * Member 0: post `message` down the gang once its `Credit` lets a piece
+   * go (a piece the last member says it has, `{ took }`); other members
+   * pass what they are passed on at once.
+   *
+   * @param {Object} message
+   * @param {Transferable[]} transfer
+   * @returns {Promise<void>|null}
+   */
+  sendOn(message, transfer) {
+    if (this.member !== 0) {
+      /** @type {NonNullable<typeof this.onward>} */ (this.onward)(message, transfer);
+      return null;
+    }
+    const waited = this.credit.take();
+    if (waited === null) {
+      /** @type {NonNullable<typeof this.onward>} */ (this.onward)(message, transfer);
+      return null;
+    }
+    return waited.then(() => /** @type {NonNullable<typeof this.onward>} */ (this.onward)(message, transfer));
   }
 
   /**
@@ -415,29 +547,76 @@ class Intake {
    * handed over, sent on down the gang from member 0's).
    */
   feed(feeds, links, shared) {
-    for (const name of this.missing) {
+    for (const name of [...this.missing]) {
       const spec = this.specs[name];
-      if (Object.hasOwn(feeds, name)) {
+      const held = Object.hasOwn(this.held, name) ? this.held[name] : undefined;
+      if (held !== undefined && held.source === 'fed') {
+        // Whole outside the arena as its pieces come, in any order; each member's rows go once the pointers are in.
+        const whole = { values: new spec.Type(spec.length), whole: false };
+        this.whole0[name] = whole;
+        this.holdRows(whole.values.byteLength);
+        receiveArray(feeds[name], piece => {
+          this.fedMost = Math.max(this.fedMost, piece.values.byteLength + (piece.rows?.byteLength ?? 0));
+          placePiece(whole.values, piece, spec.row);
+          releasePiece(piece.values, piece.rows);
+        }).then(() => {
+          whole.whole = true;
+          if (this.wholeHere.has(held.entries)) this.send(this.sendRows(name, whole.values));
+        }).catch(error => this.inputs.reject(error));
+      } else if (held !== undefined) {
+        // Linked: sent from the arena once the pointers are whole; exchanged: every member sends its own (`pointersWhole`).
+        continue;
+      } else if (Object.hasOwn(feeds, name)) {
         receiveArray(feeds[name], piece => this.place(name, piece)).then(() => this.whole(name), error => this.inputs.reject(error));
       } else if (links.includes(name)) {
-        if (!shared && this.onward !== null) {
-          const step = pieceLength(spec.Type, 1, PASSED_PIECE_BYTES);
-          for (let offset = 0; offset < spec.length; offset += step) {
-            const values = this.v[name].slice(offset, Math.min(spec.length, offset + step));
-            this.onward({ feed: name, offset, values }, [values.buffer]);
-          }
-        }
-        this.whole(name);
+        if (shared || this.onward === null) this.whole(name);
+        else this.sendLinked(name).catch(error => this.inputs.reject(error));
       } else {
         this.inputs.reject(new TypeError(`Input '${name}' of the run is neither handed over nor made by an earlier run.`));
       }
     }
   }
 
-  /** A message of an input or of a stream's block (`{ feed }` or `{ stream }`); false: it is neither. */
-  receive(message) {
+  /**
+   * Member 0: an input an earlier run left in its arena, sent down the gang
+   * in pieces as the credit lets them go, then said whole.
+   *
+   * @param {string} name
+   */
+  async sendLinked(name) {
+    const spec = this.specs[name];
+    const step = pieceLength(spec.Type, 1, PASSED_PIECE_BYTES);
+    for (let offset = 0; offset < spec.length; offset += step) {
+      await this.credit.take();
+      const values = this.v[name].slice(offset, Math.min(spec.length, offset + step));
+      /** @type {NonNullable<typeof this.onward>} */ (this.onward)({ feed: name, offset, values }, [values.buffer]);
+    }
+    this.whole(name);
+  }
+
+  /**
+   * A message of an input, of a window of one held by rows, of a stream's
+   * block (`{ feed }`, `{ held }`, `{ stream }`), or a peer saying it has a
+   * piece this member sent (`{ took }`); false: it is none of these.
+   *
+   * @param {Object} message
+   * @param {number} peer - The member that posted it
+   */
+  receive(message, peer) {
     if (message.stream !== undefined) {
       this.feedStream(message);
+      return true;
+    }
+    if (message.took !== undefined) {
+      this.credit.give();
+      return true;
+    }
+    if (message.held !== undefined) {
+      try {
+        this.heldPiece(message, peer);
+      } catch (error) {
+        this.inputs.reject(error);
+      }
       return true;
     }
     if (message.feed === undefined) return false;
@@ -445,11 +624,199 @@ class Intake {
     else {
       try {
         this.place(message.feed, message);
+        // The last member a piece reaches says it has it: member 0 may send another.
+        if (this.onward === null) this.toPeer?.(0, { took: 1 });
       } catch (error) {
         this.inputs.reject(error);
       }
     }
     return true;
+  }
+
+  /**
+   * The row pointers `pointers` are whole here: each input held by rows of
+   * them gets its window, takes the pieces that came before it, and is
+   * sent: member 0 sends each member its rows of a linked one, and of a fed
+   * one once it has all come; every member sends each peer its part of an
+   * exchanged one.
+   *
+   * @param {string} pointers
+   */
+  pointersWhole(pointers) {
+    for (const [name, buffer] of Object.entries(this.held)) {
+      if (buffer.entries !== pointers || !Object.hasOwn(this.windows, name) || this.windows[name].values !== null) continue;
+      const spec = this.specs[name];
+      const window = this.windows[name];
+      const [from, end] = this.rowsEntries(name, this.member);
+      window.values = new spec.Type(end - from);
+      window.from = from;
+      this.holdRows(window.values.byteLength);
+      const early = window.early.splice(0);
+      for (const [message, peer] of early) this.heldPiece(message, peer);
+      let sending = null;
+      if (buffer.source === 'exchanged') sending = this.exchange(name);
+      else if (this.member === 0 && buffer.source === 'linked') sending = this.sendRows(name, this.sources[name]);
+      else if (this.member === 0 && this.whole0[name]?.whole === true) sending = this.sendRows(name, this.whole0[name].values);
+      if (sending !== null) this.send(sending);
+      this.settleWindow(name);
+    }
+  }
+
+  /**
+   * A send of windows under way: its failure fails the inputs (or, once
+   * they are whole, the run: `sent`), and the run waits for it.
+   *
+   * @param {Promise<void>} sending
+   */
+  send(sending) {
+    sending.catch(error => this.inputs.reject(error));
+    this.sending.push(sending);
+  }
+
+  /**
+   * Once every window this member sends is sent: its inputs may be whole
+   * here before its peers have theirs, and a run that ended then would
+   * leave them waiting for the rest.
+   */
+  async sent() {
+    for (let at = 0; at < this.sending.length; at++) await this.sending[at];
+  }
+
+  /**
+   * The entries `[from, end)` of member `member`'s rows of `name`, by its row
+   * pointers whole here, checked against the buffer.
+   *
+   * @param {string} name
+   * @param {number} member
+   * @returns {[number, number]}
+   */
+  rowsEntries(name, member) {
+    const buffer = this.held[name];
+    const [from, end] = entriesOf(this.v[buffer.entries], buffer.first[member], buffer.end[member]);
+    if (!(Number.isSafeInteger(from) && Number.isSafeInteger(end) && from >= 0 && from <= end && end <= this.specs[name].length)) {
+      throw new RangeError(`Input '${name}': rows [${buffer.first[member]}, ${buffer.end[member]}) of worker ${member} hold entries [${from}, ${end}) by '${buffer.entries}', which are not entries of its ${this.specs[name].length}.`);
+    }
+    return [from, end];
+  }
+
+  /**
+   * Entries `[from, end)` of held input `name`, from `values` (whose first is
+   * entry `at`), to member `member`: copied into this member's window, or
+   * sent in pieces as the credit lets them go.
+   */
+  async sendEntries(name, values, at, from, end, member) {
+    if (end <= from) return;
+    if (member === this.member) {
+      const window = this.windows[name];
+      window.values.set(values.subarray(from - at, end - at), from - window.from);
+      window.filled += end - from;
+      return;
+    }
+    const step = pieceLength(this.specs[name].Type, 1, PASSED_PIECE_BYTES);
+    for (let offset = from; offset < end; offset += step) {
+      await this.credit.take();
+      const piece = values.slice(offset - at, Math.min(end, offset + step) - at);
+      /** @type {NonNullable<typeof this.toPeer>} */ (this.toPeer)(member, { held: name, offset, values: piece }, [piece.buffer]);
+    }
+  }
+
+  /**
+   * Member 0: each member's rows of held input `name`, from `values` (the
+   * whole of it: fed, or linked in the arena), each member told once it has
+   * been sent them all; a fed input's whole is given back then.
+   *
+   * @param {string} name
+   * @param {any} values
+   */
+  async sendRows(name, values) {
+    for (let member = 0; member < this.members; member++) {
+      const [from, end] = this.rowsEntries(name, member);
+      await this.sendEntries(name, values, 0, from, end, member);
+      this.saidDone(name, member);
+    }
+    const whole = this.whole0[name];
+    if (whole !== undefined) {
+      this.holdRows(-whole.values.byteLength);
+      releasePiece(whole.values);
+      whole.values = null;
+    }
+  }
+
+  /**
+   * Every member: what the writer's units made here of held input `name`
+   * (an output held by rows: `sources`), each peer's part of it sent to that
+   * peer and its own copied, each told once it has been sent its part; then
+   * given back.
+   *
+   * @param {string} name
+   */
+  async exchange(name) {
+    const { values, from } = this.sources[name];
+    const end = from + values.length;
+    for (let member = 0; member < this.members; member++) {
+      const [first, last] = this.rowsEntries(name, member);
+      await this.sendEntries(name, values, from, Math.max(first, from), Math.min(last, end), member);
+      this.saidDone(name, member);
+    }
+    this.holdRows(-values.byteLength);
+    releasePiece(values);
+  }
+
+  /** Member `member` is told this member has sent it all of its part of `name`. */
+  saidDone(name, member) {
+    if (member !== this.member) {
+      /** @type {NonNullable<typeof this.toPeer>} */ (this.toPeer)(member, { held: name, done: true });
+      return;
+    }
+    this.windows[name].dones++;
+    this.settleWindow(name);
+  }
+
+  /**
+   * A message of a window held by rows: a piece of its entries, copied into
+   * the window and given back, its sender told it has it; or a sender saying
+   * it is through. One that comes before the window is made waits for it.
+   *
+   * @param {{held: string, offset?: number, values?: any, done?: true}} message
+   * @param {number} peer
+   */
+  heldPiece(message, peer) {
+    const window = Object.hasOwn(this.windows, message.held) ? this.windows[message.held] : undefined;
+    if (window === undefined) throw new TypeError(`A piece of '${String(message.held)}' is not of an input this run holds by rows.`);
+    if (window.values === null) {
+      window.early.push([message, peer]);
+      return;
+    }
+    if (message.done === true) window.dones++;
+    else {
+      const { offset, values } = /** @type {{offset: number, values: any}} */ (message);
+      if (!(values instanceof window.values.constructor) || !(offset >= window.from && offset + values.length <= window.from + window.values.length)) {
+        throw new RangeError(`A piece of entries [${offset}, ${offset + (values?.length ?? 0)}) of '${message.held}' does not lie in this worker's rows' entries, [${window.from}, ${window.from + window.values.length}).`);
+      }
+      window.values.set(values, offset - window.from);
+      window.filled += values.length;
+      releasePiece(values);
+      /** @type {NonNullable<typeof this.toPeer>} */ (this.toPeer)(peer, { took: 1 });
+    }
+    this.settleWindow(message.held);
+  }
+
+  /** Held input `name` is whole here once every sender is through and its window is filled. */
+  settleWindow(name) {
+    const window = this.windows[name];
+    if (window.values === null || window.dones < window.senders || !this.missing.has(name)) return;
+    if (window.filled !== window.values.length) {
+      this.inputs.reject(new RangeError(`Input '${name}' held by rows: this worker was sent ${window.filled} of its ${formatCountOf(window.values.length, 'entry', 'entries')}.`));
+      return;
+    }
+    this.arrived(name);
+  }
+
+  /** An input is whole here. */
+  arrived(name) {
+    this.wholeHere.add(name);
+    this.missing.delete(name);
+    if (this.missing.size === 0) this.inputs.resolve();
   }
 
   /**
@@ -528,8 +895,10 @@ class Intake {
     held.block = block;
   }
 
-  /** Give back every part of every slot this member holds: the run is over. */
+  /** Give back every part of every slot this member holds, and its windows held by rows: the run is over. */
   release() {
+    for (const window of Object.values(this.windows)) releasePiece(window.values ?? undefined);
+    for (const whole of Object.values(this.whole0)) releasePiece(whole.values ?? undefined);
     if (!this.holds) return;
     for (const views of Object.values(this.slots)) for (const held of views) for (const values of Object.values(held.v)) releasePiece(values);
   }
@@ -564,48 +933,75 @@ class Intake {
    */
   place(name, { offset, values, rows }) {
     const spec = this.specs[name];
-    if (spec?.role !== 'input' || !(values instanceof spec.Type)) throw new TypeError(`A piece of '${String(name)}' is not a piece of one of the run's inputs.`);
+    if (spec?.role !== 'input' || Object.hasOwn(this.held, name) || !(values instanceof spec.Type)) throw new TypeError(`A piece of '${String(name)}' is not a piece of one of the run's inputs.`);
     this.fedMost = Math.max(this.fedMost, values.byteLength + (rows?.byteLength ?? 0));
     placePiece(this.v[name], { offset, values, rows }, spec.row);
     if (this.onward === null) {
       // The last member it reaches gives its buffers back at once.
       releasePiece(values, rows);
-      return;
+      return null;
     }
     const step = pieceLength(spec.Type, 1, PASSED_PIECE_BYTES);
-    if (values.length <= step) {
-      if (rows === undefined) this.onward({ feed: name, offset, values }, [values.buffer]);
-      else this.onward({ feed: name, offset, values, rows }, [values.buffer, rows.buffer]);
-      return;
+    // A piece the page passes on holds at most `PASSED_PIECE_BYTES`, its rows' numbers counted.
+    const rowsAPiece = Math.floor(PASSED_PIECE_BYTES / (spec.row * spec.Type.BYTES_PER_ELEMENT + Uint32Array.BYTES_PER_ELEMENT));
+    if (rows === undefined ? values.length <= step : rows.length <= rowsAPiece) {
+      return rows === undefined ? this.sendOn({ feed: name, offset, values }, [values.buffer]) : this.sendOn({ feed: name, offset, values, rows }, [values.buffer, rows.buffer]);
     }
     // A piece that came over a port is longer than what the page passes on: it goes down the gang cut, and is given
     // back. Rows that came named go on as whole rows, as many as a piece holds; a row longer than a piece goes on cut
     // at its place in the input, where its elements lie together.
-    const cut = (from, to, at) => {
-      for (let start = from; start < to; start += step) {
-        const part = values.slice(start, Math.min(to, start + step));
-        this.onward({ feed: name, offset: at + start - from, values: part }, [part.buffer]);
-      }
-    };
-    const rowsAPiece = Math.floor(step / spec.row);
-    if (rows === undefined) cut(0, values.length, offset);
-    else if (rowsAPiece === 0) for (let r = 0; r < rows.length; r++) cut(r * spec.row, (r + 1) * spec.row, rows[r] * spec.row);
-    else {
-      for (let first = 0; first < rows.length; first += rowsAPiece) {
-        const last = Math.min(rows.length, first + rowsAPiece);
-        const part = values.slice(first * spec.row, last * spec.row);
-        const partRows = rows.slice(first, last);
-        this.onward({ feed: name, offset, values: part, rows: partRows }, [part.buffer, partRows.buffer]);
-      }
+    const pieces = piecesOfFed(name, offset, values, rows, spec.row, step, rowsAPiece);
+    if (this.member !== 0) {
+      for (const [message, transfer] of pieces) this.sendOn(message, transfer);
+      releasePiece(values, rows);
+      return null;
     }
-    releasePiece(values, rows);
+    return (async () => {
+      for (const [message, transfer] of pieces) await this.sendOn(message, transfer);
+      releasePiece(values, rows);
+    })();
   }
 
-  /** An input is whole here; the next member is told. */
+  /** An input is whole here; the next member is told, and the inputs held by rows of it get their windows. */
   whole(name) {
     this.onward?.({ feed: name, whole: true });
-    this.missing.delete(name);
-    if (this.missing.size === 0) this.inputs.resolve();
+    this.arrived(name);
+    if (this.windows !== undefined) this.pointersWhole(name);
+  }
+}
+
+/**
+ * The pieces a piece of input `name` that came over a port goes down the
+ * gang in, each sliced as it is taken: elements `step` a piece, or rows that
+ * came named `rowsAPiece` a piece, a row longer than a piece cut at its
+ * place in the input.
+ *
+ * @param {string} name
+ * @param {number} offset
+ * @param {any} values
+ * @param {Uint32Array|undefined} rows
+ * @param {number} row
+ * @param {number} step
+ * @param {number} rowsAPiece
+ * @returns {Generator<[Object, Transferable[]]>}
+ */
+function* piecesOfFed(name, offset, values, rows, row, step, rowsAPiece) {
+  /** @returns {Generator<[Object, Transferable[]]>} */
+  function* cut(from, to, at) {
+    for (let start = from; start < to; start += step) {
+      const part = values.slice(start, Math.min(to, start + step));
+      yield [{ feed: name, offset: at + start - from, values: part }, [part.buffer]];
+    }
+  }
+  if (rows === undefined) yield* cut(0, values.length, offset);
+  else if (rowsAPiece === 0) for (let r = 0; r < rows.length; r++) yield* cut(r * row, (r + 1) * row, rows[r] * row);
+  else {
+    for (let first = 0; first < rows.length; first += rowsAPiece) {
+      const last = Math.min(rows.length, first + rowsAPiece);
+      const part = values.slice(first * row, last * row);
+      const partRows = rows.slice(first, last);
+      yield [{ feed: name, offset, values: part, rows: partRows }, [part.buffer, partRows.buffer]];
+    }
   }
 }
 
@@ -640,6 +1036,121 @@ function piecesOf(ranges) {
   return pieces;
 }
 
+/**
+ * A member's pairs on handed-over buffers (module overview, "A pair"):
+ * for each, the buffer declared first lies whole at its place in the
+ * layout, and the member's own parts of its partner in the arena's tail
+ * (`layout.js` `PairWindows`). Which of the two each holds changes with the
+ * calls: the whole one holds the buffer written last, and a call that
+ * writes one is handed the parts to write it in.
+ */
+class PairsHeld {
+  /**
+   * @param {Readonly<import('../program.js').Program>} program
+   * @param {Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>} specs
+   * @param {Readonly<import('./layout.js').Layout>} layout
+   * @param {number} member
+   * @param {Record<string, any>} v - The member's buffers (`layout.js` `viewsOf`): each pair as it starts
+   * @param {Record<string, number>} from - Where each view starts (`../program.js` `UnitContext.from`), changed here
+   */
+  constructor(program, specs, layout, member, v, from) {
+    this.program = program;
+    this.from = from;
+    this.pairs = Object.entries(layout.windows).map(([part, window]) => {
+      const spec = specs[part];
+      const size = spec.Type.BYTES_PER_ELEMENT;
+      return {
+        whole: window.with,
+        part,
+        wholeView: v[window.with],
+        partView: v[part],
+        first: window.first[member],
+        // The whole buffer's bytes, and the parts', in the arena; each name's bytes in the layout, where ranges are.
+        wholeAt: layout.at[window.with],
+        partAt: window.at[member] - window.first[member] * size,
+        bytes: spec.bytes,
+        at: [layout.at[window.with], layout.at[part]],
+        held: window.with,
+        written: /** @type {string|null} */ (null),
+      };
+    });
+    /** By buffer of a pair, its pair. */
+    this.byName = new Map();
+    for (const pair of this.pairs) {
+      this.byName.set(pair.whole, pair);
+      this.byName.set(pair.part, pair);
+    }
+    this.specs = specs;
+  }
+
+  /**
+   * Call `call`'s views of each pair, set in `c.v` and `c.from`: of the one
+   * it writes, this member's parts; of the other, the whole buffer (which
+   * holds it: a call writes one of a pair after the other). In a call that
+   * writes neither, the whole buffer is the one written last.
+   *
+   * @param {import('../program.js').PhaseCall} call
+   * @param {Readonly<Record<string, number>>} S
+   * @param {import('../program.js').StreamPlans} P
+   * @param {import('../program.js').UnitContext} c
+   */
+  begin(call, S, P, c) {
+    const written = pairWrittenBy(this.program, this.specs, call, S, P);
+    for (const pair of this.pairs) {
+      pair.written = written !== null && this.byName.get(written) === pair ? written : null;
+      const whole = pair.written === null ? pair.held : pair.written === pair.whole ? pair.part : pair.whole;
+      const parts = whole === pair.whole ? pair.part : pair.whole;
+      c.v[whole] = pair.wholeView;
+      c.v[parts] = pair.partView;
+      this.from[whole] = 0;
+      this.from[parts] = pair.first;
+    }
+  }
+
+  /**
+   * This member's units of the call are through: the parts it wrote are
+   * copied into the whole buffer, which holds the one written from now on
+   * (its peers' pieces come into it: `Mesh` `passed`).
+   */
+  through() {
+    for (const pair of this.pairs) {
+      if (pair.written === null) continue;
+      pair.wholeView.set(pair.partView, pair.first);
+      pair.held = pair.written;
+      pair.written = null;
+    }
+  }
+
+  /**
+   * Bytes `[from, to)` of the layout (where ranges are told) as bytes of
+   * this member's arena, in segments: `visit(at, length, place)`, `place`
+   * the segment's first byte in the layout. Of a pair, a piece that comes
+   * (`into`) lies in the whole buffer, and what this member sends is of the
+   * parts its units wrote; any other byte lies where the layout says.
+   *
+   * @param {number} from
+   * @param {number} to
+   * @param {boolean} into
+   * @param {(at: number, length: number, place: number) => void} visit
+   */
+  copy(from, to, into, visit) {
+    for (let place = from; place < to;) {
+      let end = to;
+      let at = place;
+      for (const pair of this.pairs) {
+        for (const start of pair.at) {
+          if (place >= start && place < start + pair.bytes) {
+            end = Math.min(end, start + pair.bytes);
+            at = into ? pair.wholeAt + (place - start) : pair.partAt + (place - start);
+          } else if (start > place) end = Math.min(end, start);
+        }
+      }
+      visit(at, end - place, place);
+      place = end;
+    }
+  }
+}
+
 /** A fold's tile as it travels: an array of the folded buffer's type (`../program.js` `ELEMENTS`). @typedef {Float64Array|Float32Array|Int32Array|Uint32Array|Uint8Array} TileValues */
 
 /**
@@ -665,8 +1176,11 @@ class Mesh {
    * @param {ReadonlySet<string>} resident - The streams whose first traversal stays in its slots
    * @param {(stream: string, block: number) => void} landed - Says block `block` of `stream` is in this member's slot
    * @param {number} width - Float64 numbers of the partials of the program's largest call (`../program.js` `callWidthsOf`)
+   * @param {PairsHeld|null} pairs - Where this member holds the run's pairs, or null: it has none
+   * @param {{held: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>, sources: Record<string, any>}} rows - Its
+   *   buffers held by rows, and where the entries of each such input come from (`Intake`)
    */
-  constructor(start, program, specs, v, bytes, toPeer, slots, resident, landed, width) {
+  constructor(start, program, specs, v, bytes, toPeer, slots, resident, landed, width, pairs, rows) {
     /** The program its units are of (`foldHanded` runs them). */
     this.program = program;
     this.member = start.member;
@@ -697,12 +1211,23 @@ class Mesh {
     /** The tiles of the fold call it runs, and of the call after it where that is a fold too, kept for the run (`foldHanded`). */
     this.tiles = new FoldTiles(program, start.S);
     this.ahead = new FoldTiles(program, start.S);
+    /** The run's pairs on this member, and the last call its units are through, and the ring's pieces that wait for its next. */
+    this.pairs = pairs;
+    this.through = -1;
+    /** @type {Array<[number, Object]>} */
+    this.waitingPieces = [];
     const hasNext = this.member + 1 < this.members;
-    this.intake = new Intake(start, specs, v, slots, true, resident, hasNext ? (message, transfer = []) => this.toPeer(this.member + 1, message, transfer) : null, null, landed);
+    this.intake = new Intake(start, specs, v, slots, true, resident, hasNext ? (message, transfer = []) => this.toPeer(this.member + 1, message, transfer) : null, null, landed, { toPeer: (peer, message, transfer = []) => this.toPeer(peer, message, transfer), ...rows });
   }
 
   receive(peer, message) {
-    if (this.intake.receive(message)) return;
+    if (this.intake.receive(message, peer)) return;
+    // A pair's whole buffer takes a peer's pieces of a call once this member's units of it are through (`PairsHeld`),
+    // and every piece of the ring waits behind one that waits: the order a ring passes pieces on is kept.
+    if (message.ring !== undefined && this.pairs !== null && (message.seq > this.through || this.waitingPieces.length > 0)) {
+      this.waitingPieces.push([peer, message]);
+      return;
+    }
     const call = this.callOf(message.seq);
     if (message.fold !== undefined) {
       call.tiles.push(message);
@@ -742,6 +1267,23 @@ class Mesh {
       call.keepsDue += message.keeps;
     }
     this.settle(message.seq);
+  }
+
+  /**
+   * This member's units of call `seq` are through: the pieces of the ring
+   * that waited for them are written and passed on, in the order they came.
+   *
+   * @param {number} seq
+   */
+  passed(seq) {
+    this.through = seq;
+    if (this.waitingPieces.length === 0) return;
+    const waiting = this.waitingPieces;
+    this.waitingPieces = [];
+    let i = 0;
+    for (; i < waiting.length && waiting[i][1].seq <= seq; i++) this.receive(waiting[i][0], waiting[i][1]);
+    // A piece of a later call waits on, with every one after it.
+    this.waitingPieces.push(...waiting.slice(i));
   }
 
   /** What has come of call `seq` so far. */
@@ -800,24 +1342,29 @@ class Mesh {
     return message;
   }
 
-  /** The bytes of `ranges` of this member's arena, in a buffer of their own length. */
+  /** The bytes of `ranges` of this member's arena (of a pair, its own parts: `PairsHeld`), in a buffer of their own length. */
   bytesOf(ranges) {
     let total = 0;
     for (const [from, to] of ranges) total += to - from;
     const bytes = new Uint8Array(total);
     let filled = 0;
     for (const [from, to] of ranges) {
-      bytes.set(this.bytes.subarray(from, to), filled);
+      if (this.pairs === null) bytes.set(this.bytes.subarray(from, to), filled);
+      else this.pairs.copy(from, to, false, (at, length, read) => bytes.set(this.bytes.subarray(at, at + length), filled + read - from));
       filled += to - from;
     }
     return bytes;
   }
 
-  /** `bytes` written into this member's arena at `ranges`. */
+  /** `bytes` written into this member's arena at `ranges` (of a pair, into its whole buffer: `PairsHeld`). */
   write(ranges, bytes) {
     let read = 0;
     for (const [from, to] of ranges) {
-      this.bytes.set(bytes.subarray(read, read + to - from), from);
+      if (this.pairs === null) this.bytes.set(bytes.subarray(read, read + to - from), from);
+      else {
+        const base = read;
+        this.pairs.copy(from, to, true, (at, length, place) => this.bytes.set(bytes.subarray(base + place - from, base + place - from + length), at));
+      }
       read += to - from;
     }
   }
@@ -1006,7 +1553,7 @@ function zeroUnits(ranges) {
  * message it passes on (member 0 also the group's array, and a member that
  * waits for one the promise it waits on): each message a member receives
  * stays in a thread that holds its arena and may collect nothing for a whole
- * run (developer doc 40, the gang's garbage).
+ * run (developer doc 40, the engine and the worker gang: the gang's garbage).
  *
  * @param {Mesh} mesh
  * @param {import('../program.js').PhaseCall} call
@@ -1155,7 +1702,7 @@ async function gather(mesh, call, specs, layout, seq, runs) {
  * @param {(event: Object, transfer?: Transferable[]) => void} env.post - Posts an event of the run to whoever
  *   started the gang: its progress, or `{ to, message, transfer }`, a message for the member `to` with the
  *   buffers to hand on with it (what comes back for this member is given to `deliverToMember`)
- * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number}}>}
+ * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number, rows: number}}>}
  *   `phaseMs`: by phase, this member's time on its calls from the moment the block a call reads was whole (its
  *   work and its barrier); `waitMs`: by stream, its time waiting for blocks to be whole; `exchanges`: by
  *   `<exchange>:<buffer>`, the exchanges of owned state it made on handed-over buffers and its time on them (none on
@@ -1187,15 +1734,16 @@ export async function runMember(start, { load, post }) {
  * at once, naming the output and the step that took its place.
  *
  * @param {Object} start
- * @returns {Promise<{arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>}>}
+ * @returns {Promise<{arena: import('./layout.js').Arena, drains: Map<string, ReturnType<typeof openSender>>, rows: Map<string, {values: any, from: number}>}>}
  */
 async function homeOf(start) {
   const shared = start.transport === 'shared';
   let home = start.chain === undefined ? undefined : held.get(start.chain);
   if (home === undefined) {
     const kind = { shared, memory: start.memory, wide: start.wide };
-    const arena = shared && start.member > 0 ? await arenaFrom(start.arenaFrom) : makeArena(start.layout.bytes, kind);
-    home = { arena, drains: new Map() };
+    // Handed over, each member's own arena: they differ by the parts of a pair each holds (`layout.js` `chainLayout`).
+    const arena = shared && start.member > 0 ? await arenaFrom(start.arenaFrom) : makeArena(start.layout.arenas?.[start.member] ?? start.layout.bytes, kind);
+    home = { arena, drains: new Map(), rows: new Map() };
     // A run of no chain keeps nothing.
     if (start.chain !== undefined) held.set(start.chain, home);
   }
@@ -1207,6 +1755,12 @@ async function homeOf(start) {
       home.drains.delete(key);
     }
   }
+  // A window of an output held by rows that no step reads any more is given back.
+  for (const [key, window] of home.rows) {
+    if ((start.keep ?? []).includes(key)) continue;
+    releasePiece(window.values);
+    home.rows.delete(key);
+  }
   return home;
 }
 
@@ -1215,7 +1769,7 @@ async function homeOf(start) {
  *
  * @param {Object} start
  * @param {{load: (id: string) => Promise<Readonly<import('../program.js').Program>>, post: (event: Object, transfer?: Transferable[]) => void}} env
- * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number}}>}
+ * @returns {Promise<{stopped: true}|{summary: Record<string, number>, lengths: Record<string, number>, phaseMs: Record<string, number>, waitMs: Record<string, number>, exchanges: Record<string, {count: number, ms: number}>, held: {arena: number, scratch: number, streams: number, calls: number, feeds: number, rows: number}}>}
  */
 async function runStarted(start, { load, post }) {
   const program = await load(start.program);
@@ -1231,7 +1785,17 @@ async function runStarted(start, { load, post }) {
   const { arena } = home;
   const bytes = new Uint8Array(arena.buffer);
   const slot = shared ? member : 0;
-  const { v, at, scratch: scratchInArena } = viewsOf(specs, layout, arena, slot);
+  const { v, at, from, scratch: scratchInArena } = viewsOf(specs, layout, arena, slot, shared ? 0 : member);
+  /** Handed over, the step's buffers held by rows (`held.js`), and this member's window of each once it has one. */
+  const heldRows = layout.held ?? {};
+  /** @type {Record<string, any>} */
+  const rowsViews = {};
+  const heldOutputs = Object.keys(heldRows).filter(name => specs[name].role === 'output');
+  /** What a call writing an output held by rows declares of its units here: the hull its window is made of. */
+  const hulls = heldOutputs.length === 0 ? null : new WrittenRanges({ state: null, output: null, owned: null, made: null });
+  if (hulls !== null) hulls.hulls = new Map();
+  /** Handed over, the run's pairs as this member holds them, or null: it has none. */
+  const pairs = shared || Object.keys(layout.windows).length === 0 ? null : new PairsHeld(program, specs, layout, member, v, from);
   const scratch = new ScratchHeld(program, specs, scratchInArena.v, scratchInArena.at);
   const bytesOf = bytesOfBuffers(specs);
   // On shared memory a stream's slots are in the one arena; handed over, each member holds its own share of a block it
@@ -1245,7 +1809,7 @@ async function runStarted(start, { load, post }) {
   const callViews = callViewsOf(v, at, Object.fromEntries(inArena.map(name => [name, arenaSlots[name]])));
   const plain = { v, at };
   /** Handed over: by stream it is filled, what each member is delivered of each block (`share.js`). */
-  const shares = shared ? null : Object.fromEntries(filled.map(name => [name, streamSharesOf(program, S, streams, name, members)]));
+  const shares = shared ? null : Object.fromEntries(filled.map(name => [name, streamSharesOf(program, S, params, streams, name, members)]));
   const resident = new Set(Object.keys(streams).filter(name => isResident(streams[name], layout.streams[name].slots)));
   /** Its output streams, by name, with the part that holds a block's rows. */
   const outputs = outputStreamsOf(program, specs, streams);
@@ -1275,7 +1839,12 @@ async function runStarted(start, { load, post }) {
   const read = new UnitRead();
   const tile = new FoldTile();
   /** @type {import('../program.js').UnitContext} */
-  const c = { S, params, a: [], v, x, at, part: nothing, streams: P, member, step: 0 };
+  const c = { S, params, a: [], v, x, at, from, part: nothing, streams: P, member, step: 0 };
+  /** The bytes of the windows of outputs held by rows this member made, and of those it keeps of earlier steps. */
+  let rowsMade = 0;
+  let rowsKept = 0;
+  /** What this member is fed (`Intake`), once it is made: given back however the run ends. @type {Intake|null} */
+  let fed = null;
   // On shared memory member 0 is fed while the others wait at the barrier: it goes back to its messages as it waits.
   const control = shared ? new Control(start.control, program, S, members, member, { receives: member === 0 }) : null;
   try {
@@ -1284,7 +1853,9 @@ async function runStarted(start, { load, post }) {
     if (start.zero) {
       for (const [name, offset] of Object.entries(layout.scratch[slot] ?? {})) bytes.fill(0, offset, offset + specs[name].bytes);
       if (control === null) {
-        for (const [from, to] of layout.zero) bytes.fill(0, from, to);
+        for (const [first, end] of layout.zero) bytes.fill(0, first, end);
+        // A pair's buffer in the tail: this member's parts of it.
+        for (const view of Object.keys(layout.windows).map(name => v[name])) new Uint8Array(view.buffer, view.byteOffset, view.byteLength).fill(0);
       } else {
         const units = zeroUnits(layout.zero);
         for (let u = control.take(units.length); u >= 0; u = control.take(units.length)) bytes.fill(0, units[u][0], units[u][1]);
@@ -1292,20 +1863,42 @@ async function runStarted(start, { load, post }) {
     }
     const toPeer = (to, message, transfer) => post({ to, message, transfer }, transfer);
     const landed = (stream, block) => post({ stream, landed: block });
-    const mesh = shared ? null : new Mesh(start, program, specs, v, bytes, toPeer, /** @type {Record<string, Array<{v: Record<string, any>, block: number}>>} */ (filledSlots), resident, landed, callWidthsOf(program, S).parts);
+    // Where the entries of each input held by rows come from: on member 0 a linked one's output in its arena; on every
+    // member an exchanged one's window of the output the writer's units made here, taken from what the worker keeps.
+    /** @type {Record<string, any>} */
+    const sources = {};
+    for (const [name, buffer] of Object.entries(heldRows)) {
+      const spec = specs[name];
+      if (buffer.source === 'linked' && member === 0) sources[name] = new spec.Type(/** @type {ArrayBuffer} */ (arena.buffer), /** @type {number} */ (buffer.at), spec.length);
+      if (buffer.source === 'exchanged') {
+        const key = `${/** @type {{step: number}} */ (buffer.link).step}:${/** @type {{output: string}} */ (buffer.link).output}`;
+        sources[name] = home.rows.get(key) ?? { values: new spec.Type(0), from: 0 };
+        home.rows.delete(key);
+      }
+    }
+    // The windows of outputs held by rows an earlier step made for a later one, held here through this run.
+    for (const window of home.rows.values()) rowsKept += window.values.byteLength;
+    const mesh = shared ? null : new Mesh(start, program, specs, v, bytes, toPeer, /** @type {Record<string, Array<{v: Record<string, any>, block: number}>>} */ (filledSlots), resident, landed, callWidthsOf(program, S).parts, pairs, { held: heldRows, sources });
     if (mesh !== null) {
       partials.push(...mesh.partials);
       folding.push(mesh.tiles, mesh.ahead);
     }
     /** What this member is fed: on shared memory member 0's alone, which says each stream's block is ready to the others. */
     const intake = mesh?.intake ?? (member === 0 ? new Intake(start, specs, v, filledSlots, false, resident, null, (stream, block) => control.readyBlock(stream, block), landed) : null);
+    fed = intake;
     if (intake !== null) {
       // What came before this member was ready, in the order it came.
-      const receiver = mesh ?? { receive: (_from, message) => intake.receive(message) };
+      const receiver = mesh ?? { receive: (from, message) => intake.receive(message, from) };
       const early = /** @type {Array<[number, Object]>} */ (receiving.get(start.run));
       receiving.set(start.run, receiver);
       for (const [from, message] of early) receiver.receive(from, message);
       await intake.inputs.promise;
+      await intake.sent();
+      // Each input held by rows is its window here from now: a unit indexes it from its first entry (`from`).
+      for (const [name, window] of Object.entries(intake.windows)) {
+        rowsViews[name] = window.values;
+        from[name] = window.from;
+      }
     }
     // On shared memory the run starts once every member has cleared its share and member 0 has every input.
     if (control !== null) {
@@ -1396,6 +1989,7 @@ async function runStarted(start, { load, post }) {
       if (call.exchange !== undefined) {
         // On shared memory every call ends at a barrier, after which every part is in place where member 0 reads it.
         if (mesh !== null) {
+          mesh.passed(calls);
           await gather(mesh, call, specs, layout, calls, /** @type {UnitRuns} */ (runs));
           const made = (exchanges[`${call.exchange}:${call.buffer}`] ??= { count: 0, ms: 0 });
           made.count++;
@@ -1517,6 +2111,24 @@ async function runStarted(start, { load, post }) {
           if (shares[call.stream].byShare) shareOf = call.block % streams[call.stream].integers.blocks;
         }
         if (source !== null && held !== call.block && call.fresh) nameHeldTraversal(c.v, streamHeadOf(specs, call.stream), call.block, streams[call.stream].integers.blocks);
+        pairs?.begin(call, S, P, c);
+        if (call.phase.rows !== undefined && Object.keys(heldRows).length > 0) {
+          if (hulls !== null) {
+            // An output held by rows: this member's window is what its units of the call declare they write of it.
+            hulls.hulls?.clear();
+            for (let u = first; u < end; u++) unitWritesInto(program, specs, layout, call, S, u, P, source === 'output' ? held % layout.streams[call.stream].slots : -1, hulls);
+            for (const [name, [lo, hi]] of /** @type {Map<string, [number, number]>} */ (hulls.hulls)) {
+              if (rowsViews[name] === undefined) {
+                rowsViews[name] = new specs[name].Type(hi - lo);
+                from[name] = lo;
+                rowsMade += rowsViews[name].byteLength;
+              } else if (from[name] !== lo || rowsViews[name].length !== hi - lo) {
+                throw new TypeError(`Program '${program.id}', phase '${call.name}': its units on worker ${member} write [${lo}, ${hi}) of '${name}', held by rows, and an earlier call's wrote [${from[name]}, ${from[name] + rowsViews[name].length}): one call writes an output held by rows.`);
+              }
+            }
+          }
+          c.v = { ...c.v, ...rowsViews };
+        }
         for (let u = first; u < end && shareOf >= 0; u++) {
           if (unitReadOf(program, call.name, S, call.a, u, P, read) && !holdsRead(shares[call.stream], shareOf, member, read)) {
             throw new TypeError(`Program '${program.id}', phase '${call.name}': the read of unit ${u}, ${READ_AXES[read.axis]} [${read.from}, ${read.to}) of block ${call.block} of stream '${call.stream}', was not delivered to its worker: what a unit reads, and its weight, follow from the block alone.`);
@@ -1541,6 +2153,7 @@ async function runStarted(start, { load, post }) {
             flows = mesh.tiles.apartFrom(mesh.ahead);
           }
           await foldHanded(mesh, call, c, specs, layout, calls, first, end, handedCheckpoint, /** @type {RangeList} */ (/** @type {WrittenRanges} */ (written).state), mesh.tiles, groupTilesOf(mesh.tiles.count, members, flowsOn || flows));
+          mesh.passed(calls);
           // The call this one flowed on from is collected before the next starts: no member is more than one call past
           // another's finished tiles, so the pieces under way are those of two calls in a row (`chain.js`).
           waited = (await collectUncollected()) ?? 0;
@@ -1566,6 +2179,9 @@ async function runStarted(start, { load, post }) {
           }
           const state = /** @type {RangeList} */ (gathered.state);
           const output = /** @type {RangeList} */ (gathered.output);
+          // Its units are through: what they wrote of a pair goes into the whole buffer, and so do its peers' pieces.
+          pairs?.through();
+          mesh.passed(calls);
           if (sendsOf(program, call.name, S, bytesOf) === 0) {
             // No byte of the call crosses (its phase says so, and this member wrote none that would): each member posts
             // its partials to member 0, which merges them and answers every peer what they merge to.
@@ -1608,10 +2224,16 @@ async function runStarted(start, { load, post }) {
       await handing[name].sender.end(streams[name].integers.rows * streams[name].integers.row);
     }
     const lengths = outputLengths(program, specs, step.done.lengths);
+    // Each output held by rows stays, this member's window of it, for the step that reads it.
+    for (const name of heldOutputs) home.rows.set(`${start.step ?? 0}:${name}`, { values: rowsViews[name] ?? new specs[name].Type(0), from: from[name] });
     if (member === 0) {
       // Each output goes out over its port as its receiver asks, for as long as this arena holds it.
       for (const [name, port] of Object.entries(start.drains ?? {})) {
         const sender = openSender(port);
+        if (heldOutputs.includes(name)) {
+          sender.fail(new Error(`The output '${name}' of step ${start.step ?? 0} ('${program.id}') is held by rows, each worker of the gang its own, for the one step that reads it: it is not handed out.`));
+          continue;
+        }
         home.drains.set(`${start.step ?? 0}:${name}`, sender);
         // A send that stops before the end tells its receiver why (`handoff.js`), whose read fails there: this run has
         // answered, and nobody here waits for it.
@@ -1624,7 +2246,10 @@ async function runStarted(start, { load, post }) {
     for (const tiles of folding) forCalls += tiles.triples.byteLength;
     for (const array of partials) forCalls += array.byteLength;
     for (const share of Object.values(shares ?? {})) forCalls += share.at.byteLength + share.rects.byteLength;
-    return { summary: step.done.summary, lengths, phaseMs, waitMs, exchanges, held: { arena: makes ? arena.buffer.byteLength : 0, scratch: scratch.madeBytes, streams: intake?.heldMost ?? 0, calls: forCalls, feeds: intake?.fedMost ?? 0 } };
+    return {
+      summary: step.done.summary, lengths, phaseMs, waitMs, exchanges,
+      held: { arena: makes ? arena.buffer.byteLength : 0, scratch: scratch.madeBytes, streams: intake?.heldMost ?? 0, calls: forCalls, feeds: intake?.fedMost ?? 0, rows: (intake?.rowsMost ?? 0) + rowsMade + rowsKept },
+    };
   } finally {
     // An output stream's port is closed however the run ended: its receiver, stopped with the run, waits no longer.
     for (const { sender } of Object.values(handing)) sender.close();
@@ -1637,5 +2262,8 @@ async function runStarted(start, { load, post }) {
     for (const tiles of folding) tiles.release();
     // What each block is cut into for each member, made for this run.
     for (const share of Object.values(shares ?? {})) releasePiece(share.at, share.rects);
+    // Its windows of inputs held by rows, and of outputs no step will read (a run that failed).
+    fed?.release();
+    for (const [name, values] of Object.entries(rowsViews)) if (specs[name].role === 'input' || home.rows.get(`${start.step ?? 0}:${name}`)?.values !== values) releasePiece(values);
   }
 }

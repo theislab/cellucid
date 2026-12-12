@@ -32,23 +32,15 @@ import { imageOf, loadPlotly } from './plotly-loader.js';
 export const MARKS = Object.freeze(['cells', 'groups']);
 
 /**
- * The module of each registered plot type, loaded by its id (importing a
- * type registers it). A type a drawing names is loaded before it is drawn.
+ * Every plot type's definition, their one list loaded first (`types/index.js`,
+ * which registers each). A type a drawing names is loaded before it is drawn.
+ *
+ * @returns {Promise<ReadonlyArray<Object>>}
  */
-export const PLOT_TYPE_MODULES = Object.freeze({
-  barplot: () => import('./types/barplot.js'),
-  boxplot: () => import('./types/boxplot.js'),
-  'composition-bars': () => import('./types/composition-bars.js'),
-  densityplot: () => import('./types/densityplot.js'),
-  dotplot: () => import('./types/dotplot.js'),
-  'gene-heatmap': () => import('./types/gene-heatmap.js'),
-  heatmap: () => import('./types/heatmap.js'),
-  histogram: () => import('./types/histogram.js'),
-  pieplot: () => import('./types/pieplot.js'),
-  scatterplot: () => import('./types/scatterplot.js'),
-  violinplot: () => import('./types/violinplot.js'),
-  volcanoplot: () => import('./types/volcanoplot.js'),
-});
+export async function plotTypes() {
+  const { PLOT_TYPES } = await loadAppCode(() => import('./types/index.js'));
+  return PLOT_TYPES;
+}
 
 /**
  * A plot type's definition, its module loaded first.
@@ -57,12 +49,8 @@ export const PLOT_TYPE_MODULES = Object.freeze({
  * @returns {Promise<Object>}
  */
 export async function plotTypeOf(plotType) {
-  if (typeof plotType !== 'string' || !Object.hasOwn(PLOT_TYPE_MODULES, plotType)) {
-    throw new RangeError(`Unknown analysis plot type: ${String(plotType)}`);
-  }
-  await loadAppCode(PLOT_TYPE_MODULES[plotType]);
-  const definition = PlotRegistry.get(plotType);
-  if (!definition) throw new RangeError(`The plot type ${plotType} did not register`);
+  const definition = typeof plotType === 'string' ? (await plotTypes()).find(each => each.id === plotType) : undefined;
+  if (definition === undefined) throw new RangeError(`Unknown analysis plot type: ${String(plotType)}`);
   return definition;
 }
 

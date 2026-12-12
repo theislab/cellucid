@@ -27,8 +27,10 @@
  *   the cells' obs names and every obs field (user-defined ones included),
  *   each highlight group as a boolean column, the genes, the rows of the
  *   expression matrix the data mapping reads (CSR, float32), and the
- *   embeddings the mapping shows; continuous fields and embeddings keep
- *   their float32 or float64, a categorical its order flag, its categories
+ *   embeddings the mapping shows; a continuous field as the page holds it
+ *   (float32, float64 for an integer column float32 cannot hold), an
+ *   embedding in its float32 or float64, a flag as a categorical of
+ *   booleans, a categorical with its order flag, its categories
  *   in their own type (numbers stay numbers, booleans booleans) and its
  *   colors as `uns['<key>_colors']`. Only the highlighted cells' rows of
  *   the obs names and the embeddings (read as the cells listed, in the

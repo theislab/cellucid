@@ -30,20 +30,21 @@
 import { canonicalJson } from '../../data/anndata/transcode/kept-format.js';
 import { isPlainRecord } from '../../utils/exact-record.js';
 import { sha256Hex } from '../../utils/sha256.js';
-import { outputsOf } from './methods/define-method.js';
+import { inputOfRole, inputsAt, outputsOf } from './methods/define-method.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** Throws unless `value` is finite JSON, naming where it is not. */
 function requireFiniteJson(value, where) {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new TypeError(`A recipe holds finite numbers: ${where} is ${String(value)}.`);
+    if (!Number.isFinite(value)) throw new ContractError('recipe-finite', `A recipe holds finite numbers: ${where} is ${String(value)}.`);
     return;
   }
   if (Array.isArray(value)) {
     value.forEach((item, index) => requireFiniteJson(item, `${where}[${index}]`));
     return;
   }
-  if (!isPlainRecord(value)) throw new TypeError(`A recipe is plain JSON: ${where} is ${value === undefined ? 'undefined' : ArrayBuffer.isView(value) ? 'a typed array' : `a ${typeof value}`}.`);
+  if (!isPlainRecord(value)) throw new ContractError('recipe-plain', `A recipe is plain JSON: ${where} is ${value === undefined ? 'undefined' : ArrayBuffer.isView(value) ? 'a typed array' : `a ${typeof value}`}.`);
   for (const [key, item] of Object.entries(value)) requireFiniteJson(item, `${where}.${key}`);
 }
 
@@ -66,16 +67,16 @@ function requireFiniteJson(value, where) {
  * @returns {Object}
  */
 export function recipeOf({ method, resolved, inputs, scope, keys }) {
-  const roles = method.inputs.map(input => input.role);
-  for (const role of Object.keys(inputs)) if (!roles.includes(role)) throw new TypeError(`Method '${method.id}' has no input '${role}'.`);
+  for (const role of Object.keys(inputs)) if (inputOfRole(method, role) === undefined) throw new ContractError('recipe-input-role', `Method '${method.id}' has no input '${role}'.`);
   const recipe = {
     method: method.id,
     params: resolved.params,
-    inputs: method.inputs.map(({ role, kind, slot }) => {
+    // A list of labelings is recorded as the labelings read, each by its instance role, in the list's order.
+    inputs: inputsAt(method, Object.keys(inputs)).map(({ role, kind, slot }) => {
       const input = inputs[role];
-      if (input === undefined) throw new TypeError(`The recipe of '${method.id}' needs its input '${role}'.`);
+      if (input === undefined) throw new ContractError('recipe-input-needed', `The recipe of '${method.id}' needs its input '${role}'.`);
       const at = input.slot ?? slot;
-      if (typeof at !== 'string') throw new TypeError(`The recipe of '${method.id}' needs where its input '${role}' is (slot): a ${kind} is in no one slot.`);
+      if (typeof at !== 'string') throw new ContractError('recipe-input-slot', `The recipe of '${method.id}' needs where its input '${role}' is (slot): a ${kind} is in no one slot.`);
       const from = 'result' in input.from ? { result: input.from.result } : { file: input.from.file };
       const extra = {};
       if (kind === 'result') extra.keys = { ...input.keys };

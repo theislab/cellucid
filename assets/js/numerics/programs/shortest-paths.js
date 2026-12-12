@@ -30,7 +30,7 @@
  *   Where the longest length is more than `RATIO` times the least, the
  *   width is the longest over `RATIO` instead, which bounds the circle and
  *   the buckets a search passes; the few lengths shorter than that width
- *   are taken again in their bucket's next batch. Developer doc 40 has the
+ *   are taken again in their bucket's next batch. Developer doc 40, the trajectory's numerics, has the
  *   measurements on planted lengths.
  * - **The circle** holds `⌈longest/Δ⌉ + 2` buckets. A vertex taken from
  *   bucket k puts a neighbour at most `⌈longest/Δ⌉` buckets on, and one
@@ -56,7 +56,7 @@
  * **The kernel.** A source's search is `scripts/wasm-numerics/shortest-paths.c`
  * (`paths_start`, `paths_step`), in WebAssembly on every engine and both
  * transports: it is faster than the same search in JavaScript end to end
- * in every engine (developer doc 40 has the times). The tests' twin
+ * in every engine (developer doc 40, the trajectory's numerics, has the times). The tests' twin
  * (`tests/helpers/shortest-paths-twin.mjs`) is that search in JavaScript,
  * the oracle the binaries are compared with bit for bit. The lengths'
  * scan and the summary are JavaScript here.
@@ -93,7 +93,7 @@ import { laidOut, orderedGraphBuffers } from './ordered-graph.js';
 
 /**
  * The most the longest length is of the width: past it the width is the longest over it. Fewer buckets a turn cost
- * lengths taken again, more cost buckets passed; this one is the fastest on planted lengths (developer doc 40 has the
+ * lengths taken again, more cost buckets passed; this one is the fastest on planted lengths (developer doc 40, the trajectory's numerics, has the
  * times).
  */
 const RATIO = 2 ** 12;
@@ -271,7 +271,7 @@ export const SHORTEST_PATHS = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs, for
   // a price before this machine has run the program: what Palantir's graph of Suo's multiscale space measured in
-  // Chromium, its entries counted at the most it can hold, as a price counts them (developer doc 40). Handed over, a
+  // Chromium, its entries counted at the most it can hold, as a price counts them (developer doc 40, the trajectory's numerics). Handed over, a
   // call's rows travel to the first worker. The first run's own rates take their place.
   rates: {
     shared: { weights: 2.3, paths: 2.4, summary: 1000 },

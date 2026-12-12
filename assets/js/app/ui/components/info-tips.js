@@ -556,12 +556,25 @@ const TIPS = {
     title: 'Shader quality',
     body: [
       'Changes what a point looks like. Full adds lighting and fog. Sculpted shades every point as a soft-lit, glossy ball with smooth edges and its legend color at the center, keeps fog, and holds highlighted cells still instead of pulsing them. Light drops lighting and fog, Ultra-light draws squares instead of round dots.',
-      'It barely changes speed. In 3D views depth testing discards most hidden points before shading. 2D views are drawn without depth and every quality draws them without a discard, so on a dense million-cell 2D embedding with antialiasing on the qualities measured within a few percent of one another (one Apple M1 Pro).',
+      'Density ink draws no cell over another: overlapping cells add up, so crowded places are darker and their colors mix. Its strength, and for a continuous field its mix, are set below it.',
+      'The first four barely change speed. In 3D views depth testing discards most hidden points before shading. 2D views are drawn without depth and every quality draws them without a discard, so on a dense million-cell 2D embedding with antialiasing on they measured within a few percent of one another (one Apple M1 Pro). Density ink costs more: it adds up every point into a float image the size of the screen and resolves it in two more passes.',
       `For speed in 3D, reach for point size, filtering or ${PLACES.performance.name} below instead.`,
     ],
     links: [
       doc('Shader quality', 'c_core_interactions/03_render_modes_points_vs_volumetric_smoke', 'points-mode'),
       doc('Rendering points, measured', 'n_benchmarking_performance/02_performance_considerations_what_gets_slow_and_why', 'rendering-points-measured'),
+    ],
+  },
+  'density-ink': {
+    title: 'Density ink',
+    body: [
+      'Each cell adds ink where it is drawn, and overlapping cells add up instead of hiding one another, so the picture shows where the cells are many. The typical cell is inked alike at any zoom, point size or number of cells: zoom in and the ink follows.',
+      'Ink strength scales that, from 0.25× (pale: only the most crowded places dark) to 4× (every cell dark, the crowds saturated); 1× is the default.',
+      'Mix, for a gene or another continuous field: Values colors a place by its cells\' mean value on the color map, a color the legend has; Colors mixes the cells\' own colors, which can fall off the map. A categorical field always mixes its colors. Cells with no value and cells not read yet are inked beneath the colored ones, in the colors the other looks give them; filtered cells add nothing.',
+      'While it is on it holds 24 bytes of GPU memory per screen pixel, freed when another look is chosen. A figure draws it as PNG or Hybrid; the vector strategies cannot.',
+    ],
+    links: [
+      doc('Density ink', 'c_core_interactions/03_render_modes_points_vs_volumetric_smoke', 'density-ink'),
     ],
   },
   'antialiasing': {
@@ -580,7 +593,7 @@ const TIPS = {
     title: 'Depth cues',
     body: [
       'Lighting shades each point like a small sphere, fog fades distant points, and perspective scaling draws far points smaller. Together they make 3D structure readable.',
-      'They matter in 3D views; a flat embedding has no depth to show. Light and Ultra-light shader quality turn lighting and fog off; Full and Sculpted keep both.',
+      'They matter in 3D views; a flat embedding has no depth to show. Light and Ultra-light shader quality turn lighting and fog off; Full and Sculpted keep both; Density ink has no lighting, and fog thins the ink of distant cells.',
     ],
     links: [
       doc('Points mode', 'c_core_interactions/03_render_modes_points_vs_volumetric_smoke', 'points-mode'),

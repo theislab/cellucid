@@ -1,6 +1,6 @@
 /**
- * A folder of this disk behind a `FileSystemDirectoryHandle` that behaves as
- * Chromium's does, for the writers that write into a folder
+ * A folder of this disk, or of the memory volume (`volume.mjs`), behind a
+ * `FileSystemDirectoryHandle` that behaves as Chromium's does, for the writers that write into a folder
  * (`formats/zarr/stores/folder-writer.js`, `data/anndata/write/in-place.js`):
  *
  * - `getDirectoryHandle` and `getFileHandle` find an entry, or make it with
@@ -23,9 +23,10 @@
  *
  * @module tests/helpers/folder-handle
  */
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+import { MEMORY_ROOT, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from './volume.mjs';
 
 /** A disk's error, as Chromium names it. */
 function domError(name, message) {
@@ -229,6 +230,16 @@ export function folderFiles(directory) {
  */
 export function scratchFolder(t, prefix = 'cellucid-folder-') {
   const directory = mkdtempSync(path.join(tmpdir(), prefix));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/**
+ * A new empty folder on the memory volume (`volume.mjs`), removed after the test: for a folder only the writers
+ * and the app's reader read, which a test copies, crashes and reads again many times.
+ */
+export function memoryFolder(t, prefix = 'cellucid-folder-') {
+  const directory = mkdtempSync(path.join(MEMORY_ROOT, prefix));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }

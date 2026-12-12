@@ -1,7 +1,7 @@
 /**
  * The code cache (service-worker.js): a deployed page registers it once it
- * has loaded and names the files it loaded; the worker keeps every one whose
- * address names its bytes, and the next visit's requests for them are
+ * has loaded and names each file it loads as it finishes loading; the worker
+ * keeps every one whose address names its bytes, and the next visit's requests for them are
  * answered from this browser (`tests/code-cache-contract.test.mjs` pins what
  * it keeps and refuses). A page on this machine registers none: its sources
  * change under it. Every other spec runs without service workers

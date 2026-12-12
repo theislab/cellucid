@@ -581,7 +581,8 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
     };
     // A read answered in part from bytes held in memory (another reader's,
     // `range-cache.js`) took no round trip for them: it measures nothing.
-    let held = false;
+    /** The bytes memory answered; null: it held none of them. @type {number|null} */
+    let held = null;
     // The request is cancelled once every read waiting on its members has
     // withdrawn (`SharedWork`), never before.
     // Bytes every read of every member reads once (a cell export's, a copy
@@ -594,7 +595,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
       link,
       keepInMemory,
       onBytes,
-      onHeld: () => { held = true; },
+      onHeld: bytes => { held = bytes; },
       // A source that asked memory first (`range-cache.js`) times the
       // request from when it went to the host.
       onFetch: () => { started = clock(); },
@@ -609,7 +610,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
           for (const member of members) leaveFlight(member);
           stats.bytes += bytes.length;
           stats.requests++;
-          link.end(started, held ? null : bytes.length, begun, background);
+          link.end(started, held === null ? bytes.length : null, begun, background);
           onTransfer?.({ bytes: stats.bytes, requests: stats.requests, ms: clock() - started });
           // Bytes no read asked for (a gap fetched to save a request, by its
           // plan or with its companions) keep the request for the reads
@@ -618,14 +619,22 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
           let wanted = 0;
           for (const member of members) wanted += member.wanted;
           if (wanted < bytes.length) keepSurplus(start, bytes, [...new Set(members.map(member => member.activity).filter(Boolean))]);
+          // What memory answered of it was held, not fetched, nor is it left to arrive: told of its first reads.
+          let answered = held ?? 0;
           members.forEach((member, index) => {
             const counted = index === 0 ? arrived : 0;
+            const own = Math.min(answered, member.end - member.start);
+            answered -= own;
             if (member.cancelled) {
               if (counted > 0) member.activity?.fetched(-counted, 0);
               return;
             }
             member.fetched = true;
-            member.activity?.fetched(member.end - member.start - counted, index === 0 ? 1 : 0);
+            member.activity?.fetched(member.end - member.start - own - counted, index === 0 && (held ?? 0) < bytes.length ? 1 : 0);
+            if (own > 0) {
+              member.activity?.planned(-own);
+              member.activity?.held(own);
+            }
             member.resolve(bytes.subarray(member.start - start, member.end - start));
           });
         },
@@ -1016,6 +1025,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
         stats.keptReads++;
         stats.keptBytes += bytes.length;
         activity?.cacheHit();
+        activity?.held?.(bytes.length);
         return bytes;
       }, () => fetchPiece(piece))
       : fetchPiece(piece))));

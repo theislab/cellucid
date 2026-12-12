@@ -21,7 +21,7 @@
  *   Newton's step on the entropy, whose slope in `β` is `−Var(x)/β` (`x = β
  *   c` under `p`), where it lands inside the bracket, and else the
  *   bisection's step; Newton's steps reach the answer in a quarter of the
- *   bisection's (developer doc 40).
+ *   bisection's (developer doc 40, t-SNE).
  * - **`harmony`** (harmony's LISI as scib's `compute_simpson` computes it,
  *   MIT; harmonypy, GPL, only run as a black box to compare): from `β = 1`
  *   at most 51 evaluations (the first and 50 more), ending at the first

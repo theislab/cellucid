@@ -105,6 +105,7 @@ export function cameraRenderState(eye, overrides = {}) {
     pointSize: 4,
     projectionMatrix: projection,
     shaderQuality: 'full',
+    ink: null,
     sizeAttenuation: 0.65,
     viewMatrix: view,
     viewportHeight: 240,

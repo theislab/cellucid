@@ -122,6 +122,20 @@
  *   (every other color is how the data was shown), its note saying so when a
  *   field's recolors were written or any `column-colors` row is not
  *   `not-applied` (`COLORS_NOTE`).
+ * - **scanpy's records that name a column** follow it, by one rule
+ *   (`data/anndata/structure-homes.js` `GROUPINGS`, the packages'
+ *   `computed-structures.json` `groupings`): a Marker genes record's
+ *   `params.groupby`, a dendrogram's `groupby` and its key
+ *   (`dendrogram_<column>`), PAGA's `groups` and its sizes' key
+ *   (`<column>_sizes`), an embedding density's `covariate`, the doublet
+ *   scores' `batched_by`. Each names the column as the object holds it once
+ *   the apply is made (`columnNamesAfter`): a record written now (the
+ *   session names its columns by their keys), one an earlier apply wrote,
+ *   and the object's own, alike (`changes.groupingNames`, which the copy
+ *   writes by: `write/copy.js`). A column renamed says so in its row
+ *   (`RENAMED_COLUMN_NOTE`); a record of another structure is left as it
+ *   is. A save into the folder renames nothing and moves no key: what it
+ *   writes names its columns as the folder holds them.
  *
  * What the browser checks that the packages check differently: nothing of
  * the fingerprint (the copy is made of the dataset the history was recorded
@@ -132,7 +146,7 @@
 
 import { DOMAIN_IDS, domainName } from '../../actions/domains.js';
 import { liveTracker, valuesAt, stepOf, pathTo } from '../tree.js';
-import { nameKey, validateRecord } from '../model.js';
+import { categoryLabelText, nameKey, sameNumbers, validateRecord } from '../model.js';
 import { PUSHED_METHOD } from '../../compute/methods/index.js';
 import { elementKey } from '../../compute/computed-value.js';
 import { STRUCTURES } from '../../compute/structures.js';
@@ -144,6 +158,7 @@ import { folderKey, requireElementKey } from '../../../data/anndata/write/names.
 import { requireUnsValue } from '../../../data/anndata/write/changes.js';
 import { requireFrameColumns } from '../../../data/kept/computed-format.js';
 import { COMPUTE_AGAIN, pagaAligned } from '../../../data/anndata/paga-record.js';
+import { movedGroupingKey, renamedGrouping } from '../../../data/anndata/structure-homes.js';
 import { elementOfKey } from '../../../data/anndata-cellucid-metadata.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
@@ -233,7 +248,7 @@ const absentColumnNote = column => `The object has no obs column "${column}".`;
 const modalityColumnNote = column => `"${column}" is a column of a MuData modality; labels apply to the global obs.`;
 const takenColumnNote = column => `The object already has an obs column "${column}" that Cellucid did not write; it is never replaced.`;
 const numbersNote = column => `The obs column "${column}" holds numbers, not categories.`;
-const noCategoryNote = (column, category) => `The obs column "${column}" has no category "${labelText(category)}".`;
+const noCategoryNote = (column, category) => `The obs column "${column}" has no category "${categoryLabelText(category)}".`;
 const ownedNote = (name, step) => `An earlier apply (step ${step}) wrote "${name}" with other values; overwrite replaces it.`;
 const takenSetNote = name => `The object already has a gene set "${name}" that no session wrote; it is never replaced.`;
 const modalityColorsNote = column => `"${column}" is a column of a MuData modality; colors apply to the global obs.`;
@@ -247,6 +262,13 @@ export const REMOVED_IN_PLACE_NOTE = 'Written by an earlier save into this folde
 /** What a save into the folder never does to its own columns, and a copy does. */
 const FOLDER_NEVER = 'A save into the folder never';
 const inPlaceRenameNote = column => `${FOLDER_NEVER} renames its own column "${column}"; a copy does.`;
+/**
+ * What goes with a column an apply renames (the packages' words): its
+ * colors and scanpy's records that name it (`structure-homes.js`
+ * `GROUPINGS`).
+ */
+const RENAMED_COLUMN_NOTE = "Its colors and scanpy's records that name it (marker genes, dendrogram, PAGA, embedding density, "
+  + 'doublet scores) name it anew; uns records of other structures are left as they are.';
 const inPlaceRelabelNote = column => `${FOLDER_NEVER} relabels its own column "${column}"; a copy does.`;
 const inPlaceRecolorNote = column => `${FOLDER_NEVER} rewrites its own uns['${column}_colors']; a copy does.`;
 const folderOwnColorsNote = key => `${FOLDER_NEVER} rewrites its own uns['${key}']; a copy does.`;
@@ -254,6 +276,54 @@ const folderOwnColorsNote = key => `${FOLDER_NEVER} rewrites its own uns['${key}
 const folderOwnFollowerNote = (element, why) => `${FOLDER_NEVER} removes its own ${elementWords(element)}; a copy does. ${why}`;
 const missingCategoriesNote = (column, labels) => `Not written: the ${countNoun(labels.length, 'color')} of ${labels.map(label => `"${label}"`).join(', ')}, `
   + `which the obs column "${column}" does not have.`;
+
+/**
+ * Every note a row of the plan gives beside its status, by the reason it gives: the words, or a function of what
+ * they name. The plan says each through this table, so a reader that asks why a row is as it is compares its note
+ * with the reason's (`COPY_NOTES.takenElement(element)`) and never with words of its own. The words are the
+ * packages' too: the shared apply plans hold the three alike.
+ */
+export const COPY_NOTES = Object.freeze({
+  geneName: GENE_NAME_NOTE,
+  geneCategory: GENE_CATEGORY_NOTE,
+  deletion: DELETION_NOTE,
+  deleted: DELETED_NOTE,
+  purged: PURGED_NOTE,
+  takenElement: takenElementNote,
+  foldedElement: foldedElementNote,
+  writtenWith: withElementNote,
+  groupingNotApplied: groupingNotAppliedNote,
+  groupingAbsent: groupingAbsentNote,
+  ownedAnalysis: ownedAnalysisNote,
+  replacedAnalysis: REPLACED_ANALYSIS_NOTE,
+  unwritableGroup: unwritableGroupNote,
+  unwritableRecord: unwritableRecordNote,
+  geneTwice: twiceGeneNote,
+  computedOn: computedOnNote,
+  ownedElement: ownedElementNote,
+  replacedElement: REPLACED_ELEMENT_NOTE,
+  absentColumn: absentColumnNote,
+  modalityColumn: modalityColumnNote,
+  takenColumn: takenColumnNote,
+  numbers: numbersNote,
+  noCategory: noCategoryNote,
+  owned: ownedNote,
+  takenSet: takenSetNote,
+  modalityColors: modalityColorsNote,
+  notCategoricalColors: notCategoricalColorsNote,
+  folderOwnElement: folderOwnElementNote,
+  folderOwnColumn: folderOwnColumnNote,
+  inPlaceRename: inPlaceRenameNote,
+  renamedColumn: RENAMED_COLUMN_NOTE,
+  inPlaceRelabel: inPlaceRelabelNote,
+  inPlaceRecolor: inPlaceRecolorNote,
+  folderOwnColors: folderOwnColorsNote,
+  folderOwnFollower: folderOwnFollowerNote,
+  missingCategories: missingCategoriesNote,
+  /** A gene set's or a user field's name no file can hold: the copy is not saved (`unwritableName`). */
+  unwritableName: (kind, name) => `${kind === 'gene-set' ? 'The gene set' : 'The field'} "${name}" cannot be saved in a file under that name `
+    + '(a / \\ < > : " | ? * or a name a file system reserves): rename it, then save the copy.',
+});
 
 // ---------------------------------------------------------------------------
 // Names and labels
@@ -281,16 +351,6 @@ function uniqueColumn(name, taken) {
 /** A highlight group's obs column: `cellucid_highlight__<page>__<group>`. */
 export function highlightColumn(page, pageId, label, groupId) {
   return `${HIGHLIGHT_PREFIX}${columnPart(page, pageId)}__${columnPart(label, groupId)}`;
-}
-
-/** A category label as text, as JavaScript writes it (`1`, `1.5`, `true`). */
-function labelText(value) {
-  return typeof value === 'string' ? value : String(value);
-}
-
-/** A category label's identity as JavaScript tells labels apart: `1` and `"1"` differ. */
-function identity(value) {
-  return `${typeof value}\u0000${String(value)}`;
 }
 
 /** Sorted as JavaScript sorts text (by UTF-16 code units). */
@@ -386,7 +446,7 @@ function categoricalColumn(field, nObs, unknown) {
   }
   let count = 0;
   for (let i = 0; i < nObs; i++) if (codes[i] >= 0) count++;
-  return { column: { kind: 'categorical', codes, categories: field.categories.map(labelText), ordered: false }, cells: count };
+  return { column: { kind: 'categorical', codes, categories: field.categories.map(categoryLabelText), ordered: false }, cells: count };
 }
 
 /** Numbers over every cell (`float32`, or `float64` when they came so): NaN where none, or unknown. */
@@ -412,11 +472,19 @@ function membershipColumn(cells, nObs, unknown) {
   return { column: { kind: 'nullable-boolean', values, mask: unknown.slice() }, cells: count };
 }
 
+/**
+ * Whether two lists hold the same values: the same length, each value the
+ * same (NaN as NaN). Typed arrays hold the same numbers at any width
+ * (`model.js` `sameNumbers`, the rule cellucid-python's and cellucid-r's
+ * applies compare by): an R object holds every float as a double, so what
+ * an R apply wrote of a float32 value reads back as that value at double
+ * width, and it is the same number.
+ */
 const sameArray = (a, b) => {
   if (a === b) return true;
   if (a === null || b === null || a === undefined || b === undefined || a.length !== b.length) return false;
   if (ArrayBuffer.isView(a) !== ArrayBuffer.isView(b)) return false;
-  if (ArrayBuffer.isView(a) && a.constructor !== b.constructor) return false;
+  if (ArrayBuffer.isView(a)) return sameNumbers(a, b);
   for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i]) && !(Number.isNaN(a[i]) && Number.isNaN(b[i]))) return false;
   return true;
 };
@@ -545,15 +613,15 @@ function decideComputed(value, target, overwrite, inPlace, renamed) {
         status = 'unchanged';
       } else if (held !== null && held !== ref.key) {
         status = 'not-applied';
-        note = foldedElementNote(ref, held);
+        note = COPY_NOTES.foldedElement(ref, held);
       } else if (held !== null && by === result.id) {
         status = 'unchanged';
       } else if (held !== null && inPlace !== null && !inPlace.has(name)) {
         status = 'not-applied';
-        note = folderOwnElementNote(ref);
+        note = COPY_NOTES.folderOwnElement(ref);
       } else if (held !== null && inPlace === null && by === undefined) {
         status = 'not-applied';
-        note = takenElementNote(ref);
+        note = COPY_NOTES.takenElement(ref);
       } else if (!target.carried(result.id)) {
         status = 'not-applied';
         note = result.method === PUSHED_METHOD.id ? RECIPE_ONLY_NOTES.pushed : RECIPE_ONLY_NOTES[element.role] ?? RECIPE_ONLY_NOTES.final;
@@ -565,10 +633,10 @@ function decideComputed(value, target, overwrite, inPlace, renamed) {
         replaces = inPlace.get(name).id;
       } else if (overwrite) {
         status = 'replace';
-        note = REPLACED_ELEMENT_NOTE;
+        note = COPY_NOTES.replacedElement;
       } else {
         status = 'not-applied';
-        note = ownedElementNote(ref);
+        note = COPY_NOTES.ownedElement(ref);
       }
       if ((status === 'write' || status === 'replace') && STRUCTURES[element.structure]?.form === 'frame') {
         // Its columns are checked where they are kept; a session file made elsewhere is checked again here, as its defect.
@@ -583,7 +651,7 @@ function decideComputed(value, target, overwrite, inPlace, renamed) {
       const latent = decided.find(other => other.element.structure === joined);
       if (latent !== undefined && latent.status === 'not-applied') {
         entry.status = 'not-applied';
-        entry.note = withElementNote(latent.ref);
+        entry.note = COPY_NOTES.writtenWith(latent.ref);
       }
     }
     return { result, decided };
@@ -622,11 +690,16 @@ function earlierLabels(earlier) {
  * leaves the object, holds exactly the categories the element records
  * (`about.groups`, `about.categories`), in order, a category the session
  * renames counting as itself: in this apply, or in an earlier one, whose
- * label the column holds now. Otherwise it is not applied, with why: the
- * grouping is a computed element this apply does not write, the object has
- * no such column, or its categories are others (merged, added, dropped,
- * reordered, another column under the key: `pagaAligned`, the one rule the
- * overlay draws by). One the object holds already is held to the same rule
+ * label the column holds now. The column is the one the object holds
+ * under the element's key before the apply (or that this apply renames to
+ * it, or an earlier one renamed from it); a rename the apply makes takes
+ * the element along, and it names the column by its new name (its record
+ * and key as `GROUPINGS` says, in the copy; `groups` in the object's record
+ * of computed results, `computedRows`). Otherwise it is not applied, with
+ * why: the grouping is a computed element this apply does not write, the
+ * object has no such column, or its categories are others (merged, added,
+ * dropped, reordered: `pagaAligned`, the one rule the overlay draws by).
+ * One the object holds already is held to the same rule
  * against the column as the apply leaves it (its own, where the grouping is
  * not applied), whether or not the step mounts its result: one of a result
  * the step mounts (`unchanged`) by the labeling the result records, and
@@ -656,6 +729,8 @@ async function followLabelings(results, { target, labels, inPlace, earlier }) {
   /** A computed column of the step under `key`, of `modality`'s own or the dataset's. */
   const computedGrouping = (key, modality) => decided.find(entry => entry.ref.slot === 'obs' && entry.ref.key === key && entry.ref.modality === modality);
   const before = new Map([...labels.rename].map(([from, to]) => [to, from]));
+  // A name an earlier apply renamed, to the column the object holds by it now.
+  const heldAs = columnNamesAfter(target.obsColumns, new Map(), earlier);
   /**
    * Why an element by `groups`' `categories` does not follow the column as this apply leaves it, or null when it
    * does. `heldAlready`: the object holds it (its grouping, where not applied, is the object's own column).
@@ -664,7 +739,7 @@ async function followLabelings(results, { target, labels, inPlace, earlier }) {
     const { modality } = ref;
     const column = { slot: 'obs', key: groups, modality };
     const grouping = computedGrouping(groups, modality);
-    if (!heldAlready && grouping !== undefined && grouping.status === 'not-applied') return groupingNotAppliedNote(column);
+    if (!heldAlready && grouping !== undefined && grouping.status === 'not-applied') return COPY_NOTES.groupingNotApplied(column);
     const recorded = categories.map(String);
     if (modality !== null) {
       // A modality's obs is never relabeled by an apply: its column, as this apply writes it or as stored, holds the
@@ -674,27 +749,28 @@ async function followLabelings(results, { target, labels, inPlace, earlier }) {
       let held = null;
       if (written) held = await target.computedColumn({ slot: 'obs', key: shown });
       else if (target.keysOf({ slot: 'obs', modality }).includes(groups)) held = await target.column(shown);
-      if (held === null) return groupingAbsentNote(column);
-      return pagaAligned({ key: ref.key, groups, n: recorded.length, recorded, again: COMPUTE_AGAIN }, held.kind === 'categorical' ? held.categories.map(labelText) : null);
+      if (held === null) return COPY_NOTES.groupingAbsent(column);
+      return pagaAligned({ key: ref.key, groups, n: recorded.length, recorded, again: COMPUTE_AGAIN }, held.kind === 'categorical' ? held.categories.map(categoryLabelText) : null);
     }
-    // The column under the key once the apply's renames are made: renamed to it, or kept under it.
-    const source = before.get(groups) ?? (labels.rename.has(groups) || !target.obsColumns.includes(groups) ? null : groups);
+    // The column the key names in the object before the apply: held under it, renamed to it by this apply, or
+    // renamed from it by an earlier one. A rename takes the element along with it.
+    const source = target.obsColumns.includes(groups) ? groups : before.get(groups) ?? heldAs.get(groups) ?? null;
     const stored = source === null ? null : await target.column(source);
-    if (stored === null) return groupingAbsentNote(column);
+    if (stored === null) return COPY_NOTES.groupingAbsent(column);
     if (stored.kind !== 'categorical') return pagaAligned({ key: ref.key, groups, n: recorded.length }, null);
     // A category an earlier apply renamed is the one it was renamed from.
     const earlier = restored.get(source) ?? new Map();
-    const held = stored.categories.map(labelText).map(label => earlier.get(label) ?? label);
+    const held = stored.categories.map(categoryLabelText).map(label => earlier.get(label) ?? label);
     const relabeled = labels.relabels.get(source) ?? null;
     // A category renamed counts as itself; categories merged by the apply are fewer, and say so.
     const merged = relabeled !== null && relabeled.categories.length !== held.length;
-    return pagaAligned({ key: ref.key, groups, n: recorded.length, recorded, again: COMPUTE_AGAIN }, merged ? relabeled.categories.map(labelText) : held);
+    return pagaAligned({ key: ref.key, groups, n: recorded.length, recorded, again: COMPUTE_AGAIN }, merged ? relabeled.categories.map(categoryLabelText) : held);
   };
   /** An element the object holds that no longer follows its grouping: taken off, or, the folder's own, kept. */
   const unfollowed = (entry, note) => {
     if (inPlace !== null && !inPlace.has(entry.name)) {
       entry.status = 'not-applied';
-      entry.note = folderOwnFollowerNote(entry.ref, note);
+      entry.note = COPY_NOTES.folderOwnFollower(entry.ref, note);
     } else {
       entry.status = 'remove';
       entry.note = note;
@@ -772,20 +848,25 @@ function removedInPlace(results, target, owned, mountedOnPath) {
  * wrote. Each entry's `follows` keeps the labeling of every element of it
  * the object holds by one (`STRUCTURES[…].follows`), as the element's result
  * records it: what a later apply holds the element to, whether or not its
- * step mounts the result (`followLabelings`). An obs column the apply
- * renames is named by its new name in the record (`rename`), as the object
- * holds it.
+ * step mounts the result (`followLabelings`). A column renamed is named by
+ * its name in the object once the apply is made (`names`), as the object
+ * holds it: an obs column's key, the labeling an element follows (`groups`),
+ * and the key scanpy names a record by its column (`movedGroupingKey`:
+ * `dendrogram_<column>`, `<column>_sizes`), which the copy moves (one
+ * moved onto a key another entry lists takes that key off it). A save into
+ * the folder moves no key.
  *
  * @param {ReturnType<typeof decideComputed>} results - With the record's followers `followLabelings` decided
  * @param {CopyTarget} target
- * @param {ReadonlyMap<string, string>} rename - The obs columns the apply renames, each to its new name
+ * @param {ReadonlyMap<string, string>} names - Each column name that names another column once the apply is made,
+ *   to that name (`columnNamesAfter`)
  * @param {ReturnType<typeof removedInPlace>|null} [removed] - A save into the folder's removals; null for a copy
  * @returns {{rows: object[], written: object[], present: object[], left: object[], record: string|null}}
  *   `written`: the elements written or replaced; `present`: those and the ones the object holds already
  *   (`unchanged`); `left`: the elements it does not write (not applied, or taken off the object); `record`: the JSON text of
  *   `uns['cellucid']['computed']` once applied, or null when it stays as it is
  */
-function computedRows(results, target, rename, removed = null) {
+function computedRows(results, target, names, removed = null) {
   const inPlace = removed !== null;
   const earlier = computedApplied(target.cellucid);
   const rows = [];
@@ -826,10 +907,17 @@ function computedRows(results, target, rename, removed = null) {
   /** A key as the object holds it once the apply's renames are made. */
   const renamedKey = name => {
     const element = elementOfKey(name);
-    const to = element?.slot === 'obs' && element.modality === null ? rename.get(element.key) : undefined;
-    return to === undefined ? name : elementKey({ slot: 'obs', key: to, modality: null });
+    if (inPlace || element === null || element.modality !== null) return name;
+    const to = element.slot === 'obs' ? names.get(element.key) : element.slot === 'uns' ? movedGroupingKey(element.key, names) : null;
+    return to === undefined || to === null ? name : elementKey({ ...element, key: to });
   };
-  const renames = earlier.some(entry => entry.keys.some(name => renamedKey(name) !== name));
+  /** A labeling an element follows, as the object names it once the apply is made (a modality's column is never renamed). */
+  const renamedFollower = follower => {
+    const to = elementOfKey(follower.key)?.modality === null ? names.get(follower.groups) : undefined;
+    return to === undefined ? follower : { ...follower, groups: to };
+  };
+  const renames = earlier.some(entry => entry.keys.some(name => renamedKey(name) !== name)
+    || entry.follows.some(follower => renamedFollower(follower) !== follower));
   if (wrote.size === 0 && dropped.size === 0 && !renames) return { rows, written, present, left, record: null };
   // The record: each earlier result with the keys it still holds, then what this apply wrote.
   const taken = new Set([...wrote.values()].flatMap(entry => entry.keys));
@@ -849,7 +937,12 @@ function computedRows(results, target, rename, removed = null) {
     }
   }
   for (const [id, entry] of wrote) entries.push({ id, ...entry });
-  const record = entries.map(entry => ({ ...entry, keys: entry.keys.map(renamedKey) }));
+  // A key moved onto another the record lists replaces it there, as the copy writes it.
+  const movedOnto = new Set(entries.flatMap(entry => entry.keys.filter(name => renamedKey(name) !== name).map(renamedKey)));
+  const record = entries.map(entry => {
+    const kept = entry.keys.filter(name => renamedKey(name) !== name || !movedOnto.has(name));
+    return { ...entry, keys: kept.map(renamedKey), follows: entry.follows.filter(follower => kept.includes(follower.key)).map(follower => ({ ...renamedFollower(follower), key: renamedKey(follower.key) })) };
+  }).filter(entry => entry.keys.length > 0);
   record.forEach((entry, index) => validateRecord('AppliedComputed', entry, `computed[${index}]`));
   return { rows, written, present, left, record: JSON.stringify(record) };
 }
@@ -894,7 +987,7 @@ function markersResultsOf(value) {
   return results.filter(result => result !== null && typeof result === 'object' && result.kind === 'markers');
 }
 
-/** Whether two `uns` values a copy writes are the same: equal text, numbers and booleans, typed arrays of one type holding the same values (NaN as NaN), the same keys. */
+/** Whether two `uns` values a copy writes are the same: equal text, numbers and booleans, typed arrays of one kind of number holding the same values (NaN as NaN, at any width: `sameArray`), the same keys. */
 function sameUnsValue(a, b) {
   if (a === b) return true;
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
@@ -920,14 +1013,14 @@ function unwritableRecordNote(record) {
     try {
       requireElementKey(group, 'The group');
     } catch {
-      return unwritableGroupNote(group);
+      return COPY_NOTES.unwritableGroup(group);
     }
-    if (folded.has(folderKey(group)) || group === '_index') return unwritableGroupNote(group);
+    if (folded.has(folderKey(group)) || group === '_index') return COPY_NOTES.unwritableGroup(group);
     folded.set(folderKey(group), group);
   }
   const seen = new Set();
   for (const gene of record.pts.$frame.index) {
-    if (seen.has(gene)) return twiceGeneNote(gene);
+    if (seen.has(gene)) return COPY_NOTES.geneTwice(gene);
     seen.add(gene);
   }
   return null;
@@ -945,18 +1038,23 @@ function unwritableRecordNote(record) {
  * without it, a result the session left out (`ANALYSIS_LEFT_OUT_NOTE`) or of
  * another layout (`ANALYSIS_UNREAD_NOTE`), a group or gene no file can name.
  * Its `cells` are the cells it was computed on, its note says so when they
- * are not every cell of the object. In a save into the folder (`inPlace`) a
+ * are not every cell of the object. Its `params.groupby` names the column
+ * as the object holds it once the apply is made (`names`), and the record
+ * the object holds is compared as the copy leaves it. In a save into the folder (`inPlace`) a
  * key is the folder's own unless an earlier save into it wrote it, and one
  * that did is replaced whatever `overwrite` says.
  *
  * @param {unknown} value - The step's `analysis` value
  * @param {CopyTarget} target
- * @param {{overwrite: boolean, matrix: string, taken: Iterable<string>, inPlace?: ReturnType<typeof inPlaceOwned>|null}} options -
+ * @param {{overwrite: boolean, matrix: string, taken: Iterable<string>, inPlace?: ReturnType<typeof inPlaceOwned>|null,
+ *   names?: ReadonlyMap<string, string>}} options -
  *   `matrix`: the mapped matrix at the step (`X`, `raw`, `layer:<name>`), what a result of the mapped one read;
- *   `taken`: `uns` keys the rest of the copy writes
+ *   `taken`: `uns` keys the rest of the copy writes; `names`: the name each column a record names has once the apply
+ *   is made (`columnNamesAfter`): a record names the column it grouped by so, and one the object holds is compared
+ *   as the copy leaves it
  * @returns {Promise<{rows: object[], uns: Record<string, unknown>, record: string|null}>}
  */
-async function planAnalyses(value, target, { overwrite, matrix, taken, inPlace = null }) {
+async function planAnalyses(value, target, { overwrite, matrix, taken, inPlace = null, names = new Map() }) {
   const earlier = analysesApplied(target.cellucid);
   const listed = new Map(earlier.map(entry => [entry.key, entry]));
   const stored = target.keysOf({ slot: 'uns', modality: null });
@@ -990,9 +1088,10 @@ async function planAnalyses(value, target, { overwrite, matrix, taken, inPlace =
       continue;
     }
     const read = result.metadata.matrix === 'mapped' ? matrix : result.metadata.matrix;
-    const record = rankGenesGroupsOf(result, { matrix: read, idOf: target.geneIdOf(read) });
+    const grouped = result.metadata.groupBy;
+    const record = rankGenesGroupsOf(result, { matrix: read, idOf: target.geneIdOf(read), groupby: names.get(grouped) ?? grouped });
     const { cells, geneSample } = markersComputedOn(result);
-    const unwritable = unwritableRecordNote(record);
+    const unwritable = COPY_NOTES.unwritableRecord(record);
     if (unwritable !== null) {
       rows.push(row(RANK_GENES_GROUPS_KEY, 'not-applied', unwritable, cells));
       continue;
@@ -1006,17 +1105,17 @@ async function planAnalyses(value, target, { overwrite, matrix, taken, inPlace =
       scope: cellsOpen === null || cellsOpen.open === cellsOpen.of ? null : cellsOpen.digest,
       gene_sample: geneSample,
     };
-    const computedOn = cells === target.nObs ? null : computedOnNote(cells, target.nObs, geneSample);
+    const computedOn = cells === target.nObs ? null : COPY_NOTES.computedOn(cells, target.nObs, geneSample);
     const write = (status, note) => {
       uns[key] = record;
       wrote.set(key, { kind: 'markers', key, provenance });
       rows.push(row(key, status, note, cells));
     };
     if (!ours(key)) write('write', computedOn);
-    else if (sameUnsValue(await target.analysisRecord(key), record)) rows.push(row(key, 'unchanged', computedOn, cells));
+    else if (sameUnsValue(renamedGrouping(await target.analysisRecord(key), names), record)) rows.push(row(key, 'unchanged', computedOn, cells));
     else if (inPlace !== null) write('replace', REPLACED_IN_PLACE_NOTE);
-    else if (overwrite) write('replace', REPLACED_ANALYSIS_NOTE);
-    else rows.push(row(key, 'not-applied', ownedAnalysisNote(key), cells));
+    else if (overwrite) write('replace', COPY_NOTES.replacedAnalysis);
+    else rows.push(row(key, 'not-applied', COPY_NOTES.ownedAnalysis(key), cells));
   }
   if (wrote.size === 0) return { rows, uns, record: null };
   const entries = [...earlier.map(entry => wrote.get(entry.key) ?? entry), ...[...wrote.values()].filter(entry => !listed.has(entry.key))];
@@ -1044,15 +1143,15 @@ function labelsOf(column) {
 }
 
 function countOf(column, category) {
-  const id = identity(category);
+  const id = categoryLabelText(category);
   let count = 0;
   if (column.kind === 'categorical') {
-    const index = column.categories.findIndex(each => identity(each) === id);
+    const index = column.categories.findIndex(each => categoryLabelText(each) === id);
     if (index < 0) return 0;
     for (let i = 0; i < column.codes.length; i++) if (column.codes[i] === index) count++;
     return count;
   }
-  for (const value of column.values) if (value !== null && identity(value) === id) count++;
+  for (const value of column.values) if (value !== null && categoryLabelText(value) === id) count++;
   return count;
 }
 
@@ -1064,15 +1163,15 @@ function countOf(column, category) {
 function renamedCategorical(column, renames) {
   const labels = [...column.categories];
   for (const [category, name] of renames) {
-    const id = identity(category);
-    column.categories.forEach((value, index) => { if (identity(value) === id) labels[index] = name; });
+    const id = categoryLabelText(category);
+    column.categories.forEach((value, index) => { if (categoryLabelText(value) === id) labels[index] = name; });
   }
   const merged = [];
   const sources = [];
   const position = new Map();
   const remap = new Int32Array(labels.length);
   labels.forEach((label, index) => {
-    const id = identity(label);
+    const id = categoryLabelText(label);
     if (!position.has(id)) {
       position.set(id, merged.length);
       merged.push(label);
@@ -1083,15 +1182,15 @@ function renamedCategorical(column, renames) {
   const codes = codeArray(merged.length, column.codes.length);
   for (let i = 0; i < codes.length; i++) codes[i] = column.codes[i] < 0 ? -1 : remap[column.codes[i]];
   // `labels`: the categories after as labels (a number stays one), as the viewer shows them.
-  return { column: { kind: 'categorical', codes, categories: merged.map(labelText), ordered: column.ordered === true }, sources, labels: merged };
+  return { column: { kind: 'categorical', codes, categories: merged.map(categoryLabelText), ordered: column.ordered === true }, sources, labels: merged };
 }
 
 /** A text column with the values each rename names replaced. */
 function renamedText(column, renames) {
   const values = column.values.slice();
   for (const [category, name] of renames) {
-    const id = identity(category);
-    for (let i = 0; i < values.length; i++) if (values[i] !== null && identity(values[i]) === id) values[i] = labelText(name);
+    const id = categoryLabelText(category);
+    for (let i = 0; i < values.length; i++) if (values[i] !== null && categoryLabelText(values[i]) === id) values[i] = categoryLabelText(name);
   }
   return { kind: 'strings', values };
 }
@@ -1109,8 +1208,8 @@ async function planLabels(overlays, target, earlier, inPlace = null) {
   const present = target.obsColumns;
   const presentSet = new Set(present);
   const absent = column => {
-    if (!presentSet.has(column) && target.modalityColumns.has(column)) return modalityColumnNote(column);
-    if (!presentSet.has(column)) return absentColumnNote(column);
+    if (!presentSet.has(column) && target.modalityColumns.has(column)) return COPY_NOTES.modalityColumn(column);
+    if (!presentSet.has(column)) return COPY_NOTES.absentColumn(column);
     return null;
   };
   const earlierColumns = earlier.filter(entry => entry.kind === 'column').map(entry => [entry.from, entry.to]);
@@ -1126,22 +1225,22 @@ async function planLabels(overlays, target, earlier, inPlace = null) {
   const targets = new Set();
   for (const { source, key, name } of overlays.renamedFields) {
     if (source === 'var') {
-      rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: GENE_NAME_NOTE }));
+      rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: COPY_NOTES.geneName }));
       continue;
     }
     if (name === key) continue;
     const reason = absent(key);
     if (reason === null && inPlace !== null) {
-      rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: inPlaceRenameNote(key) }));
+      rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: COPY_NOTES.inPlaceRename(key) }));
     } else if (reason === null) {
       if (kept.has(name) || targets.has(name)) {
-        rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: takenColumnNote(name) }));
+        rows.push(labelRow('column-renamed', name, 'not-applied', { from: [key], note: COPY_NOTES.takenColumn(name) }));
         continue;
       }
       targets.add(name);
       rename.set(key, name);
       renamed.push({ kind: 'column', column: null, from: key, to: name });
-      rows.push(labelRow('column-renamed', name, 'write', { from: [key] }));
+      rows.push(labelRow('column-renamed', name, 'write', { from: [key], note: COPY_NOTES.renamedColumn }));
     } else if (presentSet.has(name) && earlierColumns.some(([from, to]) => from === key && to === name)) {
       rows.push(labelRow('column-renamed', name, 'unchanged', { from: [key] }));
     } else {
@@ -1156,47 +1255,47 @@ async function planLabels(overlays, target, earlier, inPlace = null) {
   for (const entry of overlays.renamedCategories) {
     if (entry.source !== 'obs') continue;
     if (!targetsOf.has(entry.field)) targetsOf.set(entry.field, []);
-    targetsOf.get(entry.field).push(identity(entry.name));
+    targetsOf.get(entry.field).push(categoryLabelText(entry.name));
   }
   for (const { source, field, category, name } of overlays.renamedCategories) {
-    const extra = { column: field, from: [labelText(category)] };
+    const extra = { column: field, from: [categoryLabelText(category)] };
     if (source === 'var') {
-      rows.push(labelRow('categories-renamed', labelText(name), 'not-applied', { ...extra, note: GENE_CATEGORY_NOTE }));
+      rows.push(labelRow('categories-renamed', categoryLabelText(name), 'not-applied', { ...extra, note: COPY_NOTES.geneCategory }));
       continue;
     }
     const before = presentSet.has(field) ? field : earlierNames.get(field) ?? field;
     const after = rename.get(before) ?? before;
     const reason = absent(before);
     if (reason !== null) {
-      rows.push(labelRow('categories-renamed', labelText(name), 'not-applied', { ...extra, note: reason }));
+      rows.push(labelRow('categories-renamed', categoryLabelText(name), 'not-applied', { ...extra, note: reason }));
       continue;
     }
     const column = await target.column(before);
     const labels = column === null ? null : labelsOf(column);
     if (labels === null) {
-      rows.push(labelRow('categories-renamed', labelText(name), 'not-applied', { column: after, from: [labelText(category)], note: numbersNote(after) }));
+      rows.push(labelRow('categories-renamed', categoryLabelText(name), 'not-applied', { column: after, from: [categoryLabelText(category)], note: COPY_NOTES.numbers(after) }));
       continue;
     }
-    const ids = labels.map(identity);
-    const hasFrom = ids.includes(identity(category));
-    const hasTo = ids.includes(identity(name));
-    const shared = targetsOf.get(field).filter(id => id === identity(name)).length > 1;
+    const ids = labels.map(categoryLabelText);
+    const hasFrom = ids.includes(categoryLabelText(category));
+    const hasTo = ids.includes(categoryLabelText(name));
+    const shared = targetsOf.get(field).filter(id => id === categoryLabelText(name)).length > 1;
     // Into a category the column holds beside it, or the same as another
     // rename of the column: two categories become one. Once applied, the
     // source is gone and only the shared target tells.
-    const merged = shared || (hasFrom && hasTo && identity(category) !== identity(name));
+    const merged = shared || (hasFrom && hasTo && categoryLabelText(category) !== categoryLabelText(name));
     const kind = merged ? 'categories-merged' : 'categories-renamed';
     if (hasFrom && inPlace !== null && !inPlace.relabels(before)) {
-      rows.push(labelRow(kind, labelText(name), 'not-applied', { column: after, from: [labelText(category)], note: inPlaceRelabelNote(after) }));
+      rows.push(labelRow(kind, categoryLabelText(name), 'not-applied', { column: after, from: [categoryLabelText(category)], note: COPY_NOTES.inPlaceRelabel(after) }));
     } else if (hasFrom) {
       if (!byColumn.has(before)) byColumn.set(before, { column, renames: [] });
       byColumn.get(before).renames.push([category, name]);
-      renamed.push({ kind: 'category', column: after, from: labelText(category), to: labelText(name) });
-      rows.push(labelRow(kind, labelText(name), 'write', { column: after, from: [labelText(category)], cells: countOf(column, category) }));
-    } else if (hasTo && earlierCategories.has(`${after}\u0000${labelText(category)}\u0000${labelText(name)}`)) {
-      rows.push(labelRow(kind, labelText(name), 'unchanged', { column: after, from: [labelText(category)] }));
+      renamed.push({ kind: 'category', column: after, from: categoryLabelText(category), to: categoryLabelText(name) });
+      rows.push(labelRow(kind, categoryLabelText(name), 'write', { column: after, from: [categoryLabelText(category)], cells: countOf(column, category) }));
+    } else if (hasTo && earlierCategories.has(`${after}\u0000${categoryLabelText(category)}\u0000${categoryLabelText(name)}`)) {
+      rows.push(labelRow(kind, categoryLabelText(name), 'unchanged', { column: after, from: [categoryLabelText(category)] }));
     } else {
-      rows.push(labelRow(kind, labelText(name), 'not-applied', { column: after, from: [labelText(category)], note: noCategoryNote(after, category) }));
+      rows.push(labelRow(kind, categoryLabelText(name), 'not-applied', { column: after, from: [categoryLabelText(category)], note: COPY_NOTES.noCategory(after, category) }));
     }
   }
   const replaced = new Map();
@@ -1213,8 +1312,45 @@ async function planLabels(overlays, target, earlier, inPlace = null) {
       replaced.set(name, renamedText(column, renames));
     }
   }
-  for (const entry of overlays.deletedFields) rows.push(labelRow('field-deleted', entry.key, 'not-applied', { note: DELETION_NOTE }));
+  for (const entry of overlays.deletedFields) rows.push(labelRow('field-deleted', entry.key, 'not-applied', { note: COPY_NOTES.deletion }));
   return { rows, rename, replaced, relabels, renamed };
+}
+
+/**
+ * Each name a record may give an obs column by that names another column
+ * once this apply is made, to that column's name there: what scanpy's
+ * records that name a column are held to (`structure-homes.js`
+ * `GROUPINGS`), the same in cellucid-python (`anndata_session/_groupings.py`
+ * `column_names_after`) and cellucid-r (`R/groupings.R`
+ * `.column_names_after`):
+ *
+ * - a column this apply renames, to its new name;
+ * - a name an earlier apply renamed (`Provenance.renamed`, followed through
+ *   every later one) that the object does not hold, to the name its column
+ *   has now, as this apply leaves it: a record written now from the
+ *   session names a column by the session's key, which may be one an
+ *   earlier apply of another step renamed (a Marker genes result of a
+ *   branch that never renamed it).
+ *
+ * @param {ReadonlyArray<string>} columns - The object's obs columns, the computed ones the apply writes among them
+ * @param {ReadonlyMap<string, string>} rename - The columns this apply renames, each to its new name
+ * @param {ReadonlyArray<{kind: string, from: string, to: string}>} earlier - Every earlier apply's renames, oldest first
+ * @returns {Map<string, string>}
+ */
+function columnNamesAfter(columns, rename, earlier) {
+  const held = new Set(columns);
+  /** Each name an earlier apply renamed, to the name its column has after every later one. */
+  const now = new Map();
+  for (const { kind, from, to } of earlier) {
+    if (kind !== 'column') continue;
+    for (const [name, current] of now) if (current === from) now.set(name, to);
+    now.set(from, to);
+  }
+  const names = new Map(rename);
+  for (const [name, current] of now) {
+    if (!held.has(name) && held.has(current)) names.set(name, rename.get(current) ?? current);
+  }
+  return names;
 }
 
 /**
@@ -1349,12 +1485,12 @@ async function planColumnColors(recolored, target, labels, earlierNames, inPlace
     const before = present.has(key) ? key : earlierNames.get(key) ?? key;
     const after = labels.rename.get(before) ?? before;
     if (!present.has(before)) {
-      rows.push(row(after, 'not-applied', target.modalityColumns.has(key) ? modalityColorsNote(key) : absentColumnNote(key)));
+      rows.push(row(after, 'not-applied', target.modalityColumns.has(key) ? COPY_NOTES.modalityColors(key) : COPY_NOTES.absentColumn(key)));
       continue;
     }
     const column = await target.column(before);
     if (column === null || column.kind !== 'categorical') {
-      rows.push(row(after, 'not-applied', notCategoricalColorsNote(after)));
+      rows.push(row(after, 'not-applied', COPY_NOTES.notCategoricalColors(after)));
       continue;
     }
     const relabel = labels.relabels.get(before);
@@ -1362,23 +1498,23 @@ async function planColumnColors(recolored, target, labels, earlierNames, inPlace
     const categories = relabel === undefined ? column.categories : relabel.categories;
     const sources = relabel === undefined ? categories.map((_, index) => index) : relabel.sources;
     const palette = openingPalette(await heldColors(target, before), count);
-    const ids = categories.map(identity);
+    const ids = categories.map(categoryLabelText);
     const shown = ids.map((id, index) => given.colors.get(id)
       ?? (palette !== null ? palette[sources[index]] : hexOfRgb01(getCategoryColor(sources[index]))));
     const has = new Set(ids);
-    const missing = [...given.colors.keys()].filter(id => !has.has(id)).map(id => labelText(given.labels.get(id)));
+    const missing = [...given.colors.keys()].filter(id => !has.has(id)).map(id => categoryLabelText(given.labels.get(id)));
     if (missing.length === given.colors.size) {
-      rows.push(row(after, 'not-applied', missingCategoriesNote(after, missing)));
+      rows.push(row(after, 'not-applied', COPY_NOTES.missingCategories(after, missing)));
       continue;
     }
-    const note = missing.length > 0 ? missingCategoriesNote(after, missing) : null;
+    const note = missing.length > 0 ? COPY_NOTES.missingCategories(after, missing) : null;
     const holds = wouldHold.has(after) ? wouldHold.get(after) : await heldColors(target, after);
     if (sameArray(holds, shown)) {
       rows.push(row(after, 'unchanged', note));
       continue;
     }
     if (inPlace !== null && target.unsKeys.includes(`${after}_colors`) && !inPlace.has(`uns/${after}_colors`)) {
-      rows.push(row(after, 'not-applied', inPlaceRecolorNote(after)));
+      rows.push(row(after, 'not-applied', COPY_NOTES.inPlaceRecolor(after)));
       continue;
     }
     recolor.set(after, shown);
@@ -1394,7 +1530,8 @@ async function planColumnColors(recolored, target, labels, earlierNames, inPlace
  * Each field the view in focus at a step recolors categories of, in the
  * `colors` value's order: `{source, key, user, colors, labels}` (`user` null
  * for a dataset field, `key` null for a user field; `colors` each category's
- * identity to its `#rrggbb`, `labels` each identity to the label as held).
+ * label text (`categoryLabelText`, which names it) to its `#rrggbb`, `labels`
+ * each such text to the label as held).
  * `colors` and `views` are the step's values (null when the session holds
  * none: nothing recolored, the live view in focus). cellucid-python
  * (`anndata_session/_colors.py` `_focused_entries`) and cellucid-r
@@ -1420,8 +1557,8 @@ function focusedEntries(colors, views) {
     const labels = new Map();
     for (const { category, color } of entry.colors) {
       if (typeof color !== 'string' || !HEX_COLOR.test(color)) throw new TypeError(`This session's colors value holds ${JSON.stringify(color)}, not one #rrggbb color.`);
-      recolored.set(identity(category), color);
-      if (!labels.has(identity(category))) labels.set(identity(category), category);
+      recolored.set(categoryLabelText(category), color);
+      if (!labels.has(categoryLabelText(category))) labels.set(categoryLabelText(category), category);
     }
     out.push({ source: field.source, key: user === null ? key : null, user, colors: recolored, labels });
   }
@@ -1430,8 +1567,8 @@ function focusedEntries(colors, views) {
 
 /**
  * The categories of user fields recolored in the view in focus at a step:
- * by `<source>\u0000<field id>`, each category's identity to its `#rrggbb`
- * (`focusedEntries`).
+ * by `<source>\u0000<field id>`, each category's label text to its
+ * `#rrggbb` (`focusedEntries`).
  *
  * @param {unknown} colors - The `colors` value (`app/state/domains/colors.js`)
  * @param {unknown} views - The `views` value (`app/state/domains/views.js`)
@@ -1469,7 +1606,7 @@ function focusedColumnRecolors(colors, views) {
  * `palette`, else Cellucid's own colors by position.
  */
 function shownCategoryColors(field, recolored) {
-  return field.categories.map((category, index) => recolored?.get(identity(category))
+  return field.categories.map((category, index) => recolored?.get(categoryLabelText(category))
     ?? (Array.isArray(field.palette) ? field.palette[index] : hexOfRgb01(getCategoryColor(index))));
 }
 
@@ -1478,11 +1615,11 @@ async function planUserFields(fields, target, nObs, unknown, recolors) {
   for (const field of fields) {
     const unapplied = note => ({ kind: 'user-field', domain: 'field-overlays', name: field.key, column: null, cells: null, note });
     if (field.purged) {
-      candidates.push(unapplied(PURGED_NOTE));
+      candidates.push(unapplied(COPY_NOTES.purged));
       continue;
     }
     if (field.deleted) {
-      candidates.push(unapplied(DELETED_NOTE));
+      candidates.push(unapplied(COPY_NOTES.deleted));
       continue;
     }
     let made;
@@ -1554,7 +1691,7 @@ function planGeneSets(sets, current, overwrite) {
     const same = record !== null && sameArray([...(record.genes ?? [])], written.genes) && record.description === written.description;
     const owned = record !== null && record.origin === 'session';
     if (same) rows.push(geneSetRow(name, 'unchanged'));
-    else if (!owned) rows.push(geneSetRow(name, 'not-applied', takenSetNote(name)));
+    else if (!owned) rows.push(geneSetRow(name, 'not-applied', COPY_NOTES.takenSet(name)));
     else if (overwrite) {
       writes.set(name, written);
       rows.push(geneSetRow(name, 'replace', 'Written by an earlier apply; replaced.'));
@@ -1726,12 +1863,15 @@ export async function planAnnDataCopy({
   const followers = await followLabelings(decided, { target, labels, inPlace: owned, earlier: earlierRenames });
   const held = followers === null ? decided : [...decided, followers];
   const removed = owned === null ? null : removedInPlace(held, stored, owned, mountedOnPath);
-  const computed = computedRows(held, stored, labels.rename, removed);
+  // The name each column a record names has once the apply is made: what scanpy's records are held to.
+  const names = columnNamesAfter(target.obsColumns, labels.rename, earlierRenames);
+  const computed = computedRows(held, stored, names, removed);
   const analyses = await planAnalyses(valueOf('analysis'), stored, {
     overwrite,
     matrix: valueOf('mapping')?.expression ?? 'X',
     taken: computed.written.filter(ref => ref.slot === 'uns' && ref.modality === null).map(ref => ref.key),
     inPlace: owned,
+    names,
   });
   const presentAfter = new Set([...target.obsColumns.filter(name => !labels.rename.has(name)), ...labels.rename.values()]);
   const oldNameOf = new Map([...labels.rename].map(([from, to]) => [to, from]));
@@ -1752,7 +1892,7 @@ export async function planAnnDataCopy({
     if (owned !== null) {
       // A column the folder holds in another letter case is the same folder on a file system that folds case.
       const folded = [...presentAfter].find(held => held !== name && folderKey(held) === folderKey(name));
-      if (folded !== undefined) return out('not-applied', foldedElementNote({ slot: 'obs', key: name }, folded));
+      if (folded !== undefined) return out('not-applied', COPY_NOTES.foldedElement({ slot: 'obs', key: name }, folded));
     }
     if (!presentAfter.has(name)) {
       take();
@@ -1760,10 +1900,10 @@ export async function planAnnDataCopy({
     }
     // In a save into the folder, a column an earlier save into it wrote is its own to replace.
     const inFolder = owned?.get(elementKey({ slot: 'obs', key: name })) ?? null;
-    if (!owners.has(name) && inFolder === null) return out('not-applied', owned === null ? takenColumnNote(name) : folderOwnColumnNote(name));
+    if (!owners.has(name) && inFolder === null) return out('not-applied', owned === null ? COPY_NOTES.takenColumn(name) : COPY_NOTES.folderOwnColumn(name));
     if (sameColumn(await target.column(oldNameOf.get(name) ?? name), candidate.column)) return out('unchanged');
     if (owned !== null) {
-      if (inFolder === null) return out('not-applied', folderOwnColumnNote(name));
+      if (inFolder === null) return out('not-applied', COPY_NOTES.folderOwnColumn(name));
       take(inFolder.id);
       return out('replace', REPLACED_IN_PLACE_NOTE);
     }
@@ -1771,7 +1911,7 @@ export async function planAnnDataCopy({
       take();
       return out('replace', `Written by an earlier apply (step ${owners.get(name)}); replaced.`);
     }
-    return out('not-applied', ownedNote(name, owners.get(name)));
+    return out('not-applied', COPY_NOTES.owned(name, owners.get(name)));
   };
   const fieldRows = [];
   const recolors = focusedRecolors(valueOf('colors') ?? null, valueOf('views') ?? null);
@@ -1908,6 +2048,7 @@ export async function planAnnDataCopy({
     cellucid[IN_PLACE_KEY] = null;
   }
   if (Object.keys(uns).length > 0) changes.uns = uns;
+  if (names.size > 0) changes.groupingNames = Object.fromEntries(names);
   if (Object.keys(modalityUns).length > 0) changes.modalityUns = modalityUns;
   if (Object.keys(cellucid).length > 0) changes.cellucid = cellucid;
   if (save !== null) save.changes = changes;
@@ -1971,7 +2112,7 @@ function inPlaceSaveOf({ decided, removed, labels, columns, varChanges, frame, u
       if (value === null && inFolder !== null) remove.push({ ...ref, id: inFolder.id });
       else if (held && value !== null) {
         kept.push(key);
-        leftOut.push(folderOwnColorsNote(key));
+        leftOut.push(COPY_NOTES.folderOwnColors(key));
       }
       continue;
     }
@@ -2001,7 +2142,7 @@ export function inPlaceSummary({ plan, save, leftOut, kept }) {
     if (row.note?.startsWith(FOLDER_NEVER)) copyOnly.push(copyOnlyWords(row));
     else otherwise.push(`${row.name}: ${row.note}`);
   }
-  const keptLines = new Set(kept.map(folderOwnColorsNote));
+  const keptLines = new Set(kept.map(COPY_NOTES.folderOwnColors));
   for (const key of kept) copyOnly.push(`uns['${key}']`);
   for (const line of leftOut) if (!keptLines.has(line)) otherwise.push(line);
   return {
@@ -2039,9 +2180,7 @@ export function unwritableName(plan, requireName) {
     try {
       requireName(row.name, row.kind === 'gene-set' ? 'The gene set' : 'The field');
     } catch {
-      return row.kind === 'gene-set'
-        ? `The gene set "${row.name}" cannot be saved in a file under that name (a / \\ < > : " | ? * or a name a file system reserves): rename it, then save the copy.`
-        : `The field "${row.name}" cannot be saved in a file under that name (a / \\ < > : " | ? * or a name a file system reserves): rename it, then save the copy.`;
+      return COPY_NOTES.unwritableName(row.kind, row.name);
     }
   }
   return null;

@@ -1,5 +1,5 @@
 {
-  "schema": 3,
+  "schema": 4,
   "forms": {
     "column": "A column of a frame: one value a row of its axis.",
     "array": "A dense array: one value or one row of numbers a row of its axis.",
@@ -52,7 +52,47 @@
       "unused": null,
       "lands": "color",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "meta.data",
+          "also": null
+        },
+        "sce": {
+          "home": "colData",
+          "also": null
+        },
+        "se": {
+          "home": "colData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(keys=)",
+            "key": null
+          },
+          {
+            "call": "pl.embedding(color=)",
+            "key": null
+          },
+          {
+            "call": "tl.rank_genes_groups(groupby=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "FetchData(vars=)",
+            "key": null
+          },
+          {
+            "call": "DimPlot(group.by=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obs.numbers": {
       "slot": "obs",
@@ -63,7 +103,43 @@
       "unused": null,
       "lands": "color",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "meta.data",
+          "also": null
+        },
+        "sce": {
+          "home": "colData",
+          "also": null
+        },
+        "se": {
+          "home": "colData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(keys=)",
+            "key": null
+          },
+          {
+            "call": "pl.embedding(color=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "FetchData(vars=)",
+            "key": null
+          },
+          {
+            "call": "FeaturePlot(features=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obs.counts": {
       "slot": "obs",
@@ -74,7 +150,43 @@
       "unused": null,
       "lands": "color",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "meta.data",
+          "also": null
+        },
+        "sce": {
+          "home": "colData",
+          "also": null
+        },
+        "se": {
+          "home": "colData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(keys=)",
+            "key": null
+          },
+          {
+            "call": "pl.embedding(color=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "FetchData(vars=)",
+            "key": null
+          },
+          {
+            "call": "FeaturePlot(features=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obs.flags": {
       "slot": "obs",
@@ -85,7 +197,35 @@
       "unused": null,
       "lands": "color",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "meta.data",
+          "also": null
+        },
+        "sce": {
+          "home": "colData",
+          "also": null
+        },
+        "se": {
+          "home": "colData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "FetchData(vars=)",
+            "key": null
+          }
+        ]
+      }
     },
     "var.numbers": {
       "slot": "var",
@@ -96,7 +236,35 @@
       "unused": "nan",
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "features",
+          "also": null
+        },
+        "sce": {
+          "home": "rowData",
+          "also": null
+        },
+        "se": {
+          "home": "rowData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.var_df(keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "assay[[]]",
+            "key": null
+          }
+        ]
+      }
     },
     "var.selection": {
       "slot": "var",
@@ -107,7 +275,43 @@
       "unused": null,
       "lands": "genes",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "features",
+          "also": "VariableFeatures"
+        },
+        "sce": {
+          "home": "rowData",
+          "also": null
+        },
+        "se": {
+          "home": "rowData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.var_df(keys=)",
+            "key": null
+          },
+          {
+            "call": "pp.pca(mask_var=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "assay[[]]",
+            "key": null
+          },
+          {
+            "call": "VariableFeatures()",
+            "key": null
+          }
+        ]
+      }
     },
     "var.flags": {
       "slot": "var",
@@ -118,7 +322,35 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "features",
+          "also": null
+        },
+        "sce": {
+          "home": "rowData",
+          "also": null
+        },
+        "se": {
+          "home": "rowData",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.var_df(keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "assay[[]]",
+            "key": null
+          }
+        ]
+      }
     },
     "obsm.embedding": {
       "slot": "obsm",
@@ -129,7 +361,40 @@
       "unused": null,
       "lands": "embedding",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction",
+          "also": null
+        },
+        "sce": {
+          "home": "reducedDim",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(obsm_keys=)",
+            "key": null
+          },
+          {
+            "call": "pl.embedding(basis=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Embeddings(reduction=)",
+            "key": null
+          },
+          {
+            "call": "DimPlot(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obsm.latent": {
       "slot": "obsm",
@@ -140,7 +405,40 @@
       "unused": null,
       "lands": "latent",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction",
+          "also": null
+        },
+        "sce": {
+          "home": "reducedDim",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(obsm_keys=)",
+            "key": null
+          },
+          {
+            "call": "pp.neighbors(use_rep=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Embeddings(reduction=)",
+            "key": null
+          },
+          {
+            "call": "FindNeighbors(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obsm.components": {
       "slot": "obsm",
@@ -151,7 +449,36 @@
       "unused": null,
       "lands": "components",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction",
+          "also": null
+        },
+        "sce": {
+          "home": "reducedDim",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(obsm_keys=)",
+            "key": null
+          },
+          {
+            "call": "pp.neighbors(use_rep=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Embeddings(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obsm.space": {
       "slot": "obsm",
@@ -162,7 +489,32 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction",
+          "also": null
+        },
+        "sce": {
+          "home": "reducedDim",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(obsm_keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Embeddings(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obsm.table": {
       "slot": "obsm",
@@ -173,7 +525,32 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction",
+          "also": "reduction.columns"
+        },
+        "sce": {
+          "home": "reducedDim",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.obs_df(obsm_keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Embeddings(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "varm.loadings": {
       "slot": "varm",
@@ -184,7 +561,32 @@
       "unused": "zero",
       "lands": null,
       "with": "obsm.latent",
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "reduction.loadings",
+          "also": null
+        },
+        "sce": {
+          "home": "reducedDim.rotation",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.var_df(varm_keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Loadings(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "varm.table": {
       "slot": "varm",
@@ -195,7 +597,35 @@
       "unused": "nan",
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "rowData.matrix",
+          "also": null
+        },
+        "se": {
+          "home": "rowData.matrix",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "get.var_df(varm_keys=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obsp.connectivities": {
       "slot": "obsp",
@@ -206,7 +636,44 @@
       "unused": null,
       "lands": "graph",
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "graphs",
+          "also": null
+        },
+        "sce": {
+          "home": "colPair",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "Neighbors(neighbors_key=)",
+            "key": null
+          },
+          {
+            "call": "tl.umap(neighbors_key=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Graphs()",
+            "key": null
+          },
+          {
+            "call": "FindClusters(graph.name=)",
+            "key": null
+          },
+          {
+            "call": "RunUMAP(graph=)",
+            "key": null
+          }
+        ]
+      }
     },
     "obsp.distances": {
       "slot": "obsp",
@@ -217,7 +684,32 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "graphs",
+          "also": null
+        },
+        "sce": {
+          "home": "colPair",
+          "also": null
+        },
+        "se": null
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "Neighbors(neighbors_key=)",
+            "key": null
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Graphs()",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.record": {
       "slot": "uns",
@@ -228,7 +720,32 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": {
+          "none": "A record of a result's parameters is read by the call that reads the element it describes (a graph's by Neighbors, a layout's by its plot), not on its own."
+        },
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.decomposition": {
       "slot": "uns",
@@ -239,7 +756,39 @@
       "unused": null,
       "lands": null,
       "with": "obsm.latent",
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": "reduction.stdev"
+        },
+        "sce": {
+          "home": "metadata",
+          "also": "reducedDim.percentVar"
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "pl.pca_variance_ratio",
+            "key": "pca"
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          },
+          {
+            "call": "Stdev(reduction=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.eigenvalues": {
       "slot": "uns",
@@ -250,7 +799,35 @@
       "unused": null,
       "lands": null,
       "with": "obsm.components",
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "tl.dpt",
+            "key": "diffmap_evals"
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.cell": {
       "slot": "uns",
@@ -261,7 +838,35 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "tl.dpt",
+            "key": "iroot"
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.cells": {
       "slot": "uns",
@@ -272,7 +877,32 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": null
+      "follows": null,
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": {
+          "none": "Palantir's waypoints: no scanpy call reads them; Palantir reads them back by the cells' names."
+        },
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.abstraction": {
       "slot": "uns",
@@ -283,7 +913,35 @@
       "unused": null,
       "lands": "overlay",
       "with": null,
-      "follows": "labeling"
+      "follows": "labeling",
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "pl.paga",
+            "key": "paga"
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.sizes": {
       "slot": "uns",
@@ -294,7 +952,32 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": "labeling"
+      "follows": "labeling",
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": {
+          "none": "Each group's size is read with the graph of groups it follows (sc.pl.paga), not on its own."
+        },
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
     },
     "uns.hierarchy": {
       "slot": "uns",
@@ -305,7 +988,189 @@
       "unused": null,
       "lands": null,
       "with": null,
-      "follows": "labeling"
+      "follows": "labeling",
+      "r": {
+        "seurat": {
+          "home": "misc",
+          "also": null
+        },
+        "sce": {
+          "home": "metadata",
+          "also": null
+        },
+        "se": {
+          "home": "metadata",
+          "also": null
+        }
+      },
+      "consumers": {
+        "scanpy": [
+          {
+            "call": "pl.dendrogram(groupby=)",
+            "key": "dendrogram_<groupby>"
+          }
+        ],
+        "seurat": [
+          {
+            "call": "Misc(slot=)",
+            "key": null
+          }
+        ]
+      }
+    }
+  },
+  "rHomes": {
+    "seurat": {
+      "meta.data": "A column of the object's meta.data.",
+      "features": "A column of the feature metadata of the assay of its modality (the default assay's for a dataset's own genes).",
+      "VariableFeatures": "The assay's variable features (VariableFeatures()), when the assay has none of its own.",
+      "reduction": "reductions$<name>: its cell embeddings, the reduction named as Seurat names its own (X_pca is pca).",
+      "reduction.columns": "The reduction's misc$columns: the names of a data frame's columns, which Seurat names by its key.",
+      "reduction.loadings": "The feature.loadings of the reduction of the latent space it is written with.",
+      "reduction.stdev": "The stdev of the reduction of the latent space it is written with.",
+      "graphs": "graphs$<key>: a Graph of the cells.",
+      "misc": "misc$<key> of the object."
+    },
+    "sce": {
+      "colData": "A column of colData.",
+      "rowData": "A column of rowData (of the altExp of its modality).",
+      "reducedDim": "reducedDim(x, \"<name>\"), named as scater names its own (X_pca is PCA, X_umap UMAP).",
+      "reducedDim.rotation": "The \"rotation\" attribute of the reducedDim of the latent space it is written with.",
+      "reducedDim.percentVar": "The \"percentVar\" attribute of the reducedDim of the latent space it is written with.",
+      "colPair": "colPair(x, \"<key>\"): a graph of the cells.",
+      "metadata": "metadata(x)$<key>.",
+      "rowData.matrix": "A matrix column <key> of rowData, genes by the table's columns."
+    }
+  },
+  "consumers": {
+    "scanpy": {
+      "get.obs_df(keys=)": "sc.get.obs_df reads the obs column.",
+      "pl.embedding(color=)": "sc.pl.embedding colors the cells by the column, its colors from uns['<key>_colors'].",
+      "tl.rank_genes_groups(groupby=)": "sc.tl.rank_genes_groups groups the cells by the column.",
+      "get.var_df(keys=)": "sc.get.var_df reads the var column.",
+      "pp.pca(mask_var=)": "sc.pp.pca takes the genes the column marks.",
+      "get.obs_df(obsm_keys=)": "sc.get.obs_df reads the columns of the obsm element.",
+      "pl.embedding(basis=)": "sc.pl.embedding draws the cells at the embedding's first two columns.",
+      "pp.neighbors(use_rep=)": "sc.pp.neighbors finds each cell's neighbors in the representation.",
+      "get.var_df(varm_keys=)": "sc.get.var_df reads the columns of the varm element.",
+      "Neighbors(neighbors_key=)": "sc.Neighbors reads the graph through its record in uns (connectivities_key, distances_key).",
+      "tl.umap(neighbors_key=)": "sc.tl.umap lays out the cells by the graph its record in uns names.",
+      "pl.paga": "sc.pl.paga draws the graph of groups uns['paga'] holds.",
+      "pl.dendrogram(groupby=)": "sc.pl.dendrogram draws uns['dendrogram_<groupby>'].",
+      "tl.dpt": "sc.tl.dpt reads the root cell in uns['iroot'] and the diffusion map's eigenvalues in uns['diffmap_evals'].",
+      "pl.pca_variance_ratio": "sc.pl.pca_variance_ratio reads uns['pca']['variance_ratio'].",
+      "pl.rank_genes_groups(key=)": "sc.pl.rank_genes_groups and its violin, dot and matrix plots read the record under the key, and the cells' groups from obs[params['groupby']].",
+      "get.rank_genes_groups_df(key=)": "sc.get.rank_genes_groups_df reads the record under the key group by group: its names, scores, logfoldchanges, pvals and pvals_adj.",
+      "pl.embedding_density(key=)": "sc.pl.embedding_density reads obs[key] and the column its groups are by from uns['<key>_params']['covariate'].",
+      "pl.scrublet_score_distribution": "sc.pl.scrublet_score_distribution reads uns['scrublet'] and, run by batch, the batches from obs[uns['scrublet']['batched_by']]."
+    },
+    "seurat": {
+      "FetchData(vars=)": "FetchData reads the meta.data column.",
+      "DimPlot(group.by=)": "DimPlot colors the cells by the meta.data column.",
+      "FeaturePlot(features=)": "FeaturePlot colors the cells by the meta.data column's numbers.",
+      "assay[[]]": "The assay's [[ ]] reads its feature metadata column.",
+      "VariableFeatures()": "VariableFeatures gives the assay's variable features.",
+      "Embeddings(reduction=)": "Embeddings reads the reduction's cell embeddings.",
+      "DimPlot(reduction=)": "DimPlot draws the cells at the reduction's first two columns.",
+      "FindNeighbors(reduction=)": "FindNeighbors finds each cell's neighbors in the reduction.",
+      "Loadings(reduction=)": "Loadings reads the reduction's feature loadings.",
+      "Stdev(reduction=)": "Stdev reads the reduction's standard deviations.",
+      "FindClusters(graph.name=)": "FindClusters clusters the cells on the Graph.",
+      "RunUMAP(graph=)": "RunUMAP lays out the cells by the Graph.",
+      "Graphs()": "Graphs names every Graph the object holds; [[ ]] reads one.",
+      "Misc(slot=)": "Misc reads the record misc holds under the key."
+    }
+  },
+  "groupings": {
+    "rank_genes_groups": {
+      "calls": [
+        "pl.rank_genes_groups(key=)",
+        "get.rank_genes_groups_df(key=)"
+      ],
+      "key": null,
+      "names": [
+        [
+          "params",
+          "groupby"
+        ]
+      ],
+      "holds": [
+        [
+          "names"
+        ]
+      ]
+    },
+    "dendrogram": {
+      "calls": [
+        "pl.dendrogram(groupby=)"
+      ],
+      "key": "dendrogram_<column>",
+      "names": [
+        [
+          "groupby"
+        ]
+      ],
+      "holds": [
+        [
+          "linkage"
+        ]
+      ]
+    },
+    "paga": {
+      "calls": [
+        "pl.paga"
+      ],
+      "key": null,
+      "names": [
+        [
+          "groups"
+        ]
+      ],
+      "holds": [
+        [
+          "connectivities"
+        ]
+      ]
+    },
+    "paga_sizes": {
+      "calls": [
+        "pl.paga"
+      ],
+      "key": "<column>_sizes",
+      "names": [],
+      "holds": []
+    },
+    "embedding_density": {
+      "calls": [
+        "pl.embedding_density(key=)"
+      ],
+      "key": null,
+      "names": [
+        [
+          "covariate"
+        ]
+      ],
+      "holds": [
+        [
+          "components"
+        ]
+      ]
+    },
+    "scrublet": {
+      "calls": [
+        "pl.scrublet_score_distribution"
+      ],
+      "key": null,
+      "names": [
+        [
+          "batched_by"
+        ]
+      ],
+      "holds": [
+        [
+          "batches"
+        ]
+      ]
     }
   }
 }

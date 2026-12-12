@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -14,14 +13,6 @@ import {
 } from '../assets/js/rendering/viewer/presented-view-layout.js';
 import { placeSelectBar } from '../assets/js/app/ui/modules/select-bar-placement.js';
 
-const SIDEBAR_LAYOUT_URL = new URL(
-  '../assets/js/app/ui/core/sidebar-layout.js',
-  import.meta.url,
-);
-const SIDEBAR_CONTROLS_URL = new URL(
-  '../assets/js/app/ui/modules/sidebar-controls.js',
-  import.meta.url,
-);
 
 test('sidebar geometry publishes one device-independent canvas occlusion ratio', () => {
   assert.equal(
@@ -197,18 +188,7 @@ test('presented layout respects a sidebar covering nearly the whole canvas', () 
   assert.ok(single.panes[0].visibleCssWidth > 0);
 });
 
-test('the sidebar keeps the open presented area until its slide animation ends', async () => {
-  const source = await readFile(SIDEBAR_CONTROLS_URL, 'utf8');
-  assert.match(source, /sidebar\.getAnimations\(\)\.length > 0/);
-  assert.match(
-    source,
-    /\(!sidebar\.classList\.contains\('hidden'\) \|\| isSidebarTransitionRunning\(\)\)/,
-  );
-  assert.match(source, /requestAnimationFrame\(\s*awaitSidebarTransitionEnd\s*\)/);
-  assert.match(source, /sidebar\.offsetWidth < occlusionGeometry\.canvasWidth/);
-});
-
-test('the selection bar is placed from the presented layout, not its own occlusion math', async () => {
+test('the selection bar is placed from the presented layout, not its own occlusion math', () => {
   const properties = new Map();
   const bar = { style: { setProperty: (name, value) => properties.set(name, value) } };
   const layout = layoutFor();
@@ -219,21 +199,10 @@ test('the selection bar is placed from the presented layout, not its own occlusi
   });
   assert.equal(layout.presentedArea.cssLeft, layout.panes[0].cssLeft);
   assert.throws(() => placeSelectBar(bar, 0.2), /presented layout/i);
-
-  const sidebarLayout = await readFile(SIDEBAR_LAYOUT_URL, 'utf8');
-  assert.match(
-    sidebarLayout,
-    /viewer\.onPresentedLayoutChange\(\s*layout => selectBarPlacement\.place\(layout\)/,
-  );
-  assert.match(
-    sidebarLayout,
-    /onViewportOcclusionChange: viewer\.setViewportLeftOcclusionRatio,/,
-  );
-});
-
-test('the hidden sidebar is inert', async () => {
-  const source = await readFile(SIDEBAR_CONTROLS_URL, 'utf8');
-  assert.match(source, /sidebar\.inert = isHidden;/);
+  // That the page places the bar from the viewer's presented layout, and
+  // tells the viewer the sidebar's share of the canvas, is walked in
+  // tests/browser/presented-layout.spec.mjs; the sidebar's slide and its
+  // inert state in tests/ui-shell-exact-contract.test.mjs.
 });
 
 test('grid panes keep a usable size: the arrangement follows the presented area\'s shape (phone upright, wide screen)', () => {

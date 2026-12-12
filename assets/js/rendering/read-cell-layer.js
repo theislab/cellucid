@@ -181,6 +181,36 @@ export function unreadCellColor(background, target = new Float32Array(3)) {
 }
 
 /**
+ * The lightness (CIE L*) of the density ink of cells no field colours, on a
+ * light background and on a dark one: the theme's ink, dark on light and
+ * light on dark, as text is.
+ */
+const NEUTRAL_INK_LIGHTNESS = Object.freeze({ onLight: 15, onDark: 92 });
+
+/**
+ * The colour the density ink of cells no field colours is drawn in over
+ * `background` (sRGB, channels 0..1): a neutral grey of
+ * `NEUTRAL_INK_LIGHTNESS`, dark on a background lighter than the middle
+ * (L* 50), light on one darker. The grey of 211 those cells carry is the
+ * fill of a point drawn whole; as ink it would be too pale to read, the
+ * typical cell inked to 85% of a light grey.
+ *
+ * @param {ArrayLike<number>} background
+ * @param {Float32Array} [target] - Written and returned.
+ * @returns {Float32Array}
+ */
+export function neutralInkColor(background, target = new Float32Array(3)) {
+  requireRgb01(background, 'The background of the neutral ink');
+  const grey = greyOfLightness(
+    lightnessOf(background) >= 50 ? NEUTRAL_INK_LIGHTNESS.onLight : NEUTRAL_INK_LIGHTNESS.onDark
+  );
+  target[0] = grey;
+  target[1] = grey;
+  target[2] = grey;
+  return target;
+}
+
+/**
  * The colors the lower layers are drawn in over `background` (sRGB,
  * channels 0..1), as bytes: `zero`, the grey of the cells with no value
  * (`BENEATH_ALPHA_BYTE`), and `unread`, the fade of the cells not read

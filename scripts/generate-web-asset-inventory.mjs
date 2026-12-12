@@ -481,22 +481,33 @@ export function renderPageBoot({ entry, preload, codeCache }) {
           })().catch(() => {});
           // Registered once the page has loaded: a later visit takes every
           // file whose address names its bytes from this browser. It is told
-          // the startup files and every other file this visit loaded, so the
-          // next one already finds them, once the startup files are in: the
-          // page's load does not wait for a module preload, and a file still
-          // arriving is in neither the page's resource timing nor the
-          // browser's HTTP cache, so the worker would fetch it a second time.
+          // the startup files once they are in (the page's load does not
+          // wait for a module preload, and a file still arriving is in
+          // neither the page's resource timing nor the browser's HTTP cache,
+          // so the worker would fetch it a second time), then every file of
+          // assets/ this visit loads, each as it finishes loading: one
+          // requested before the worker was active and still arriving then
+          // (a worker's script) reaches neither the worker's fetch handler
+          // nor a list read once.
           window.addEventListener('load', () => {
             const build = document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? '';
             codeCacheChecked
               .then(() => navigator.serviceWorker.register(\`${CODE_CACHE_PATH}?build=\${encodeURIComponent(build)}&v=\${codeCache}\`))
               .then(() => Promise.all([navigator.serviceWorker.ready, ...preloaded]))
-              .then(([registration]) => registration.active?.postMessage({
-                keep: [...new Set([
-                  ...bundle.map(path => new URL(path, document.baseURI).href),
-                  ...performance.getEntriesByType('resource').map(entry => entry.name),
-                ])],
-              }))
+              .then(([registration]) => {
+                const worker = registration.active;
+                if (!worker) return;
+                const assets = new URL('assets/', document.baseURI).href;
+                const named = new Set();
+                const name = addresses => {
+                  const keep = addresses.filter(href => href.startsWith(assets) && !named.has(href));
+                  for (const href of keep) named.add(href);
+                  if (keep.length > 0) worker.postMessage({ keep });
+                };
+                name(bundle.map(path => new URL(path, document.baseURI).href));
+                new PerformanceObserver(list => name(list.getEntries().map(entry => entry.name)))
+                  .observe({ type: 'resource', buffered: true });
+              })
               .catch(() => {});
           }, { once: true });
         }

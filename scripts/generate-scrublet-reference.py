@@ -26,8 +26,7 @@ offline with scanpy 1.11.5 and scikit-image 0.25.2, into
     counts (Scrublet's scores take one value a count of simulated
     neighbours) and the threshold scanpy wrote
     (``uns['scrublet']['batches'][<sample>]['threshold']`` when batched). Its neighbours are scikit-learn's exact
-    ones (``use_approx_neighbors=False``), as Compute's are: this environment's pynndescent 0.7 answers a
-    ``csr_array``, which scanpy 1.11.5's approximate path cannot read (it calls ``getnnz``).
+    ones (``use_approx_neighbors=False``), as Compute's are.
 
 ``scrublet-method-reference.json`` (``tests/compute-validation-scrublet.test.mjs``) holds the method
 ``scrublet`` (``assets/js/app/compute/kernels/scrublet.js``) to scanpy's ``pp.scrublet`` run whole, seeds 0 to 9, on
@@ -47,8 +46,7 @@ For each: seed 0's scores (float32) and calls (one byte a cell), each seed's thr
 each sample and its cells called, and scanpy's spread across seeds, each of seeds 1 to 9 against seed 0: the Spearman
 correlation of the scores, the share of the calls that agree, and the Jaccard index of the cells called; for
 ``planted``, the share of the planted doublets each seed calls and the mean percentile of their scores. Its neighbours
-are scikit-learn's exact ones (``use_approx_neighbors=False``), as Compute's are (this environment's pynndescent 0.7
-answers a ``csr_array``, which scanpy 1.11.5's approximate path cannot read), each point's list as scanpy means it:
+are scikit-learn's exact ones (``use_approx_neighbors=False``), as Compute's are, each point's list as scanpy means it:
 the point itself, then its nearest others (``listed_with_itself``). scanpy's own extraction
 (``neighbors._common._get_indices_distances_from_sparse_matrix``) puts the point itself first only where no row of
 the whole search already starts with its own index (``_has_self_column`` asks ``any``); on its exact path some row

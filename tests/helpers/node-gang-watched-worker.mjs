@@ -10,7 +10,7 @@
  * thread's heap allocated over the run (V8's count), objects of any kind,
  * collected or not: what a member makes for each unit it runs is garbage an
  * engine may hold up to about the size of the arena the thread holds before
- * it collects any (developer doc 40, the gang's garbage).
+ * it collects any (developer doc 40, the engine and the worker gang: the gang's garbage).
  *
  * Started with `?clock=still`, its `performance.now()` stands still: Node's
  * clock is a function of its own that allocates each answer, where a
@@ -47,6 +47,8 @@ watchArrays((kind, made) => {
 parentPort.on('message', async ({ id, start, pass }) => {
   if (pass !== undefined) {
     deliverToMember(pass.run, pass.from, pass.message);
+    // A piece of an input is copied (or passed on) by now: the thread that passes pieces on counts it landed.
+    if (pass.message?.values !== undefined && (pass.message.feed !== undefined || pass.message.held !== undefined)) parentPort.postMessage({ landed: true });
     return;
   }
   const run = { made: [], sent: new Set() };

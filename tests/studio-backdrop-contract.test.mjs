@@ -29,10 +29,7 @@ import {
   studioMarkStrength,
   studioSurfacePlanarity,
 } from '../assets/js/rendering/studio-backdrop.js';
-import {
-  STUDIO_FS_SOURCE,
-  STUDIO_VS_SOURCE,
-} from '../assets/js/rendering/shaders/studio-shaders.js';
+import { STUDIO_FS_SOURCE } from '../assets/js/rendering/shaders/studio-shaders.js';
 import {
   buildReferenceGridModel,
   drawCanvasReferenceGrid,
@@ -40,6 +37,7 @@ import {
   resolveReferenceGridSurface,
 } from '../assets/js/app/ui/modules/figure-export/components/reference-grid.js';
 import { readActiveReferenceGridAppearance } from '../assets/js/app/exports/figure/viewer-background.js';
+import { glslFloatDeclaration } from './helpers/glsl-scalar.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 // ---------------------------------------------------------------------------
@@ -322,13 +320,8 @@ test('the pool lies under the data and disappears from below the floor', () => {
 // ---------------------------------------------------------------------------
 
 test('the shader is generated from the constant table', () => {
-  assert.match(STUDIO_VS_SOURCE, /^#version 300 es/);
-  assert.match(STUDIO_FS_SOURCE, /^#version 300 es/);
-  const constant = (name) => {
-    const match = STUDIO_FS_SOURCE.match(new RegExp(`const float ${name} = ([-0-9.e]+);`));
-    assert.ok(match, `missing ${name}`);
-    return Number(match[1]);
-  };
+  // Each constant of the shader, evaluated, is the table's value.
+  const constant = name => glslFloatDeclaration(STUDIO_FS_SOURCE, name, {});
   assert.equal(constant('LATTICE_RATIO'), STUDIO_LATTICE.ratio);
   assert.equal(constant('FLOOR_MIN_CELL_CSS'), STUDIO_SURFACES.floor.minCellCssPx);
   assert.equal(constant('BACKDROP_MIN_CELL_CSS'), STUDIO_SURFACES.backdrop.minCellCssPx);

@@ -120,6 +120,12 @@ export class CancellableJob {
    *   `owner` is the job's `id` (pass `job.id` as the reads' owner)
    * @param {() => void} [options.onCancel] - Called once when the job is
    *   cancelled, by whatever means (Cancel, the notification, its owner)
+   * @param {boolean} [options.answersCancel=false] - Whether its work
+   *   answers a cancel: work that may be past the point a cancel stops it (a
+   *   save that has committed) finishes and is said as done. A cancel then
+   *   aborts the signal at once and leaves the job running (its notification
+   *   stays, Cancel pressed) until the work ends it: as cancelled when it
+   *   stopped (`fail` or `settle` with the cancellation), else as it ended
    * @param {number} [options.notifyAfterMs=NOTICE_AFTER_MS] - When the
    *   progress notification appears: once the job has run as long as any
    *   work in progress must before its card is shown
@@ -141,6 +147,7 @@ export class CancellableJob {
     readKind = null,
     ownsRead = null,
     onCancel = () => {},
+    answersCancel = false,
     notifyAfterMs = NOTICE_AFTER_MS,
     failureNotice = true,
     successNotice = false,
@@ -169,6 +176,7 @@ export class CancellableJob {
     this.endedAt = null;
     this._itemsStartedAt = null;
     this._onCancel = onCancel;
+    this._answersCancel = answersCancel === true;
     this._failureNotice = failureNotice;
     this._successNotice = successNotice;
     this._notifications = notifications;
@@ -301,19 +309,31 @@ export class CancellableJob {
   /**
    * Cancel the job: its signal aborts (its reads and tasks stop), its
    * notification goes, and `onCancel` is told. Nothing happens once the job
-   * has ended.
+   * has ended. A job whose work answers a cancel (`answersCancel`) is only
+   * asked: its signal aborts and `onCancel` is told, and it ends as its work
+   * does (`succeed`, or `fail` with the cancellation once it stopped).
    *
    * @returns {boolean} Whether the job was running
    */
   cancel() {
     if (!this.running) return false;
+    if (!this._answersCancel) {
+      this._cancelled();
+      return true;
+    }
+    if (cancel(this._controller, 'user', `${this.title} was canceled.`)) this._onCancel();
+    return true;
+  }
+
+  /** @private The job ends cancelled; `onCancel` is told unless it was asked already. */
+  _cancelled() {
+    const asked = this._controller.signal.aborted;
     this._end('cancelled');
     cancel(this._controller, 'user', `${this.title} was canceled.`);
     if (this._notificationId !== null) {
       this._closeNotification(id => this._notifications.dismiss(id));
     }
-    this._onCancel();
-    return true;
+    if (!asked) this._onCancel();
   }
 
   /**
@@ -351,13 +371,18 @@ export class CancellableJob {
    * its own when none was shown yet, unless `failureNotice` is off). A
    * cancellation is not a failure: it ends the job as cancelled.
    *
+   * `action` (`{label, run}`): the one thing the person can do about it; the
+   * failure is then told in a notification of its own with that button, as
+   * `succeed`'s, which stays until the person takes it or closes it.
+   *
    * @param {unknown} error
    * @param {string} [text] - What the notification says (`<title> failed: <why>`)
+   * @param {{action?: {label: string, run: () => void}|null}} [options]
    */
-  fail(error, text = undefined) {
+  fail(error, text = undefined, { action = null } = {}) {
     if (!this.running) return;
     if (isCancellation(error)) {
-      this.cancel();
+      this._cancelled();
       return;
     }
     // A broken invariant is said as one, its own words under Details (`utils/errors.js`).
@@ -365,7 +390,14 @@ export class CancellableJob {
     this.message = why;
     this._end('failed');
     const said = text ?? `${this.title} failed: ${why}`;
-    const details = failureDetails(error);
+    // A failure with a code is told with it as the card's key (`reason`), beside its words.
+    const code = /** @type {{code?: unknown}|null} */ (error)?.code;
+    const details = { ...failureDetails(error), ...(typeof code === 'string' && code.length > 0 ? { reason: code } : {}) };
+    if (action !== null) {
+      if (this._notificationId !== null) this._closeNotification(id => this._notifications.dismiss(id));
+      this._notifications.error(said, { category: this.category, action, ...details, duration: 0 });
+      return;
+    }
     if (this._notificationId !== null) {
       this._closeNotification(id => this._notifications.fail(id, said, details));
     } else if (this._failureNotice) {

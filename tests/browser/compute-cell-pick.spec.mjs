@@ -29,7 +29,7 @@ import { installMultiDimensionFixture } from './helpers/multi-dimension-fixture.
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
-import { openRows } from './helpers/compute-rows.mjs';
+import { expectPriced, openRows } from './helpers/compute-rows.mjs';
 
 const ROOT = appUrl('/tests/browser/fixtures/generated-compute-cell-pick/');
 const DATASET_ID = 'compute-cell-pick';
@@ -416,7 +416,7 @@ test('the root form: Needs a root; a category\'s earliest cell marked once price
   }, index);
 
   await test.step('nothing chosen: the line says a root is needed, and Run is off with the same words', async () => {
-    await expect(status).toHaveText('Needs a root');
+    await expect(status).toHaveAttribute('data-needs', 'root');
     await expect(run).toBeDisabled();
     await expect(run).toHaveAttribute('title', 'Root is needed: a category (its earliest cell) or one cell of it.');
     await expect(root.getByRole('combobox', { name: 'Root: field' })).toHaveValue('cell_type');
@@ -424,7 +424,7 @@ test('the root form: Needs a root; a category\'s earliest cell marked once price
 
   await test.step('a category: priced, and the earliest cell the price resolved is marked', async () => {
     await root.getByRole('combobox', { name: 'Root: category' }).selectOption('B cells');
-    await expect(status).toHaveText(/^300 cells · about 1 s$/);
+    await expectPriced(status, { cells: 300 });
     await expect(run).toBeEnabled();
     await expect.poll(lastMark).toBe(await openOf(9));
     await expect(state).toHaveText('Earliest cell');
@@ -473,10 +473,10 @@ test('the root form: Needs a root; a category\'s earliest cell marked once price
     await page.evaluate(() => document.querySelector('.compute-root-example').remove());
     await mountRootRow(page, { withPseudotime: true });
     const timed = page.locator('.compute-root-example .compute-family');
-    await expect(timed.locator('.compute-status')).toHaveText('Needs a root');
+    await expect(timed.locator('.compute-status')).toHaveAttribute('data-needs', 'root');
     const category = timed.locator('[data-option="root"]').getByRole('combobox', { name: 'Root: category' });
     await category.selectOption({ index: 1 });
-    await expect(timed.locator('.compute-status')).toHaveText('Needs a pseudotime');
+    await expect(timed.locator('.compute-status')).toHaveAttribute('data-needs', 'pseudotime');
     await expect(timed.getByRole('button', { name: 'Run example set' })).toHaveAttribute('title', /^Example set reads a pseudotime, and this dataset has none computed or stored/);
     // Automatic finds none; what may be named are the dataset's numbers, here only columns of its obsm arrays.
     const offered = await timed.getByRole('combobox', { name: 'Pseudotime', exact: true }).locator('option').allTextContents();

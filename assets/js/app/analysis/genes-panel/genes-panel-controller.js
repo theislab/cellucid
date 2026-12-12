@@ -99,7 +99,7 @@ export class GenesPanelController {
   /**
    * @param {Object} options
    * @param {Object} options.dataLayer - DataLayer instance
-   * @param {() => ({readUns: Function, value: () => Object}|null)} [options.records] - The reader of the dataset
+   * @param {() => ({readUns: import('../../../data/anndata/dendrogram-record.js').UnsReader, value: () => Object}|null)} [options.records] - The reader of the dataset
    *   shown's `uns` and the computed value it presents (`ComparisonModule.computedResults`), which a dendrogram of
    *   the groups is read through; null while there is none
    */

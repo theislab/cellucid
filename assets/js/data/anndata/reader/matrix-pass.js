@@ -40,7 +40,7 @@
  * block to its last, and a pass over a source whose time is its requests
  * takes its requests times the host's answer time over those
  * (`formats/io/link.js` `backgroundConcurrency`; measured:
- * 40_decisions_compute.md). A block read alone leaves the link idle while
+ * developer doc 40, the matrix pass). A block read alone leaves the link idle while
  * it is made and posted. Which block is read when changes no entry of a
  * block.
  *
@@ -136,8 +136,9 @@ const writers = new Map();
  * How fast this reader's traversals of each matrix delivered its entries,
  * by reader and by the matrix's element and store (`deliveryKey`): the
  * nanoseconds an entry took to read, from asking for a block to holding it
- * (`streamMatrix`'s `readMs`), apart for traversals that fetched and those
- * that read this machine's bytes. What the next pass over the same matrix
+ * (`streamMatrix`'s `readMs`), apart for traversals that fetched (most of
+ * their bytes, at least: the page's memory or this browser may hold the
+ * others) and those that read this machine's bytes alone. What the next pass over the same matrix
  * is priced by (`matrixPassFacts`' `cost.readNs`): the link, the decoders,
  * the source's requests and the reader's own work, as they were.
  * @type {WeakMap<Object, Map<string, {fetching?: number, local?: number}>>}
@@ -534,7 +535,7 @@ function readsThisMachine(reader) {
  * load at that moment (the opening's own reads and work, anything else
  * running), not what a pass's reads will take: a first traversal priced
  * from it would follow the moment the file opened in (measured:
- * 40_decisions_compute.md). A later traversal is priced from what the first
+ * developer doc 40, the matrix pass). A later traversal is priced from what the first
  * took (`readNs`). Null where a traversal fetches nothing (`local`: a
  * source of this machine, or one whose bytes this browser keeps) or the
  * link is not measured yet.
@@ -1150,6 +1151,7 @@ export function streamMatrix(reader, element, { scope = null, genes = null, plan
         await reader.yieldToForeground();
       }
       const fetchedBytes = activity?.bytesFetched ?? 0;
+      const fetched = fetchedBytes > 0 && !readsThisMachine(reader);
       if (perGene !== null) {
         let byMatrix = geneEntries.get(reader);
         if (byMatrix === undefined) geneEntries.set(reader, byMatrix = new Map());
@@ -1157,11 +1159,12 @@ export function streamMatrix(reader, element, { scope = null, genes = null, plan
         const key = deliveryKey(element, storeKey);
         if (n === matrix.rows || byMatrix.get(key)?.everyRow !== true) byMatrix.set(key, { counts: perGene, everyRow: n === matrix.rows });
       }
-      if (entries > 0 && readMs >= 0) {
+      // One that read most of its bytes here and fetched the rest took neither's time: it says nothing of the next.
+      if (entries > 0 && readMs >= 0 && !(fetched && fetchedBytes <= (activity?.bytesHeld ?? 0))) {
         let byMatrix = delivered.get(reader);
         if (byMatrix === undefined) delivered.set(reader, byMatrix = new Map());
         const key = deliveryKey(element, storeKey);
-        byMatrix.set(key, { ...byMatrix.get(key), [fetchedBytes > 0 && !readsThisMachine(reader) ? 'fetching' : 'local']: (readMs * 1e6) / entries });
+        byMatrix.set(key, { ...byMatrix.get(key), [fetched ? 'fetching' : 'local']: (readMs * 1e6) / entries });
       }
       return {
         blocks: wire.blocks, entries, readerMs, readMs, fetchedBytes, rounded,

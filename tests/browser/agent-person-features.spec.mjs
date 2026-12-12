@@ -137,6 +137,34 @@ test.describe('agent: what a person does', () => {
       await expectDownloadNamed(await download, 'My report.html');
       expect(resultJson(asFile.text)).toMatchObject({ as: 'file', file: 'My report.html', html: null, steps: tour.steps });
 
+      // Stopped while it shows a step for a picture, a report ends at once: the step under way is stopped with it, no
+      // later step is shown, and the step shown before comes back.
+      const stoppedReport = await page.evaluate(async () => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        const { cancelled } = await import('/assets/js/utils/abort.js');
+        const actions = getActions();
+        const tracker = window._cellucidHistories.current().active;
+        const head = tracker.headId;
+        const path = [];
+        for (let id = head; tracker.steps.get(id).parent !== null; id = tracker.steps.get(id).parent) path.unshift(id);
+        const stop = new AbortController();
+        const jumps = [];
+        const off = actions.subscribe(event => {
+          if (event.type !== 'history.jump') return;
+          jumps.push([event.kind, event.params.step]);
+          if (event.kind === 'start' && jumps.length === 1) stop.abort(cancelled('user', 'The person stopped Claude.'));
+        });
+        try {
+          const ended = await actions.dispatch('history.report', { pictures: path }, { signal: stop.signal }).then(() => 'made', error => error.name);
+          return { ended, jumps, path, head, shown: tracker.headId };
+        } finally {
+          off();
+        }
+      });
+      expect(stoppedReport.path.length, 'a picture of a step before the one shown').toBeGreaterThan(1);
+      expect(stoppedReport).toMatchObject({ ended: 'AbortError', shown: stoppedReport.head });
+      expect(stoppedReport.jumps, 'the step under way stopped, no later one begun').toEqual([['start', stoppedReport.path[0]], ['failed', stoppedReport.path[0]]]);
+
       const declined = await callTool(page, 'history_report', {}, { asks: 'writes-file', answer: 'deny' });
       expect(declined.isError).toBe(true);
       expect(declined.text).toContain('The person declined');

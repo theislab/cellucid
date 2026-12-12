@@ -129,7 +129,7 @@ const MODEL_ENTRIES = [
   },
   {
     key: 'clip', kind: 'number', min: 0, nullable: true, label: 'Clip residuals at', default: null, advanced: true, scanpy: 'clip', when: reads('clip'),
-    defaultText: 'The square root of each batch\'s cells',
+    defaultText: 'Square root of the cells',
     help: 'The largest magnitude a Pearson residual keeps. Left blank, the square root of the number of cells, each batch its own.',
   },
 ];
@@ -191,7 +191,7 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
     },
     {
       key: 'n_top_genes', kind: 'number', integer: true, min: 1, nullable: true, label: 'Genes', default: USUAL_GENES, scanpy: 'n_top_genes',
-      defaultText: 'seurat, cell_ranger: by cut-offs; others 4,000',
+      defaultText: '4,000, or by cut-offs',
       means: 'How many genes; null: seurat and cell_ranger by cut-offs, the others 4000.',
       help: 'How many genes are selected: exactly this many, the most variable first. Left blank, seurat and cell_ranger select by the cut-offs of mean and dispersion instead, as scanpy does; the other flavors only rank, and take 4,000.',
     },

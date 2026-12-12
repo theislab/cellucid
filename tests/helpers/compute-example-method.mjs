@@ -21,8 +21,8 @@
  * answered for some options, diagnostics (one of them reading every
  * instance of the family over a list), a reference of another package
  * or a paper by flavour, a gesture of the plot (Join: one a method of no
- * sweep offers), and a kernel that says what it read and cannot compute
- * from (`ended`).
+ * sweep offers), and a kernel that takes the median of a read (`medians`)
+ * and says what it read and cannot compute from (`ended`).
  *
  * `EXAMPLE_LAYOUT_SPEC`, a name of the named form with the argument its
  * scanpy function takes it by: an embedding, a graph of its own made first
@@ -169,6 +169,8 @@ export const EXAMPLE_SPEC = Object.freeze({
       columns: {},
     }),
     widths: () => ({ embedding: 2 }),
+    // Its summary takes the median of what its chain reads back, selected on a worker before the summary.
+    medians: Object.freeze(['labels']),
     // The values read as stored: one that is not finite ends the run.
     ended: ({ summaries }) => notCountsOf(summaries.at(-1), null, false),
   },
@@ -299,15 +301,15 @@ export const EXAMPLE_REFERENCE_SPEC = Object.freeze({
     MATRIX_OPTION,
     ...REFERENCE_OPTIONS,
     {
-      key: 'reference_labels', kind: 'labeling', source: 'reference', required: true, label: 'Reference labels', default: null, scanpy: 'obs',
-      means: 'An obs key of the reference: the labels carried over.',
-      help: 'The categorical field of the reference whose labels each cell of the dataset open is given.',
+      key: 'reference_labels', kind: 'labelings', source: 'reference', automatic: 'cluster', label: 'Reference labels', default: null, scanpy: 'obs',
+      means: 'Obs keys of the reference: the labelings carried over.',
+      help: 'The categorical fields of the reference whose labels each cell of the dataset open is given.',
     },
   ],
   inputs: [
     { role: 'matrix', kind: 'expression', option: 'matrix' },
     { role: 'reference_matrix', kind: 'expression', source: 'reference' },
-    { role: 'labels', kind: 'labeling', option: 'reference_labels', source: 'reference' },
+    { role: 'labels', kind: 'labelings', option: 'reference_labels', source: 'reference' },
   ],
   outputs: [{ role: 'total_counts', structure: 'obs.numbers', final: true }],
   name: { form: 'set', keys: { total_counts: 'example_mapped' } },

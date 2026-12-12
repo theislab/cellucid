@@ -1,6 +1,6 @@
 {
   "about": "What reading and applying history-golden-mudata.cellucid-session must give (scripts/generate-history-golden.mjs).",
-  "sha256": "5e1fcae8fa0d27eb6efdb78c4a2bd6b44502a22b298bd009344e8b2c91c22c47",
+  "sha256": "a152f4e62e79cb1185da92005e45faabda64c328e55f8a88a2ca18ddbdea499c",
   "dataset": {
     "id": "history_golden_mudata",
     "name": "History golden MuData",
@@ -52221,7 +52221,7 @@
     "created_at": "2026-11-04T12:00:00.000Z",
     "app": {
       "version": "0.9.6",
-      "catalog": "f1878f8543b46856f249df16a6750e71829bc46093a5c80c413b0be7c58bd9f9"
+      "catalog": "1f347824106738785c5b2aca479e8412c007fb2becfa2b694e2f1ad4b9603bcc"
     },
     "scope": {
       "trackers": [
@@ -52514,7 +52514,9 @@
           "step": "s6"
         },
         "requires": {
-          "obs": [],
+          "obs": [
+            "cell_type"
+          ],
           "var": []
         },
         "rows": [
@@ -52875,7 +52877,9 @@
           "step": "s6"
         },
         "requires": {
-          "obs": [],
+          "obs": [
+            "cell_type"
+          ],
           "var": []
         },
         "rows": [

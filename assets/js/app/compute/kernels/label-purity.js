@@ -21,26 +21,10 @@
  * @module app/compute/kernels/label-purity
  */
 
-import { KernelRefusal } from '../../../numerics/refusal.js';
 import { shapeOf } from '../../../numerics/program.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { LABEL_PURITY } from '../../../numerics/programs/label-purity.js';
-
-/** The labeling a plan reads (`shape.labelings.labels`), or a refusal: purity is of a labeling's categories. */
-function labelingOf(shape) {
-  const labeling = shape.labelings.labels;
-  if (labeling === null) throw new KernelRefusal('no-labels');
-  return labeling;
-}
-
-/**
- * The categories a run is laid out for: the labeling's; for one a step of
- * the same run makes, whose categories are not known before it is stored,
- * an estimate for the price alone (`√cells`, about what clustering a
- * neighbor graph gives), which the run replaces once they are known
- * (`resolve.js` `planSignature`).
- */
-const classesOf = (labeling, cells) => labeling.categories ?? Math.max(2, Math.round(Math.sqrt(cells)));
+import { classesOf, labelingOf } from './labeling.js';
 
 /** The program's own parameters from a recipe's and the plan's labeling. */
 const programParams = (params, classes) => ({ classes, boundary: params.boundary });

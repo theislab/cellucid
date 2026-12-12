@@ -450,9 +450,7 @@ export const GENE_SCORE = defineProgram({
     // every gene; mean_z: the set's), ascending pass row.
     sums: {
       stream: 'X',
-      reads: (S, a, u, P, into) => {
-        if (S.moments === 1) geneRunReads(S, u, into);
-      },
+      reads: (S, a, u, P, into) => geneRunReads(S, u, into),
       units: S => S.geneUnits,
       scratch: ['runMean'],
       sends: (S, b) => b.moments,
@@ -504,9 +502,7 @@ export const GENE_SCORE = defineProgram({
     // set's) and, of a set gene, its entries counted.
     genes: {
       stream: 'X',
-      reads: (S, a, u, P, into) => {
-        if (S.holds === 1) geneUnitReads(S, a, u, P.X, into);
-      },
+      reads: (S, a, u, P, into) => geneUnitReads(S, a, u, P.X, into),
       units: S => S.blockUnits,
       scratch: [],
       sends: (S, b) => Math.min(b.moments, Float64Array.BYTES_PER_ELEMENT * W * S.blockMajors),
@@ -548,7 +544,7 @@ export const GENE_SCORE = defineProgram({
       stream: 'X',
       reads: (S, a, u, P, into) => {
         const j = blockOf(S, a[0]);
-        if (S.holds === 1) into.majors(P.X.cuts[j], P.X.cuts[j + 1]);
+        into.majors(P.X.cuts[j], P.X.cuts[j + 1]);
       },
       units: () => 1,
       scratch: [],
@@ -938,7 +934,7 @@ export const GENE_SCORE = defineProgram({
     ];
   },
   // One worker's nanoseconds for one count of each phase's work, until the page has run the program: measured in the
-  // page in Chromium, on a matrix stored by genes, every flavour, both transports (developer doc 40); a phase of a
+  // page in Chromium, on a matrix stored by genes, every flavour, both transports (developer doc 40, gene and cell-cycle scores); a phase of a
   // matrix read by cells (`sums`, `rows`), and those whose counts are too few to say more than a call's cost (`setup`,
   // `zscores`), are stated from one thread in Node beside matrix-totals' phases. The first run's own rates take their
   // place.

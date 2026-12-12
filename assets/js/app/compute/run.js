@@ -118,7 +118,8 @@
 
 import { ActionRefused } from '../actions/dispatcher.js';
 import { awaitWithSignal, cancellationKind, cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
-import { formatCountOf } from '../../utils/format-units.js';
+import { formatBytes, formatCountOf } from '../../utils/format-units.js';
+import { isTypedArray } from '../../utils/large-arrays.js';
 import { KernelRefusal } from '../../numerics/refusal.js';
 import { upperFirst } from '../../utils/text-case.js';
 import { PLACES, placePath } from '../../words/place-names.js';
@@ -128,24 +129,22 @@ import { ELEMENTS } from '../../numerics/program.js';
 import { ELEMENT_SLOTS, geneAxisOfSlot, matrixPath, matrixValue, presentedRef } from '../../data/anndata/element-slots.js';
 import { SPILL_REFUSED } from '../../data/kept/computed-store.js';
 import { specOfRead } from '../../data/kept/computed-format.js';
-import { pagaRecord } from '../../data/anndata/paga-record.js';
 import { expressionMatrixName } from '../../data/data-mapping.js';
-import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, secondPartMade } from './chain.js';
+import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted } from './chain.js';
 import { elementKey, indexOf, pageKey } from './computed-value.js';
-import { elementsOf, refusalSentence, shownRung, stepTitle, summaryOf } from './methods/define-method.js';
+import { REFERENCE_OPTIONS, elementsOf, inputOfRole, readsAnotherDataset, refusalSentence, shownRung, stepTitle, summaryOf } from './methods/define-method.js';
 import { METHODS, PUSHED_METHOD, methodOf, recipeOutcome } from './methods/index.js';
 import { notCountsSentence } from './methods/shared.js';
 import {
-  actionKindOf, chainOf, chainSplit, factsOfPass, fillKindOf, landingKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
-  resultPartSlot, secondPartSteps, wholeChainOf,
+  actionKindOf, chainOf, chainSplit, computingPlans, factsOfPass, fillKindOf, fillsOf, landingKindOf, linkedFeeds, matrixRoleOf, noteAction, noteFill, noteLanded, noteReopen, noteSized, noteStored, partOfResult, passGenesOf, priceOfPlans, remakeMsOf,
+  resultPartsRecord, resultPartSlot, secondPartOf, wholeOf,
 } from './price.js';
 import { shownElements } from './landing.js';
+import { mediansOf } from './order-statistics.js';
 import { planSignature, selectedGenes } from './resolve.js';
 import { referenceHolder } from './reference-source.js';
 import { readTargetOf } from '../../data/sources/link-read-targets.js';
 import { wholeDownloadWhat } from '../../data/whole-download.js';
-import { REFERENCE_OPTIONS, readsAnotherDataset } from './methods/define-method.js';
-import { formatBytes } from '../../utils/format-units.js';
 
 /** The method an action type is of, or null. */
 const methodOfAction = type => METHODS.find(method => method.action === type) ?? null;
@@ -227,6 +226,22 @@ export function createComputeRun({
   };
   /** The reader a plan computes on, stores in and claims its result of. */
   const adapterOf = plan => sourceOf(plan).adapter;
+
+  /**
+   * Claim the waits on the person a run's reads meet, for `waitOnPerson`
+   * (its dispatch's): the open dataset's reader's and, when the plan reads
+   * one, the reference's. Returns the remover of every claim.
+   *
+   * @param {Object} plan
+   * @param {(<T>(answer: Promise<T>) => Promise<T>)|null} waitOnPerson
+   * @returns {() => void}
+   */
+  const claimReads = (plan, waitOnPerson) => {
+    if (typeof waitOnPerson !== 'function') return () => {};
+    const readers = new Set([getAdapter(), plan.sources?.reference?.adapter ?? null].filter(adapter => adapter !== null));
+    const removers = [...readers].map(adapter => adapter.claimWaitsOnPerson(() => waitOnPerson));
+    return () => removers.forEach(remove => remove());
+  };
 
   /** The lease of the reference each dispatch holds from its plan to its end, by its meta. */
   const leases = new WeakMap();
@@ -323,12 +338,14 @@ export function createComputeRun({
       return { ...plan, shape, reuse: false, majors, selected };
     }));
     const planned = chainOf(opened);
-    // A share is planned as its price was: bounded by the plan of the dataset's every cell (`price.js` `wholeChainOf`).
-    const whole = wholeChainOf(opened);
+    // A share is planned as its price was: bounded by the plan of the dataset's every cell (`price.js` `wholeOf`).
+    const whole = wholeOf(opened);
     const opening = performance.now();
     if (time !== null) time.beforeChainMs = opening - time.from - time.apartMs;
     const reopening = (held.chainsOpened ?? 0) > 0;
-    const chain = await openChain(openingSteps(planned), { whole: whole === null ? null : openingSteps(whole) });
+    // Planned beside what the reader holds while it hands a step its inputs, as its price was (`price.js` `fillsOf`).
+    const fills = fillsOf(opened);
+    const chain = await openChain(openingSteps(planned), { beside: fills(0), whole: whole === null ? null : openingSteps(whole.chain), wholeBeside: whole?.fills(0) ?? null });
     held.chainsOpened = (held.chainsOpened ?? 0) + 1;
     // What it waited for the pool's workers to start is not the dispatch's own: the price's `startMs` for the run's first
     // chain, and for a later one, whose gang's workers the chain before ended at its close, `reopenMs`.
@@ -341,6 +358,7 @@ export function createComputeRun({
       plans: opened,
       planned,
       whole,
+      fills,
       // Taken by the plan as it was asked for: a width read from the store since is the same plan.
       entries: opened.map((plan, at) => ({ signature: planSignature(now[at]), plan, at, steps: planned.methods[at] })),
       outputs: new Map(),
@@ -376,8 +394,9 @@ export function createComputeRun({
     const sizedAbstractions = { ...abstractions };
     for (const [role, size] of Object.entries(abstractions)) {
       if (size !== null) continue;
-      const graph = await abstractionOf(sourceOf(plan, read[1].source).adapter, { id, key: read[1].keys[role], modality: read[1].resultModality ?? null }, signal);
-      sizedAbstractions[role] = { groups: graph.n, edges: graph.connectivities.a.length, dimensions: graph.pos === null ? null : graph.pos.dimensions };
+      const reader = resultPartsRecord(plan.method, read[0], role);
+      const graph = await abstractionOf(sourceOf(plan, read[1].source).adapter, reader, { id, key: read[1].keys[role], modality: read[1].resultModality ?? null }, signal);
+      sizedAbstractions[role] = reader.sizeOf(graph);
     }
     const result = { ...plan.shape.result, ...(plan.shape.result.widths === undefined ? {} : { widths: sizedWidths }), ...(plan.shape.result.abstractions === undefined ? {} : { abstractions: sizedAbstractions }) };
     return { ...plan, shape: { ...plan.shape, result } };
@@ -400,7 +419,8 @@ export function createComputeRun({
    * own: what its steps read of the first part read into the page (at the
    * length it was made) and the first part's chain closed, then the second
    * opened at those lengths, and made of what the first made where its
-   * kernel says how (`secondPartMade`). Answers what each carried output
+   * kernel says how, a share's bounded by the whole's part at the same
+   * (`price.js` `secondPartOf`). Answers what each carried output
    * holds, by `<step>:<output>` of the run's chain; what the second part is
    * handed from the page is the engine's (`given`).
    */
@@ -418,10 +438,12 @@ export function createComputeRun({
       }
       outputs.set(at, kept);
     }
-    const part = partSteps(engine.planned.steps, entry.steps, from => outputs.get(from.step)?.[from.output]?.length ?? 0, secondPartMade(entry.steps, at => outputs.get(at)));
+    const part = secondPartOf(engine.planned, entry.at, engine.whole, { length: from => outputs.get(from.step)?.[from.output]?.length ?? 0, outputsOf: at => outputs.get(at) });
     await engine.chain.close();
     held.engine = {
-      ...engine, chain: await openChain(part.steps, { whole: engine.whole === null ? null : secondPartSteps(engine.whole, entry.at) }), offset: entry.steps.part, given: part.given,
+      // On the workers the room holds at what the first part made, a share's bounded by the whole's at the same: its
+      // price was of no more workers (`kernel-run.js` `ceilingPlan`), and the next run of this result is priced at this.
+      ...engine, chain: await openChain(part.steps, { beside: engine.fills(entry.steps.part), ...part.bound }), offset: entry.steps.part, given: part.given,
     };
     return part.carried;
   }
@@ -596,7 +618,7 @@ export function createComputeRun({
         };
         for (const fill of entry.steps.fills.filter(each => each.step === at)) {
           const input = plan.inputs[fill.role];
-          const kind = plan.method.inputs.find(each => each.role === fill.role)?.kind;
+          const kind = inputOfRole(plan.method, fill.role)?.kind;
           // Read where the input is: the dataset open, or the reference, at the cells its plan told it.
           const from = sourceOf(plan, input.source);
           const answered = answer => {
@@ -704,7 +726,7 @@ export function createComputeRun({
                   }));
                 } else {
                   const record = { id: 'result' in input.from ? input.from.result : null, key: input.keys[role], modality: input.resultModality ?? null };
-                  inputs[fill.input] = (target, stop) => reading(target, stop, input.keys[role], () => fillAbstraction(from.adapter, record, fill.part, target, stop, records));
+                  inputs[fill.input] = (target, stop) => reading(target, stop, input.keys[role], () => fillAbstraction(from.adapter, read.record, record, fill.part, target, stop, records));
                 }
                 break;
               }
@@ -802,11 +824,14 @@ export function createComputeRun({
    * it reads into the page, read before its chain closes.
    */
   async function madeContext(plan, { entry, outputs, summaries, filled }, signal) {
+    const read = await arraysRead(entry.steps, at => outputs.get(at), signal);
     return {
       resolved: plan.resolved, shape: entry.plan.shape, keys: plan.keys, summaries, filled, varAxis: plan.varAxis, modality: plan.modality,
       inputs: Object.fromEntries(Object.entries(plan.inputs).map(([role, input]) => [role, { key: input.key, columns: input.columns }])),
       arrays: arraysOf(entry.steps, at => outputs.get(at)),
-      read: await arraysRead(entry.steps, at => outputs.get(at), signal),
+      read,
+      // A median over every cell is a selection the page's thread is not held for: made on an analysis worker.
+      medians: await mediansOf(plan.method.kernel.medians ?? [], read, signal),
     };
   }
 
@@ -839,7 +864,7 @@ export function createComputeRun({
       const remade = rung ? opened.map((each, at) => (at === entry.at ? { ...each, ...plan, sweep: undefined, rungs: undefined, shape: each.shape } : each)) : opened;
       const record = await adapter.computedFinish(write, {
         recipe: plan.recipe, method: plan.method.id, summary: summaryOf(plan.method, { ...context, about }),
-        made: { ms: performance.now() - startedAt, workers: made.workers, transport: made.transport, memoryBits: made.memoryBits, ...remakeOf(remade, entry.at, chain.price.peakBytes) },
+        made: { ms: performance.now() - startedAt, workers: made.workers, transport: made.transport, memoryBits: made.memoryBits, ...await remakeOf(remade, entry.at, chain.price.peakBytes) },
       });
       // What a later plan of the run reads of it whose size was known only once it was made (`sizedResults`).
       (held.stored ??= new Map()).set(plan.id, record);
@@ -853,25 +878,27 @@ export function createComputeRun({
   }
 
   /**
-   * A graph of groups a step reads as parts, read whole and checked
-   * (`paga-record.js`): the file's, or a result's the page shows, as the
-   * reader presents `uns[key]` of the modality of the result read
-   * (`readPaga`); one this run made that the page does not show (made again
-   * for a result made again from it), from what the run stored of it, by
-   * its result `id`. Refused where it is no longer a graph of groups a step
-   * can read.
+   * A graph of groups a step reads as parts, read whole and checked by the
+   * reader of its record its structure names (`structures.js`
+   * `partsRecordOf`): the file's, or a result's the page shows, as the
+   * reader presents `uns[key]` of the modality of the result read (`read`);
+   * one this run made that the page does not show (made again for a result
+   * made again from it), from what the run stored of it, by its result `id`
+   * (`decode`). Refused where it is no longer a graph of groups a step can
+   * read.
    *
    * @param {Object} adapter
+   * @param {typeof import('../../data/anndata/paga-record.js').ABSTRACTION_PARTS} reader
    * @param {{id: string|null, key: string, modality: string|null}} read - `id`: the result it is of (null: the file's)
    * @param {AbortSignal|null} signal
    * @returns {Promise<import('../../data/anndata/paga-record.js').PagaRecord>}
    */
-  async function abstractionOf(adapter, { id, key, modality }, signal) {
+  async function abstractionOf(adapter, reader, { id, key, modality }, signal) {
     const element = { slot: 'uns', key, modality };
     const shown = id === null || indexOf(computed.value()).byKey.get(pageKey(element))?.result.id === id;
     const record = shown
-      ? await adapter.readPaga(key, { modality, signal })
-      : await pagaRecord(specOfRead({ ...element, role: null }, await adapter.computedRead(id, element, { signal })).value, { key });
+      ? await reader.read(adapter, key, { modality, signal })
+      : await reader.decode(specOfRead({ ...element, role: null }, await adapter.computedRead(id, element, { signal })).value, { key });
     if (record === null || (record.problem ?? null) !== null) {
       throw new ActionRefused(`${unsWords(key, modality)} is no longer a graph of groups the step can read${record === null ? '' : `: ${record.problem}`}`, { code: 'unusable' });
     }
@@ -880,17 +907,16 @@ export function createComputeRun({
 
   /**
    * A part of a graph of groups read as parts (`structures.js` `Structure.parts`), but each cell's group, handed to a
-   * step whole, from one read of it a step shares (`records`, `abstractionOf`): the upper triangle's groups and
-   * weights as `paga-record.js` lists them, or its places. Refused where the record no longer holds what the plan
-   * read.
+   * step whole, from one read of it a step shares (`records`, `abstractionOf`): the part's array as the reader of its
+   * record answers it. Refused where the record no longer holds what the plan read.
    */
-  async function fillAbstraction(adapter, read, part, target, signal, records) {
+  async function fillAbstraction(adapter, reader, read, part, target, signal, records) {
     const { key, modality } = read;
     const at = `${read.id ?? ''}\u0000${modality ?? ''}\u0000${key}`;
     let held = records.get(at);
-    if (held === undefined) records.set(at, held = abstractionOf(adapter, read, signal));
+    if (held === undefined) records.set(at, held = abstractionOf(adapter, reader, read, signal));
     const record = await held;
-    const values = { edgeA: record.connectivities.a, edgeB: record.connectivities.b, edgeW: record.connectivities.w, pos: record.pos?.values ?? null }[part];
+    const values = reader.partOf(record, part);
     if (values === null || values.length !== target.length) {
       throw new ActionRefused(`${unsWords(key, modality)} holds ${values === null ? 'no places' : formatCountOf(values.length, 'value')} where the step reads ${formatCountOf(target.length, 'value')} of it.`, { code: 'unusable' });
     }
@@ -906,7 +932,7 @@ export function createComputeRun({
   async function fillUnsArray(adapter, key, modality, target, signal) {
     const read = await adapter.readUns([key], { modality, signal });
     const held = ArrayBuffer.isView(read) ? read : read?.$array;
-    const values = ArrayBuffer.isView(held) && !(held instanceof DataView) ? /** @type {ArrayLike<number>} */ (/** @type {unknown} */ (held)) : null;
+    const values = isTypedArray(held) ? /** @type {ArrayLike<number>} */ (held) : null;
     if (values === null || values.length !== target.length) {
       const holds = values === null ? 'no array of numbers' : formatCountOf(values.length, 'value');
       throw new ActionRefused(`${unsWords(key, modality)} holds ${holds}, and the step reads ${formatCountOf(target.length, 'value')} of it.`, { code: 'unusable' });
@@ -919,8 +945,8 @@ export function createComputeRun({
    * What making a result again costs, where the price knows it better than the run's own time does (a pass): priced
    * with the memory of the chain that made it (`ownBytes`, open still) as given back, as it will be by then.
    */
-  function remakeOf(plans, at, ownBytes) {
-    const ms = remakeMsOf(plans, at, { ownBytes });
+  async function remakeOf(plans, at, ownBytes) {
+    const ms = await remakeMsOf(plans, at, { ownBytes });
     return ms === null ? {} : { remakeMs: ms };
   }
 
@@ -1087,23 +1113,26 @@ export function createComputeRun({
    * The ticket of a dispatch: its run's, or one of its own. A dispatch that
    * reads a reference takes it in its plan, before the reference opens
    * (`plan` null: joined unpriced, `method` the one asked), and is priced
-   * once planned.
+   * once planned. A dispatch stopped while it was priced takes none: what
+   * would end its ticket is over.
    */
-  function ticketOf(meta, plan, method = plan.method) {
+  async function ticketOf(meta, plan, signal, method = plan.method) {
     const run = runOfChain(meta.chain);
     if (run !== null) {
       if (run.ticket === null) {
         // Priced once: the price says each step's time too (`priceOfPlans`).
-        const price = priceOfPlans(run.plans);
+        const price = await priceOfPlans(run.plans, { signal });
+        throwIfAborted(signal);
         run.ticket = queue.join({
           key: run, kind: 'action', method: run.method, origin: meta.origin, price,
           steps: run.plans.map((each, at) => ({ method: each.method.id, title: stepTitle(each.method, each.sweep), why: each.why, ms: price.steps[at].ms, reuse: each.reuse })),
         });
-        run.ticket.held.forecast = run.plans.filter(each => !each.reuse);
+        run.ticket.held.forecast = computingPlans(/** @type {import('./resolve.js').MethodPlan[]} */ (run.plans), each => !each.reuse).plans;
       }
       return run.ticket;
     }
-    const price = plan === null ? null : priceOfPlans([plan]);
+    const price = plan === null ? null : await priceOfPlans([plan], { signal });
+    throwIfAborted(signal);
     const steps = [{ method: method.id, title: stepTitle(method, plan?.sweep), why: /** @type {const} */ ('asked'), ms: price?.steps[0].ms ?? null, reuse: false }];
     const held = alone.get(meta);
     if (held !== undefined) {
@@ -1312,10 +1341,10 @@ export function createComputeRun({
    * computer downloads nothing, nor one in this browser whole (its download
    * was asked about before it started).
    */
-  async function askReferenceDownload(plan, lease, confirm) {
+  async function askReferenceDownload(plan, lease, confirm, signal) {
     if (lease.whole || (lease.link()?.latencyMs ?? null) === 0) return;
     const inner = plan.inner ?? [];
-    const bytes = plan.sources.reference.readBytes + (inner.length === 0 ? 0 : priceOfPlans(inner).downloadBytes);
+    const bytes = plan.sources.reference.readBytes + (inner.length === 0 ? 0 : (await priceOfPlans(inner, { signal })).downloadBytes);
     if (bytes > 0) await confirm(`It downloads about ${formatBytes(bytes)} of the reference ${lease.title} into this browser.`);
   }
 
@@ -1375,6 +1404,10 @@ export function createComputeRun({
         const plans = await resolver.runPlans(method, params, { signal, sizing: false });
         const first = plans.slice(0, -1).filter(plan => !plan.reuse);
         if (first.length === 0 || meta.rewrite !== null) return first.map(plan => ({ type: plan.method.action, params: plan.params }));
+        // What it is sized by is never made by a step of its run: sized now where it is here, what its sizes refuse is
+        // refused before anything is made for it. Its turn sizes it again, from the values as they are then (a field's
+        // categories may change while what it needs first is made).
+        sized(time, await resolver.sizedPlan(plans[plans.length - 1], signal, { here: true }));
         // One run: the actions this one needs first prepare on its ticket.
         const run = { meta, signal, method, plans, ticket: null, removeAbort: () => {} };
         runs.add(run);
@@ -1396,11 +1429,11 @@ export function createComputeRun({
         settleScopes();
         // The reference it reads is opened now on the run's ticket (queued first: its row's Stop stops the opening),
         // once its address is the person's to have seen, and held to the end.
-        const lease = reference ? await leaseFor(method, params, ctx, ticketOf(meta, null, method)) : null;
+        const lease = reference ? await leaseFor(method, params, ctx, await ticketOf(meta, null, ctx.signal, method)) : null;
         let plans;
         try {
           plans = await resolver.runPlans(method, params, { signal, asIs: true, reference: lease });
-          if (lease !== null) await askReferenceDownload(plans[plans.length - 1], lease, ctx.confirm);
+          if (lease !== null) await askReferenceDownload(plans[plans.length - 1], lease, ctx.confirm, signal);
         } catch (error) {
           releaseLease(meta);
           throw error;
@@ -1431,11 +1464,12 @@ export function createComputeRun({
         };
       },
 
-      async prepare(planned, { signal, meta }) {
+      async prepare(planned, { signal, meta, waitOnPerson }) {
         if (planned.again) return preparedAgain(planned, meta);
+        let unclaim = () => {};
         const prepared = await (async () => {
           if (planned.shown.every(held => held !== null)) return { results: planned.shown, made: true };
-          const ticket = ticketOf(meta, planned);
+          const ticket = await ticketOf(meta, planned, signal);
           const both = AbortSignal.any([signal, ticket.signal]);
           const time = actionTimes.get(meta) ?? null;
           try {
@@ -1443,6 +1477,8 @@ export function createComputeRun({
             await awaitWithSignal(ticket.turn(), both);
             // Its wait behind other runs is theirs.
             apart(time, turnFrom);
+            // From its turn on, a sign-in its reads meet (the open dataset's, the reference's) is this dispatch's wait.
+            unclaim = claimReads(planned, waitOnPerson);
             const index = stepOf(ticket, planned);
             ticket.passed(index);
             // What it makes on the reference first, in its own place in the queue.
@@ -1461,6 +1497,8 @@ export function createComputeRun({
             releaseLease(meta);
             // Its ticket ends with its dispatch (the events above); a run stopped while it waits has left already.
             throw both.aborted && !isCancellation(error) ? both.reason : error;
+          } finally {
+            unclaim();
           }
         })();
         // A camera gesture under way is recorded only once it settles: it is ended and recorded now, as before a
@@ -1506,8 +1544,8 @@ export function createComputeRun({
         if (asked && prepared.made && !shown) ticketWith(meta)?.offer({ label: 'Show', run: () => showLater(shownResult.id) });
         // The fields its labelings read, one left to Automatic as it resolved: what the data guard holds the run's
         // numbers to once it ran (`agent/bridge/data-guard.js` `SHAPED_INPUTS`).
-        const labelings = method.inputs.filter(input => input.kind === 'labeling')
-          .map(input => shownResult.recipe.inputs.find(read => read.role === input.role)?.key)
+        const labelings = shownResult.recipe.inputs.filter(read => inputOfRole(method, read.role)?.kind === 'labeling')
+          .map(read => read.key)
           .filter(key => typeof key === 'string');
         // What each result it made is: its id, its name, where it was written and its numbers.
         const resultSaid = (plan, result) => ({ result: plan.id, name: plan.name, arrays: arraysOfPlan(plan), ...(result.summary ?? {}) });
@@ -1581,7 +1619,7 @@ export function createComputeRun({
         // Its sizing is part of the making, which the run it is made inside counts as not its own.
         for (const plan of plans) sized(null, plan);
         if (within !== null) return await makePlans(within, plans, within.signal, null);
-        price = priceOfPlans(plans);
+        price = await priceOfPlans(plans, { signal: ticket?.signal ?? null });
         if (typeof heavy === 'function') await heavy({ ms: price.ms, bytes: price.downloadBytes, what: `computes ${method.title} again (${formatCountOf(price.cells, 'cell')})` });
       } catch (error) {
         ticket?.fail(error);
@@ -1652,17 +1690,12 @@ export function createComputeRun({
       for (let at = plans.length - 1; at >= 0; at--) {
         computes[at] = writes[at] !== null || plans.some((later, index) => index > at && computes[index] && Object.values(linkedFeeds(later.feeds)).some(feed => feed.method === at));
       }
-      const chosen = plans.map((plan, at) => ({ plan, at })).filter(({ at }) => computes[at]);
-      const position = new Map(chosen.map(({ at }, index) => [at, index]));
       // A plan not computed here, kept already, is read stored: a feed from it names no plan of the chain.
-      const run = chosen.map(({ plan }) => ({
-        ...plan,
-        feeds: Object.fromEntries(Object.entries(plan.feeds).filter(([, feed]) => position.has(feed.method)).map(([role, feed]) => [role, { ...feed, method: position.get(feed.method) }])),
-      }));
+      const { plans: run, at: chosen } = computingPlans(plans, (_, at) => computes[at]);
       await closeEngine(ticket.held);
       ticket.held.forecast = run;
       for (const [index, plan] of run.entries()) {
-        const { at } = chosen[index];
+        const at = chosen[index];
         if (firstStep !== null) ticket.begin(firstStep + at);
         try {
           await computeAndStore(ticket, plan, writes[at], signal, { store: writes[at] !== null });

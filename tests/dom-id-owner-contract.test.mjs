@@ -149,8 +149,10 @@ test('a minted id holds the reserved separator, and is recognised by it with not
   // No prefix may forge the separator.
   assert.throws(() => createDomId('a--b'), /prefix/);
   assert.throws(() => createDomId('trailing-'), /prefix/);
-  const source = readFileSync(new URL('../assets/js/app/utils/dom-id.js', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /new (?:Set|Map|WeakMap|WeakSet)\b/, 'nothing is kept per minted id');
+  // Recognised by its form, not by a record of what was minted: an id of the
+  // form this page never minted (another page's, or a saved session's) is one.
+  assert.equal(isGeneratedDomId('legend-range--zz9'), true);
+  assert.equal(isGeneratedDomId('legend-range--zz9-trigger'), true);
 });
 
 /** Every file under `dir` whose name ends with one of `extensions`. */

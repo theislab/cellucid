@@ -471,7 +471,7 @@ export const ABUNDANCE_TEST = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it, for a price before this machine has run the program: measured in Chromium at Suo's 561,947 cells (51,395
-  // neighbourhoods by 25 samples) on 8 workers, alone (developer doc 40). The first run's own rates take their place.
+  // neighbourhoods by 25 samples) on 8 workers, alone (developer doc 40, condition enrichment). The first run's own rates take their place.
   rates: {
     shared: { census: 2.7, collect: 127, profiles: 157, trend: 47, fits: 147, test: 4700, ratio: 40 },
     handed: { census: 3.1, collect: 114, profiles: 165, trend: 44, fits: 160, test: 4400, ratio: 40 },

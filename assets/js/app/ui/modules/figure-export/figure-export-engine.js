@@ -46,6 +46,8 @@ import { computeFigureLayout } from './utils/layout.js';
 import { cellsFrameRect01, unionCellsFrames } from './utils/cells-frame.js';
 import { readShownVectorFieldOverlay } from '../../../exports/figure/overlay-fidelity.js';
 import { pagaProvenance } from './components/paga-figure.js';
+import { SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
+import { inkMixOf } from '../../../../rendering/ink/ink-coloring.js';
 
 const LIVE_VIEW_ID = 'live';
 const userNotifiedFailures = new WeakSet();
@@ -159,9 +161,11 @@ function cloneOwnedLegendValue(value, context, seen = new Map()) {
 /**
  * @param {object} renderState - the presented per-view render state
  * @param {boolean} antialias - `viewer.getAntialiasing()`
+ * @param {object|null} ink - the view's density ink (`figureInkOf`), null
+ *   for every other look
  * @param {string} context
  */
-function cloneRenderState(renderState, antialias, context) {
+function cloneRenderState(renderState, antialias, ink, context) {
   if (renderState === null || typeof renderState !== 'object') {
     throw new TypeError(`${context} must be an object.`);
   }
@@ -200,6 +204,7 @@ function cloneRenderState(renderState, antialias, context) {
     fogFar: renderState.fogFar,
     fogNear: renderState.fogNear,
     fov: renderState.fov,
+    ink,
     lightDir: new Float32Array(renderState.lightDir),
     lightingStrength: renderState.lightingStrength,
     modelMatrix: new Float32Array(renderState.modelMatrix),
@@ -213,6 +218,44 @@ function cloneRenderState(renderState, antialias, context) {
     viewMatrix: new Float32Array(renderState.viewMatrix),
     viewportHeight: renderState.viewportHeight,
     viewportWidth: renderState.viewportWidth,
+  };
+}
+
+/**
+ * What a figure of a view draws its density ink with
+ * (`RasterInk`, `utils/webgl-point-rasterizer.js`), as the screen draws it
+ * now: the viewer's strength, the mix the view's coloring inks in
+ * (`inkMixOf`), the colour map and each cell's position on it for the mix
+ * of values (read now, as the screen reads them when it first draws them),
+ * whether no field colours the cells, and the level's sizes the pane drew
+ * with; null when the look is not the ink.
+ *
+ * @param {object} viewer
+ * @param {string} viewId
+ * @param {object} presented - `viewer.getPresentedViewState(viewId)`
+ * @param {number} pointCount
+ */
+function figureInkOf(viewer, viewId, presented, pointCount) {
+  if (!SHADER_QUALITY_TRAITS[presented.renderState.shaderQuality]?.ink) return null;
+  const coloring = viewer.getInkColoring(viewId);
+  const mix = inkMixOf(coloring, viewer.getInkMix(), pointCount);
+  let values = null;
+  if (mix === 'values') {
+    const read = coloring.readValues();
+    if (!(read instanceof Float32Array) || read.length !== pointCount) {
+      throw new TypeError(`Figure export view "${viewId}" published its cells' positions on the colour map for another number of cells.`);
+    }
+    // The figure's own copy: the snapshot owns every array it draws.
+    values = new Float32Array(read);
+  }
+  return {
+    strength: viewer.getInkStrength(),
+    mix,
+    colorMap: mix === 'values' ? coloring.colorMap.map(stop => Array.from(stop)) : null,
+    values,
+    neutral: coloring.field === 'none',
+    sizeMultiplier: presented.lodSizeMultiplier,
+    readSizeMultiplier: presented.pointLayers.readSizeMultiplier,
   };
 }
 
@@ -678,6 +721,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
         renderState: cloneRenderState(
           presented.renderState,
           grantedAntialiasing,
+          figureInkOf(viewer, vid, presented, pointCount),
           `Figure export render state for "${vid}"`
         ),
         cameraState: cloneCameraState(
@@ -714,8 +758,9 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
   /**
    * The vector field each view shows, as a figure draws it
    * (`components/vector-field-figure.js`): the field the overlay shows, for
-   * every view whose embedding it is bound to, with the overlay's color
-   * scheme. A view of another embedding draws none, as on screen.
+   * every view the screen draws it in (`viewer.isVectorFieldDrawnIn`), with
+   * the overlay's color scheme. A view of another embedding, or one whose
+   * draw failed, draws none, as on screen.
    *
    * @param {string[]} viewIds
    * @param {AbortSignal} signal
@@ -732,7 +777,8 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     const manager = state.getVectorFieldManager();
     for (const vid of viewIds) {
       const layoutKey = state.getViewLayoutKey(vid);
-      if (!field.layoutKeys.includes(layoutKey)) continue;
+      // A view the screen draws no field in draws none: another embedding, or a draw that failed.
+      if (!field.layoutKeys.includes(layoutKey) || !viewer.isVectorFieldDrawnIn(vid)) continue;
       const data = await awaitFigureExportAbortable(signal, manager.loadField(field.id, layoutKey));
       throwIfFigureExportAborted(signal);
       const transform = state.dimensionManager.getNormTransform(layoutKey);

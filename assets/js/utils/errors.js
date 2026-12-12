@@ -84,7 +84,26 @@ export function isInternalFailure(error) {
   return error instanceof TypeError || INTERNAL_NAMES.includes(error?.name);
 }
 
-const INTERNAL_NAMES = ['TypeError', 'ReferenceError', 'SyntaxError', 'HistoryModelError', 'InternalError'];
+const INTERNAL_NAMES = ['TypeError', 'ReferenceError', 'SyntaxError', 'HistoryModelError', 'InternalError', 'ContractError'];
+
+/**
+ * A check of the code's own contracts that names the rule broken: a method,
+ * its options, its kernel, an action's schema or a run laid out against their
+ * declaration. Its words are for the author; its `code` names the rule, the
+ * same whatever the words, and is what a test of the rule asserts. A
+ * `TypeError`, as every such check is (`isInternalFailure`).
+ */
+export class ContractError extends TypeError {
+  /**
+   * @param {string} code - The rule broken: lowercase words joined by hyphens, one per rule
+   * @param {string} message
+   */
+  constructor(code, message) {
+    super(message);
+    this.name = 'ContractError';
+    this.code = code;
+  }
+}
 
 /**
  * A failure of the code's own (a broken invariant, a GPU object the code

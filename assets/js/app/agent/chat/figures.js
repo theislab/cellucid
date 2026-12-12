@@ -242,6 +242,7 @@ function viewIndexOf(name, views) {
 export async function figureStateNow(history, kind, params) {
   const { domains, parts } = FIGURE_KINDS[kind];
   const hashes = history.shownHashes();
+  /** @type {Record<string, string>} */
   const state = {};
   for (const domain of domains) {
     if (hashes[domain] === undefined) continue;

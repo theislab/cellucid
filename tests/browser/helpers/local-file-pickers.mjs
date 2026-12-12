@@ -9,7 +9,8 @@
  * reload). Leave to read it is the browser's to give: granted for what was
  * picked in this page, else asked for in a click and granted; each request
  * is recorded with whether the page had the click's user activation then
- * (`window.__reopenAsked`).
+ * (`window.__reopenAsked`), and what each pick asked the picker for
+ * (`window.__pickerAsked`: its options).
  */
 import { expect } from './test.mjs';
 import { openCollapsedPanels } from './panels.mjs';
@@ -25,7 +26,10 @@ export async function answerPickers(page, fixture) {
   await page.addInitScript(({ name, url }) => {
     const asked = window.__reopenAsked = [];
     let granted = false;
-    window.showOpenFilePicker = async () => {
+    // What the page asked the picker for, as the browser gets it.
+    window.__pickerAsked = [];
+    window.showOpenFilePicker = async options => {
+      window.__pickerAsked.push(JSON.parse(JSON.stringify(options ?? null)));
       const root = await navigator.storage.getDirectory();
       const handle = await root.getFileHandle(name, { create: true });
       if ((await handle.getFile()).size === 0) {

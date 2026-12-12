@@ -13,6 +13,9 @@
  *    no warning.
  * 3. The velocity vector field. Connectivity edges block the export; the
  *    velocity overlay, which is equally a data layer, is drawn.
+ * 4. The density ink. PNG and Hybrid draw it through the screen's passes; the
+ *    SVG strategies that write circles are blocked before anything renders,
+ *    and the payload that would ask one to is refused.
  *
  * Every assertion here is written against produced markup, recorded Canvas2D
  * draw calls, the real viewer's GL calls (`helpers/viewer-in-node.mjs`) or the
@@ -52,6 +55,7 @@ import {
 import {
   resolveFigureInk,
 } from '../assets/js/app/ui/modules/figure-export/utils/figure-ink.js';
+import { buildInkFidelityWarnings } from '../assets/js/app/exports/figure/ink-fidelity.js';
 import {
   renderFigureToSvgBlob,
 } from '../assets/js/app/ui/modules/figure-export/renderers/svg-renderer.js';
@@ -796,6 +800,56 @@ test('a shown vector field and PAGA graph are drawn, not blocked; the edges stil
     () => buildOverlayFidelityWarnings({ documentRef: off, connectivityVisible: null }),
     /exact connectivity visibility boolean/
   );
+});
+
+// ---------------------------------------------------------------------------
+// The density ink is drawn where a figure can draw it, and blocked where not
+// ---------------------------------------------------------------------------
+
+test('a figure in density ink is drawn as PNG and Hybrid, blocked as circles, and its payload carries the ink exactly', () => {
+  for (const strategy of ['full-vector', 'optimized-vector']) {
+    const [blocker, ...rest] = buildInkFidelityWarnings({ shaderQuality: 'ink', strategy });
+    assert.deepEqual(rest, [], strategy);
+    assert.match(blocker.title, /Density ink/);
+    assert.match(blocker.detail, /Hybrid/);
+    assert.deepEqual(buildInkFidelityWarnings({ shaderQuality: 'full', strategy }), [], `full, ${strategy}`);
+  }
+  for (const strategy of ['hybrid', null]) {
+    assert.deepEqual(buildInkFidelityWarnings({ shaderQuality: 'ink', strategy }), [], String(strategy));
+  }
+
+  const values = Float32Array.from([0.25, 0.75]);
+  const ink = {
+    colorMap: [[0, 0, 0.5], [1, 1, 0]],
+    mix: 'values',
+    neutral: false,
+    readSizeMultiplier: 1,
+    sizeMultiplier: 1,
+    strength: 1,
+    values,
+  };
+  const inInk = (strategy, look = ink) => {
+    const payload = gridPayload({ referenceGrid: null, strategy });
+    payload.views[0].renderState.shaderQuality = 'ink';
+    payload.views[0].renderState.ink = look;
+    return payload;
+  };
+  const hybrid = inInk('hybrid');
+  assert.equal(assertFigureExportPayload(hybrid), hybrid);
+  const colours = inInk('hybrid', { ...ink, mix: 'colors', colorMap: null, values: null });
+  assert.equal(assertFigureExportPayload(colours), colours);
+  for (const strategy of ['full-vector', 'optimized-vector']) {
+    assert.throws(() => assertFigureExportPayload(inInk(strategy)), /choose Hybrid, or PNG/, strategy);
+  }
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, values: new Float32Array(3) })), /values/);
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, mix: 'colors' })), /mix of values/);
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, strength: -1 })), RangeError);
+  const { neutral: _neutral, ...missing } = ink;
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', missing)), /neutral/);
+  // Any other look carries no ink.
+  const full = gridPayload({ referenceGrid: null, strategy: 'hybrid' });
+  full.views[0].renderState.ink = ink;
+  assert.throws(() => assertFigureExportPayload(full), /must be null for the full look/);
 });
 
 // ---------------------------------------------------------------------------

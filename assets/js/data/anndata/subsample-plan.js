@@ -841,7 +841,7 @@ export async function matrixPassCost(root, nRows, { expression = 'X', rowPointer
  * added: that thread also takes in every response, so where the link is
  * fast the writes are time the traversal waits for, and where it is slow
  * they fill its waits and the price is high by them at most (measured:
- * 40_decisions_compute.md). The one cost model the price of a pass is made
+ * developer doc 40, the matrix pass). The one cost model the price of a pass is made
  * of, beside the gene reads' (`geneReadMs`). A traversal of a matrix this
  * reader has traversed the same way (fetching, or reading this machine's
  * bytes) takes what that one took an entry (`readNs`, measured from asking

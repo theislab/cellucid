@@ -21,7 +21,7 @@ import {
   HISTORY_MODEL_PATH,
   renderHistoryModel,
 } from '../scripts/generate-history-model.mjs';
-import { historyModelDocument, validateRecord } from '../assets/js/app/history/model.js';
+import { historyModelDocument, sameNumbers, validateRecord } from '../assets/js/app/history/model.js';
 import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 
 const REGENERATE = 'Run node scripts/generate-history-model.mjs (it writes the three copies) '
@@ -64,4 +64,22 @@ test('a cell order is over a stored embedding, or over the obs names with neithe
   validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: null, digest }));
   assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: 2, digest })), /cellOrder names an embedding and its dimension, or neither/);
   assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: null, digest })), /or neither/);
+});
+
+test('two lists of numbers are the same at any width of one kind, as the document\'s examples say', () => {
+  const ARRAYS = {
+    float32: Float32Array, float64: Float64Array, int8: Int8Array, uint8: Uint8Array, int16: Int16Array,
+    uint16: Uint16Array, int32: Int32Array, uint32: Uint32Array, int64: BigInt64Array, uint64: BigUint64Array,
+  };
+  const array = ({ dtype, values }) => {
+    const read = values.map(value => (value === 'NaN' ? Number.NaN : value));
+    return ARRAYS[dtype].from(read, ARRAYS[dtype] === BigInt64Array || ARRAYS[dtype] === BigUint64Array ? BigInt : Number);
+  };
+  const { examples } = JSON.parse(readFileSync(HISTORY_MODEL_PATH, 'utf8'))['x-sameNumbers'];
+  assert.ok(examples.length > 0);
+  assert.deepEqual(new Set(examples.flatMap(([a, b]) => [a.dtype, b.dtype])), new Set(Object.keys(ARRAYS)), 'every width of each kind');
+  for (const [a, b, same] of examples) {
+    assert.equal(sameNumbers(array(a), array(b)), same, `${a.dtype} ${JSON.stringify(a.values)} and ${b.dtype} ${JSON.stringify(b.values)}`);
+    assert.equal(sameNumbers(array(b), array(a)), same, 'either way round');
+  }
 });

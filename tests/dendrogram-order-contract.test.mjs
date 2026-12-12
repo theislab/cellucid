@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { readDendrogram } from '../assets/js/data/anndata/dendrogram-record.js';
 import { dendrogramOrderFact, dendrogramOrderOf, groupingOfField } from '../assets/js/app/analysis/shared/dendrogram-order.js';
-import { DotplotUI, dotplotPlotData } from '../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js';
+import { DotplotUI, dotplotGroupOrder } from '../assets/js/app/analysis/ui/analysis-types/dotplot-ui.js';
 import { ClusteringEngine } from '../assets/js/app/analysis/genes-panel/clustering-engine.js';
 import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
@@ -197,22 +197,26 @@ test('of a column, the dendrogram the person computed last is taken, else scanpy
 });
 
 test('a record that cannot be read or drawn orders nothing and says why; a stopped read stops', async () => {
-  const problemOf = async value => {
+  // Each defect said by its key beside the words, and the words naming the record.
+  const defectOf = async value => {
     const decided = await dendrogramOrderOf(groupingOf(cellType()), [0, 1, 2, 3], { readUns: plantedReader({ '': { dendrogram_cell_type: value } }).readUns, computed: null });
     assert.equal(decided.reason, 'unreadable');
-    return decided.problem;
+    assert.ok(decided.problem.includes('dendrogram_cell_type'), decided.problem);
+    return decided.defect;
   };
-  assert.match(await problemOf({ $array: Float64Array.of(1), shape: [1] }), /no record of a dendrogram/);
-  assert.match(await problemOf(scanpyValue({ groupby: ['cell_type', 'batch'] })), /several columns/);
-  assert.match(await problemOf(scanpyValue({ leaves: [0, 3, 3, 2] })), /not each of the 4 places once/);
-  assert.match(await problemOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 1, 2, 0.8, 2] })), /is 2 × 4, not 3 × 4/);
-  assert.match(await problemOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 0, 2, 0.8, 2, 4, 5, 1.5, 4] })), /joins the group 0 twice/);
-  assert.match(await problemOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 1, 2, NaN, 2, 4, 5, 1.5, 4] })), /height NaN/);
-  assert.match(await problemOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 1, 2, 0.8, 3, 4, 5, 1.5, 4] })), /holds 3 groups where its two branches hold 2/);
+  assert.equal(await defectOf({ $array: Float64Array.of(1), shape: [1] }), 'not-a-record');
+  assert.equal(await defectOf(scanpyValue({ groupby: ['cell_type', 'batch'] })), 'groupby');
+  assert.equal(await defectOf(scanpyValue({ leaves: [0, 3, 3, 2] })), 'leaf-places');
+  assert.equal(await defectOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 1, 2, 0.8, 2] })), 'linkage-shape');
+  assert.equal(await defectOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 0, 2, 0.8, 2, 4, 5, 1.5, 4] })), 'linkage-twice');
+  assert.equal(await defectOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 1, 2, NaN, 2, 4, 5, 1.5, 4] })), 'linkage-height');
+  assert.equal(await defectOf(scanpyValue({ linkage: [0, 3, 0.4, 2, 1, 2, 0.8, 3, 4, 5, 1.5, 4] })), 'linkage-size');
   // Leaves that are not the linkage's order: its tree would cross them.
-  assert.match(await problemOf(scanpyValue({ leaves: [3, 0, 1, 2] })), /not the order of its linkage's leaves/);
+  assert.equal(await defectOf(scanpyValue({ leaves: [3, 0, 1, 2] })), 'leaf-order');
   const failing = { readUns: async () => { throw new Error('The store is gone.'); }, computed: null };
-  assert.match((await dendrogramOrderOf(groupingOf(cellType()), [0, 1], failing)).problem, /could not be read: The store is gone/);
+  const unread = await dendrogramOrderOf(groupingOf(cellType()), [0, 1], failing);
+  assert.equal(unread.defect, 'unread');
+  assert.ok(unread.problem.includes('The store is gone.'), 'the store\'s own words are kept');
   const stopped = new AbortController();
   stopped.abort();
   const cancelled = { readUns: async () => { throw Object.assign(new Error('stopped'), { name: 'AbortError' }); }, computed: null, signal: stopped.signal };
@@ -258,7 +262,7 @@ test('the dot plot orders its groups by the dendrogram and says so, or says why 
   assert.deepEqual((await ui._rebuildForDisplay({ ...DISPLAY, groupOrder: 'field' })).data.groups, ['B', 'T', 'NK', 'Mono']);
   assert.equal(reader.reads.length, reads);
   // Its categories merged since: the groups are clustered by the genes' means, as without one, and the line says why.
-  const clustered = dotplotPlotData(summary, DISPLAY, 20, null).groups;
+  const clustered = (await dotplotGroupOrder(summary, DISPLAY, null)).map(group => summary.groups[group]);
   summary.grouping = groupingOf({ key: 'cell_type (merged)', categories: ['B', 'T + NK', 'Mono'], _sourceField: { sourceKey: 'cell_type' } });
   summary.groupCategories = [0, 1, 1, 2];
   const fallen = await ui._rebuildForDisplay(DISPLAY);

@@ -19,7 +19,9 @@
  */
 import { Worker } from 'node:worker_threads';
 
+import { heldOutputsAt, planChain } from '../../assets/js/numerics/engine/chain.js';
 import { runGang } from '../../assets/js/numerics/engine/gang.js';
+import { heldOfChain } from '../../assets/js/numerics/engine/held.js';
 import { fillStream, openSender, placePiece, receiveArray, sendArray, streamWireOf } from '../../assets/js/numerics/engine/handoff.js';
 import { STREAM_SLOTS, inputLengthsOf, splitInputs } from '../../assets/js/numerics/engine/inline.js';
 import { layoutOf } from '../../assets/js/numerics/engine/layout.js';
@@ -64,7 +66,7 @@ export function installToyPoolWorkers(t, watch = {}, { grantsBelow = null, clock
  *
  * @param {number} size
  * @param {{member?: URL}} [options]
- * @returns {{ends: Array<{run: Function, pass: Function}>, restart: (reason: unknown) => Promise<void>, restarts: () => number, passed: () => {messages: number, bytes: number, longest: number, kept: number}, takePassedKinds: () => Map<string, number>, takeArrays: () => Array<{member: number, made: number, sent: number, kept: number[], allocated: number}>, inFlight: () => {now: number, most: number}, fromNowInFlight: () => void, holdTo: (slot: number, stops: Array<(message: Object) => boolean>, keeps?: (message: Object) => boolean) => Promise<number[]>, close: () => Promise<void>}}
+ * @returns {{ends: Array<{run: Function, pass: Function}>, restart: (reason: unknown) => Promise<void>, restarts: () => number, passed: () => {messages: number, bytes: number, longest: number, kept: number}, takePassedKinds: () => Map<string, number>, takeArrays: () => Array<{member: number, made: number, sent: number, kept: number[], allocated: number}>, inFlight: () => {now: number, most: number}, fedInFlight: () => {now: number, most: number}, fromNowInFlight: () => void, holdTo: (slot: number, stops: Array<(message: Object) => boolean>, keeps?: (message: Object) => boolean) => Promise<number[]>, close: () => Promise<void>}}
  *   `ends`: one a thread (`runGang`'s); `restart`: ends every thread, rejects
  *   their pending runs with `reason` and starts new ones; `restarts`: how
  *   often that happened; `passed`: what this thread passed on between members
@@ -77,7 +79,8 @@ export function installToyPoolWorkers(t, watch = {}, { grantsBelow = null, clock
  *   allocated over the run); `inFlight`: the
  *   bytes of the pieces members made of their writes that the last member
  *   they go to has not been passed yet, now and at most since the gang
- *   started (`fromNowInFlight`: from now), a fold's tiles among them; `holdTo(slot, stops, keeps)`: keeps what is passed on to
+ *   started (`fromNowInFlight`: from now), a fold's tiles among them; `fedInFlight`: so for the pieces of inputs
+ *   between members (down the gang from member 0, or a window of entries held by rows to the member it is for); `holdTo(slot, stops, keeps)`: keeps what is passed on to
  *   member `slot` (of it, what meets `keeps`, every message unless given) until a message for it meets the first of
  *   `stops`, then passes on what it kept, in order, and keeps again until the next stop, and so on; answers the bytes in
  *   flight at each stop
@@ -94,6 +97,18 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
   /** The members of the run under way: a writer's piece reaches the member before it last. */
   let members = size;
   const inFlight = { now: 0, most: 0 };
+  /**
+   * The pieces of inputs on their way between members: an input member 0 sends down the gang (`feed`: in flight until
+   * the last member has copied it) and a window of entries held by rows (`held`: until the member it is for has). A
+   * member's thread says so of each piece it has taken (`landed`), in the order it was passed them.
+   */
+  const fedInFlight = { now: 0, most: 0 };
+  /** By slot: the bytes each piece of an input passed to it lands, in the order passed (0 where it passes it on). */
+  const landing = [];
+  const isFedPiece = message => message?.values !== undefined && (message.feed !== undefined || message.held !== undefined);
+  const fedBytes = message => (isFedPiece(message) ? message.values.byteLength + (message.rows?.byteLength ?? 0) : 0);
+  const fedMade = (from, message) => (message.feed !== undefined ? from === 0 : true);
+  const fedLast = (slot, message) => (message.feed !== undefined ? slot === members - 1 : true);
   /** By slot: what is kept for it, and the stops still to meet. */
   const holds = new Map();
   /**
@@ -108,9 +123,14 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
   const pending = new Map();
   /** What each member a watching member module runs (`node-gang-watched-worker.mjs`) answered of the buffers it made. */
   const arrays = [];
-  const spawn = () => {
+  const spawn = slot => {
     const worker = new Worker(member);
-    worker.on('message', ({ id, event, result, error }) => {
+    landing[slot] = [];
+    worker.on('message', ({ id, event, result, error, landed }) => {
+      if (landed === true) {
+        fedInFlight.now -= landing[slot].shift() ?? 0;
+        return;
+      }
       const run = pending.get(id);
       if (run === undefined) return;
       if (event !== undefined) {
@@ -124,7 +144,7 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
     });
     return worker;
   };
-  const workers = Array.from({ length: size }, spawn);
+  const workers = Array.from({ length: size }, (_, slot) => spawn(slot));
   const endAll = async reason => {
     await Promise.all(workers.map(worker => worker.terminate()));
     for (const run of pending.values()) run.reject(reason);
@@ -151,8 +171,14 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
           inFlight.now += bytes;
           inFlight.most = Math.max(inFlight.most, inFlight.now);
         }
+        const fed = fedBytes(message.message);
+        if (fed > 0 && fedMade(message.from, message.message)) {
+          fedInFlight.now += fed;
+          fedInFlight.most = Math.max(fedInFlight.most, fedInFlight.now);
+        }
         const deliver = () => {
           if (bytes > 0 && isLast(slot, message.message)) inFlight.now -= bytes;
+          if (isFedPiece(message.message)) landing[slot].push(fedLast(slot, message.message) ? fed : 0);
           workers[slot].postMessage({ pass: message }, transfer);
           passed.messages++;
           const kind = `${message.message?.seq ?? '-'} ${kindOf(message.message)}`;
@@ -180,12 +206,14 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
     async restart(reason) {
       restarted++;
       await endAll(reason);
-      for (let slot = 0; slot < size; slot++) workers[slot] = spawn();
+      for (let slot = 0; slot < size; slot++) workers[slot] = spawn(slot);
     },
     restarts: () => restarted,
     inFlight: () => ({ ...inFlight }),
+    fedInFlight: () => ({ ...fedInFlight }),
     fromNowInFlight() {
       inFlight.most = inFlight.now;
+      fedInFlight.most = fedInFlight.now;
     },
     holdTo(slot, stops, keeps = () => true) {
       if (holds.has(slot)) throw new Error(`Member ${slot}'s messages are kept already.`);
@@ -240,7 +268,9 @@ export async function runOnGang(gang, program, {
   const kind = { memory: program.wasm || wide, wide };
   const shared = transport === 'shared';
   const written = outputStreamsOf(program, specs, streams);
-  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared, Object.fromEntries(Object.keys(written).map(name => [name, isResident(streams[name], slots)])));
+  // As a chain of one plans it: handed over, its inputs held by rows lie outside the arenas (`held.js`).
+  const [byRows] = heldOfChain([{ program, S, specs, links: {}, members }], !shared);
+  const layout = layoutOf(specs, scratchSlotsOf(program, S, specs, shared ? members : 1), streamSlots, shared, Object.fromEntries(Object.keys(written).map(name => [name, isResident(streams[name], slots)])), { handed: !shared, members, held: byRows });
   // As the page does: a stream's fill stops the run when it fails, and is stopped, and waited for, once the run is over.
   const stop = new AbortController();
   const unlink = onAbort(signal, () => stop.abort(abortReason(signal)));
@@ -310,4 +340,66 @@ export async function runOnGang(gang, program, {
   } finally {
     for (const port of held) port.close();
   }
+}
+
+let nextChain = 1;
+
+/**
+ * Run a chain of steps (`chain.js` `StepRequest`s, without streams) on the
+ * first threads of `gang`, as the page runs one (`app/worker-pool/kernel-run.js`):
+ * planned once, each step a run of the same chain in the arenas the members
+ * keep, its inputs that are not linked fed over ports and the outputs
+ * `reads` names read over theirs before the next step starts.
+ *
+ * @param {ReturnType<typeof startNodeGang>} gang
+ * @param {ReadonlyArray<Object>} steps
+ * @param {{transport: 'shared'|'handed', workers: number, inputs?: ReadonlyArray<Record<string, any>>, reads?: ReadonlyArray<ReadonlyArray<string>>, before?: (at: number) => void, after?: (at: number) => void}} how -
+ *   `inputs`: by step, the arrays of its inputs that are not linked; `reads`: by step, the outputs read once it has
+ *   run; `before` and `after`: told as each step starts and once it has run
+ * @returns {Promise<{plan: ReturnType<typeof planChain>, summaries: Array<Record<string, number>>, outputs: Array<Record<string, any>>, held: Array<Object>}>}
+ */
+export async function runChainOnGang(gang, steps, { transport, workers, inputs = [], reads = [], before = () => {}, after = () => {} }) {
+  const plan = planChain(steps, { transport, workers });
+  const chain = `node-chain:${nextChain++}`;
+  const summaries = [];
+  const outputs = [];
+  const held = [];
+  for (let at = 0; at < plan.steps.length; at++) {
+    const step = plan.steps[at];
+    const ports = [];
+    const feeds = {};
+    const drains = {};
+    const received = [];
+    for (const spec of Object.values(step.specs)) {
+      if (spec.role === 'input' && !Object.hasOwn(step.links, spec.name)) {
+        const channel = new MessageChannel();
+        ports.push(channel.port1);
+        feeds[spec.name] = channel.port2;
+        sendArray(channel.port1, inputs[at]?.[spec.name] ?? new spec.Type(0), { row: spec.row }).catch(() => {});
+      } else if (spec.role === 'output') {
+        const channel = new MessageChannel();
+        ports.push(channel.port1);
+        drains[spec.name] = channel.port2;
+        if ((reads[at] ?? []).includes(spec.name)) {
+          const whole = new spec.Type(spec.length);
+          received.push(receiveArray(channel.port1, piece => placePiece(whole, piece, spec.row)).then(length => [spec.name, whole.slice(0, length)]));
+        }
+      }
+    }
+    before(at);
+    try {
+      const answer = await runGang(step.program, {
+        params: step.params, S: step.S, layout: step.layout, ends: gang.ends.slice(0, step.members), transport, restart: gang.restart, zero: at > 0,
+        kind: { memory: plan.memory, wide: plan.wide }, chain, step: at, streams: step.streams,
+        feeds, links: Object.keys(step.links), drains, keep: heldOutputsAt(plan.steps, at),
+      });
+      after(at);
+      summaries.push(answer.summary);
+      held.push(answer.held);
+      outputs.push(Object.fromEntries(await Promise.all(received)));
+    } finally {
+      for (const port of ports) port.close();
+    }
+  }
+  return { plan, summaries, outputs, held };
 }

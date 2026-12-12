@@ -26,11 +26,11 @@ drawn with two seeds:
   of the method's numbers: those are held by Compute's validation against
   scanpy (``scripts/generate-ingest-reference.py``).
 
-Runs where ``scripts/generate-ingest-reference.py`` runs, the dataset
-builder's environment (``.environments/datasets``: scanpy 1.11.5, umap-learn
-0.5.12, pynndescent 0.6.0; scanpy's ``Ingest`` builds its search forest from
-an index the references' pynndescent 0.7.0 leaves unsized). Offline; nothing
-at test time imports it. From the repository root::
+Runs where ``scripts/generate-ingest-reference.py`` runs, the reference
+environment (``.environments/compute-references``, built from
+``scripts/compute-references.lock``: scanpy 1.11.5, umap-learn 0.5.12,
+pynndescent 0.6.0). Offline; nothing at test time imports it. From the
+repository root::
 
     python scripts/generate-reference-fixtures.py          # write
     python scripts/generate-reference-fixtures.py --check  # compare, write nothing

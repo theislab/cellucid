@@ -13,7 +13,8 @@
  */
 import path from 'node:path';
 
-import { expect } from './test.mjs';
+import { SUO_TAG } from '../../../scripts/test-suites.mjs';
+import { expect, test } from './test.mjs';
 import { act } from './compute-rows.mjs';
 import { DATASETS, SAMPLES, serveDatasets } from './datasets-host.mjs';
 import { waitForPageAtRest, whenActionsDone } from './dataset-ready.mjs';
@@ -30,8 +31,19 @@ export const SUO_STORE = path.join(DATASETS, SAMPLES.suo);
 /** How long Suo's opening, or raising its share to every cell, may take on a loaded machine. */
 const OPENING_MS = 240_000;
 
+/**
+ * A test that opens Suo says so by its tag (`SUO_TAG`): CI runs those tests in a part of their own, for their
+ * minutes of computing, and picks them by the tag.
+ */
+function saidAtSuo() {
+  expect(test.info().tags, `a test that opens Suo is tagged ${SUO_TAG}`).toContain(SUO_TAG);
+}
+
 /** The datasets' host with Suo's store held in memory; the caller stops it (`stopServing`). */
-export const serveSuo = () => serveDatasets({ held: [SAMPLES.suo] });
+export function serveSuo() {
+  saidAtSuo();
+  return serveDatasets({ held: [SAMPLES.suo] });
+}
 
 /** Stop a host `serveSuo` (or `serveDatasets`) started, its open connections with it. */
 export async function stopServing(server) {
@@ -91,13 +103,14 @@ export async function openSuo(page, server, { context = null, isolated = null, d
 
 /**
  * Suo opened from a folder of this computer, Open… › Folder…, as a person
- * opens it: the folder's picker answers with it (`helpers/private-folder.mjs`
+ * opens it: the folder's picker answers with it (`helpers/private-folder-page.mjs`
  * `answerFolderPicker`, its files written there by `writeFolder`). Every cell
  * of it, at rest, its panels open.
  *
  * @param {import('@playwright/test').Page} page
  */
 export async function openSuoFolder(page) {
+  saidAtSuo();
   await openCollapsedPanels(page);
   // A dataset open already may be Suo by its link: the folder's is the next one the page opens.
   const before = await page.evaluate(() => window._cellucidState?.getDatasetGeneration() ?? -1);

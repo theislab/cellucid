@@ -7,6 +7,7 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
+import { basisName } from '../../../data/data-mapping.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { LAYOUT_STARTS } from '../kernels/layout-start.js';
 import { UMAP_KERNEL } from '../kernels/umap.js';
@@ -23,9 +24,6 @@ import { GRAPH_INPUT, SEED_OPTION, graphOption } from './shared.js';
  * dimensions never takes the place of one in two.
  */
 const USUAL_NAMES = Object.freeze({ 2: 'X_umap', 3: 'X_umap_3d' });
-
-/** The prefix scanpy gives the usual embedding's key and leaves off its `uns` record's (`X_umap`, `umap`). */
-const EMBEDDING_PREFIX = 'X_';
 
 export const UMAP = defineMethod({
   id: 'umap',
@@ -79,7 +77,7 @@ export const UMAP = defineMethod({
     form: 'named',
     base: params => USUAL_NAMES[params.n_components],
     // scanpy's keys: a name the person gave is the key of both; the usual name's record leaves the prefix off.
-    keys: (base, given) => ({ embedding: base, umap: given || !base.startsWith(EMBEDDING_PREFIX) ? base : base.slice(EMBEDDING_PREFIX.length) }),
+    keys: (base, given) => ({ embedding: base, umap: given ? base : basisName(base) }),
   },
   version: 2,
   upgrade: {
@@ -126,11 +124,24 @@ export const UMAP = defineMethod({
   ],
   differsFromReference: [
     'The layout starts from the principal components of the latent space the graph was made from unless another start is asked, not from a spectral layout of the graph (scanpy\'s default, init_pos="spectral").',
-    'A spectral start lays each connected part of the graph out on its own and places it where the latent\'s principal components put its cells, at their size (along an axis the latent has no component for, about its centre and as deep as the part\'s widest axis); umap-learn places the parts by a spectral layout of their centres. Its eigenvectors are computed by Cellucid\'s own block solver with a fixed number of products, not by ARPACK, and no noise is added to them.',
+    'A spectral start lays each connected part of the graph out on its own and places it where the latent\'s principal components put its cells, at their size (along an axis the latent has no component for, by its columns or by the directions its cells spread along, about its centre and as deep as the part\'s widest axis); umap-learn places the parts by a spectral layout of their centres. Its eigenvectors are computed by Cellucid\'s own block solver with a fixed number of products, not by ARPACK, and no noise is added to them.',
     'A PAGA start in 3 dimensions lays the groups out in 3 dimensions from PAGA\'s connectivities (scanpy\'s PAGA start is 2-dimensional), and one from a PAGA that was never laid out lays its groups out first, where scanpy needs sc.pl.paga to have laid them out; the draws that spread a group\'s cells are Cellucid\'s, and a cell of no group starts at the middle of the groups.',
+    'A PCA start in more dimensions than the latent\'s cells spread along (its rank: spatial coordinates stored as x, y and 0) is refused, as one of more dimensions than the latent has columns is; umap-learn adds noise of 0.0001 to its start, which spreads such a layout along the missing axis by chance.',
     'It runs 300 epochs at every size unless told otherwise; umap-learn runs 500 for small datasets and 200 for large ones.',
     'Each epoch moves every cell from the positions the epoch before left, and a cell is pushed by exactly the number of negative samples: the result is the same in every browser and on any number of cores, where umap-learn\'s depends on the order its threads run in.',
     'A layout in 3 dimensions is written as X_umap_3d, so it never replaces the one in 2; scanpy writes both as X_umap.',
     'A cell whose latent row holds a value that is not finite gets no position (a row of NaN).',
   ],
 });
+
+/**
+ * The records a UMAP placed on the embedding `key` keeps its curve in
+ * (`uns[record]['params']`, its `a` and `b`), by the method's keys rule
+ * (`name.keys`): the usual name's first (`X_umap` and `umap`, `X_umap_3d`
+ * and `umap_3d`), then a given name's (the embedding's own key); one where
+ * the two agree.
+ *
+ * @param {string} key - An obsm key
+ * @returns {string[]}
+ */
+export const umapRecordKeys = key => [...new Set([false, true].map(given => UMAP.name.keys(key, given).umap))];

@@ -25,7 +25,9 @@ class RecordingOffscreenCanvas {
   getContext(kind, attributes) {
     if (kind !== 'webgl2') return null;
     if (this._context === undefined) {
-      this._context = createFakeWebGl2(this);
+      // A WebGL2 that sums into float32 targets, as every engine's does:
+      // the density ink's passes need it.
+      this._context = createFakeWebGl2(this, { extensions: ['EXT_color_buffer_float', 'EXT_float_blend'] });
       this._context.attributes = attributes;
       rasterContexts.push(this._context);
     }

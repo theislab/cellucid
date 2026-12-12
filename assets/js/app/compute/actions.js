@@ -48,16 +48,16 @@ import { readHandoff } from '../../numerics/engine/handoff.js';
 import { geneNamesColumn, labelingCandidates } from './candidates.js';
 import { indexOf } from './computed-value.js';
 import { DIAGNOSTIC_BUILDERS, diagnosticFileName, diagnosticOf, diagnosticsOf, rankedGenes, tableBy } from './diagnostics.js';
-import { TARGET_SUM, outputsOf, referenceName, referenceOf, resolvedParams, withheldParams } from './methods/define-method.js';
+import { TARGET_SUM, inputOfRole, outputsOf, referenceName, referenceOf, resolvedParams, withheldParams } from './methods/define-method.js';
 import { recipeRows } from './describe.js';
 import { createLanding, dispatchShowAction } from './landing.js';
-import { METHODS, citeLines, methodOf, optionAnswers, resultMethodOf } from './methods/index.js';
+import { METHODS, citeLines, methodOf, optionAnswers, resultGroups, resultMethodOf } from './methods/index.js';
 import { inputsRead } from './methods/lines.js';
 import { landingKindOf, landingMs, priceRun as priceOf } from './price.js';
 import { createComputeQueue } from './queue.js';
 import { createPushes } from './pushes.js';
 import { createResolver } from './resolve.js';
-import { createResultReads, resultName } from './results.js';
+import { VALUES_REFUSALS, createResultReads, resultName } from './results.js';
 import { createComputeRun } from './run.js';
 import { createComputeSearch } from './search.js';
 import { referenceResultsOf } from './refs.js';
@@ -268,7 +268,7 @@ export function installCompute({
   removers.push(actions.provide('compute.make', async ({ result: name }, { signal, heavy, confirm, confirmLink }) => {
     const row = reads.row(name);
     if (computed.statusOf(row.id)?.made === true) {
-      throw new ActionRefused(`${quoteName(row.result)} is already made: its values are in this browser.`, { code: 'already-made', type: 'compute.make' });
+      throw new ActionRefused(`${quoteName(row.result)} is already made: its values are in this browser.`, { code: VALUES_REFUSALS.alreadyMade, type: 'compute.make' });
     }
     const started = performance.now();
     await computed.make(row.id, { signal, heavy, ...makingAsks({ confirm, confirmLink }) });
@@ -354,7 +354,7 @@ export function installCompute({
       read: role => readRole(result, method, role, signal),
       readInput: async role => {
         const input = result.recipe.inputs.find(each => each.role === role);
-        const kind = method.inputs.find(each => each.role === role)?.kind;
+        const kind = inputOfRole(method, role)?.kind;
         if (input === undefined || input.key === null) return null;
         // A root's field is read as the labeling it is: the root's category among its categories.
         if (kind === 'labeling' || kind === 'cell') {
@@ -389,13 +389,6 @@ export function installCompute({
     if (found === undefined) throw new RangeError(`${quoteName(row.result)} draws no diagnostic '${id}'.`);
     return diagnosticOf(result, found, { ...diagnosticReads(result, method, signal), choice });
   }
-  /** The fields of the cells a result's groups are of: the labelings and the root's field its recipe names. */
-  function groupingFields(result, method) {
-    return method.inputs
-      .filter(input => input.kind === 'labeling' || input.kind === 'cell')
-      .map(input => result.recipe.inputs.find(each => each.role === input.role)?.key ?? null)
-      .filter(key => typeof key === 'string');
-  }
 
   /**
    * A computed result's diagnostic where an agent names it (`analysis.picture`,
@@ -422,12 +415,12 @@ export function installCompute({
     if (entry === undefined) {
       throw new ActionRefused(`${quoteName(row.result)} draws no diagnostic ${quoteName(id)}; it draws ${listNames(entries.map(each => each.id))}.`, { code: 'no-target', type });
     }
-    const notMade = () => new ActionRefused(`${quoteName(row.result)}'s values are not in this browser: make them first (compute_make).`, { code: 'not-made', type });
+    const notMade = () => new ActionRefused(`${quoteName(row.result)}'s values are not in this browser: make them first (compute_make).`, { code: VALUES_REFUSALS.notMade, type });
     if (computed.statusOf(result.id)?.made !== true) throw notMade();
     return {
       title: entry.title,
       of: {
-        kind: 'diagnostic', result: row.result, method: method.id, diagnostic: entry.id, pick: [], fields: groupingFields(result, method),
+        kind: 'diagnostic', result: row.result, method: method.id, diagnostic: entry.id, pick: [], ...resultGroups(result),
         label: `${entry.title} of ${row.result}`,
       },
       stale: row.stale,
@@ -570,6 +563,7 @@ export function installCompute({
       tables: await tablesOf(result, method, top),
       diagnostics: all.diagnostics.map(each => ({ id: each.id, title: each.title })),
       ...(by === undefined ? {} : { by: await tablesBy(result, method, by, top, signal) }),
+      of: resultGroups(result),
       notes: all.notes, reference: all.reference, reference_line: all.referenceLine, differs_from_reference: all.differsFromReference, cite: all.cite, stale: all.stale, stale_reasons: all.staleReasons,
     };
   }));
@@ -589,7 +583,7 @@ export function installCompute({
     return {
       ms: price.ms, peak_bytes: price.peakBytes, download_bytes: price.downloadBytes, workers: price.workers, transport: price.transport, estimated: price.estimated,
       passes: price.passes, matrix_reads: price.matrixReads, kept_bytes: price.keptBytes, keeps_bytes: price.keepsBytes, resident_bytes: price.residentBytes, reads: price.reads,
-      steps: price.steps, limit: price.limit, smaller: price.smaller === null ? null : { cells: price.smaller.cells, ms: price.smaller.ms, peak_bytes: price.smaller.peakBytes },
+      steps: price.steps.map(({ method: of, title, ms, why, reuse }) => ({ method: of, title, ms, why, reuse })), limit: price.limit, smaller: price.smaller === null ? null : { cells: price.smaller.cells, ms: price.smaller.ms, peak_bytes: price.smaller.peakBytes },
       passed_over: price.passedOver.map(({ method: of, option, keys, instead }) => ({ method: of, option, keys, instead_of: instead })),
       words: price.words,
     };

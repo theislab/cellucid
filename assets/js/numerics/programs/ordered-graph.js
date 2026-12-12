@@ -5,7 +5,7 @@
  * graph holds them and its weights as stored. What a program over a graph
  * reads its rows in, so that a vertex's neighbours lie near it in memory:
  * the graph operator's products (`graph-eigen.js`) and the shortest paths'
- * searches (`shortest-paths.js`); developer doc 40 has what the order is
+ * searches (`shortest-paths.js`); developer doc 40, the trajectory's numerics, has what the order is
  * worth to each.
  *
  * A program that lays its graph out spreads `orderedGraphBuffers(S)` into
@@ -56,25 +56,30 @@ const rangeFirst = (n, u) => Math.floor((u * n) / ROW_RANGES);
  */
 export const orderedGraphBuffers = (S, role = 'state') => ({
   rowStart: { type: 'i32', length: S.n + 1, role },
-  column: { type: 'i32', length: S.entriesMost, role },
-  weight: { type: 'f32', length: S.entriesMost, role },
+  // As outputs, held by rows: a step that reads them by rows has each worker hold its own rows' entries (`heldOf`).
+  column: { type: 'i32', length: S.entriesMost, role, ...(role === 'output' ? { held: { entries: 'rowStart' } } : {}) },
+  weight: { type: 'f32', length: S.entriesMost, role, ...(role === 'output' ? { held: { entries: 'rowStart' } } : {}) },
 });
 
 /**
- * Copy rows `[from, to)` of the order, their entries from place `at` on.
+ * Copy rows `[from, to)` of the order, their entries from place `at` on,
+ * into `column` and `weight` viewed from entry `base` (`UnitContext.from`:
+ * held by rows, a worker holds its own rows' entries).
  *
  * @param {Record<string, any>} v - The graph, its order and where its rows go, by the buffers' names
  * @param {number} from
  * @param {number} to
  * @param {number} at
+ * @param {number} [base]
  */
-function copyRows({ indptr, indices, data, perm, inv, rowStart, column, weight }, from, to, at) {
+function copyRows({ indptr, indices, data, perm, inv, rowStart, column, weight }, from, to, at, base = 0) {
   if (from === 0) rowStart[0] = 0;
   for (let p = from; p < to; p++) {
     const vertex = perm[p];
     for (let e = indptr[vertex], end = indptr[vertex + 1]; e < end; e++) {
-      column[at] = inv[indices[e]];
-      weight[at++] = data[e];
+      column[at - base] = inv[indices[e]];
+      weight[at - base] = data[e];
+      at++;
     }
     rowStart[p + 1] = at;
   }
@@ -104,6 +109,7 @@ export const ORDERED_GRAPH_PHASES = Object.freeze({
   // The graph in the locality order (`a[u]`: where range u's entries start).
   permute: Object.freeze({
     units: () => ROW_RANGES,
+    rows: (S, u) => [rangeFirst(S.n, u), rangeFirst(S.n, u + 1)],
     scratch: [],
     sends: (S, b) => b.rowStart + b.column + b.weight,
     writes: (S, a, u, P, into) => {
@@ -113,7 +119,7 @@ export const ORDERED_GRAPH_PHASES = Object.freeze({
       into.write('weight', a[u], a[u + 1]);
     },
     run(c, u, a) {
-      copyRows(c.v, rangeFirst(c.S.n, u), rangeFirst(c.S.n, u + 1), a[u]);
+      copyRows(c.v, rangeFirst(c.S.n, u), rangeFirst(c.S.n, u + 1), a[u], c.from.column);
     },
   }),
 });
@@ -184,7 +190,7 @@ export const ORDERED_GRAPH = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs, for
   // a price before this machine has run the program: what Suo's 30-neighbour graph measured in Chromium (developer
-  // doc 40). The first run's own rates take their place.
+  // doc 40, the trajectory's numerics). The first run's own rates take their place.
   rates: {
     shared: { offsets: 20, permute: 6.5 },
     handed: { offsets: 51, permute: 18 },

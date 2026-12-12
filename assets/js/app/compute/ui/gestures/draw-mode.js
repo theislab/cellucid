@@ -227,7 +227,7 @@ export function createDrawMode({ method, draft, viewer, state, actions, compute,
       const asked = new AbortController();
       ladderPrice = asked;
       compute.priceRun(method.action, params, { signal: asked.signal }).then(price => {
-        if (on && tool === 'scrub' && !asked.signal.aborted) say({ ...NEXT.noLadder, line: priceWords(price) });
+        if (on && tool === 'scrub' && !asked.signal.aborted) say({ ...NEXT.noLadder, line: priceWords(price), reason: 'priced' });
       }, error => {
         if (isCancellation(error) || asked.signal.aborted || !on || tool !== 'scrub') return;
         if (error instanceof ActionRefused) say({ ...refused(error.message), tone: 'warning' });

@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
+import { parsePage } from './helpers/parsed-page.mjs';
 import { collectDOMReferences } from '../assets/js/app/ui/core/dom-cache.js';
 import {
   describeHiddenMetadataProblem,
@@ -21,42 +22,35 @@ import { localFileLayout } from '../assets/js/app/ui/modules/dataset-drop.js';
 import { filePickerAccept } from '../assets/js/data/input-formats.js';
 import { routeAddress } from '../assets/js/app/ui/modules/address-routing.js';
 
-const read = path => readFile(new URL(path, import.meta.url), 'utf8');
-const indexHtml = await read('../index.html');
-const connectionSource = await read('../assets/js/app/ui/modules/dataset-connections.js');
+const servedPage = parsePage(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
 
-function tag(pattern, label) {
-  const match = indexHtml.match(pattern)?.[0];
-  assert.ok(match, `${label} is required`);
-  return match;
-}
+test('one Open… button opens a File… / Folder… menu, served shut and disabled until its listeners exist', () => {
+  const button = servedPage.getElementById('user-data-open-btn');
+  assert.equal(button.tagName, 'button');
+  assert.equal(button.spokenText, 'Open…');
+  assert.equal(button.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(button.getAttribute('aria-controls'), 'user-data-open-menu');
+  assert.equal(button.disabled, true, 'it is served disabled until its listeners exist');
 
-test('one Open… button opens a File… / Folder… menu, the same in every browser', () => {
-  const button = tag(/<button\b[^>]*id="user-data-open-btn"[^>]*>[^<]*<\/button>/, 'Open… button');
-  assert.match(button, />Open…<\/button>/);
-  assert.match(button, /\baria-haspopup="menu"/);
-  assert.match(button, /\baria-controls="user-data-open-menu"/);
-  assert.match(button, /\bdisabled\b/, 'it ships disabled until its listeners exist');
+  const menu = servedPage.getElementById('user-data-open-menu');
+  assert.equal(menu.getAttribute('role'), 'menu');
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(
+    menu.querySelectorAll('button[role="menuitem"]').map(item => [
+      item.querySelector('.open-menu-item-label').spokenText, item.querySelector('.open-menu-item-hint').spokenText,
+    ]),
+    [['File…', 'AnnData, Seurat/SCE .rds/.rda, Loom, 10x .h5, .h5mu'], ['Folder…', 'Zarr, 10x outs, MatrixMarket']],
+  );
 
-  const menu = tag(/<div\b[^>]*id="user-data-open-menu"[^>]*>[\s\S]*?<\/div>/, 'Open… menu');
-  assert.match(menu, /\brole="menu"/);
-  assert.match(menu, /\bhidden\b/);
-  const items = [...menu.matchAll(/<button\b[^>]*role="menuitem"[^>]*>([\s\S]*?)<\/button>/g)]
-    .map(match => match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-  assert.deepEqual(items, ['File… AnnData, Seurat/SCE .rds/.rda, Loom, 10x .h5, .h5mu', 'Folder… Zarr, 10x outs, MatrixMarket']);
-
-  const fileInput = tag(/<input\b[^>]*id="user-data-file-input"[^>]*>/, 'file input');
-  assert.match(fileInput, /\btype="file"/);
-  // File… takes every single-file format of the registry, set when the
-  // control is wired, so the list has one source.
-  assert.doesNotMatch(fileInput, /\baccept=/);
-  assert.match(connectionSource, /userDataFileInput\.accept = filePickerAccept\(\);/);
-  assert.doesNotMatch(fileInput, /\b(?:webkitdirectory|directory|multiple)\b/);
-  const folderInput = tag(/<input\b[^>]*id="user-data-folder-input"[^>]*>/, 'folder input');
-  assert.match(folderInput, /\bwebkitdirectory\b/);
-
-  // No browser sniffing.
-  assert.doesNotMatch(connectionSource, /navigator\.(?:userAgent|userAgentData|vendor)/);
+  // File… takes one file of any single-file format of the registry: its
+  // endings are given when the control is wired (local-file-reopen.spec.mjs
+  // reads them in each engine), so the list has one source.
+  const fileInput = servedPage.getElementById('user-data-file-input');
+  assert.equal(fileInput.type, 'file');
+  for (const name of ['accept', 'webkitdirectory', 'directory', 'multiple']) {
+    assert.equal(fileInput.hasAttribute(name), false, `the file input is served without ${name}`);
+  }
+  assert.equal(servedPage.getElementById('user-data-folder-input').hasAttribute('webkitdirectory'), true);
 });
 
 test('the browser\'s own picker is offered only endings it accepts; a library file stays choosable through All files', () => {
@@ -67,8 +61,8 @@ test('the browser\'s own picker is offered only endings it accepts; a library fi
   const endings = types[0].accept['application/octet-stream'];
   assert.deepEqual(endings, filePickerAccept().split(',').filter(ending => ending !== '.cellucid-library'));
   for (const ending of endings) assert.match(ending, /^\.[A-Za-z0-9+.]{1,15}$/);
-  assert.match(connectionSource, /showOpenFilePicker\(\{ types: filePickerTypes\(filePickerAccept\(\)\) \}\)/);
-  assert.doesNotMatch(connectionSource, /excludeAcceptAllOption/);
+  // File… hands the browser's picker exactly these types, with All files kept
+  // (no `excludeAcceptAllOption`): local-file-reopen.spec.mjs reads what it was given.
 });
 
 test('a picked file is read by what it is', () => {

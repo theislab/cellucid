@@ -390,7 +390,7 @@ export const LABEL_AGREEMENT = defineProgram({
 
   // One worker's nanoseconds for one count of each phase, for a price before this machine has run the program:
   // measured at Suo's 69 cell types against its 16 categories of LVL2, in Node, on 10 workers sharing memory and 4
-  // handed over (developer doc 40, labeling agreement). The first run's own rates take their place.
+  // handed over (developer doc 40, label tools: labeling agreement). The first run's own rates take their place.
   rates: {
     shared: { count: 5.5, score: 54, flags: 27 },
     handed: { count: 6.6, score: 47, flags: 9 },

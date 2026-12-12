@@ -9,7 +9,13 @@
 # fixtures compare numpy's percentile, median and linspace exactly:
 #   scanpy==1.11.5 anndata==0.12.19 scikit-misc==0.5.2 scipy==1.16.3
 #   scikit-learn==1.9.0 statsmodels==0.14.6 pandas==2.3.3
-#   numpy h5py mudata networkx umap-learn openTSNE==1.0.4 scikit-image==0.25.2
+#   numpy h5py mudata networkx umap-learn==0.5.12 pynndescent==0.6.0
+#   openTSNE==1.0.4 scikit-image==0.25.2
+# umap-learn and pynndescent are held at the versions scanpy 1.11.5 reads:
+# pynndescent 0.7 (which umap-learn 0.6 requires) answers its neighbours as a
+# csr_array, on which scanpy's approximate neighbors (above 8,192 points)
+# call getnnz, and leaves an index's n_search_trees unset until a query is
+# made, from which scanpy's Ingest builds its search forest.
 # openTSNE (BSD-3, scripts/generate-embedding-reference.py) needs only numpy,
 # scipy and scikit-learn: adding it moved no other version.
 # scikit-image (BSD-3) holds the threshold scanpy's pp.scrublet calls
@@ -55,7 +61,7 @@ pillow==13.0.0
 pydantic==2.14.3
 pydantic-settings==2.16.3
 pydantic_core==2.50.4
-pynndescent==0.7.0
+pynndescent==0.6.0
 pyparsing==3.3.3
 python-dateutil==4.0.0
 python-dotenv==1.2.4
@@ -76,5 +82,5 @@ tqdm==4.70.1
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzdata==2026.6
-umap-learn==0.6.0
+umap-learn==0.5.12
 zarr==3.4.2

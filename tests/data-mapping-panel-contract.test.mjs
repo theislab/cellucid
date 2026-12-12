@@ -40,6 +40,8 @@ import {
 import { createFigureExportEngine } from '../assets/js/app/ui/modules/figure-export/figure-export-engine.js';
 import { installDataMappingMethods } from './helpers/data-mapping-state.mjs';
 import { mappingProbes } from './helpers/anndata-mapping-mocks.mjs';
+import { parsePage } from './helpers/parsed-page.mjs';
+import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
 
 const N_OBS = 4;
 
@@ -722,6 +724,7 @@ test('the checklist lists every representation, its dimension, its default and w
   assert.equal(panel.apply.disabled, true);
   assert.equal(panel.apply.title, 'Change something above first.');
   assert.equal(panel.revert.disabled, true);
+  assert.equal(panel.status().dataset.reason, '');
   assert.equal(panel.status().textContent, '');
 });
 
@@ -730,7 +733,8 @@ test('turning a representation off stages its views\' move to the default, and R
   const tsne = panel.row('t-SNE').querySelector('.data-mapping-enable');
   tsne.checked = false;
   tsne.dispatch('change');
-  assert.equal(panel.status().textContent, 'Apply also switches 1 view to the new default.');
+  assert.equal(panel.status().dataset.reason, 'views-switched');
+  assert.ok(panel.status().textContent.includes('1 view'), panel.status().textContent);
   assert.equal(panel.apply.disabled, false);
   assert.equal(panel.revert.disabled, false);
   // UMAP is now the last one on: it cannot be turned off too.
@@ -750,7 +754,8 @@ test('Default makes one representation per dimension the default, and Apply move
   panel.row('t-SNE').querySelector('.data-mapping-default').dispatch('click');
   assert.equal(panel.row('t-SNE').querySelector('.data-mapping-default').getAttribute('aria-pressed'), 'true');
   assert.equal(panel.row('UMAP').querySelector('.data-mapping-default').getAttribute('aria-pressed'), 'false');
-  assert.equal(panel.status().textContent, 'Apply also switches 2 views to the new default.');
+  assert.equal(panel.status().dataset.reason, 'views-switched');
+  assert.ok(panel.status().textContent.includes('2 views'), panel.status().textContent);
 
   panel.apply.dispatch('click');
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -759,7 +764,7 @@ test('Default makes one representation per dimension the default, and Apply move
     defaults: { '1d': null, '2d': TSNE, '3d': null },
   }]);
   assert.deepEqual(panel.moves, [['live', 'X_tsne', true], ['snapshot-1', 'X_tsne', true]]);
-  assert.equal(panel.status().textContent, 'Applied.');
+  assert.equal(panel.status().dataset.reason, 'applied');
   assert.equal(panel.apply.disabled, true);
   assert.equal(panel.root.querySelector('.disclosure-desc').textContent, '2 on · t-SNE 2D');
 });
@@ -781,7 +786,7 @@ test('turning a representation of a new dimension on makes it that dimension\'s 
   pca.checked = true;
   pca.dispatch('change');
   assert.equal(panel.row('PCA 1,2,3').querySelector('.data-mapping-default').getAttribute('aria-pressed'), 'true');
-  assert.equal(panel.status().textContent, 'Apply offers these embeddings to every view.');
+  assert.equal(panel.status().dataset.reason, 'embeddings-offered');
 });
 
 test('Add columns adds another column selection of a wide array, edited per axis and checked for repeats', async t => {
@@ -800,7 +805,7 @@ test('Add columns adds another column selection of a wide array, edited per axis
       ['PCA 1,2', false, '2D', ['2', '0', '1']],
     ],
   );
-  assert.equal(panel.status().textContent, 'Apply offers these embeddings to every view.');
+  assert.equal(panel.status().dataset.reason, 'embeddings-offered');
 
   const added = panel.row('PCA 3,4');
   assert.ok(added);
@@ -824,7 +829,8 @@ test('Add columns adds another column selection of a wide array, edited per axis
     select.value = column;
     select.dispatch('change');
   }
-  assert.equal(panel.status().textContent, 'PCA 1,2 is listed twice. Remove one of them.');
+  assert.equal(panel.status().dataset.reason, 'embeddings-unusable');
+  assert.ok(panel.status().textContent.includes('PCA 1,2'), panel.status().textContent);
   assert.equal(panel.apply.disabled, true);
 
   // Removing the added selection settles it; the original shows no remove
@@ -918,7 +924,8 @@ test('a representation that fails its load check is refused, named, and stays of
   panel.row('t-SNE').querySelector('.data-mapping-default').dispatch('click');
   panel.apply.dispatch('click');
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(panel.status().textContent, "Embedding 'X_tsne' cannot be plotted: NaN at cell 2.");
+  assert.equal(panel.status().dataset.reason, 'failed');
+  assert.ok(panel.status().textContent.includes('X_tsne'), panel.status().textContent);
   assert.equal(panel.status().dataset.tone, 'danger');
   const tsne = panel.rows().find(row => row.name === 't-SNE');
   assert.equal(tsne.enableDisabled, true);
@@ -1034,41 +1041,42 @@ test('analytics may send how a mapping was chosen and how many embeddings are on
   assert.throws(() => validateEvent('feature_used', { feature: 'data_mapping', variant: 'view_embedding' }));
 });
 
-test('the data mapping sits at the bottom of the Session panel and stays out of the session UI inventory', async () => {
-  const [html, uiControls] = await Promise.all([
-    readFile(new URL('../index.html', import.meta.url), 'utf8'),
-    readFile(new URL('../assets/js/app/state-serializer/ui-controls.js', import.meta.url), 'utf8'),
-  ]);
-  const session = html.slice(
-    html.indexOf('id="session-section"'),
-    html.indexOf('</details>', html.indexOf('id="session-section"'))
-  );
-  // Its own collapsible section (collapsed by default, a summary in its
-  // header), after Subsampling, last in the panel. The session file is the
-  // State panel's.
-  const subsampling = session.indexOf('id="reading-section"');
-  const mapping = session.indexOf('id="data-mapping-controls"');
-  assert.ok(subsampling >= 0 && mapping > subsampling, 'Data mapping follows Subsampling');
-  assert.equal(session.indexOf('id="session-state-controls"'), -1, 'the session file is not in the Session panel');
-  const statePanel = html.slice(html.indexOf('id="state-section"'), html.indexOf('</details>', html.indexOf('id="state-section"')));
-  assert.ok(statePanel.includes('id="session-state-controls"'), 'the session file is in the State panel');
-  assert.match(
-    session.slice(mapping),
-    /<h3 class="section-title session-disclosure-heading">\s*<button type="button" class="disclosure-header" id="data-mapping-toggle" aria-expanded="false" aria-controls="data-mapping-body">\s*<span class="disclosure-title" id="data-mapping-title">Data mapping<\/span>\s*<span class="disclosure-desc" id="data-mapping-summary"><\/span>[\s\S]*data-info-tip="data-mapping"[\s\S]*<div class="disclosure-content" id="data-mapping-body" hidden>\s*<div id="data-mapping-root" data-state-serializer-skip="true"><\/div>\s*<\/div>\s*<\/div>\s*<\/div>\s*$/
-  );
-  assert.doesNotMatch(
-    html.slice(html.indexOf('id="dataset-facts"'), html.indexOf('id="open-data-controls"')),
-    /data-mapping-root/,
-    'the mapping is no longer part of the dataset facts'
-  );
-  // The picker is drawn from the state and restored by core/state.
-  assert.match(
-    html,
-    /<select id="view-representation-select" class="obs-select" data-state-serializer-skip="true"><\/select>/
-  );
-  const owned = /const DOMAIN_OWNED_IDS = new Set\(\[([\s\S]*?)\]\)/.exec(uiControls)[1];
-  assert.match(owned, /'view-representation-select'/);
-  assert.doesNotMatch(owned, /'dimension-select'|'view-embedding-select'/);
+test('the data mapping sits at the bottom of the Session panel and stays out of the session UI inventory', async t => {
+  const page = parsePage(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
+  const session = page.getElementById('session-section');
+  // Its own collapsible section (collapsed as served, a summary in its
+  // header), after Subsampling, last in the panel.
+  const block = session.querySelector('#data-mapping-controls');
+  assert.ok(session.querySelector('#reading-section').start < block.start, 'Data mapping follows Subsampling');
+  assert.deepEqual(session.descendants().filter(element => element.start >= block.end).map(element => element.id), [], 'nothing follows it in the panel');
+  const toggle = block.querySelector('button#data-mapping-toggle.disclosure-header');
+  assert.deepEqual([toggle.getAttribute('aria-expanded'), toggle.getAttribute('aria-controls')], ['false', 'data-mapping-body']);
+  assert.equal(toggle.querySelector('#data-mapping-title').spokenText, 'Data mapping');
+  assert.equal(toggle.querySelector('#data-mapping-summary').spokenText, '', 'its summary is written once a dataset is open');
+  assert.notEqual(block.querySelector('[data-info-tip="data-mapping"]'), null, 'it has its (i)');
+  const body = block.querySelector('#data-mapping-body');
+  assert.equal(body.hidden, true);
+  assert.deepEqual(body.children.map(child => child.id), ['data-mapping-root']);
+  assert.equal(body.children[0].hasAttribute('data-state-serializer-skip'), true);
+  // The session file is the State panel's, and the mapping is no part of the dataset facts.
+  assert.equal(session.querySelector('#session-state-controls'), null, 'the session file is not in the Session panel');
+  assert.notEqual(page.getElementById('state-section').querySelector('#session-state-controls'), null, 'the session file is in the State panel');
+  assert.equal(page.getElementById('dataset-facts').querySelector('#data-mapping-root'), null, 'the mapping is no part of the dataset facts');
+
+  // The picker is drawn from the state and restored by core/state, so the
+  // session's control inventory (the application's own collector, on the
+  // served page) holds no entry for it.
+  const picker = page.getElementById('view-representation-select');
+  assert.deepEqual([picker.tagName, picker.options.length], ['select', 0]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  globalThis.document = { getElementById: id => (id === 'floating-panels-root' ? null : page.getElementById(id)) };
+  t.after(() => {
+    if (previous === undefined) delete globalThis.document;
+    else Object.defineProperty(globalThis, 'document', previous);
+  });
+  const controls = createUiControlSerializer({ sidebar: page.getElementById('sidebar') }).collectUIControls();
+  assert.ok(Object.keys(controls).length > 20, 'the inventory is read');
+  assert.deepEqual(Object.keys(controls).filter(key => /view-representation-select|dimension-select|view-embedding-select/.test(key)), []);
 });
 
 test('a grid export draws each view with the embedding it shows', async () => {
@@ -1209,7 +1217,7 @@ test('an Apply whose open cells grow meanwhile is still this dataset\'s: it says
   panel.apply.dispatch('click');
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(panel.status().dataset.tone, 'success');
-  assert.equal(panel.status().textContent, 'Applied.');
+  assert.equal(panel.status().dataset.reason, 'applied');
 });
 
 test('a dimension the mapping names no default for marks the embedding its key shows first, and an edit elsewhere writes none', async t => {

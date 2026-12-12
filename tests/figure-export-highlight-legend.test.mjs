@@ -159,6 +159,7 @@ function makeView({ id, legendModel = null, transparency = [1, 1], dimension = 2
       pointSize: 4,
       projectionMatrix: new Float32Array(IDENTITY),
       shaderQuality: 'full',
+      ink: null,
       sizeAttenuation: 1,
       viewMatrix: Float32Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -3, 1]),
       viewportHeight: 240,

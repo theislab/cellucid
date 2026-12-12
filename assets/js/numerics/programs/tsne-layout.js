@@ -53,7 +53,7 @@
  * **The order.** P comes in a locality order of its graph (`graph-order.js`,
  * laid out by `ordered-graph.js`), so a row's neighbours lie near it in
  * memory: the attraction reads them several times faster than in a file's
- * order (developer doc 40). `perm` and `inv` are that order: the start is
+ * order (developer doc 40, the numeric library). `perm` and `inv` are that order: the start is
  * read through `perm` and the positions written through `inv`, in the
  * cells' own order.
  *
@@ -66,7 +66,7 @@
  * **The divergence** `KL(P ‖ Q) = Σ p log p + Σ p log(1 + d²) + (Σ p) log Z`
  * over P's entries between placed cells, every `klEvery` iterations on the
  * layout as it stands and once on the last, with the interpolated Z: the
- * estimate openTSNE reports (developer doc 40 says where its iterations
+ * estimate openTSNE reports (developer doc 40, t-SNE, says where its iterations
  * differ by one). It is the output `kl` (iteration, value) and the latest
  * travels in each `step` call's arguments, which a run's progress carries.
  *
@@ -74,7 +74,7 @@
  * iteration uses follows the layout. An iteration that needs more refuses
  * the run (`tsne-grid`, with the boxes it needs): no byte depends on
  * `boxesMost`, so a run made with room for those boxes gives the same bytes
- * and goes on. Its caller chooses it; developer doc 40 has what a bound
+ * and goes on. Its caller chooses it; developer doc 40, t-SNE, has what a bound
  * costs. The run is priced at the grid it is expected to reach
  * (`boxesPriced`, at most `boxesMost`, `pricedGrids`), its memory at the
  * buffers'; no byte depends on either.
@@ -88,7 +88,7 @@ import { fftLengthAtLeast } from '../fft.js';
 import { defineProgram } from '../program.js';
 import { KernelRefusal } from '../refusal.js';
 import { rowPlaced } from '../space-tree.js';
-import { exampleGraph, exampleOrder, graphBuffers, graphShapeOf } from './graph-input.js';
+import { exampleGraph, exampleOrder, graphByRows, graphShapeOf } from './graph-input.js';
 import { exampleLatent } from './neighbor-exact.js';
 import {
   convolutionBuffers, convolutionCall, convolutionKernel, convolutionOfGrid, convolutionShapeOf, convolutionWork, convolve,
@@ -228,12 +228,13 @@ function mergeExtremes(width) {
  */
 function divergenceOf(c, y, from, to) {
   const { indptr, indices, data } = c.v;
+  const base = c.from.indices;
   let sum = 0;
   for (let i = from; i < to; i++) {
     const y1 = y[2 * i];
     const y2 = y[2 * i + 1];
     if (!(y1 - y1 === 0 && y2 - y2 === 0)) continue;
-    for (let e = indptr[i], end = indptr[i + 1]; e < end; e++) {
+    for (let e = indptr[i] - base, end = indptr[i + 1] - base; e < end; e++) {
       const j = indices[e];
       const d1 = y1 - y[2 * j];
       const d2 = y2 - y[2 * j + 1];
@@ -280,7 +281,8 @@ export const TSNE_LAYOUT = defineProgram({
   },
 
   buffers: S => ({
-    ...graphBuffers(S),
+    // P, read by rows: each worker on handed-over buffers holds its own points' entries.
+    ...graphByRows(S),
     start: { type: 'f32', length: S.n * 2, role: 'input', row: 2 },
     perm: { type: 'i32', length: S.n, role: 'input' },
     inv: { type: 'i32', length: S.n, role: 'input' },
@@ -336,6 +338,7 @@ export const TSNE_LAYOUT = defineProgram({
     place: {
       owns: ['gains'],
       units: S => S.pointUnits,
+      rows: (S, u) => [pointFirst(S, u), pointFirst(S, u + 1)],
       scratch: [],
       sends: (S, bytes) => bytes.here,
       writes: (S, a, u, P, into) => {
@@ -365,7 +368,7 @@ export const TSNE_LAYOUT = defineProgram({
             if (value < part[0]) part[0] = value;
             if (value > part[1]) part[1] = value;
           }
-          for (let e = indptr[p], end = indptr[p + 1]; e < end; e++) {
+          for (let e = indptr[p] - c.from.indices, end = indptr[p + 1] - c.from.indices; e < end; e++) {
             const pe = data[e];
             if (pe > 0 && rowPlaced(start, perm[indices[e]], 2)) {
               part[2] += pe * log(pe);
@@ -543,6 +546,7 @@ export const TSNE_LAYOUT = defineProgram({
     step: {
       owns: ['update', 'gains', 'phi'],
       units: S => S.pointUnits,
+      rows: (S, u) => [pointFirst(S, u), pointFirst(S, u + 1)],
       scratch: [],
       sends: (S, bytes) => bytes.next,
       writes: (S, a, u, P, into) => {
@@ -571,7 +575,7 @@ export const TSNE_LAYOUT = defineProgram({
           }
           let a1 = 0;
           let a2 = 0;
-          for (let e = indptr[p], end = indptr[p + 1]; e < end; e++) {
+          for (let e = indptr[p] - c.from.indices, end = indptr[p + 1] - c.from.indices; e < end; e++) {
             const j = indices[e];
             const d1 = y1 - here[2 * j];
             const d2 = y2 - here[2 * j + 1];
@@ -639,6 +643,7 @@ export const TSNE_LAYOUT = defineProgram({
     // The divergence's terms of a range of the last layout.
     divergence: {
       units: S => S.pointUnits,
+      rows: (S, u) => [pointFirst(S, u), pointFirst(S, u + 1)],
       scratch: [],
       sends: () => 0,
       writes: () => {},
@@ -864,7 +869,7 @@ export const TSNE_LAYOUT = defineProgram({
  * The grids a run is priced at, as `[boxes, grids]`: the fewest through the
  * exaggerated iterations (where the layout stays within them), then growing
  * as the root of the iterations after them up to `boxesPriced` at the last
- * (a layout's span grows so: developer doc 40), and the final divergence's
+ * (a layout's span grows so: developer doc 40, t-SNE), and the final divergence's
  * at that. The buffers are made for `boxesMost`; what a run costs follows
  * the grid it reaches, which the caller prices by `boxesPriced`.
  *

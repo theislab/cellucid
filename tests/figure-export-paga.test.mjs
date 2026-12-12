@@ -63,6 +63,7 @@ function renderState({ mvp = IDENTITY, pixelRatio = 2 } = {}) {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    ink: null,
     sizeAttenuation: 0,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 300,
@@ -88,8 +89,8 @@ function graph({ edges = 'connectivities', dimension = 2, positions = [[-0.5, 0]
   return Object.freeze({ plan, name: 'paga', groups: 'clusters', categories: CATEGORIES });
 }
 
-function figureOf(options = {}, paper = { background: 'white', backgroundColor: '#ffffff' }, state = renderState()) {
-  return planPagaFigure({ graph: graph(options), renderState: state, plotRect: PLOT, crop: null, ...paper });
+function figureOf(options = {}, paper = { background: 'white', backgroundColor: '#ffffff' }, state = renderState(), leastLine = undefined) {
+  return planPagaFigure({ graph: graph(options), renderState: state, plotRect: PLOT, crop: null, leastLine, ...paper });
 }
 
 test('nodes sit at their centroids through the camera, sized in the pane\'s CSS pixels; edges run rim to rim at the screen\'s opacity byte', () => {
@@ -123,6 +124,20 @@ test('nodes sit at their centroids through the camera, sized in the pane\'s CSS 
   // A line is never thinner than one pixel of the pane, as the screen draws it.
   const thin = figureOf({ style: { edgeWidth: 0.25 } });
   assert.ok(thin.edges.every(each => each.width >= 1));
+  // A figure sixteen times smaller than its pane draws each size as the exact product, its lines fractions of a
+  // pixel; the preview's least line holds every line to it (a node's radius, larger, is its own), the rim holding
+  // the outline.
+  const small = { ...renderState(), viewportWidth: 6400, viewportHeight: 4800 };
+  const linesOf = drawn => [...drawn.edges.map(each => each.width), ...drawn.nodes.flatMap(node => (node.hollow ? [node.stroke, node.halo] : [node.stroke]))];
+  const exact = figureOf({}, undefined, small);
+  assert.deepEqual(exact.nodes.map(node => node.stroke), plan.nodes.map(node => (node.hollow ? 2.5 : 1.25) / 8));
+  assert.ok(linesOf(exact).every(width => width < 1));
+  const onePixel = figureOf({}, undefined, small, 1);
+  assert.deepEqual(new Set(linesOf(onePixel)), new Set([1]));
+  assert.deepEqual(onePixel.nodes.map(node => node.radius), plan.nodes.map(node => node.radiusPx / 8));
+  const threePixels = figureOf({}, undefined, small, 3);
+  assert.deepEqual(new Set(linesOf(threePixels)), new Set([3]));
+  assert.ok(threePixels.nodes.every(node => node.radius === 3));
 });
 
 test('the ink is the figure\'s paper\'s: dark on white and on a transparent figure, light on black', () => {

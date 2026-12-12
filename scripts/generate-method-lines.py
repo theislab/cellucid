@@ -3,7 +3,8 @@
 A method says the lines that ask its reference for the same (``code`` in
 ``assets/js/app/compute/methods/``). ``scripts/lib/method-line-cases.mjs``
 writes them in chains of steps on Pancreas (``cellucid-datasets``, a file
-with one stored graph and no neighbors record) and on the PBMC (10x counts),
+with one stored graph and its neighbors record, which a chain takes away to
+meet a file that has none) and on the PBMC (10x counts),
 and this script runs each chain as it stands: the dataset opened, each step's
 ``before`` (what puts the object where the case starts) and its lines, and
 the step's ``holds`` true after them. ``tests/fixtures/compute/method-lines.json``
@@ -18,9 +19,7 @@ references name (each method's ``reference``, by its row of
 has all of them installed (``.environments/`` beside the workspace's
 repositories, or ``CELLUCID_ENVIRONMENTS``):
 
-- Python: ``datasets`` (scanpy 1.11.5 with pynndescent 0.6, which scanpy's
-  own neighbors above 8,192 points need: ``compute-references``' pynndescent
-  0.7 answers a ``csr_array`` that scanpy 1.11.5 cannot read), then
+- Python: ``datasets`` (scanpy 1.11.5, the dataset builder's), then
   ``compute-references`` (scanpy 1.11.5 with scikit-misc; no GPL package),
   then ``palantir-ref`` (scanpy 1.12, with what is GPL or needs it, run as
   black boxes: igraph, Palantir, scib). A Python chain's lines run in one

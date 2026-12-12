@@ -45,11 +45,9 @@ import {
 } from '../assets/js/app/ui/core/deferred-control-readiness.js';
 import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-controls.js';
 import { initRenderControls } from '../assets/js/app/ui/modules/render-controls.js';
-import {
-  POINT_SIZE_SLIDER_MINIMUM,
-} from '../assets/js/rendering/point-size-scale.js';
 import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
 import { recordNotices } from './helpers/recorded-notices.mjs';
+import { inkViewerMethods, renderControlsDom, renderControlsState } from './helpers/render-controls-harness.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 
@@ -405,83 +403,6 @@ class FakeElement {
   }
 }
 
-const SLIDER_DEFAULTS = Object.freeze({
-  pointSizeInput: ['16.5', '0.5', String(POINT_SIZE_SLIDER_MINIMUM)],
-  lightingInput: ['60', '1'],
-  fogInput: ['50', '1'],
-  sizeAttenuationInput: ['80', '1'],
-  smokeGridInput: ['80', '1'],
-  smokeStepsInput: ['75', '1'],
-  smokeDensityInput: ['56', '1'],
-  smokeSpeedInput: ['40', '1'],
-  smokeDetailInput: ['60', '1'],
-  smokeWarpInput: ['10', '1'],
-  smokeAbsorptionInput: ['65', '1'],
-  smokeScatterInput: ['0', '1'],
-  smokeEdgeInput: ['0', '1'],
-  smokeDirectLightInput: ['3', '1'],
-  cloudResolutionInput: ['15', '1'],
-  noiseResolutionInput: ['58', '1'],
-});
-
-const DISPLAY_KEYS = Object.freeze([
-  'pointSizeDisplay',
-  'lightingDisplay',
-  'fogDisplay',
-  'sizeAttenuationDisplay',
-  'smokeGridDisplay',
-  'smokeStepsDisplay',
-  'smokeDensityDisplay',
-  'smokeSpeedDisplay',
-  'smokeDetailDisplay',
-  'smokeWarpDisplay',
-  'smokeAbsorptionDisplay',
-  'smokeScatterDisplay',
-  'smokeEdgeDisplay',
-  'smokeDirectLightDisplay',
-  'cloudResolutionDisplay',
-  'noiseResolutionDisplay',
-]);
-
-function makeDom() {
-  const dom = {
-    backgroundSelect: new FakeElement({ tagName: 'SELECT', value: 'grid' }),
-    renderModeSelect: new FakeElement({ tagName: 'SELECT', value: 'points' }),
-    renderModeMaturityTag: new FakeElement({ hidden: true }),
-    depthControls: new FakeElement(),
-    rendererControls: new FakeElement(),
-    pointsControls: new FakeElement(),
-    pointsPerformanceControls: new FakeElement(),
-    smokeControls: new FakeElement(),
-    hpLodEnabledCheckbox: new FakeElement({
-      id: 'hp-lod-enabled', type: 'checkbox', checked: false,
-    }),
-    hpFrustumCullingCheckbox: new FakeElement({
-      id: 'hp-frustum-culling', type: 'checkbox', checked: false,
-    }),
-    hpShaderQualitySelect: new FakeElement({
-      id: 'hp-shader-quality', tagName: 'SELECT', value: 'full',
-      options: ['full', 'sculpted', 'light', 'ultralight'],
-    }),
-    hpLodForceInput: new FakeElement({
-      id: 'hp-lod-force', type: 'range', value: '-1', min: '-1', max: '0', step: '1',
-    }),
-    hpLodForceContainer: new FakeElement({ id: 'lod-force-container' }),
-    hpLodForceDisplay: new FakeElement({ id: 'hp-lod-force-label' }),
-    // Ships `checked` in `index.html`, exactly as the browser paints it.
-    hpAntialiasCheckbox: new FakeElement({
-      id: 'hp-antialias', type: 'checkbox', checked: true,
-    }),
-    hpAntialiasStatus: new FakeElement({ id: 'hp-antialias-status' }),
-    hpPerformanceStatus: new FakeElement({ id: 'hp-performance-status' }),
-  };
-  for (const [key, [value, step, min = '0']] of Object.entries(SLIDER_DEFAULTS)) {
-    dom[key] = new FakeElement({ value, min, max: '100', step });
-  }
-  for (const key of DISPLAY_KEYS) dom[key] = new FakeElement();
-  return dom;
-}
-
 function makeViewer({ available = true } = {}) {
   let antialiasing = false;
   return {
@@ -498,6 +419,7 @@ function makeViewer({ available = true } = {}) {
     getSmokeSupport: () => ({ supported: true, reason: null, message: null, detail: null }),
     hasSnapshots: () => false,
     setShaderQuality: () => {},
+    ...inkViewerMethods([]),
     setAdaptiveLOD: () => {},
     setForceLOD: () => {},
     getLODLevelCount: () => 18,
@@ -565,12 +487,13 @@ function installDocument(storage) {
 }
 
 function bootstrap({ available = true, storage } = {}) {
-  const dom = makeDom();
+  const dom = renderControlsDom(spec => new FakeElement(spec));
   const viewer = makeViewer({ available });
   const controls = initRenderControls({
     viewer,
     dom,
     smoke: { rebuildSmokeDensity: () => {} },
+    state: renderControlsState(),
   });
   return { dom, viewer, controls, storage };
 }

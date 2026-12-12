@@ -1398,6 +1398,12 @@ async function gatherInMemory(pieces, name) {
  */
 
 /**
+ * Reads a region back as bytes (`TranscodeSpace.read`): how a transcode
+ * reaches what the parse left in place.
+ * @typedef {(region: Region) => Promise<Uint8Array>} RegionReader
+ */
+
+/**
  * @typedef {Object} TranscodeSpace
  * @property {'opfs'|'memory'} kind
  * @property {string|null} directory
@@ -1406,7 +1412,7 @@ async function gatherInMemory(pieces, name) {
  * @property {import('../../../formats/rds/parse.js').RdsSink} sink - Where
  *   the parser writes kept payloads (each its own blob)
  * @property {(bytes: Uint8Array) => Promise<Region>} put - Keep derived bytes
- * @property {(region: Region) => Promise<Uint8Array>} read - Read a region back
+ * @property {RegionReader} read - Read a region back
  * @property {(manifest: Object, used: Set<string>) => Promise<Map<string, Object>>} finish -
  *   Delete the blobs not in `used`, write the manifest last (OPFS: with the
  *   identity's digest, the code fingerprint, whether it is kept for later

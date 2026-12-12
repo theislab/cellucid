@@ -362,11 +362,13 @@ test('opening a saved state says whether it opened and, when not, why, to whoeve
     savedStates: { read: async () => ({ header: header(source) }), load },
   });
   try {
-    // Its dataset shown: its history loads.
-    let loaded = 0;
-    let controls = controlsWith({ source: null, openIdentity: 'h5ad_cells_1a2b3c4d', load: async () => { loaded++; } });
-    assert.deepEqual(await controls.openSavedState('state-1'), { opened: true, problem: null, code: null, notRestored: null });
-    assert.equal(loaded, 1);
+    // Its dataset shown: its history loads, given the asker's heavy ask and signal (an agent's `history.saved.open`).
+    const loaded = [];
+    let controls = controlsWith({ source: null, openIdentity: 'h5ad_cells_1a2b3c4d', load: async (_source, options) => { loaded.push(options); } });
+    const { signal } = new AbortController();
+    const heavy = async () => {};
+    assert.deepEqual(await controls.openSavedState('state-1', { heavy, signal }), { opened: true, problem: null, code: null, notRestored: null });
+    assert.deepEqual(loaded, [{ heavy, signal }]);
     await controls.destroy();
     // A file of this computer the browser lets only the person read again:
     // the page offers Reopen, and the asker is told so.

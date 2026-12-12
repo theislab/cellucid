@@ -25,12 +25,11 @@
 import { drawFigure, figureBackground, figureStanding, isFigureRecipe } from './figures.js';
 import { joinFailure, sayFailure } from '../../../utils/errors.js';
 import { isCancellation, throwIfAborted } from '../../../utils/abort.js';
+import { VALUES_REFUSALS } from '../../compute/results.js';
 
 /** What a carried picture is: its type, the encoder's quality, its file's extension. */
 export const FIGURE_IMAGE = Object.freeze({ mimeType: 'image/jpeg', quality: 0.85, extension: 'jpg' });
 
-/** The refusal code of a diagnostic read whose result's values are not in this browser (`analysis.picture`). */
-const NOT_MADE_CODE = 'not-made';
 
 /**
  * A picture as a carried image (`FIGURE_IMAGE`): drawn onto `background`
@@ -38,7 +37,7 @@ const NOT_MADE_CODE = 'not-made';
  *
  * @param {Blob} image - the picture as drawn (a PNG), or a carried one
  * @param {{background: string|null}} options - the CSS colour it stood on (null only for a carried picture)
- * @returns {Promise<{bytes: Uint8Array, mimeType: string}>}
+ * @returns {Promise<{bytes: Uint8Array<ArrayBuffer>, mimeType: string}>}
  */
 export async function encodeFigure(image, { background }) {
   if (image.type === FIGURE_IMAGE.mimeType) return { bytes: new Uint8Array(await image.arrayBuffer()), mimeType: image.type };
@@ -98,7 +97,7 @@ export function createFigurePictures({ store, actions, history, shown }) {
       blob = await drawFigure(actions, figure.recipe);
     } catch (error) {
       if (isCancellation(error)) throw error;
-      const reason = error?.code === NOT_MADE_CODE ? 'its result\'s values are not in this browser' : joinFailure('it could not be drawn', sayFailure(error));
+      const reason = error?.code === VALUES_REFUSALS.notMade ? 'its result\'s values are not in this browser' : joinFailure('it could not be drawn', sayFailure(error));
       return { reason, standing: null };
     }
     // Kept only if the state it shows is still the recipe's once drawn.
@@ -152,7 +151,7 @@ export function createFigurePictures({ store, actions, history, shown }) {
    * @param {Array<{id: string, recipe: object}>} figures
    * @param {{showSteps: boolean, signal?: AbortSignal|null, onProgress?: (done: number, total: number) => void}} options -
    *   `showSteps`: whether the history may show other steps meanwhile (not while an agent acts on it)
-   * @returns {Promise<Map<string, {bytes: Uint8Array, mimeType: string}|{reason: string, standing: string|null}>>}
+   * @returns {Promise<Map<string, {bytes: Uint8Array<ArrayBuffer>, mimeType: string}|{reason: string, standing: string|null}>>}
    */
   async function exportPictures(conversationId, figures, { showSteps, signal = null, onProgress = () => {} }) {
     const out = new Map();

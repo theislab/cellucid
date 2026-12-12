@@ -225,6 +225,8 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
     return id;
   };
   const listeners = new Map();
+  const documentListeners = new Map();
+  let pointerLockExits = 0;
   const windowStandIn = {
     devicePixelRatio: 1,
     addEventListener(type, listener) {
@@ -249,10 +251,17 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
     hidden: false,
     pointerLockElement: null,
     activeElement: null,
-    exitPointerLock() {},
+    /** A pointer lock let go, as a browser does: no element holds it, and `pointerlockchange` follows. */
+    exitPointerLock() {
+      pointerLockExits += 1;
+      document.pointerLockElement = null;
+    },
     createElement: tag => new StandInElement(tag, page),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, listener) {
+      if (!documentListeners.has(type)) documentListeners.set(type, new Set());
+      documentListeners.get(type).add(listener);
+    },
+    removeEventListener(type, listener) { documentListeners.get(type)?.delete(listener); },
     body: null,
     documentElement: null,
   };
@@ -468,5 +477,11 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
     windowEvent(type, event = {}) {
       for (const listener of [...(listeners.get(type) ?? [])]) listener({ type, ...event });
     },
+    /** Dispatch a document event (`pointerlockchange`, `visibilitychange`, …) to the viewer's listeners. */
+    documentEvent(type, event = {}) {
+      for (const listener of [...(documentListeners.get(type) ?? [])]) listener({ type, ...event });
+    },
+    /** How many times the page let a pointer lock go (`document.exitPointerLock`). */
+    pointerLockExits: () => pointerLockExits,
   };
 }

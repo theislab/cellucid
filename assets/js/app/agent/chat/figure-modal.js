@@ -18,16 +18,18 @@ import { sayFailure } from '../../../utils/errors.js';
 /**
  * Open a figure.
  * @param {{
+ *   opener: HTMLElement,
  *   caption: string,
  *   fileName: string,
  *   image: {blob: Blob, url: string}|null,
  *   redraw: ((size: {width: number, height: number}) => Promise<Blob>)|null,
  *   status: string,
- * }} figure - `image`: the picture as drawn (null when none is here); `redraw`: draws it
- *   again at a size (null when the card is not live); `status`: the card's line, said under the picture
+ * }} figure - `opener`: the card's control that opens it, which gets the focus back; `image`: the picture as
+ *   drawn (null when none is here); `redraw`: draws it again at a size (null when the card is not live); `status`:
+ *   the card's line, said under the picture
  * @returns {boolean} whether it opened
  */
-export function openFigureModal({ caption, fileName, image, redraw, status }) {
+export function openFigureModal({ opener, caption, fileName, image, redraw, status }) {
   let shown = image?.blob ?? null;
   /** The larger picture's address, its own: let go when the view closes. */
   let larger = null;
@@ -52,7 +54,7 @@ export function openFigureModal({ caption, fileName, image, redraw, status }) {
   modal._plotContainer.append(picture, line);
   // A picture has no options, statistics or analysis beside it: only its Export row stands.
   offerPanes(modal);
-  if (!openModal(modal)) return false;
+  if (!openModal(modal, { opener })) return false;
   if (redraw !== null) {
     const box = modal._plotContainer.getBoundingClientRect();
     const size = { width: Math.max(100, Math.round(box.width)), height: Math.max(100, Math.round(box.height - line.offsetHeight)) };

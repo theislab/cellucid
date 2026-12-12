@@ -105,5 +105,6 @@ Stored dialog's rows, `tests/browser/kept-stores-dialog.spec.mjs`.
 `cellucid-python/docs/user_guide/web_app/p_developer_docs/23_decisions_partial_reading.md`
 ("The catalog of kept data": what it does, the decisions, what was measured
 before it, what was tried and removed, known limits) and, for the computed
-store, `40_decisions_compute.md`. Update them in the same change as the
-code.
+store, developer doc 40, the computed store
+(`40_decisions_compute/08_computed_store.md`). Update them in the same
+change as the code.

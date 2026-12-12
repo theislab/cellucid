@@ -47,6 +47,11 @@ Strategies: Full vector draws every visible point as a circle; Optimized vector 
 density-preserving reduction to the target count the person entered; Hybrid embeds the
 shader-rendered point pass as a PNG and keeps every annotation vector.
 
+The density ink (shader quality `ink`) is a density, not discs: the PNG and Hybrid draw it through
+the screen's own passes (`rendering/ink/`, in `utils/webgl-point-rasterizer.js`), over the
+figure's paper where nothing lies beneath the points, so a figure of a pane is the pane's bytes;
+the two strategies that write circles are blocked (`app/exports/figure/ink-fidelity.js`).
+
 ## The worker
 
 `utils/figure-export-worker.js` and `utils/figure-export-worker-client.js`. Each rendered file

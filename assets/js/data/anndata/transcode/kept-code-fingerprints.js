@@ -11,53 +11,55 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: 'fe2e07c7166ebe1a',
+  store: '771883a07b7b8756',
   /** Gene indexes. */
-  index: '08d3309c31eb2d06',
+  index: '5ae739312df635a4',
   /** Files downloaded whole. */
   download: '9d2d71d628635067',
   /** The downloaded parts of files. */
   parts: '11520c53b4e28609',
   /** Computed results, as they are laid out. */
-  computed: '33a003fc74dee24d',
+  computed: '7c6735047fdc072a',
   /** What the method batch-mixing computes. */
-  'compute:batch-mixing': 'efbe7147e04c0113',
+  'compute:batch-mixing': '710556d01dee0358',
   /** What the method condition-enrichment computes. */
-  'compute:condition-enrichment': '71429f6d307b0818',
+  'compute:condition-enrichment': 'e7e10cfc20235372',
   /** What the method dendrogram computes. */
   'compute:dendrogram': '2f0e32d2b1abeea8',
   /** What the method diffmap computes. */
-  'compute:diffmap': '30a0d061c8078984',
+  'compute:diffmap': 'cd2d969588e13397',
   /** What the method dpt computes. */
-  'compute:dpt': 'bd8db6e94747d49a',
+  'compute:dpt': '4df49564f878841d',
   /** What the method draw-graph computes. */
-  'compute:draw-graph': '49aeb9a613976461',
+  'compute:draw-graph': 'f91947e0df602b22',
   /** What the method embedding-density computes. */
-  'compute:embedding-density': 'f5d8f60feb505679',
+  'compute:embedding-density': '83922674b38a4ee6',
   /** What the method gene-trends computes. */
-  'compute:gene-trends': 'ad1314b6e9455393',
+  'compute:gene-trends': 'a4339d544a697902',
   /** What the method highly-variable-genes computes. */
   'compute:highly-variable-genes': 'f81a5a9a354e3d06',
   /** What the method ingest computes. */
-  'compute:ingest': 'ec77814b2178d28e',
+  'compute:ingest': '76cc69bad77cbb00',
   /** What the method label-agreement computes. */
   'compute:label-agreement': '98b64ba638ca5945',
   /** What the method label-propagation computes. */
-  'compute:label-propagation': 'fc17fb9a48d6905a',
+  'compute:label-propagation': 'dbe152f9215eb712',
   /** What the method label-purity computes. */
-  'compute:label-purity': '707c747b55555471',
+  'compute:label-purity': '20b67a391a17ec72',
   /** What the method layout-quality computes. */
-  'compute:layout-quality': 'bed0d421cc854c9f',
+  'compute:layout-quality': 'b76e1e5d8e67521c',
   /** What the method leiden computes. */
-  'compute:leiden': '0ea3a20b8a0957c5',
+  'compute:leiden': '5ff829e094b3a08e',
   /** What the method neighbors computes. */
-  'compute:neighbors': '2352cadeb31f2261',
+  'compute:neighbors': '853e9bc0ff26e5fd',
+  /** What the method normalize-total computes. */
+  'compute:normalize-total': '9611f66aa30f9bc2',
   /** What the method paga computes. */
-  'compute:paga': '1cc9a86317ef883f',
+  'compute:paga': 'e09e774188bafd69',
   /** What the method palantir computes. */
-  'compute:palantir': '6d29aa80b3ce6cad',
+  'compute:palantir': '8dddb47e4f20c527',
   /** What the method palantir-diffmap computes. */
-  'compute:palantir-diffmap': '9e2324cbde625e82',
+  'compute:palantir-diffmap': '8070513384dddfd6',
   /** What the method pca computes. */
   'compute:pca': '33d4683483f1557f',
   /** What the method qc-flags computes. */
@@ -65,13 +67,13 @@ export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** What the method qc-metrics computes. */
   'compute:qc-metrics': '72ae91220c310449',
   /** What the method score-genes computes. */
-  'compute:score-genes': 'e1509d2bfac8620b',
+  'compute:score-genes': '074d47b7af167a08',
   /** What the method score-genes-cell-cycle computes. */
-  'compute:score-genes-cell-cycle': 'cfa43614330cc8ac',
+  'compute:score-genes-cell-cycle': '47434b43c9879a32',
   /** What the method scrublet computes. */
-  'compute:scrublet': 'f2a62eb83b90f887',
+  'compute:scrublet': '44a54897157a4fbc',
   /** What the method tsne computes. */
-  'compute:tsne': 'feac7d78e372b791',
+  'compute:tsne': '17a9b6d02dd151e4',
   /** What the method umap computes. */
-  'compute:umap': '7ed04de91465a596',
+  'compute:umap': '293905047293fe71',
 });

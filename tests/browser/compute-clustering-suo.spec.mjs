@@ -51,10 +51,12 @@ import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
 import {
-  coloredBy, cutSomeCluster, drawLine, drawSquare, headStep, labelsDigest, largest, middleOf, openDrawing,
+  coloredBy, cutSomeCluster, drawLine, drawSquare, headStep, labelsDigest, largest, openDrawing,
   picturePlot, placesByCategory, replayHead, stepCount,
 } from './helpers/drawing-gestures.mjs';
+import { middleOf } from './helpers/cut-line.mjs';
 import { G2M_PHASE_SET, RENAMED_SYMBOLS, S_PHASE_SET } from '../../assets/js/data/gene-sets/cell-cycle.js';
+import { SUO_TAG } from '../../scripts/test-suites.mjs';
 
 const SPEC = 'compute-clustering-suo';
 /** Suo opened by its link, the session's sections and its panels open as a walk reads them. */
@@ -170,7 +172,7 @@ function cycleGenesFound(geneNames) {
   return { s: found(S_PHASE_SET.genes), g2m: found(G2M_PHASE_SET.genes) };
 }
 
-test.describe('clustering and scores on Suo', () => {
+test.describe('clustering and scores on Suo', { tag: SUO_TAG }, () => {
   skipWithoutSample(test, 'suo');
 
   test('a cell type cut, undone and redone; two types joined; two regions separated by a search and by the ladder; the ladder scrubbed; each step replayed with no gesture', async ({ page }, testInfo) => {

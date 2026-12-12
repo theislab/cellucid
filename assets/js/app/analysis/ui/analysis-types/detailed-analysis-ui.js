@@ -956,7 +956,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     this._actionsContainer.innerHTML = '';
     this._actionsContainer.hidden = false;
 
-    this._actionsContainer.appendChild(this._plotPanel.expandButton(() => this._openExpandedView()));
+    this._actionsContainer.appendChild(this._plotPanel.expandButton(opener => this._openExpandedView(opener)));
   }
 
   // ===========================================================================
@@ -997,11 +997,13 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
     return this._committedView === null ? null : figureOf(this._committedView);
   }
 
-  async _openExpandedView() {
+  /** @param {HTMLElement} opener - The control that opens it */
+  async _openExpandedView(opener) {
     const committed = this._committedView;
     if (committed === null) return;
     const generation = ++this._modalRenderGeneration;
     await this._plotPanel.expand({
+      opener,
       fill: modal => {
         this._renderModalHeading(modal, committed.config, committed.pageData);
         return this._whileBusy(

@@ -663,6 +663,7 @@ export function httpStore(baseUrl, {
         witness.note(normalizeKey(key), 0, local);
         witness.noteSize(normalizeKey(key), local.length);
       }
+      activity?.held?.(local.length);
       return local;
     }
     // Fetched before in this tab (by this reader, or another opening of the
@@ -671,6 +672,7 @@ export function httpStore(baseUrl, {
     const held = objects === null ? null : await objects.whole(key, { link: link ?? { responses: clock }, signal });
     if (held !== null) {
       sizes.set(key, held.length);
+      activity?.held?.(held.length);
       return held;
     }
     const result = await request(key, { signal, activity });
@@ -776,17 +778,22 @@ export function httpStore(baseUrl, {
    */
   async function rangeOf(key, start, end, options) {
     requireNotRewritten();
+    const activity = options.activity ?? null;
+    /** Bytes this machine held, told of to the read (`ReadActivity.held`). */
+    const answered = bytes => {
+      activity?.held?.(bytes.length);
+      return bytes;
+    };
     const whole = fromWhole(key);
-    if (whole !== undefined) return whole.subarray(start, Math.min(end, whole.length));
+    if (whole !== undefined) return answered(whole.subarray(start, Math.min(end, whole.length)));
     if (absentKeys.has(key)) return null;
     const parts = await keptParts();
     if (await knownAbsent(key, parts, options.signal ?? null)) return null;
     const local = await fromKept(parts, key, start, end);
-    if (local !== null) return local;
+    if (local !== null) return answered(local);
     const objects = pageObjects();
     const held = objects === null ? null : await objects.range(key, start, end, { link: link ?? { responses: clock }, signal: options.signal ?? null });
-    if (held !== null) return held;
-    const activity = options.activity ?? null;
+    if (held !== null) return answered(held);
     activity?.planned?.(end - start);
     let result;
     try {
@@ -830,7 +837,10 @@ export function httpStore(baseUrl, {
     if (keptSize !== null && !sizes.has(key)) sizes.set(key, keptSize);
     const objects = pageObjects();
     const held = objects === null ? null : await objects.suffix(key, length, { link: link ?? { responses: clock }, signal: options.signal ?? null });
-    if (held !== null) return held;
+    if (held !== null) {
+      options.activity?.held?.(held.length);
+      return held;
+    }
     if (!sizes.has(key) && suffixRanges) {
       try {
         const result = await request(key, { ...options, range: `bytes=-${length}`, retryNetwork: false });

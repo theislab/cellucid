@@ -894,6 +894,47 @@ test('a latent space\'s columns of a subsample stored in one piece: two kept run
   assert.deepEqual(boxes, [[100, 220]]);
 });
 
+test('a computation\'s read of a share of the cells fetches only stretches that hold its rows: no chunk without one, a gap joined only when cheaper than a request', async () => {
+  const { readKeptRows } = await import('../assets/js/data/anndata/values.js');
+  const width = 30;
+  const values = Float32Array.from({ length: N * width }, (_, i) => i);
+  /** An array of `N` rows of `width` values, chunked by `chunkRows` rows (null: stored in one piece); its reads listed. */
+  const arrayOf = chunkRows => {
+    const reads = [];
+    return {
+      reads,
+      array: {
+        kind: 'array', path: '/obsm/X_pca', name: 'X_pca', attrs: {}, attributeType: () => null,
+        shape: [N, width], dtype: '<f4', chunks: chunkRows === null ? null : [chunkRows, width], fillValue: 0,
+        async read([[r0, r1], [c0, c1]]) {
+          reads.push([r0, r1]);
+          const out = new Float32Array((r1 - r0) * (c1 - c0));
+          for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) out[(r - r0) * (c1 - c0) + c - c0] = values[r * width + c];
+          return out;
+        },
+      },
+    };
+  };
+  /** The rows `kept` of columns [0, 2) read as a computation reads a share, each at its position; the reads made. */
+  const readShare = async (chunkRows, kept) => {
+    const { array, reads } = arrayOf(chunkRows);
+    const got = new Float32Array(kept.length * 2);
+    for await (const { values: slab, runs } of readKeptRows(array, kept, { columns: [0, 2], mergeGapBytes: () => 64 * 1024 })) {
+      got.set(slab, runs.starts[0] * 2);
+    }
+    for (let i = 0; i < kept.length; i++) assert.equal(got[i * 2 + 1], values[kept[i] * width + 1], `kept row ${kept[i]}`);
+    return reads;
+  };
+  // Chunks of 100 rows: rows in chunks 1 and 2 are one stretch; chunk 5 is read alone, and 3 and 4, holding none, never.
+  const chunked = Uint32Array.from([150, 160, 250, 520, 530]);
+  assert.deepEqual(await readShare(100, chunked), [[150, 251], [520, 531]]);
+  // In one piece: two blocks of 20 rows 1,000 apart (120 KB of stored rows between them) are two reads; 100 apart, one.
+  const apart = Uint32Array.from([...Array.from({ length: 20 }, (_, i) => 100 + i), ...Array.from({ length: 20 }, (_, i) => 1120 + i)]);
+  assert.deepEqual(await readShare(null, apart), [[100, 120], [1120, 1140]]);
+  const near = Uint32Array.from([...Array.from({ length: 20 }, (_, i) => 100 + i), ...Array.from({ length: 20 }, (_, i) => 200 + i)]);
+  assert.deepEqual(await readShare(null, near), [[100, 220]]);
+});
+
 test('a later visit of a remote file kept in this browser: nothing it read before is fetched; a new gene fetches only its floor', async t => {
   const { anndataZarrZip } = await import('./browser/helpers/anndata-zarr-zip.mjs');
   const { opfsOnDisk, createLocks } = await import('./helpers/opfs-on-disk.mjs');

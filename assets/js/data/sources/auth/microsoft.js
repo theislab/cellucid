@@ -424,10 +424,11 @@ export function createMicrosoftAuth({
    * A valid token: silently when possible, else through the step `kind`
    * (`sign-in`, `expired`, or `more-access` for colleagues' files).
    *
-   * @param {{kind?: string, text?: string, more?: boolean, signal?: AbortSignal|null}} [options]
+   * @param {{kind?: string, text?: string, more?: boolean, signal?: AbortSignal|null, claims?: Array<Function>|null}} [options]
+   *   `claims`: the asking reader's claims of the wait (`SignInSteps.request`)
    * @returns {Promise<string>}
    */
-  async function authorize({ kind = 'sign-in', text = 'Sign in with Microsoft to open this file.', more = false, signal = null } = {}) {
+  async function authorize({ kind = 'sign-in', text = 'Sign in with Microsoft to open this file.', more = false, signal = null, claims = null } = {}) {
     const token = await silentToken({ more });
     if (token !== null) return token;
     const refusal = whyNoSignIn();
@@ -439,6 +440,7 @@ export function createMicrosoftAuth({
       action: kind === 'expired' ? 'Sign in again' : kind === 'more-access' ? 'Ask for access' : 'Sign in with Microsoft',
       act: attempt => popupSignIn(more, attempt),
       signal,
+      claims,
     });
   }
 

@@ -21,8 +21,10 @@ import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+
+import { runHeadScript } from './helpers/head-script.mjs';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = relative => readFile(path.join(ROOT, relative), 'utf8');
@@ -201,22 +203,22 @@ test('field text is never forced to 16px for touch screens', async () => {
   assert.deepEqual(offenders, []);
 });
 
-const indexHtml = await read('index.html');
-const viewportInit = await read('assets/js/app/ui/core/viewport-init.js');
+const servedPage = parsePage(await read('index.html'));
 
 test('the iOS viewport bootstrap runs in the head, before the stylesheet', () => {
-  const head = indexHtml.slice(0, indexHtml.indexOf('</head>'));
-  // Its URL names its bytes (index.html, CELLUCID_MODULE_VERSIONS).
-  const script = head.search(/<script src="assets\/js\/app\/ui\/core\/viewport-init\.js\?v=[0-9a-f]{12}"><\/script>/);
-  const theme = head.indexOf('assets/js/app/ui/core/theme-init.js');
-  // The first stylesheet request: a preload of one main.css imports, or main.css.
-  const stylesheet = head.search(/<link rel="(?:preload" as="style"|stylesheet)" href="assets\/css\//);
-  assert.ok(script > -1, 'viewport-init.js is loaded from the head');
-  assert.ok(theme > -1 && theme < script, 'after the theme bootstrap');
-  assert.ok(stylesheet > script, 'before the stylesheet');
-  assert.match(
-    head,
-    /<meta name="viewport" content="width=device-width, initial-scale=1\.0" \/>/,
+  // A page runs its head's classic scripts in order, and a script before the
+  // first stylesheet request runs before the stylesheet is applied.
+  const head = servedPage.querySelector('head');
+  const order = head.descendants().filter(element => element.matches('script[src], link[rel="stylesheet"], link[rel="preload"][as="style"]'));
+  const viewport = order.find(element => element.getAttribute('src')?.startsWith('assets/js/app/ui/core/viewport-init.js'));
+  const theme = order.find(element => element.getAttribute('src')?.startsWith('assets/js/app/ui/core/theme-init.js'));
+  const stylesheet = order.find(element => element.tagName === 'link' && element.getAttribute('href').startsWith('assets/css/'));
+  assert.ok(viewport !== undefined, 'viewport-init.js is loaded from the head');
+  assert.ok(theme !== undefined && order.indexOf(theme) < order.indexOf(viewport), 'after the theme bootstrap');
+  assert.ok(stylesheet !== undefined && order.indexOf(stylesheet) > order.indexOf(viewport), 'before the stylesheet');
+  assert.equal(
+    head.querySelector('meta[name="viewport"]').getAttribute('content'),
+    'width=device-width, initial-scale=1.0',
     'the authored viewport keeps pinch zoom',
   );
 });
@@ -230,11 +232,10 @@ function runViewportInit({ supportsCallout, content = 'width=device-width, initi
       meta.value = value;
     },
   };
-  const context = {
+  runHeadScript('app/ui/core/viewport-init.js', {
     document: { querySelector: selector => (selector === 'meta[name="viewport"]' ? meta : null) },
     CSS: { supports: (property, value) => property === '-webkit-touch-callout' && value === 'none' && supportsCallout },
-  };
-  vm.runInNewContext(viewportInit, context);
+  });
   return meta.value;
 }
 
@@ -276,21 +277,27 @@ async function interfaceRules() {
   for (const file of [
     ...await cssFiles('assets/css/components'),
     ...(await cssFiles('assets/css/layouts')).filter(name => !name.endsWith('_print.css')),
-    // `@font-face` names the face and its weight axis; it styles no text.
-    ...(await cssFiles('assets/css/base')).filter(name => !name.endsWith('_fonts.css')),
+    ...await cssFiles('assets/css/base'),
   ]) {
-    for (const [selector, body] of rules(await read(file))) out.push({ file, selector, body });
+    // `@font-face` names a face and its weight axis; it styles no text.
+    for (const [selector, body] of rules(await read(file))) if (selector !== '@font-face') out.push({ file, selector, body });
   }
   return out;
 }
 
 test('interface text is one family: Inter, with monospace only for code', async () => {
-  const fonts = stripComments(await read('assets/css/base/_fonts.css'));
-  assert.deepEqual(
-    [...fonts.matchAll(/font-family:\s*'([^']+)'/g)].map(match => match[1]),
-    ['Inter'],
-    'the one self-hosted face is Inter',
-  );
+  // Every face any stylesheet declares.
+  const faces = new Set();
+  for (const folder of ['assets/css/base', 'assets/css/tokens', 'assets/css/components', 'assets/css/layouts', 'assets/css/utilities', 'assets/css/themes']) {
+    for (const file of await cssFiles(folder)) {
+      for (const [selector, body] of rules(await read(file))) {
+        if (selector !== '@font-face') continue;
+        const family = body.split(';').map(part => part.split(':')).find(([property]) => property.trim() === 'font-family');
+        faces.add(family?.slice(1).join(':').trim() ?? null);
+      }
+    }
+  }
+  assert.deepEqual([...faces], ["'Inter'"], 'the one self-hosted face is Inter');
   assert.ok(!rootTokens.has('--font-display'), 'no display face is defined');
   const MONOSPACE = new Set(['code', '#benchmark-report-output']);
   const offenders = [];

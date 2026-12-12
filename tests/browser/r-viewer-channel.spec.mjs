@@ -192,6 +192,7 @@ test('the R viewer serves its object uncompressed and talks binary frames on the
       child.kill('SIGTERM');
       await exited;
     }
+    rmSync(control, { recursive: true, force: true });
   }
 });
 

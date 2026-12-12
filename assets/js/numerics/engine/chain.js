@@ -48,14 +48,22 @@
  * What a step holds beside the arena is given back when the step ends (its
  * streams' shares, its scratch, the pieces its calls send, the arrays its
  * members hold for its calls: `callBytesOf`, the pieces of its inputs as
- * they are fed: `feedBytesOf`), so the chain's
- * peak is its arenas and the largest of its steps' own.
+ * they are fed: `feedBytesOf`, its buffers held by rows: `held.js`), so the
+ * chain's peak is its arenas and the largest of its steps' own.
+ *
+ * Handed over, a buffer a step's program holds by rows (`../program.js`
+ * `heldOf`) lies in no arena where the step runs on more than one worker:
+ * each member holds its own rows' entries (`held.js` `heldOfChain`), and the
+ * plan counts them beside the arenas, with the steps they live through. A
+ * buffer a program reads anywhere stays whole in every member's arena, and
+ * so does an output another step reads anywhere.
  *
  * @module numerics/engine/chain
  */
 
-import { buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, isOutputStream, isResident, outputCutOf, outputPartOf, outputStreamsOf, sendsOf, shapeOf, unitsOf } from '../program.js';
-import { HANDOFF_WINDOW, pieceLength } from './handoff.js';
+import { buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, isOutputStream, isResident, outputCutOf, outputPartOf, outputStreamsOf, sendsOf, shapeOf, unitsOf, workOf } from '../program.js';
+import { HANDOFF_WINDOW, PASSED_PIECE_BYTES, PASSED_WINDOW, pieceLength } from './handoff.js';
+import { heldBytesOf, heldOfChain } from './held.js';
 import { STREAM_SLOTS } from './inline.js';
 import { ARENA_PAGE_BYTES, FoldTiles, MEMORY32_BYTES, RangeList, chainLayout } from './layout.js';
 import { scratchHeldBytes, scratchSlotsOf } from './scratch.js';
@@ -103,6 +111,10 @@ import { SharesMade, UnitRuns, shareHeldBytes } from './share.js';
  * @property {number} meshBytes - The most the pieces its calls send are under way at once (`meshBytesOf`)
  * @property {number} callBytes - The arrays its members hold for its calls (`callBytesOf`)
  * @property {number} feedBytes - The pieces of its inputs its members hold as they are fed (`feedBytesOf`)
+ * @property {Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>} held - Its buffers held by rows
+ *   (`held.js` `heldOfChain`; none on shared memory or one worker)
+ * @property {number} heldBytes - What the gang holds of buffers held by rows while it runs, its own and those an
+ *   earlier step made for a later one (`held.js` `heldBytesOf`)
  * @property {Readonly<import('./layout.js').Layout>} layout
  */
 
@@ -124,27 +136,41 @@ import { SharesMade, UnitRuns, shareHeldBytes } from './share.js';
  * partials it needs to start the second.
  *
  * Which calls follow which is the plan's, known only as it runs, so the
- * most is taken as two calls of the phase that sends the most (`sendsOf`:
- * an owned buffer's parts a call that owns it writes stay with their
- * writer), with every buffer the work states a gather of (`exchangesOf`): a
+ * most is taken as the two phases that send the most (`sendsOf`: an owned
+ * buffer's parts a call that owns it writes stay with their writer, and a
+ * buffer held by rows sends nothing), a phase twice where its work does not
+ * say it is called once at most (a call of it then follows only another's),
+ * with every buffer the work states a gather of (`exchangesOf`): a
  * run of exchanges names a buffer once (`startPlan`), so a run of gathers
  * moves each of those buffers at most once. None for a step on one worker.
  * A stream's shares are counted apart (`streamBytes`).
  *
- * @param {{program: Readonly<import('../program.js').Program>, params: Object, S: Readonly<Record<string, number>>, specs: Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>, members: number}} plan
+ * @param {{program: Readonly<import('../program.js').Program>, params: Object, S: Readonly<Record<string, number>>, specs: Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>, members: number, held: Readonly<Record<string, unknown>>}} plan
  * @returns {number}
  */
-function meshBytesOf({ program, params, S, specs, members }) {
+function meshBytesOf({ program, params, S, specs, members, held }) {
   if (members < 2) return 0;
-  const bytes = bytesOfBuffers(specs);
+  const bytes = { ...bytesOfBuffers(specs) };
+  for (const name of Object.keys(held)) bytes[name] = 0;
+  /** The calls of each phase the work says the plan makes at most. */
+  const calls = new Map(workOf(program, S, params).map(({ phase, calls: most }) => [phase, most]));
   let call = 0;
-  for (const name of Object.keys(program.phases)) if (unitsOf(program, name, S) > 0) call = Math.max(call, sendsOf(program, name, S, bytes));
+  let first = 0;
+  let second = 0;
+  for (const name of Object.keys(program.phases)) {
+    if (unitsOf(program, name, S) === 0) continue;
+    const sends = sendsOf(program, name, S, bytes);
+    if ((calls.get(name) ?? 2) > 1) call = Math.max(call, 2 * sends);
+    if (sends > first) [first, second] = [sends, first];
+    else second = Math.max(second, sends);
+  }
+  call = Math.max(call, first + second);
   /** The buffers a gather moves, each once. */
   const gathered = new Set();
   for (const { buffer, count } of exchangesOf(program, S, params)) if (count > 0) gathered.add(buffer);
   let moved = 0;
   for (const buffer of gathered) moved += specs[buffer].bytes;
-  return 2 * call + moved;
+  return call + moved;
 }
 
 /**
@@ -176,24 +202,35 @@ function callBytesOf({ program, S, members }, shared, shares) {
 }
 
 /**
- * What the members of a step hold of the inputs they are fed over ports
- * (`handoff.js`), as the pieces come: member 0, of each input it is handed,
- * as many pieces as its receiver lets be under way (`HANDOFF_WINDOW`), in
- * its message queue and being placed; and on handed-over buffers as much
- * again in the pieces it sends on down the gang, which each member copies
- * and passes on. An input an earlier step made is in the arena already.
+ * What the members of a step hold of the inputs they are fed, as the
+ * pieces come: member 0, of each input it is handed over a port
+ * (`handoff.js`), as many pieces as its receiver lets be under way
+ * (`HANDOFF_WINDOW`), in its message queue and being placed; and on
+ * handed-over buffers the pieces between members (`member.js` `Intake`):
+ * member 0 sends an input it is fed, or one an earlier step left in its
+ * arena, down the gang, and a window of a buffer held by rows to the
+ * member it is for, with no more than `PASSED_WINDOW` pieces under way
+ * until the member they end at says it has them (and no more than the
+ * inputs are); where the members send each other their windows of an
+ * output held by rows, each member as many.
  *
- * @param {{specs: Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>, links: Readonly<Record<string, unknown>>, members: number}} plan
+ * @param {{specs: Readonly<Record<string, Readonly<import('../program.js').BufferSpec>>>, links: Readonly<Record<string, unknown>>, members: number, held: Readonly<Record<string, Readonly<import('./held.js').HeldBuffer>>>}} plan
  * @param {boolean} shared
  * @returns {number}
  */
-function feedBytesOf({ specs, links, members }, shared) {
+function feedBytesOf({ specs, links, members, held }, shared) {
   let bytes = 0;
+  // What crosses between members at most: every input's elements, and the number of each row a piece of rows says.
+  let passed = 0;
   for (const spec of Object.values(specs)) {
-    if (spec.role !== 'input' || Object.hasOwn(links, spec.name) || spec.length === 0) continue;
+    if (spec.role !== 'input' || spec.length === 0) continue;
+    passed += spec.bytes + Int32Array.BYTES_PER_ELEMENT * Math.ceil(spec.length / spec.row);
+    if (Object.hasOwn(links, spec.name)) continue;
     bytes += HANDOFF_WINDOW * Math.min(spec.length, pieceLength(spec.Type, spec.row)) * spec.Type.BYTES_PER_ELEMENT;
   }
-  return (!shared && members > 1 ? 2 : 1) * bytes;
+  if (shared || members < 2 || passed === 0) return bytes;
+  const senders = Object.values(held).some(buffer => buffer.source === 'exchanged') ? members : 1;
+  return bytes + senders * Math.min(PASSED_WINDOW * PASSED_PIECE_BYTES, passed);
 }
 
 /**
@@ -262,6 +299,7 @@ function streamsOfStep(program, params, lengths, cuts, at, before, members) {
     const writerHolds = link !== undefined && before[link.step].outputStreams[link.stream];
     if (writerHolds && cuts[name]?.slots !== undefined) throw new TypeError(`Step ${at}: stream '${name}' reads output stream '${link.stream}' of step ${link.step} in place, in that step's slots: it says no slots of its own.`);
     if (writerHolds) streamLinks[name] = link;
+    // Every stream holds one slot at least, one of no blocks too: a call's slot is a block's place in them.
     const count = writerHolds ? before[link.step].streamSlots[link.stream] : cuts[name]?.slots ?? Math.max(1, Math.min(STREAM_SLOTS, streams[name].integers.blocks));
     if (!Number.isSafeInteger(count) || count < 1) throw new RangeError(`Step ${at}: stream '${name}' holds one block or more at once, not ${String(count)}.`);
     if (isOutputStream(program, name)) {
@@ -282,14 +320,14 @@ function streamsOfStep(program, params, lengths, cuts, at, before, members) {
  *
  * @param {ReadonlyArray<StepRequest>} steps
  * @param {{transport: 'shared'|'handed', workers: number}} how
- * @returns {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'|'spillBytes'>>}
+ * @returns {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'|'spillBytes'|'held'|'heldBytes'>>}
  */
 export function stepsPlanned(steps, { transport, workers }) {
   if (transport !== 'shared' && transport !== 'handed') throw new TypeError(`A chain runs 'shared' or 'handed', not '${String(transport)}'.`);
   if (!Number.isSafeInteger(workers) || workers < 1) throw new RangeError('A chain runs on one worker or more.');
   if (!Array.isArray(steps) || steps.length === 0) throw new TypeError('A chain has at least one step.');
   const shared = transport === 'shared';
-  /** @type {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'|'spillBytes'>>} */
+  /** @type {Array<Omit<StepPlan, 'layout'|'streamBytes'|'scratchBytes'|'meshBytes'|'callBytes'|'feedBytes'|'spillBytes'|'held'|'heldBytes'>>} */
   const plans = [];
   steps.forEach(({ program, params, inputLengths = {}, links = {}, streams: cuts = {} }, at) => {
     const lengths = { ...inputLengths };
@@ -324,30 +362,44 @@ export function stepsPlanned(steps, { transport, workers }) {
  * The plan of a chain on `workers` workers at most.
  *
  * @param {ReadonlyArray<StepRequest>} steps
- * @param {{transport: 'shared'|'handed', workers: number, made?: SharesMade}} how - `made`: the streams' shares made
- *   for the plans tried before, where a planner tries this chain more than once (a new one: none)
- * @returns {{steps: StepPlan[], members: number, arenaBytes: number, heldBytes: number, meshBytes: number, memory: boolean, wide: boolean}}
- *   `members`: the most workers a step runs on; `arenaBytes`: one arena;
+ * @param {{transport: 'shared'|'handed', workers: number, made?: SharesMade, within?: number}} how - `made`: the streams' shares made
+ *   for the plans tried before, where a planner tries this chain more than once (a new one: none); `within`: the bytes a
+ *   planner's plan may hold: null is answered for one whose arenas alone are more, before its streams' shares are made,
+ *   which is most of a plan's work
+ * @returns {null|{steps: StepPlan[], members: number, arenaBytes: number, heldBytes: number, meshBytes: number, memory: boolean, wide: boolean}}
+ *   `members`: the most workers a step runs on; `arenaBytes`: one arena (handed
+ *   over, the largest member's);
  *   `heldBytes`: what the run holds at its peak, every worker's part counted:
- *   one arena on shared memory, one a worker otherwise (in whole pages where
- *   it is a WebAssembly memory), and the largest of
+ *   one arena on shared memory, each worker's own otherwise (in whole pages
+ *   where it is a WebAssembly memory; members differ by the parts of a pair
+ *   each holds: `layout.js` `chainLayout`), and the largest of
  *   what a step holds beside them (handed over its members' shares of its
  *   streams' blocks, the scratch its members make, the pieces its calls
  *   send, which come and go as the calls are made, the arrays its
- *   members hold for its calls, and the pieces of its inputs as they are
- *   fed); `meshBytes`: the
+ *   members hold for its calls, the pieces of its inputs as they are
+ *   fed, and its buffers held by rows); `meshBytes`: the
  *   most a step's pieces take (`meshBytesOf`); `memory`: the arena is a
  *   WebAssembly memory; `wide`: a 64-bit one
  */
-export function planChain(steps, { transport, workers, made = new SharesMade() }) {
+export function planChain(steps, { transport, workers, made = new SharesMade(), within = Infinity }) {
   const shared = transport === 'shared';
-  const plans = stepsPlanned(steps, { transport, workers });
-  const layout = chainLayout(plans);
+  const planned = stepsPlanned(steps, { transport, workers });
+  const byRows = heldOfChain(planned, !shared);
+  const plans = planned.map((plan, at) => ({ ...plan, held: byRows[at] }));
+  const layout = chainLayout(plans, { handed: !shared });
+  const memory = plans.some(plan => plan.program.wasm);
+  // The kernels' arena is a WebAssembly memory, which holds whole pages; a JavaScript program's is a buffer of its bytes.
+  const held = bytes => (memory ? Math.ceil(bytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES : bytes);
+  // Handed over, each member's own arena: they differ by the parts of a pair each holds (`layout.js` `chainLayout`).
+  const arenas = layout.arenas ?? [layout.bytes];
+  const arenasBytes = arenas.reduce((sum, bytes) => sum + held(bytes), 0);
+  if (arenasBytes > within) return null;
+  const heldBytes = heldBytesOf(plans, byRows);
   /** Handed over, each step's streams' shares, by stream. */
   // Handed over, each member holds its share of a stream it is filled; an output stream, and one read in place, lie in
   // every member's arena (counted with the arenas).
   const filledOf = (plan, at) => Object.keys(plan.streams).filter(name => layout.steps[at].streams[name].source === 'filled');
-  const shares = plans.map((plan, at) => (shared ? {} : Object.fromEntries(filledOf(plan, at).map(name => [name, made.of(plan.program, plan.S, plan.streams, name, plan.members)]))));
+  const shares = plans.map((plan, at) => (shared ? {} : Object.fromEntries(filledOf(plan, at).map(name => [name, made.of(plan.program, plan.S, plan.params, plan.streams, name, plan.members)]))));
   const streamBytes = plans.map((plan, at) => Object.freeze(Object.fromEntries(Object.keys(plan.streams).map(name => [name, shared || layout.steps[at].streams[name].source !== 'filled'
     ? layout.steps[at].streams[name].bytes * (shared ? 1 : plan.members)
     : shareHeldBytes(
@@ -364,19 +416,17 @@ export function planChain(steps, { transport, workers, made = new SharesMade() }
   const callBytes = plans.map((plan, at) => callBytesOf(plan, shared, Object.values(shares[at])));
   const feedBytes = plans.map(plan => feedBytesOf(plan, shared));
   const spillBytes = plans.map(spillBytesOf);
-  const ownBytes = plans.map((plan, at) => beside[at] + scratchBytes[at] + meshBytes[at] + callBytes[at] + feedBytes[at] + spillBytes[at]);
+  const ownBytes = plans.map((plan, at) => beside[at] + scratchBytes[at] + meshBytes[at] + callBytes[at] + feedBytes[at] + spillBytes[at] + heldBytes[at]);
   const members = Math.max(...plans.map(plan => plan.members));
-  const memory = plans.some(plan => plan.program.wasm);
-  // The kernels' arena is a WebAssembly memory, which holds whole pages; a JavaScript program's is a buffer of its bytes.
-  const arenaHeld = memory ? Math.ceil(layout.bytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES : layout.bytes;
+  const arenaBytes = Math.max(...arenas);
   return {
-    steps: plans.map((plan, at) => ({ ...plan, streamBytes: streamBytes[at], scratchBytes: scratchBytes[at], meshBytes: meshBytes[at], callBytes: callBytes[at], feedBytes: feedBytes[at], spillBytes: spillBytes[at], layout: layout.steps[at] })),
+    steps: plans.map((plan, at) => ({ ...plan, streamBytes: streamBytes[at], scratchBytes: scratchBytes[at], meshBytes: meshBytes[at], callBytes: callBytes[at], feedBytes: feedBytes[at], spillBytes: spillBytes[at], heldBytes: heldBytes[at], layout: layout.steps[at] })),
     members,
-    arenaBytes: layout.bytes,
-    heldBytes: (shared ? arenaHeld : arenaHeld * members) + Math.max(...ownBytes),
+    arenaBytes,
+    heldBytes: arenasBytes + Math.max(...ownBytes),
     meshBytes: Math.max(...meshBytes),
     memory,
-    wide: memory && layout.bytes > MEMORY32_BYTES,
+    wide: memory && arenaBytes > MEMORY32_BYTES,
   };
 }
 

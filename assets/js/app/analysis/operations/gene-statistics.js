@@ -49,7 +49,7 @@ import {
 } from './math-utils.js';
 import { exp, expm1, log, log1p, log2 } from '../../../numerics/det-math.js';
 import { formatCountOf } from '../../../utils/format-units.js';
-import { describeSample, neumaierStep, sampleSumOfSquares } from '../../../numerics/scores/column-moments.js';
+import { describeSample, neumaierStep, sampleOrderError, sampleSumOfSquares } from '../../../numerics/scores/column-moments.js';
 import { SCANPY_METHODS } from '../shared/rank-genes-groups.js';
 
 /**
@@ -187,10 +187,6 @@ export function geneSampleOf(values, slot = 0) {
     }
   }
   return { length, indices: indices.subarray(0, count), values: out.subarray(0, count) };
-}
-
-function sampleOrderError(owner) {
-  return new RangeError(`${owner}: sample indices must be strictly ascending and within its length`);
 }
 
 /**

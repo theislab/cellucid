@@ -254,7 +254,7 @@ test('the welcome, the highlight page tabs, the analysis dialog and the licence 
         const previousCursor = document.body.style.cursor;
         const previousUserSelect = readInlineUserSelect();
         const modal = createAnalysisModal();
-        openModal(modal);
+        openModal(modal, { opener: trigger });
         const closeButton = modal.querySelector('.analysis-modal-close');
         // A modal `<dialog>`: the browser makes the page inert and
         // holds Tab; nothing says `aria-modal` by hand.

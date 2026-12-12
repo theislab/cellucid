@@ -12,15 +12,19 @@
  *   units (`latent-start.js`). A latent of fewer columns than the layout's
  *   dimensions has too few, and the start is refused before anything is
  *   read (`latent-too-narrow`), as umap-learn's and scanpy's PCA start
- *   refuses it.
+ *   refuses it; one whose cells spread along fewer directions (its rank:
+ *   spatial coordinates stored as x, y and 0) is refused once its
+ *   covariance is solved (`latent-rank`), where the start would put every
+ *   cell in one plane.
  * - `spectral`: the graph's locality order (`graph-order.js`), the leading
  *   eigenvectors of its normalised adjacency on each connected part, one an
  *   axis of the layout whatever the latent's width (`graph-eigen.js`, a
  *   fixed amount of work: `START_EIGEN`), and each part laid out by them at
  *   the place and size its principal components give it, of as many as the
- *   latent has up to the layout's dimensions (`latent-start.js`,
- *   `spectral-start.js`, which places a part along an axis the latent lacks
- *   about its centre).
+ *   latent has up to the layout's dimensions (`latent-start.js`, which
+ *   answers the latent's rank, and `spectral-start.js`, which places a part
+ *   along an axis the latent lacks, by its columns or by its rank, about its
+ *   centre).
  * - `paga`: each cell near its group's place in a PAGA result
  *   (`paga-start.js`). The plan says how large the record it read is
  *   (`shape.result.abstractions.paga`: its groups, its edges, the
@@ -95,15 +99,28 @@ function eigenOf(params, seed) {
 
 /**
  * The principal components a start of a recipe takes of its latent: one a
- * dimension of the layout for a PCA start (a latent of fewer columns is
- * refused by `latent-start.js`), and as many as the latent has up to that
- * for a spectral start, whose eigenvectors give every axis.
+ * dimension of the layout for a PCA start (a latent of fewer columns, or of
+ * a lower rank, is refused by `latent-start.js`), and as many as the latent
+ * has columns up to that for a spectral start, whose eigenvectors give every
+ * axis its rank leaves out.
  *
  * @param {{init_pos: string, n_components: number}} params
  * @param {number} width - The latent's columns the start is taken from
  */
 function componentsOf(params, width) {
   return params.init_pos === LAYOUT_STARTS.spectral ? Math.min(width, params.n_components) : params.n_components;
+}
+
+/**
+ * The fewest of its `components` a start needs the latent's cells to spread
+ * along (`latent-start.js` `least`): every one for a start of them alone,
+ * none for a spectral start, which places the axes the latent lacks.
+ *
+ * @param {{init_pos: string}} params
+ * @param {number} components
+ */
+function leastOf(params, components) {
+  return params.init_pos === LAYOUT_STARTS.spectral ? 0 : components;
 }
 
 /** The PAGA start's parameters from a recipe's, and the record's groups. */
@@ -147,8 +164,8 @@ export function startRecipe(initPos, shape) {
  * @param {{cells: number, width?: number}} shape - As `resolve` takes it: the cells, and the latent's columns
  * @param {number} components
  */
-export function checkLatentStart(shape, components) {
-  shapeOf(LATENT_START, { d: shape.width, dim: components }, { latent: shape.cells * shape.width });
+export function checkLatentStart(shape, components, least = components) {
+  shapeOf(LATENT_START, { d: shape.width, dim: components, least }, { latent: shape.cells * shape.width });
 }
 
 /**
@@ -156,17 +173,19 @@ export function checkLatentStart(shape, components) {
  * components (`latent-start.js`), the chain's first: a copy of the
  * latent's first `columns` columns where a step of the run makes one wider
  * (`fed.rep.width`), then the components. `rep` is how the chain takes the
- * latent, and `start` the engine output the components are, which the
- * layout (or a spectral start) reads.
+ * latent, `start` the engine output the components are, which the layout
+ * (or a spectral start) reads, and `rank` the one of the latent's rank.
  *
  * @param {number} cells
  * @param {number} columns - The latent's columns the start is taken from (a recipe's `dimensions`)
  * @param {number} components
  * @param {{rep?: {width: number|null}}} fed - As `chain` takes it
+ * @param {number} [least] - The components the cells must spread along (`leastOf`): all of them unless said
  * @returns {{steps: Array<{program: Object, params: Object, inputLengths: Record<string, number|null>, links: Record<string, {step: number, output: string}>}>,
- *   rep: {step: number, parts: Record<string, string>, optional: Record<string, string>}, start: {step: number, output: string}}}
+ *   rep: {step: number, parts: Record<string, string>, optional: Record<string, string>}, start: {step: number, output: string},
+ *   rank: {step: number, output: string}}}
  */
-export function latentStartSteps(cells, columns, components, fed) {
+export function latentStartSteps(cells, columns, components, fed, least = components) {
   const width = fed.rep?.width ?? columns;
   const copied = width !== columns;
   /** @type {Array<{program: Object, params: Object, inputLengths: Record<string, number|null>, links: Record<string, {step: number, output: string}>}>} */
@@ -175,19 +194,20 @@ export function latentStartSteps(cells, columns, components, fed) {
   const at = steps.length;
   steps.push({
     program: LATENT_START,
-    params: { d: columns, dim: components },
+    params: { d: columns, dim: components, least },
     inputLengths: copied ? {} : { latent: cells * columns },
     links: copied ? { latent: { step: 0, output: 'latent' } } : {},
   });
   const rep = copied ? { step: 0, parts: { values: 'from' }, optional: {} } : { step: at, parts: { values: 'latent' }, optional: {} };
-  return { steps, rep, start: { step: at, output: 'start' } };
+  return { steps, rep, start: { step: at, output: 'start' }, rank: { step: at, output: 'rank' } };
 }
 
 /**
  * The start's programs' own checks of their parameters and of a run of this
  * size, before anything is read: a principal-component start of more
  * dimensions than the latent has columns is refused here
- * (`latent-too-narrow`, which each method words).
+ * (`latent-too-narrow`, which each method words; one of more than its rank
+ * is refused by the run, `latent-rank`).
  *
  * @param {Object} params - A resolved recipe's `params`
  * @param {number} seed
@@ -196,7 +216,8 @@ export function latentStartSteps(cells, columns, components, fed) {
 export function checkStart(params, seed, shape) {
   const n = shape.cells;
   if (params.init_pos === LAYOUT_STARTS.paga) return;
-  checkLatentStart(shape, componentsOf(params, shape.width));
+  const components = componentsOf(params, shape.width);
+  checkLatentStart(shape, components, leastOf(params, components));
   if (params.init_pos === LAYOUT_STARTS.spectral) {
     shapeOf(GRAPH_EIGEN, eigenOf(params, seed), {
       indptr: n + 1, indices: 0, data: 0, selfWeight: 0, perm: n, inv: n, label: n, segStart: n + 1,
@@ -262,7 +283,7 @@ function startChain(params, seed, shape, fed) {
     start = { step: 0, output: 'placed' };
   } else {
     const components = componentsOf(params, params.dimensions);
-    const latent = latentStartSteps(n, params.dimensions, components, fed);
+    const latent = latentStartSteps(n, params.dimensions, components, fed, leastOf(params, components));
     steps.push(...latent.steps);
     takes.rep = latent.rep;
     start = latent.start;
@@ -288,7 +309,7 @@ function startChain(params, seed, shape, fed) {
         inputLengths: {},
         links: {
           vectors: { step: eigen, output: 'vectors' }, label: { step: order, output: 'label' }, segStart: { step: order, output: 'segStart' },
-          start: latent.start,
+          start: latent.start, rank: latent.rank,
         },
       });
       start = { step: steps.length - 1, output: 'placed' };

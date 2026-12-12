@@ -70,8 +70,12 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
         popoverExists: popover !== null,
         popoverRole: popover?.getAttribute('role') || null,
         labelledBy: popover?.getAttribute('aria-labelledby') || null,
+        popoverTabIndex: popover?.getAttribute('tabindex') ?? null,
         triggerId: button.id,
-        hidden: popover?.hidden ?? null
+        hidden: popover?.hidden ?? null,
+        // Its glyph: an "i" the screen reader skips, for the label says it.
+        glyph: [...button.childNodes].filter(node => node.nodeType !== Node.TEXT_NODE || node.textContent.trim() !== '')
+          .map(node => [node.localName ?? '#text', node.getAttribute?.('aria-hidden') ?? null, node.textContent])
       };
     })
   ));
@@ -86,10 +90,36 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
       popoverExists: true,
       popoverRole: 'dialog',
       labelledBy: pair.triggerId,
+      popoverTabIndex: '-1',
       triggerId: pair.triggerId,
-      hidden: true
+      hidden: true,
+      glyph: [['span', 'true', 'i']]
     });
   }
+  expect(new Set(semantics.map(pair => pair.triggerId)).size).toBe(semantics.length);
+  await expect(page.locator('.info-btn:not(button)')).toHaveCount(0);
+
+  // A small glyph with a larger target around it, and a closed popover that takes no room.
+  const lengthOf = value => page.evaluate(length => {
+    const probe = document.createElement('div');
+    probe.style.cssText = `position: absolute; width: ${length}`;
+    document.body.append(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    return width;
+  }, value);
+  const glyphSize = await lengthOf('var(--space-3-5)');
+  const reach = await lengthOf('var(--space-1-5)');
+  const compact = await page.locator('#user-data-info-btn').evaluate(button => {
+    const box = button.getBoundingClientRect();
+    const around = getComputedStyle(button, '::before');
+    return {
+      size: [box.width, box.height],
+      target: ['top', 'right', 'bottom', 'left'].map(side => parseFloat(around[side])),
+      closed: getComputedStyle(document.getElementById(button.getAttribute('aria-controls'))).display,
+    };
+  });
+  expect(compact).toEqual({ size: [glyphSize, glyphSize], target: [-reach, -reach, -reach, -reach], closed: 'none' });
 
   const localButton = page.locator('#user-data-info-btn');
   const localPopover = page.locator('#user-data-info-tooltip');
@@ -97,6 +127,10 @@ test('compact information popovers are accessible, exclusive, and viewport-safe'
   await expect(localButton).toHaveAttribute('aria-expanded', 'true');
   await expect(localPopover).toBeVisible();
   await expect(localPopover).toBeFocused();
+  // An open popover is never taller than the window, less its margins.
+  const margin = await lengthOf('var(--space-4)');
+  expect(await localPopover.evaluate(popover => [getComputedStyle(popover).maxHeight, window.innerHeight]))
+    .toEqual([`${(await page.evaluate(() => window.innerHeight)) - margin}px`, await page.evaluate(() => window.innerHeight)]);
   await expect(localPopover).toContainText(
     'File…: an .h5ad, .rds, .rda/.RData, .h5mu, .loom or 10x Cell Ranger .h5 file, or a .zarr.zip archive holding one AnnData or MuData Zarr store'
   );

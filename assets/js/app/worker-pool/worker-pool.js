@@ -62,6 +62,8 @@
 import { debug, debugError } from '../analysis/shared/debug-utils.js';
 import { analysisWorkerCount } from '../analysis/shared/performance-config.js';
 import { openCellCount, registerResidentHolder, residencyBudgetBytes } from '../../data/memory-budget.js';
+import { measureOf, reportedCores } from '../../utils/machine.js';
+import { webStorage } from '../../utils/web-storage.js';
 import { registerIdleWorkers } from '../../workers/idle-retirement.js';
 import { onAbort, abortReason, cancelled, requireSignalOrNull } from '../../utils/abort.js';
 import { requireClonedRecord, requireKeys } from '../../utils/exact-record.js';
@@ -255,10 +257,14 @@ export class WorkerPool {
     this._lifecycle = 'new';
     this._terminalError = null;
     this._initPromise = null;
-    /** How long the latest start of every worker took, to the last one's acknowledgement (ms); null before one. */
-    this._startMs = null;
-    /** How long the latest start of a gang's workers in place of the ended ones took, to the last one's start (ms); null before one. */
-    this._gangStartMs = null;
+    /**
+     * The latest start of every worker: how long it took, to the last one's acknowledgement, and how many it started
+     * (`WorkerStart`); null before one.
+     * @type {WorkerStart|null}
+     */
+    this._start = null;
+    /** The latest start of a gang's workers in place of the ended ones, to the last one's start; null before one. @type {WorkerStart|null} */
+    this._gangStart = null;
     /**
      * When the start of workers under way began (`performance.now()`): the pool's own, or a gang's in place of its
      * ended workers from its first new one; null while none is.
@@ -453,7 +459,7 @@ export class WorkerPool {
 
       this.initialized = true;
       this._lifecycle = 'ready';
-      this._startMs = performance.now() - startedAt;
+      this._start = noteWorkerStart(performance.now() - startedAt, slots.length);
       debug('WorkerPool', `Initialized with ${formatCountOf(this.poolSize, 'worker')}`);
       return true;
     } catch (error) {
@@ -1359,7 +1365,7 @@ export class WorkerPool {
       this._startingSince = startedAt;
       // As when the pool starts; these starts fall in the frames the run that closed the gang is landing in.
       await this._startOneAFrame(gang.slots, slot => this._respawn(slot), () => this._gang === gang);
-      this._gangStartMs = performance.now() - startedAt;
+      this._gangStart = noteWorkerStart(performance.now() - startedAt, gang.slots.length);
     } finally {
       this._startingSince = null;
       gang.closing = false;
@@ -1425,26 +1431,130 @@ export class WorkerPool {
    * as far as this pool knows: nothing while they run. Before they start
    * (a new pool, or one whose idle workers ended), the whole of a start:
    * the task starts them. While a start is under way, what is left of it
-   * then: what such a start took last, less the time since this one began
-   * and `afterMs` (none once that has passed). A start is the pool's own,
-   * or, while a gang's workers are ended and new ones start in their place
+   * then: what such a start takes, less the time since this one began and
+   * `afterMs` (none once that has passed). A start is the pool's own, or,
+   * while a gang's workers are ended and new ones start in their place
    * (`restart`: a chain's close ends its gang's workers, and the next chain
-   * holds its gang once the new ones have started), the gang's: what the
-   * latest such start took, or before one, the latest start of every
-   * worker; its workers' ending, until the first new one starts, counts as
-   * none of it gone. Null where no start was made yet and `expectedMs` (what
-   * the caller takes a start to take before one) is null.
+   * holds its gang once the new ones have started), the gang's; its
+   * workers' ending, until the first new one starts, counts as none of it
+   * gone. What a start of its workers takes is what the latest such start
+   * took a worker (a gang's before one, the pool's), else what a start
+   * took a worker on this machine (`workerStartMs`), else
+   * `statedWorkerMs` a worker; null where none is known.
    * @param {number} [afterMs]
-   * @param {number|null} [expectedMs]
+   * @param {number|null} [statedWorkerMs]
    * @returns {number|null} Milliseconds
    */
-  startWaitMs(afterMs = 0, expectedMs = null) {
+  startWaitMs(afterMs = 0, statedWorkerMs = null) {
     const left = took => (took === null || this._startingSince === null ? took : Math.max(0, took - (performance.now() + afterMs - this._startingSince)));
-    if (this._lifecycle === 'initializing') return left(this._startMs ?? expectedMs);
-    if (this._lifecycle !== 'ready') return this._startMs ?? expectedMs;
-    if (this._gang !== null && this._gang.restarting !== null) return left(this._gangStartMs ?? this._startMs);
+    if (this._lifecycle === 'initializing') return left(startOf(this._start, this.poolSize, statedWorkerMs));
+    if (this._lifecycle !== 'ready') return startOf(this._start, this.poolSize, statedWorkerMs);
+    if (this._gang !== null && this._gang.restarting !== null) return left(startOf(this._gangStart ?? this._start, this._gang.slots.length, statedWorkerMs));
     return 0;
   }
+
+}
+
+/**
+ * A start of the pool's workers measured: how long it took (`ms`) and how
+ * many it started (`workers`).
+ * @typedef {{ms: number, workers: number}} WorkerStart
+ */
+
+/** Where what a start took a worker on this machine is kept across visits. */
+export const WORKER_START_STORAGE_KEY = 'cellucid:worker-start:v1';
+
+/** What the latest start this browser measured took a worker (ms), or null: none. */
+let keptWorkerStartMs = null;
+let workerStartRecalled = false;
+
+const startMachineKey = () => `${String(globalThis.navigator?.userAgent ?? '')}|${reportedCores() ?? 0}`;
+
+/**
+ * What starting a worker of the pool takes on this machine, in
+ * milliseconds: what the latest start measured took a worker, kept in
+ * memory and, as a convenience across visits, in this browser's storage
+ * under the browser and its cores; or null: none measured.
+ *
+ * @returns {number|null}
+ */
+export function workerStartMs() {
+  return measureOf('workerStartMs', () => {
+    if (!workerStartRecalled) {
+      workerStartRecalled = true;
+      try {
+        const saved = JSON.parse(webStorage('localStorage')?.getItem(WORKER_START_STORAGE_KEY) ?? 'null');
+        if (saved?.machine === startMachineKey() && typeof saved.ms === 'number' && Number.isFinite(saved.ms) && saved.ms > 0) keptWorkerStartMs = saved.ms;
+      } catch {
+        // Kept as a convenience: without it the start is measured again.
+      }
+    }
+    return keptWorkerStartMs;
+  });
+}
+
+/**
+ * A start of `workers` workers took `ms`: kept as this machine's start a
+ * worker (`workerStartMs`).
+ *
+ * @param {number} ms
+ * @param {number} workers
+ * @returns {WorkerStart}
+ */
+function noteWorkerStart(ms, workers) {
+  const start = { ms, workers };
+  if (workers > 0 && Number.isFinite(ms) && ms > 0) {
+    keptWorkerStartMs = ms / workers;
+    workerStartRecalled = true;
+    try {
+      webStorage('localStorage')?.setItem(WORKER_START_STORAGE_KEY, JSON.stringify({ machine: startMachineKey(), ms: keptWorkerStartMs }));
+    } catch {
+      // As above.
+    }
+  }
+  return start;
+}
+
+/**
+ * Forget what starting a worker took (tests); with `recall`, read what this
+ * browser kept again at the next price, as a new visit does.
+ *
+ * @param {{recall?: boolean}} [options]
+ */
+export function forgetWorkerStart({ recall = false } = {}) {
+  keptWorkerStartMs = null;
+  workerStartRecalled = !recall;
+}
+
+/**
+ * What a start of `workers` workers takes: as `measured` took (the same
+ * workers: its time; others: its time a worker, as many times), else what
+ * a start took a worker on this machine (`workerStartMs`), else
+ * `statedWorkerMs` a worker; null where none is known.
+ *
+ * @param {WorkerStart|null} measured
+ * @param {number} workers
+ * @param {number|null} statedWorkerMs
+ * @returns {number|null}
+ */
+function startOf(measured, workers, statedWorkerMs) {
+  if (measured !== null) return measured.workers === workers ? measured.ms : (measured.ms / measured.workers) * workers;
+  const perWorker = workerStartMs() ?? statedWorkerMs;
+  return perWorker === null ? null : perWorker * workers;
+}
+
+/**
+ * What a start of the gang's workers takes on this page (`startOf`): the
+ * pool's latest such start a worker, a gang's before the pool's; else this
+ * machine's (`workerStartMs`); else `statedWorkerMs` a worker.
+ *
+ * @param {number} workers
+ * @param {number} statedWorkerMs
+ * @returns {number}
+ */
+export function workersStartMs(workers, statedWorkerMs) {
+  const measured = poolInstance === null ? null : poolInstance._gangStart ?? poolInstance._start;
+  return /** @type {number} */ (startOf(measured, workers, statedWorkerMs));
 }
 
 /**
@@ -1472,14 +1582,14 @@ export function poolWorkerCount() {
 
 /**
  * What a task asked `afterMs` from now waits for the pool's workers to
- * start (`WorkerPool#startWaitMs`); `expectedMs` before a start was made,
- * which a pool not made yet takes whole.
+ * start (`WorkerPool#startWaitMs`, `statedWorkerMs` a worker where no start
+ * is known); a pool not made yet, all of a start of its workers.
  * @param {number} [afterMs]
- * @param {number|null} [expectedMs]
+ * @param {number|null} [statedWorkerMs]
  * @returns {number|null} Milliseconds
  */
-export function poolStartWaitMs(afterMs = 0, expectedMs = null) {
-  return poolInstance === null ? expectedMs : poolInstance.startWaitMs(afterMs, expectedMs);
+export function poolStartWaitMs(afterMs = 0, statedWorkerMs = null) {
+  return poolInstance === null ? startOf(null, poolWorkerCount(), statedWorkerMs) : poolInstance.startWaitMs(afterMs, statedWorkerMs);
 }
 
 export function getWorkerPool(options) {

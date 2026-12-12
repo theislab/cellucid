@@ -41,13 +41,18 @@ const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 /**
  * The page around the action: the golden history shown, a dataset as stored, and every outside call recorded.
  * `geneSets`, `mapping`: the head's values read as others; `genes`: the gene list the page opened (the golden's
- * var names); `stored`: keys the dataset stores, by slot, beside the golden's; `handle`: the dataset's own file
+ * var names); `stored`: keys the dataset stores, by slot, beside the golden's; `cellucid`: its `uns['cellucid']`
+ * (what earlier applies and copies wrote); `handle`: the dataset's own file
  * or folder; `opened`: what the reader opened; `ask`: the person's questions; `calls`: where calls are recorded.
  */
 async function page({
   copy = async (changes, { sink }) => { await sink.write(new Blob(['PK'])); return copied(); }, geneSets = null, mapping = null,
-  genes = expected.dataset.var_names, stored: storedMore = {}, handle = 'source-handle', ask = null,
+  genes = expected.dataset.var_names, stored: storedMore = {}, cellucid = null, handle = 'source-handle', ask = null,
   opened = { format: 'zarr', layout: 'folder', zarrVersion: 2, interruptedSave: false }, calls = [], here = true,
+  inPlace = async (folder, save) => ({
+    written: save.write, replaced: save.replace, removed: save.remove, inPlace: [], changed: [], gone: [], files: new Map(), finishedEarlier: false,
+    notes: [], mount: { saved: save.write.length },
+  }),
 } = {}) {
   const session = await goldenSession();
   const values = new Map(session.values);
@@ -78,7 +83,7 @@ async function page({
       // The keys the golden dataset stores in each slot, by modality (`copy-target.js` `readCopyTarget`): it has none.
       const stored = { obs: Object.keys(expected.dataset.obs), var: Object.keys(expected.dataset.var), obsm: Object.keys(expected.dataset.obsm), ...storedMore };
       return {
-        nObs: expected.dataset.n_obs, obsColumns: Object.keys(expected.dataset.obs), modalityColumns: [], columns, unsKeys: [], colors: {}, cellucid: null,
+        nObs: expected.dataset.n_obs, obsColumns: Object.keys(expected.dataset.obs), modalityColumns: [], columns, unsKeys: [], colors: {}, cellucid,
         elements: Object.fromEntries(Object.keys(ELEMENT_SLOTS).map(slot => [slot, { '': stored[slot] ?? [] }])),
         analyses: {},
         inPlace: [],
@@ -87,10 +92,11 @@ async function page({
     openedStore: () => opened,
     async writeInPlace(folder, save, options) {
       calls.push(['writeInPlace', folder.name, save.write.length, save.replace.length, save.remove.length, options.without.length]);
-      return {
-        written: save.write, replaced: save.replace, removed: save.remove, inPlace: [], changed: [], gone: [], files: new Map(), finishedEarlier: false,
-        notes: [], mount: { saved: save.write.length },
-      };
+      return inPlace(folder, save, options);
+    },
+    async removeInterruptedRecord(folder) {
+      calls.push(['removeInterruptedRecord', folder.name]);
+      return true;
     },
     async writeAnnDataCopy(changes, options) {
       calls.push(['writeAnnDataCopy', changes.obs.map(change => change.name)]);
@@ -99,6 +105,8 @@ async function page({
     },
   };
   const notices = [];
+  // The button a notice offers, by the notice's place in `notices`.
+  const actions = new Map();
   const stop = provideAnnDataCopyAction({
     dispatcher,
     histories: { current: () => history },
@@ -116,18 +124,22 @@ async function page({
     },
     openedHere: () => here,
     // The page's computed data: no result's values here; it follows the file once a save changed it.
-    computed: { statusOf: () => null, fileChanged: async (snapshot, { signal }) => calls.push(['fileChanged', snapshot, signal instanceof AbortSignal]) },
+    computed: { statusOf: () => null, fileChanged: async (snapshot, { signal }) => calls.push(['fileChanged', snapshot, signal?.aborted === true]) },
     createSpool: async () => { calls.push(['spool']); return spool; },
     download: (blob, name) => calls.push(['download', name, blob.size]),
     notifications: {
       warning: message => notices.push(['warning', message]),
-      success: message => notices.push(['success', message]),
-      error: message => notices.push(['error', message]),
+      // Each notice: its kind, its words and its key (`reason`), when it has one.
+      success: (message, options = {}) => notices.push(['success', message, ...(options.reason === undefined ? [] : [options.reason])]),
+      error: (message, options = {}) => {
+        if (options.action) actions.set(notices.length, options.action);
+        notices.push(['error', message, ...(options.reason === undefined ? [] : [options.reason])]);
+      },
       progress: () => 'n1', updateProgress: () => {}, complete: () => {}, fail: () => {}, dismiss: () => {}, reveal: () => {},
     },
     version: () => '0.9.7',
   });
-  return { dispatcher, calls, notices, stop };
+  return { dispatcher, calls, notices, actions, stop };
 }
 
 function copied() {
@@ -170,6 +182,25 @@ test('without a dialog (an agent, or a browser without one): a spool, downloaded
   assert.equal(written, 6);
   assert.match(notices.at(-1)[1], new RegExp(`^Saved History golden with this state\\.zarr\\.zip \\(2 B\\): ${written} changes applied, 3 items left out \\(see Details\\)\\.$`));
   stop();
+});
+
+test('what an earlier apply or copy wrote is replaced by a person\'s Save, and by another caller that asks with overwrite', async () => {
+  // The dataset holds the head's gene set as an earlier apply wrote it, with other genes.
+  const cellucid = { gene_sets: { 'T cell markers': { genes: ['CD3E'], description: '', origin: 'session', pulled_from: 'viewer', id: 'T cell markers' } } };
+  const statusOf = outcome => outcome.rows.find(row => row.name === 'T cell markers').status;
+  const host = await page({ cellucid });
+  assert.equal(statusOf((await host.dispatcher.dispatch('history.anndata.save', {}, { origin: 'host', host: 'python' })).outcome), 'not-applied');
+  assert.equal(statusOf((await host.dispatcher.dispatch('history.anndata.save', { overwrite: true }, { origin: 'host', host: 'python' })).outcome), 'replace');
+  host.stop();
+  const person = await page({ cellucid });
+  const restore = withDialog(person.calls);
+  try {
+    assert.equal(statusOf((await person.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' })).outcome), 'replace');
+    assert.equal(statusOf((await person.dispatcher.dispatch('history.anndata.save', { overwrite: false }, { origin: 'user' })).outcome), 'not-applied');
+  } finally {
+    restore();
+    person.stop();
+  }
 });
 
 test('a copy that fails: the spool\'s files are removed and nothing is downloaded', async () => {
@@ -216,6 +247,49 @@ test('the person\'s click: a new file in the save dialog, closed once whole; a c
       await assert.rejects(dispatcher.dispatch('history.anndata.save', {}, { origin: 'user', signal: stopper.signal }), error => isCancellation(error));
       assert.deepEqual(calls.filter(([kind]) => kind.startsWith('file')), [['file.write', 11], ['file.abort']]);
       assert.deepEqual(notices, [], 'a cancel is no failure and no refusal');
+    } finally {
+      restore();
+      stop();
+    }
+  }
+});
+
+test('a copy: a cancel once the file is whole is not taken (the file closes, the save is done); one before it discards the file', async () => {
+  for (const when of ['closing', 'before']) {
+    const stopper = new AbortController();
+    const calls = [];
+    const { dispatcher, notices, stop } = await page({
+      calls,
+      copy: async (changes, { sink }) => {
+        await sink.write(new Blob(['PK']));
+        if (when === 'before') stopper.abort();
+        return copied();
+      },
+    });
+    const restore = withDialog(calls);
+    // The file's close is the copy's commit; the cancel comes while it runs.
+    if (when === 'closing') {
+      const close = globalThis.showSaveFilePicker;
+      globalThis.showSaveFilePicker = async options => {
+        const handle = await close(options);
+        return { ...handle, createWritable: async () => {
+          const writable = await handle.createWritable();
+          return { ...writable, async close() { stopper.abort(); await new Promise(resolve => setTimeout(resolve, 0)); await writable.close(); } };
+        } };
+      };
+    }
+    try {
+      const saving = dispatcher.dispatch('history.anndata.save', {}, { origin: 'user', signal: stopper.signal });
+      if (when === 'closing') {
+        const { outcome } = await saving;
+        assert.equal(outcome.to, 'file');
+        assert.deepEqual(calls.filter(([kind]) => kind.startsWith('file')), [['file.write', 2], ['file.close']]);
+        assert.equal(notices.at(-1)?.[0], 'success');
+      } else {
+        await assert.rejects(saving, error => isCancellation(error));
+        assert.deepEqual(calls.filter(([kind]) => kind.startsWith('file')), [['file.write', 2], ['file.abort']]);
+        assert.deepEqual(notices, []);
+      }
     } finally {
       restore();
       stop();
@@ -356,7 +430,7 @@ test('a person saves into the folder: asked where, then what it does, then the b
     assert.deepEqual(order, ['queryPermission', 'requestPermission', 'writeInPlace', 'fileChanged', 'keepFolder']);
     // The page follows the reader's mount as the save left it.
     const written = calls.find(([kind]) => kind === 'writeInPlace')[2];
-    assert.deepEqual(calls.find(([kind]) => kind === 'fileChanged'), ['fileChanged', { saved: written }, true]);
+    assert.deepEqual(calls.find(([kind]) => kind === 'fileChanged'), ['fileChanged', { saved: written }, false]);
     assert.deepEqual(calls.find(([kind]) => kind === 'requestPermission'), ['requestPermission', 'readwrite']);
     assert.deepEqual(calls.find(([kind]) => kind === 'keepFolder'), ['keepFolder', 'golden-id', 'golden.zarr']);
     // The handle is kept with what the folder holds now before the save says it is done: a reload then reopens it.
@@ -372,6 +446,94 @@ test('a person saves into the folder: asked where, then what it does, then the b
     assert.ok(writes - replaces > 0 && outcome.left_out.length > 0, 'the save adds and leaves out');
     assert.ok(['golden.zarr', `${writes - replaces} `, `${outcome.left_out.length} `].every(fact => said.includes(fact)), said);
     run.stop();
+  } finally {
+    restore();
+  }
+});
+
+test('told what only a copy saves, the person takes the copy instead: it is saved in that click, the folder untouched', async () => {
+  const restore = folderBrowser();
+  const calls = [];
+  const undoDialog = withDialog(calls);
+  try {
+    const asked = [];
+    const ask = {
+      where: async () => 'folder',
+      intoFolder: async question => { asked.push(question.summary); return 'copy'; },
+    };
+    const run = await page({ ask, handle: folderHandle(calls), calls });
+    const { outcome } = await run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' });
+    assert.equal(asked.length, 1);
+    assert.equal(outcome.to, 'file');
+    const kinds = calls.map(([kind]) => kind);
+    assert.ok(!kinds.some(kind => ['requestPermission', 'writeInPlace', 'fileChanged', 'keepFolder'].includes(kind)), kinds.join());
+    assert.deepEqual(calls.filter(([kind]) => kind === 'dialog' || kind.startsWith('file')), [['dialog', 'History golden with this state.zarr.zip'], ['file.write', 2], ['file.close']]);
+    assert.equal(run.notices.length, 1, 'one outcome told, the copy\'s');
+    assert.equal(run.notices[0][0], 'success');
+    assert.ok(!run.notices[0][1].includes('golden.zarr:'), run.notices[0][1]);
+    run.stop();
+  } finally {
+    undoDialog();
+    restore();
+  }
+});
+
+test('a cancel the writer answers by finishing (it came past the save\'s commit): the save is done and said so, the page follows the folder', async () => {
+  const restore = folderBrowser();
+  try {
+    const calls = [];
+    const stopper = new AbortController();
+    const ask = { where: async () => 'folder', intoFolder: async () => {} };
+    // The writer is past its commit when the cancel comes: it finishes, then resolves with what it wrote.
+    const inPlace = async (folder, save, { signal }) => {
+      stopper.abort();
+      assert.equal(signal.aborted, true, 'the writer is asked to stop');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return {
+        written: save.write, replaced: save.replace, removed: save.remove, inPlace: [], changed: [], gone: [], files: new Map(), finishedEarlier: false,
+        notes: [], mount: { saved: save.write.length },
+      };
+    };
+    const run = await page({ ask, handle: folderHandle(calls), calls, inPlace });
+    const { outcome } = await run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user', signal: stopper.signal });
+    assert.equal(outcome.to, 'folder');
+    const written = calls.find(([kind]) => kind === 'writeInPlace')[2];
+    assert.deepEqual(calls.find(([kind]) => kind === 'fileChanged'), ['fileChanged', { saved: written }, false], 'the page follows the folder as written');
+    assert.ok(calls.some(([kind]) => kind === 'keepFolder'));
+    assert.equal(run.notices.at(-1)?.[0], 'success');
+    assert.ok(run.notices.at(-1)[1].includes('golden.zarr'), run.notices.at(-1)[1]);
+    run.stop();
+  } finally {
+    restore();
+  }
+});
+
+test('a save an earlier one left that cannot be finished: the failure offers to remove its record, which the reader does', async () => {
+  const restore = folderBrowser();
+  try {
+    const calls = [];
+    const ask = { where: async () => 'folder', intoFolder: async () => 'folder' };
+    const inPlace = async () => {
+      throw Object.assign(new Error('The folder changed after a save into it was interrupted (obs lists other columns than the save left it with), so that save cannot be finished and nothing was written.'), { code: 'INTERRUPTED_CHANGED' });
+    };
+    const run = await page({ ask, handle: folderHandle(calls), calls, inPlace });
+    await assert.rejects(run.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }), { code: 'INTERRUPTED_CHANGED' });
+    const at = run.notices.findIndex(([kind]) => kind === 'error');
+    assert.ok(at >= 0, 'the failure is told');
+    assert.equal(run.notices[at][2], 'INTERRUPTED_CHANGED', 'told with its code');
+    const action = run.actions.get(at);
+    assert.equal(action?.label, 'Remove the record');
+    await action.run();
+    assert.deepEqual(calls.filter(([kind]) => kind === 'removeInterruptedRecord'), [['removeInterruptedRecord', 'golden.zarr']]);
+    assert.equal(run.notices.at(-1)[0], 'success');
+    assert.equal(run.notices.at(-1)[2], 'record-removed');
+    assert.ok(run.notices.at(-1)[1].includes('golden.zarr'), run.notices.at(-1)[1]);
+    // Any other failure offers nothing.
+    const other = await page({ ask, handle: folderHandle([]), inPlace: async () => { throw new Error('The disk is full.'); } });
+    await assert.rejects(other.dispatcher.dispatch('history.anndata.save', {}, { origin: 'user' }), /disk is full/);
+    assert.equal(other.actions.size, 0);
+    run.stop();
+    other.stop();
   } finally {
     restore();
   }

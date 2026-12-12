@@ -27,7 +27,7 @@ import { tourPlan } from './model.js';
 import { STATE_ICONS, reportHistoryFailure } from './shared.js';
 import { pathTo } from './history-source.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
-import { isPageKey } from '../../../../utils/key-ownership.js';
+import { isPageEscape } from '../../../../utils/key-ownership.js';
 import { createCameraPathPlan, interpolatePlannedCameraState } from '../cinematic-camera/interpolation-engine.js';
 import { runBeforeNextFrame } from '../../../../rendering/frame-phases.js';
 import { onAbort } from '../../../../utils/abort.js';
@@ -207,8 +207,9 @@ export function createTour({ ownerDocument, view, jump, camera, onChange = () =>
       else if (action === 'next') seek(+1);
       else if (action === 'previous') seek(-1);
     }, { signal: controller.signal });
+    // A plain Escape that is the page's stops it; a dialog, a field and a modified Escape keep theirs.
     ownerDocument.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && isPageKey(event)) { event.preventDefault(); stop(); }
+      if (isPageEscape(event)) { event.preventDefault(); stop(); }
     }, { signal: controller.signal });
     ui.pause.focus({ preventScroll: true });
     const own = session;

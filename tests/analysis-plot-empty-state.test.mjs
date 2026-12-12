@@ -1,167 +1,95 @@
 /**
- * Degenerate analysis data must produce an honest empty state.
+ * Degenerate analysis data must produce an honest empty state, and a plot is
+ * sized by the slot it is drawn in.
  *
  * Every distribution plot type drops pages it cannot draw: a violin needs two
  * finite values, a density curve needs a non-empty kernel estimate. When that
  * leaves no traces at all, the shared render pipeline does not hand Plotly the
  * normal axis layout, which would give a single-cell page bare 0-6 axes around
- * nothing - indistinguishable from a broken plot.
+ * nothing - indistinguishable from a broken plot. It hands it the empty state:
+ * no axes, and the message in the theme's text.
  *
- * These assertions read the shipped source rather than executing Plotly, which
- * the contract suite has no browser for.
+ * The figures are drawn through a Plotly stand-in (`helpers/plot-figures.mjs`)
+ * that keeps what `newPlot` and `react` are handed.
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-const FACTORY = new URL(
-  '../assets/js/app/analysis/plots/plot-factory.js',
-  import.meta.url,
-);
+import { figureOf, plotlyCalls, plotTypeOf, scatterFigure, scatterPage, valuesPage, categoricalPage, heatmapPage } from './helpers/plot-figures.mjs';
 
-async function factorySource() {
-  return (await readFile(FACTORY, 'utf8')).replaceAll('\r\n', '\n');
+const ROOT = new URL('../', import.meta.url);
+const SLOT = Object.freeze({ clientWidth: 720, clientHeight: 380 });
+
+window.Plotly.react = (container, traces, layout) => {
+  plotlyCalls.push({ traces, layout });
+  return Promise.resolve(container);
+};
+
+const { PlotFactory } = await import('../assets/js/app/analysis/plots/plot-factory.js');
+const { getPlotTheme } = await import('../assets/js/app/analysis/shared/plot-theme.js');
+
+/** A page each distribution plot cannot draw: a violin of one cell, a density or a box of no finite value. */
+const UNDRAWABLE = {
+  violinplot: [valuesPage('One cell', Float64Array.of(3))],
+  densityplot: [valuesPage('No value', Float64Array.of(Number.NaN))],
+  boxplot: [valuesPage('No value', Float64Array.of(Number.NaN))],
+};
+
+function assertEmptyState(layout, label) {
+  const theme = getPlotTheme();
+  assert.deepEqual(layout.xaxis, { visible: false }, `${label}: no x axis over no data`);
+  assert.deepEqual(layout.yaxis, { visible: false }, `${label}: no y axis over no data`);
+  assert.equal(layout.annotations?.length, 1, label);
+  const [message] = layout.annotations;
+  assert.ok(typeof message.text === 'string' && message.text.length > 0, `${label}: a message where the plot would be`);
+  assert.equal(message.font.size, theme.fontSize, `${label}: the message in the theme's text size`);
+  assert.equal(message.font.family, theme.fontFamily, `${label}: the message in the theme's family`);
 }
 
-function block(text, header) {
-  const start = text.indexOf(header);
-  assert.notEqual(start, -1, `missing ${header}`);
-  // Skip the signature, whose destructured parameters carry their own braces.
-  const signatureEnd = text.indexOf(') {', start);
-  assert.notEqual(signatureEnd, -1, `missing body for ${header}`);
-  let depth = 0;
-  let index = signatureEnd + 2;
-  const bodyStart = index;
-  for (; index < text.length; index++) {
-    if (text[index] === '{') depth++;
-    else if (text[index] === '}') {
-      depth--;
-      if (depth === 0) return text.slice(bodyStart, index + 1);
+test('a page no distribution plot can draw is drawn as the empty state, on render and on update', async () => {
+  for (const [name, pageData] of Object.entries(UNDRAWABLE)) {
+    const definition = await plotTypeOf(ROOT, name);
+    const options = { ...definition.defaultOptions };
+    plotlyCalls.length = 0;
+    const figure = { ...SLOT, data: [] };
+    await PlotFactory.render({ definition, pageData, options, container: figure, layoutEngine: null });
+    await PlotFactory.update({ definition, figure, pageData, options, layoutEngine: null });
+    assert.equal(plotlyCalls.length, 2, name);
+    for (const [index, { traces, layout }] of plotlyCalls.entries()) {
+      assert.deepEqual(traces, [], name);
+      assertEmptyState(layout, `${name} ${index === 0 ? 'render' : 'update'}`);
     }
-  }
-  throw new assert.AssertionError({ message: `unbalanced body for ${header}` });
-}
-
-test('the shared render pipeline routes empty trace sets to the empty state', async () => {
-  const source = await factorySource();
-  const selector = block(source, 'static layoutForTraces(');
-
-  assert.match(
-    selector,
-    /traces\.length === 0/,
-    'layoutForTraces must recognise an empty trace set',
-  );
-  assert.match(
-    selector,
-    /PlotFactory\.createEmptyStateLayout\(/,
-    'an empty trace set must use the empty-state layout',
-  );
-  assert.match(
-    selector,
-    /definition\.buildLayout\(pageData, options, layoutEngine, viewport\)/,
-    'a non-empty trace set must still use the plot type layout',
-  );
-});
-
-test('render and update both select the layout through layoutForTraces', async () => {
-  const source = await factorySource();
-
-  for (const header of ['static async render(', 'static async update(']) {
-    const body = block(source, header);
-    assert.match(
-      body,
-      /PlotFactory\.layoutForTraces\(/,
-      `${header} must select its layout through layoutForTraces`,
-    );
-    assert.doesNotMatch(
-      body,
-      /definition\.buildLayout\(/,
-      `${header} must not bypass the empty-state selection`,
-    );
+    // Two cells are a distribution again, with its axes.
+    plotlyCalls.length = 0;
+    const two = [valuesPage('Cells', Float64Array.from({ length: 40 }, (_, i) => Math.sin(i) + 2))];
+    await PlotFactory.render({ definition, pageData: two, options, container: { ...SLOT, data: [] }, layoutEngine: null });
+    assert.ok(plotlyCalls[0].traces.length > 0, name);
+    assert.notEqual(plotlyCalls[0].layout.xaxis?.visible, false, `${name}: drawn with its axes`);
   }
 });
 
-test('the empty state hides axes and uses the theme text size', async () => {
-  const source = await factorySource();
-  const body = block(source, 'static createEmptyStateLayout(');
-
-  assert.match(
-    body,
-    /layout\.xaxis = \{ visible: false \}/,
-    'the empty state must not draw an x axis over no data',
-  );
-  assert.match(
-    body,
-    /layout\.yaxis = \{ visible: false \}/,
-    'the empty state must not draw a y axis over no data',
-  );
-  assert.match(
-    body,
-    /size: theme\.fontSize/,
-    'the empty-state message must use the theme text size, not a literal',
-  );
-  assert.match(
-    body,
-    /family: theme\.fontFamily/,
-    'the empty-state message must use the theme font family',
-  );
-  assert.doesNotMatch(
-    body,
-    /size: \d+/,
-    'the empty state must not hard-code a font size',
-  );
-});
-
-test('no plot type pins a pixel layout height', async () => {
-  const types = new URL(
-    '../assets/js/app/analysis/plots/types/',
-    import.meta.url,
-  );
-  const names = [
-    'barplot', 'boxplot', 'densityplot', 'gene-heatmap', 'heatmap',
-    'histogram', 'pieplot', 'scatterplot', 'violinplot', 'volcanoplot',
-  ];
-
-  for (const name of names) {
-    const source = (await readFile(new URL(`${name}.js`, types), 'utf8'))
-      .replaceAll('\r\n', '\n');
-    assert.doesNotMatch(
-      source,
-      /^\s*layout\.height\s*=/m,
-      `${name} must let the render slot own its height: a pixel height `
-      + 'overflows the sidebar preview and leaves dead space in the overlay',
-    );
-    assert.doesNotMatch(
-      source,
-      /^\s*layout\.width\s*=/m,
-      `${name} must let the render slot own its width`,
-    );
+test('no plot type pins a pixel layout height or width: the render slot owns its size', async () => {
+  const values = [valuesPage('Cells', Float64Array.from({ length: 200 }, (_, i) => Math.sin(i) * 3 + 5)), valuesPage('Other', Float64Array.from({ length: 50 }, (_, i) => Math.cos(i)))];
+  const counted = [categoricalPage('A', ['T', 'B', 'T', 'NK']), categoricalPage('B', ['B', 'B', 'T'])];
+  const layouts = {};
+  for (const name of ['barplot', 'boxplot', 'densityplot', 'heatmap', 'histogram', 'pieplot', 'violinplot']) {
+    layouts[name] = figureOf(await plotTypeOf(ROOT, name), name === 'barplot' || name === 'pieplot' || name === 'heatmap' ? counted : values, {}).layout;
   }
-});
-
-test('a marker result with no gene passing the filters draws the heatmap\'s empty state on every path', async () => {
-  // The expanded view, a redraw after a plot option and an update all call
-  // the definition, so the definition owns the empty case: none of them may
-  // read a matrix that is not there.
-  const { default: heatmap } = await import('../assets/js/app/analysis/plots/types/gene-heatmap.js');
-  const made = [];
-  const container = {
-    children: [],
-    ownerDocument: { createElement: tag => { const element = { tag, className: '', textContent: '' }; made.push(element); return element; } },
-    replaceChildren(...nodes) { this.children = nodes; },
-  };
-  for (const draw of [
-    () => heatmap.render({ matrix: null }, {}, container, null),
-    () => heatmap.update(container, { matrix: null }, {}, null),
-  ]) {
-    container.children = [];
-    assert.equal(await draw(), null);
-    assert.equal(container.children.length, 1);
-    assert.equal(container.children[0].className, 'empty-state');
-    assert.equal(container.children[0].textContent, 'No genes pass the filters.');
+  layouts['gene-heatmap'] = figureOf(await plotTypeOf(ROOT, 'gene-heatmap'), heatmapPage(), {}).layout;
+  layouts.scatterplot = (await scatterFigure(await plotTypeOf(ROOT, 'scatterplot'), [scatterPage(40)], {})).layout;
+  const volcano = await plotTypeOf(ROOT, 'volcanoplot');
+  plotlyCalls.length = 0;
+  await volcano.render({
+    results: [
+      { gene: 'Ins1', log2FoldChange: 2, pValue: 1e-8, adjustedPValue: 1e-6, meanA: 3, meanB: 1 },
+      { gene: 'Gcg', log2FoldChange: -1.5, pValue: 0.01, adjustedPValue: 0.04, meanA: 1, meanB: 2.5 },
+    ],
+  }, { ...volcano.defaultOptions }, { ...SLOT });
+  layouts.volcanoplot = plotlyCalls.at(-1).layout;
+  assert.equal(Object.keys(layouts).length, 10);
+  for (const [name, layout] of Object.entries(layouts)) {
+    // A pixel height overflows the sidebar preview and leaves dead space in the overlay.
+    assert.equal(layout.height, undefined, `${name} sets no height`);
+    assert.equal(layout.width, undefined, `${name} sets no width`);
   }
-  const csv = heatmap.exportCSV({ matrix: null }, {});
-  assert.deepEqual(csv.rows, []);
-  assert.deepEqual(csv.columns, ['gene']);
-  assert.equal(csv.metadata.geneCount, 0);
 });

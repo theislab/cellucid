@@ -7,6 +7,15 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectContained, tabWalk } from './helpers/dialog-keys.mjs';
+import { decodePng } from './helpers/png-pixels.mjs';
+import { comparePixels, pixelParityVerdict } from './helpers/pixel-parity.mjs';
+import { openCollapsedPanels } from './helpers/panels.mjs';
+import {
+  VECTOR_DATASET,
+  expectVelocityBuilt,
+  listVectorDataset,
+  watchVelocityBuild,
+} from './helpers/vector-catalog.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui`;
@@ -670,7 +679,7 @@ function readStoredZipEntries(bytes) {
   return entries;
 }
 
-test('exports PNG and every SVG strategy through the visible UI, then again in the sculpted shader quality', async ({
+test('exports PNG and every SVG strategy through the visible UI, then again in the sculpted shader quality and in density ink', async ({
   page,
 }, testInfo) => {
   const productErrors = observeProductErrors(page);
@@ -749,6 +758,167 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
     }
     expect(productErrors).toEqual([]);
   });
+
+  await test.step('exports density ink as PNG and Hybrid SVG, and names the ink where a strategy writes circles', async () => {
+    // The ink is a density, not discs: PNG and Hybrid draw it through the
+    // screen's passes; Full and Optimized vector are blocked before anything
+    // is written, the blocker naming the ink and the ways out.
+    await page.evaluate(() => window._cellucidViewer.setShaderQuality('ink'));
+    const png = await exportOne({
+      page,
+      testInfo,
+      mode: 'png',
+      strategy: null,
+      artifactLabel: `${testInfo.project.name}-figure-export-ink`,
+    });
+    assertPngArtifact(png.bytes, await expectedPngSize(page));
+    const hybrid = await exportOne({
+      page,
+      testInfo,
+      mode: 'svg',
+      strategy: 'hybrid',
+      artifactLabel: `${testInfo.project.name}-figure-export-ink-hybrid`,
+    });
+    assertSvgArtifact(hybrid.bytes, 'hybrid');
+    for (const strategy of ['full-vector', 'optimized-vector']) {
+      await page.getByLabel('Download format').selectOption('svg');
+      await page.getByLabel('SVG point strategy').selectOption(strategy);
+      await resetExportProbe(page);
+      await page.locator('#figure-export-btn').click();
+      const blocked = page.locator('.figure-export-warning');
+      await expect(blocked).toHaveCount(1);
+      await expect(blocked).toContainText('Density ink');
+      await expect(blocked).toContainText('Hybrid');
+      await page.locator('.figure-export-modal-actions .btn:not(.btn-primary)').click();
+      await expect(blocked).toHaveCount(0);
+      expect((await page.evaluate(() => [...window.__figureExportAcceptance.events])).filter(event => event.kind === 'download-url')).toEqual([]);
+    }
+    expect(productErrors).toEqual([]);
+  });
+});
+
+/**
+ * The pane of the live view as the screen drew it, once every frame has
+ * settled: the drawing buffer's pixels, top row first, and the pane's size.
+ */
+async function paneOnScreen(page) {
+  const pane = await page.evaluate(async () => {
+    const viewer = window._cellucidViewer;
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    while (!viewer.getFrameScheduleState().settled) await frame();
+    const { viewportWidth: width, viewportHeight: height } = viewer.getPresentedViewState('live').renderState;
+    const gl = viewer.getGLContext();
+    if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) {
+      throw new Error(`The live pane is ${width}×${height} of a ${gl.drawingBufferWidth}×${gl.drawingBufferHeight} buffer.`);
+    }
+    const pixels = new Uint8Array(width * height * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const rows = new Uint8Array(pixels.length);
+    for (let y = 0; y < height; y++) rows.set(pixels.subarray((height - 1 - y) * width * 4, (height - y) * width * 4), y * width * 4);
+    let binary = '';
+    for (let at = 0; at < rows.length; at += 0x8000) binary += String.fromCharCode(...rows.subarray(at, at + 0x8000));
+    return { width, height, rgba: btoa(binary) };
+  });
+  return { width: pane.width, height: pane.height, rgba: Buffer.from(pane.rgba, 'base64') };
+}
+
+/**
+ * The plot of a `view.picture` figure of the live view at the pane's size,
+ * no legend (its margins then equal on every side), as RGBA, top row first.
+ */
+async function figurePlotOf(page, pane) {
+  const picture = await page.evaluate(async ([width, height]) => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const outcome = await getActions().dispatch('view.picture', { source: 'figure', width, height, legend: false });
+    if (outcome.error) throw new Error(outcome.error);
+    return outcome.outcome;
+  }, [pane.width, pane.height]);
+  expect(picture.plot, 'the plot is the pane\'s size').toEqual({ width: pane.width, height: pane.height });
+  const image = decodePng(Buffer.from(picture.png, 'base64'));
+  const left = (image.width - pane.width) / 2;
+  const top = (image.height - pane.height) / 2;
+  expect(Number.isInteger(left) && Number.isInteger(top), 'the plot sits on whole pixels').toBe(true);
+  const plot = Buffer.alloc(pane.width * pane.height * 4);
+  for (let y = 0; y < pane.height; y++) {
+    for (let x = 0; x < pane.width; x++) {
+      const from = ((top + y) * image.width + left + x) * image.channels;
+      const to = (y * pane.width + x) * 4;
+      plot[to] = image.pixels[from];
+      plot[to + 1] = image.pixels[from + 1];
+      plot[to + 2] = image.pixels[from + 2];
+      plot[to + 3] = image.channels === 4 ? image.pixels[from + 3] : 255;
+    }
+  }
+  return plot;
+}
+
+test('a figure of a pane in density ink is the pane\'s bytes, drawn in the worker or on the page, by colours and by values', async ({
+  page,
+}) => {
+  test.setTimeout(300_000);
+  // On a plain background a figure draws the ink over its paper as the
+  // screen resolves it over its background: the same sums, resolved by the
+  // same passes, at the pane's size are the pane's pixels, whichever thread
+  // draws them. Each coloring the ink mixes: a categorical field's colours,
+  // a continuous field's values through its colour map, and its colours.
+  const productErrors = observeProductErrors(page);
+  await page.goto(`${PREPARED_DATASET_URL}&acceptance=figure-export-ink-parity`, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const outcome = await getActions().dispatch('setting.set', { setting: 'background-select', value: 'white' });
+    if (outcome.error) throw new Error(outcome.error);
+    const viewer = window._cellucidViewer;
+    viewer.setAdaptiveLOD(false);
+    viewer.setShowCentroidPoints(false, 'live');
+    viewer.setShowCentroidLabels(false, 'live');
+    viewer.setShaderQuality('ink');
+  });
+  const colorBy = field => page.evaluate(async key => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    return (await getActions().dispatch('color.by', { field: { source: 'obs', key } })).outcome;
+  }, field);
+  const placement = () => page.evaluate(async () => (
+    await import('/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js')
+  ).figureExportRasterizesOnPage());
+  const parity = async label => {
+    const pane = await paneOnScreen(page);
+    const plot = await figurePlotOf(page, pane);
+    // The pane holds ink: pixels that are not its white paper.
+    let inked = 0;
+    for (let at = 0; at < pane.rgba.length; at += 4) {
+      if (pane.rgba[at] !== 255 || pane.rgba[at + 1] !== 255 || pane.rgba[at + 2] !== 255) inked += 1;
+    }
+    expect(inked, `${label}: the pane is inked`).toBeGreaterThan(100);
+    const report = comparePixels(pane.rgba, plot, pane.width);
+    expect(pixelParityVerdict(report, label)).toBeNull();
+    return report;
+  };
+  const colorings = async where => {
+    await colorBy('cell_type');
+    expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('categorical');
+    await parity(`${where}: a categorical field's colours`);
+    await colorBy('score');
+    await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
+    expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('continuous');
+    await parity(`${where}: a continuous field's values`);
+    await page.evaluate(() => window._cellucidViewer.setInkMix('colors'));
+    await parity(`${where}: a continuous field's colours`);
+    await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
+  };
+
+  // Drawn where the export draws it (the worker, where it has WebGL2).
+  await colorings('where measured');
+  expect(typeof await placement()).toBe('boolean');
+  // Drawn on the page, as where a worker has no WebGL2.
+  await page.evaluate(async () => (
+    await import('/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js')
+  ).setFigureExportWorkerWebgl2(false));
+  expect(await placement()).toBe(true);
+  await colorings('on the page');
+  expect(productErrors).toEqual([]);
 });
 
 test('the export follows the viewer: its grid in the preview and the file, edges named before anything is written', async ({
@@ -1086,6 +1256,91 @@ test('the preview reads the viewer\'s data in place, rests while the camera move
   await other(at.x, 'pointerdown');
   await other(at.x + 50);
   expect(await label()).toBe(dropped);
+  expect(productErrors).toEqual([]);
+});
+
+test('the preview draws the vector field while the overlay shows it, and is the same pixels again once it is switched off', async ({
+  page,
+}) => {
+  const productErrors = observeProductErrors(page);
+  await listVectorDataset(page);
+  await page.goto(
+    `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=${VECTOR_DATASET.id}&acceptance=figure-export-preview-vector-field`,
+    { waitUntil: 'domcontentloaded' },
+  );
+  await dismissWelcome(page);
+  await expect(page.locator('#dataset-name')).toHaveText(VECTOR_DATASET.name);
+  await openCollapsedPanels(page);
+  await page.locator('#figure-export-section > summary').click();
+  await expect(page.locator('#figure-export-section')).toHaveAttribute('open', '');
+  await page.getByRole('button', { name: /^Framing\b/ }).click();
+  await page.getByLabel('Show preview').check();
+  await expect(page.locator('.figure-export-preview-status')).toHaveText(/^Preview sample: /);
+  const canvas = page.locator('canvas.figure-export-preview');
+  /** The preview's pixels, as a digest. */
+  const pixels = () => canvas.evaluate(async element => {
+    const { data } = element.getContext('2d').getImageData(0, 0, element.width, element.height);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
+    return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  });
+  await waitForPageAtRest(page);
+  const without = await pixels();
+
+  // The views the viewer says its overlay changed in, one entry a change.
+  await page.evaluate(() => {
+    window.__overlayChanges = [];
+    window._cellucidViewer.onPresentedViewStateChanged(event => {
+      if (event.reason === 'overlay') window.__overlayChanges.push(event.viewId);
+    });
+  });
+  const overlayChanges = () => page.evaluate(() => window.__overlayChanges.splice(0));
+
+  const overlay = page.locator('#velocity-overlay-enabled');
+  await watchVelocityBuild(page);
+  await overlay.check();
+  await expectVelocityBuilt(page);
+  // The overlay's particles keep the screen drawing; the preview draws arrows, which do not move.
+  await expect.poll(pixels, 'the preview draws the field').not.toBe(without);
+  expect(await overlayChanges(), 'one change, in the one view').toHaveLength(1);
+  // A faster flow draws the same field: nothing says it changed. Another color scheme is another.
+  const speed = page.locator('#velocity-speed');
+  await speed.fill('200');
+  await speed.dispatchEvent('change');
+  await expect(speed).toHaveValue('200');
+  expect(await overlayChanges(), 'the speed changes no field drawn').toEqual([]);
+  const withField = await pixels();
+  await page.locator('#velocity-colormap').selectOption('magma');
+  await expect.poll(pixels, 'the preview draws the field in its new colors').not.toBe(withField);
+  expect(await overlayChanges()).toHaveLength(1);
+
+  await overlay.uncheck();
+  await expect.poll(pixels, 'and none once the overlay is off').toBe(without);
+  expect(await overlayChanges()).toHaveLength(1);
+
+  // A draw of the field that fails stops it on screen, the switch left on: the view says so once, and the preview
+  // draws no field the screen does not.
+  await watchVelocityBuild(page);
+  await overlay.check();
+  await expectVelocityBuilt(page);
+  await expect.poll(pixels, 'the preview draws the field again').not.toBe(without);
+  expect(await overlayChanges()).toHaveLength(1);
+  await page.locator('#glcanvas').evaluate(element => {
+    const gl = element.getContext('webgl2');
+    const originals = {};
+    for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements', 'drawElementsInstanced']) {
+      originals[name] = gl[name];
+      // The overlay's next draw fails, once: its frames are the ones the velocity overlay's modules draw.
+      gl[name] = (...args) => {
+        if (!/\/overlays\/velocity\//.test(new Error().stack ?? '')) return originals[name].apply(gl, args);
+        for (const [key, original] of Object.entries(originals)) gl[key] = original;
+        throw new Error('A draw of the vector field failed.');
+      };
+    }
+  });
+  await expect.poll(() => page.evaluate(() => window.__overlayChanges.length), 'the view says it draws the field no more').toBe(1);
+  await expect.poll(pixels, 'and the preview draws it no more').toBe(without);
+  await expect(overlay).toBeChecked();
+  expect(await overlayChanges()).toHaveLength(1);
   expect(productErrors).toEqual([]);
 });
 

@@ -138,7 +138,7 @@ export const GROUP_MEDIANS = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it, for a price before this machine has run the program: measured on two V8 threads at Suo's 561,947 cells in 25
-  // groups (developer doc 40); what a call writes is a few numbers a cell, so the transport changes nothing. The first
+  // groups (developer doc 40, doublets); what a call writes is a few numbers a cell, so the transport changes nothing. The first
   // run's own rates take their place.
   rates: {
     shared: { keep: 9, census: 6, medians: 13 },

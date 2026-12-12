@@ -53,12 +53,12 @@ import { UndrawableContinuousPayloadError, createNonFiniteTally } from '../asset
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import {
   STATED_ACTION, STATED_FILLS, STATED_LANDING, STATED_PASS_ENTRY_NS, STATED_PASS_INTAKE_NS, STATED_STORE, actionKindOf, actionMs, forgetMeasured, landingKindOf, landingMs, noteAction, noteFill, noteLanded, noteStored,
-  chainSplit, noteReopen, noteSized, passesOf, priceOfPlans, reopenMs, sizingMs, STATED_SIZING_MS,
+  chainOf, chainSplit, computingPlans, fillsOf, noteReopen, noteSized, passesOf, priceOfPlans, priceWithOffer, reopenMs, secondPartOf, sizingMs, STATED_SIZING_MS, timeSaid, wholeOf,
 } from '../assets/js/app/compute/price.js';
 import { defineMethod, outputsOf } from '../assets/js/app/compute/methods/define-method.js';
 import { createResolver, planSignature } from '../assets/js/app/compute/resolve.js';
 import { GENE_FAMILIES } from '../assets/js/app/analysis/shared/gene-sets.js';
-import { chosenCellsRows, labelingOrder, neededOption, priceLine, queueLineParts } from '../assets/js/app/compute/ui/family-row.js';
+import { chosenCellsRows, labelingOrder, neededOption, priceKeys, priceLine, queueLineParts } from '../assets/js/app/compute/ui/family-row.js';
 import { automaticEmbedding, automaticLabelingKey, automaticPseudotimeKey, pseudotimeCandidates } from '../assets/js/app/compute/candidates.js';
 import { RESULT_METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { COMPUTE_PART, measuredKernelRuns } from '../assets/js/app/worker-pool/kernel-run.js';
@@ -73,10 +73,11 @@ import { getReadActivityLog } from '../assets/js/data/read-activity-log.js';
 import { linkReadMs } from '../assets/js/data/anndata/subsample-plan.js';
 import { heldMachine, holdMachine } from '../assets/js/utils/machine.js';
 import { array, sparse } from './helpers/anndata-store.mjs';
+import { priceChain } from './helpers/chain-price.mjs';
 import { memoryAllowanceBytes, memoryReport, onMemoryChange, setWorkingSet } from '../assets/js/data/memory-budget.js';
 import { awaitWithSignal, isCancellation } from '../assets/js/utils/abort.js';
 import {
-  DATASET_KEY, GROUPS, LATENT, heard, idOf, keptIds, loadFieldsOf, openComputePage, palantirPricedTightest, plantedDataset, plantedLatent, readElement, referencesOf, stepsOf,
+  DATASET_KEY, GROUPS, LATENT, heard, idOf, keptIds, loadFieldsOf, openComputePage, palantirPricedTightest, plantedDataset, plantedLatent, readElement, referencesOf, removeForGood, stepsOf,
 } from './helpers/compute-page.mjs';
 import { PASS_GENES, inlineFromCounts, openCountsPage, openPassPage, plantedCounts, readerParts } from './helpers/compute-counts.mjs';
 import { TOTALS_METHOD, installPassMethod, runOnLatent } from './helpers/compute-run.mjs';
@@ -485,9 +486,9 @@ test('a kernel sized by what it reads is sized once a dispatch, and its sizing i
   // A price sizes its plan as a run does, and is measured alike; it counts the median of what was measured at the size.
   await compute.priceRun('compute.embedding-density', { groupby: 'cell_type', key_added: 'again' });
   assert.equal(sizings, 2);
-  const before = priceOfPlans([grouped]).ms;
+  const before = (await priceOfPlans([grouped])).ms;
   for (let more = 0; more < 3; more++) noteSized({ ...grouped, sizingMs: 900 });
-  assert.ok(Math.abs(priceOfPlans([grouped]).ms - before - 600) < 1e-6, 'the price moves by what the sizing measured');
+  assert.ok(Math.abs((await priceOfPlans([grouped])).ms - before - 600) < 1e-6, 'the price moves by what the sizing measured');
   // A sizing of another series (over every cell) says nothing of one by group.
   const whole = await planOf({});
   noteSized({ ...whole, sizingMs: 5000 });
@@ -553,9 +554,9 @@ test('a chain the run opens after its earlier one closed (one of a method sized 
   forgetMeasured();
   t.after(forgetMeasured);
   const stated = reopenMs();
-  const before = priceOfPlans(plans);
+  const before = await priceOfPlans(plans);
   noteReopen(stated + 100);
-  const after = priceOfPlans(plans);
+  const after = await priceOfPlans(plans);
   assert.deepEqual(after.steps.map((step, at) => Math.round(step.ms - before.steps[at].ms)), [0, 100, 100]);
   // A run of one chain opens none again: Leiden with its graph made first, linked, on a latent the file stores.
   const plain = await openComputePage(t);
@@ -564,10 +565,10 @@ test('a chain the run opens after its earlier one closed (one of a method sized 
     .runPlans(leiden, leiden.options.defaults(), { pricing: true });
   assert.equal(one.filter(plan => !plan.reuse).length, 2, 'neighbors made first, linked in one chain');
   noteReopen(stated + 100);
-  const once = priceOfPlans(one).ms;
+  const once = (await priceOfPlans(one)).ms;
   noteReopen(stated + 1000);
   noteReopen(stated + 1000);
-  assert.equal(priceOfPlans(one).ms, once);
+  assert.equal((await priceOfPlans(one)).ms, once);
   // The run notes what each opening took: three chains, two noted.
   forgetMeasured();
   await page.act('compute.neighbors', {});
@@ -589,9 +590,9 @@ test('a chain the run opens after its earlier one closed (one of a method sized 
   const mixingPlans = await createResolver({ state: handed.state, computed: handed.computed, getAdapter: () => handed.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' })
     .runPlans(mixing, { ...mixing.options.defaults(), ...params }, { pricing: true });
   forgetMeasured();
-  const opened = priceOfPlans(mixingPlans);
+  const opened = await priceOfPlans(mixingPlans);
   noteReopen(reopenMs() + 100);
-  assert.deepEqual(priceOfPlans(mixingPlans).steps.map((step, at) => Math.round(step.ms - opened.steps[at].ms)), [0, 100]);
+  assert.deepEqual((await priceOfPlans(mixingPlans)).steps.map((step, at) => Math.round(step.ms - opened.steps[at].ms)), [0, 100]);
   // Each chain on the workers the room allows it, and the price is of those chains.
   const price = await handed.compute.priceRun('compute.batch-mixing', params);
   const pool = getWorkerPool();
@@ -604,17 +605,20 @@ test('a chain the run opens after its earlier one closed (one of a method sized 
   t.after(() => {
     pool.holdGang = holdGang;
   });
-  // What the memory model counts for the gang's arena: the plan's own part of the price.
-  let counted = 0;
+  // What the memory model counts at once for the gang's arena and the reader's fills beside it: the later chain reads
+  // the neighbors' distances the first stored, which the price holds by its maker's declared entries.
+  let counted = { bytes: 0, parts: [] };
   t.after(onMemoryChange(() => {
-    counted = Math.max(counted, memoryReport().workingSet[COMPUTE_PART] ?? 0);
+    const now = countedNow();
+    if (now.bytes > counted.bytes) counted = now;
   }));
   await handed.act('compute.batch-mixing', params);
   await handed.compute.queue.whenIdle();
   assert.equal(gangs.length, 2);
   assert.ok(gangs[0] < gangs[1], `the index on more workers than the search: ${gangs}`);
   assert.equal(price.workers, Math.max(...gangs));
-  assert.ok(counted <= price.peakBytes && price.peakBytes < 2 * counted, `priced ${price.peakBytes} bytes at its peak, the memory model counted ${counted}`);});
+  assert.ok(counted.bytes <= price.peakBytes && price.peakBytes < 2 * counted.bytes, `priced ${price.peakBytes} bytes at its peak, the memory model counted ${counted.bytes}: ${JSON.stringify(counted.parts)}`);
+});
 
 test('a step\'s fills are counted beside its chain\'s arena while the reader holds them, each at what it holds, and the price holds them all', async t => {
   const n = 300;
@@ -635,6 +639,37 @@ test('a step\'s fills are counted beside its chain\'s arena while the reader hol
   // A fill of a column of these few cells holds its rows, its slabs and its pieces, none past the column itself.
   for (const [part, bytes] of held.parts) if (part !== COMPUTE_PART) assert.ok(bytes < 64 * n, `${part}: ${bytes} bytes for a column of ${n} cells`);
   assert.deepEqual(countedNow().parts, [], 'nothing is counted once the run ended');
+});
+
+test('a share of the cells reads the stretches of a chunked latent space that hold its rows: it is priced and counted at those, under the latent space whole, a share in chunks of its own under one whose chunks are joined across the rows between, and the price holds what is counted', async t => {
+  const n = 20_000;
+  const width = 8;
+  // A latent space stored in compressed chunks of 64 rows, each decoded whole: two kept rows at most a chunk apart are
+  // read in one stretch, with the rows between them, and two further apart each in its own.
+  const values = new Float32Array(n * width).map((_, at) => (at % width) + Math.floor(at / width) % 7);
+  const page = await openComputePage(t, { dataset: { n, obsm: { X_chunked: array(values, { dtype: '<f4', shape: [n, width], chunks: [64, width], compressed: true }) } } });
+  const cells = 40;
+  const params = { use_rep: 'X_chunked', cells: 'visible' };
+  // The latent space whole, at the most a value of it holds read.
+  const whole = n * width * 8;
+  const prices = {};
+  for (const [what, kept] of [['apart', cell => cell % 500 === 0], ['joined', cell => cell % 64 === 0 && cell < 64 * cells]]) {
+    page.state.categoryTransparency = Uint8Array.from({ length: n }, (_, cell) => (kept(cell) ? 1 : 0));
+    const price = await page.compute.priceRun('compute.neighbors', params);
+    assert.equal(price.cells, cells);
+    assert.ok(price.peakBytes < whole, `${cells} cells ${what} priced at ${price.peakBytes} bytes at their peak, the latent space whole ${whole}`);
+    const fills = holdFills(page.adapter, ['fillObsmRows']);
+    const running = page.act('compute.neighbors', { ...params, key_added: what });
+    await until(() => fills.count() === 1 && countedNow().parts.some(([part]) => part.startsWith('compute read')) && memoryReport().workingSet[COMPUTE_PART] > 0, 'the latent space\'s fill to count what it holds, beside the arena');
+    const held = countedNow();
+    fills.release();
+    await running;
+    await page.compute.queue.whenIdle();
+    assert.ok(held.bytes <= price.peakBytes, `${what}: priced ${price.peakBytes} bytes at its peak, the memory model counted ${held.bytes}: ${JSON.stringify(held.parts)}`);
+    prices[what] = price.peakBytes;
+  }
+  // Forty rows each in a stretch of its own read less than forty rows in one stretch with every row between them.
+  assert.ok(prices.apart < prices.joined, `apart priced at ${prices.apart} bytes, joined at ${prices.joined}`);
 });
 
 test('a pass over a small matrix is priced and counted at what it holds, its reads bounded by the matrix, and the price holds what is counted', async t => {
@@ -967,10 +1002,12 @@ test('what is read out of a run\'s line changes with its step and each quarter o
   }
   assert.equal(shown.size, 101);
   assert.equal(heard.size, 5);
-  // Before its share is known a run says what it is doing, and a waiting one its place: both are read out as shown.
+  // Before its share is known a run says its title (what it is doing is behind the (i)), and a waiting one its place:
+  // both are read out as shown.
   for (const run of [{ state: 'running', progress: null, phase: 'Reading X_pca' }, { state: 'queued', progress: null, phase: null }]) {
     const parts = queueLineParts({ title: 'UMAP', place: 2, remainingMs: null, ...run });
     assert.deepEqual([parts.moving, parts.announced], ['', parts.steady]);
+    if (run.state === 'running') assert.equal(parts.steady, 'UMAP');
   }
 });
 
@@ -981,11 +1018,29 @@ test('a price line that starts with what it reads names it as the data do, and a
   const propagation = await page.compute.priceRun('compute.label-propagation', { labels: 'cell_type' });
   assert.equal(propagation.upTo, true);
   assert.match(propagation.words, /^cell_type · 480 cells · up to about /, propagation.words);
-  assert.match(priceLine(propagation), /^480 cells · up to about /);
+  // The row's line says the time as its kind says it, from the one place both are made; its keys: nothing made first,
+  // a ceiling, its cells.
+  const ceiling = timeSaid({ ms: propagation.ms, upTo: true });
+  assert.equal(ceiling.kind, 'ceiling');
+  assert.ok(priceLine(propagation).endsWith(` · ${ceiling.line}`), priceLine(propagation));
+  assert.deepEqual(priceKeys(propagation), { first: '', time: 'ceiling', cells: '480' });
+  // Made first, the neighbors' steps are of fixed work: the step priced at its most is the one whose work the data
+  // decide, as the (i) says it.
+  const needing = await (await openComputePage(t, { dataset: { n: 480 } })).compute.priceRun('compute.label-propagation', { labels: 'cell_type' });
+  assert.deepEqual(needing.steps.map(step => [step.method, step.upTo]), [['neighbors', false], ['label-propagation', true]]);
+  assert.equal(needing.upTo, true);
   // A run of fixed steps is priced at them.
   const umap = await page.compute.priceRun('compute.umap', {});
   assert.equal(umap.upTo, false);
   assert.match(umap.words, /^connectivities · 480 cells · about /, umap.words);
+  assert.deepEqual(priceKeys(umap), { first: '', time: 'estimate', cells: '480' });
+  // Each step made first is named by its method, in order, and one reused is not; a time not known; nothing to compute.
+  const step = (method, reuse = false) => ({ method, title: method, why: 'needs', reuse, ms: 1 });
+  const chain = { ...umap, steps: [step('pca'), step('neighbors'), ...umap.steps] };
+  assert.deepEqual(priceKeys(chain), { first: 'pca neighbors', time: 'estimate', cells: '480' });
+  assert.equal(priceKeys({ ...chain, steps: [step('pca', true), step('neighbors'), ...umap.steps] }).first, 'neighbors');
+  assert.equal(priceKeys({ ...chain, ms: null }).time, 'unknown');
+  assert.equal(priceKeys({ ...chain, steps: chain.steps.map(each => ({ ...each, reuse: true })) }).time, 'computed');
 });
 
 test('the price is the run\'s own plan: it refuses only what Run would, says what is needed first, and a share never costs more than a larger one', async t => {
@@ -1089,6 +1144,74 @@ test('a share of the cells is priced and run with the plan of every cell: where 
   await compute.queue.whenIdle();
   assert.deepEqual(asked, [share.workers], 'one chain, on the workers its price said');
 });
+
+for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
+  test(`${transport}: a run the room does not hold is priced with the most cells it would fit at, and that offer is the price of a share of that many: its peak is within the room, one cell more's is not, and Run takes it`, async t => {
+    const page = await openComputePage(t, { isolated, dataset: { n: 2000 } });
+    const { compute, state, n } = page;
+    t.after(() => setWorkingSet('elsewhere', 0));
+    /**
+     * `cells` of the dataset shown, priced in a room of `bytes` (every cell as the run's default scope): spread evenly
+     * from the first to the last, so a share's read of the latent space joins them all and reads every row, the most a
+     * share of that many cells reads (an offer is of any share of that many); `together`: the first ones.
+     */
+    const priceIn = async (bytes, cells, { together = false } = {}) => {
+      setWorkingSet('elsewhere', 0);
+      const { allowanceBytes, workingSetBytes } = memoryReport();
+      setWorkingSet('elsewhere', Math.max(0, allowanceBytes - workingSetBytes - bytes));
+      const shown = new Uint8Array(n);
+      for (let i = 0; i < cells; i++) shown[together || cells === 1 ? i : Math.round((i * (n - 1)) / (cells - 1))] = 1;
+      state.categoryTransparency = shown;
+      return compute.priceRun('compute.umap', cells === n ? {} : { cells: 'visible' });
+    };
+    // The least room every cell fits in, and half of it: every cell does not fit there, and a share does.
+    const roomy = await priceIn(Number.MAX_SAFE_INTEGER, n);
+    assert.deepEqual([roomy.limit, roomy.smaller], [null, null], 'in the page\'s own room it fits, and offers nothing smaller');
+    let low = 0;
+    let high = 4 * roomy.peakBytes;
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if ((await priceIn(middle, n)).limit === null) high = middle;
+      else low = middle;
+    }
+    const room = Math.floor(high / 2);
+    const whole = await priceIn(room, n);
+    assert.equal(whole.limit?.what, 'memory', 'every cell does not fit half the room it needs');
+    // What fits is judged by the peak the price says: its chain and the reader's fills beside it.
+    assert.ok(whole.peakBytes > room, `every cell's peak, ${whole.peakBytes} bytes, is more than the room, ${room}`);
+    assert.equal(whole.cells, n);
+    const { smaller } = whole;
+    assert.ok(smaller !== null && Number.isInteger(smaller.cells) && smaller.cells > 0 && smaller.cells < n, `a smaller scope is offered: ${JSON.stringify(smaller)}`);
+    assert.ok(smaller.ms < whole.ms, `fewer cells are offered at less time: ${smaller.ms} ms against ${whole.ms}`);
+
+    // The offer is the price of a share of that many cells that reads the most such a share reads, in the same room: it
+    // fits, and offers nothing smaller. A share of as many whose read is less costs no more.
+    const share = await priceIn(room, smaller.cells);
+    assert.deepEqual(
+      { cells: share.cells, limit: share.limit, smaller: share.smaller, ms: share.ms, peakBytes: share.peakBytes },
+      { cells: smaller.cells, limit: null, smaller: null, ms: smaller.ms, peakBytes: smaller.peakBytes },
+    );
+    const together = await priceIn(room, smaller.cells, { together: true });
+    assert.deepEqual([together.cells, together.limit], [smaller.cells, null]);
+    assert.ok(together.peakBytes <= smaller.peakBytes, `the first ${smaller.cells} cells priced at ${together.peakBytes} bytes, the offer at ${smaller.peakBytes}`);
+    assert.ok(smaller.peakBytes <= room, `the offer's peak, ${smaller.peakBytes} bytes, is within the room, ${room}`);
+    // It is the most that fits: one cell more does not, its peak more than the room.
+    const more = await priceIn(room, smaller.cells + 1);
+    assert.equal(more.limit?.what, 'memory', 'one cell more than the offer does not fit');
+    assert.ok(more.peakBytes > room, `one cell more's peak, ${more.peakBytes} bytes, is more than the room, ${room}`);
+
+    // An agent's price says the same offer.
+    const told = await page.act('compute.price', { method: 'umap', cells: 'all' });
+    assert.equal(told.limit?.what, 'memory');
+    assert.deepEqual(told.smaller, { cells: smaller.cells, ms: smaller.ms, peak_bytes: smaller.peakBytes });
+
+    // Run takes the offered scope in that room: the share of that many cells is computed.
+    await priceIn(room, smaller.cells);
+    const ran = await page.act('compute.umap', { cells: 'visible' });
+    await compute.queue.whenIdle();
+    assert.equal(ran.cells, smaller.cells);
+  });
+}
 
 /**
  * A resolver of the page, and the method that reads every kind of input
@@ -1420,8 +1543,8 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
           link: { latencyMs: 2, bytesPerMs: 1e5, requestCostMs: passRequestMs ?? 0, passRequestMs, concurrency: 5 },
         },
       })));
-      assert.deepEqual([overHost(null).estimated, overHost(0.4).estimated], [true, false], 'estimated where the host\'s pace is not known');
-      assert.ok(overHost(4).ms > overHost(null).ms, 'a host slower than its round trips is priced at its pace');
+      assert.deepEqual([(await overHost(null)).estimated, (await overHost(0.4)).estimated], [true, false], 'estimated where the host\'s pace is not known');
+      assert.ok((await overHost(4)).ms > (await overHost(null)).ms, 'a host slower than its round trips is priced at its pace');
       await compute.queue.whenIdle();
       assert.equal(memoryReport().workingSet[COMPUTE_PART], undefined);
       assert.deepEqual(readerParts(), []);
@@ -1544,8 +1667,11 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     // run waits for them to start is part of its time, and the prices below are compared bit for bit.
     await closesSettled();
     t.after(() => setWorkingSet('elsewhere', 0));
+    // What the page may still use is `room`: the rest of the working set left as it is.
     const priceIn = room => {
-      setWorkingSet('elsewhere', memoryAllowanceBytes() - room);
+      setWorkingSet('elsewhere', 0);
+      const { allowanceBytes, workingSetBytes } = memoryReport();
+      setWorkingSet('elsewhere', Math.max(0, allowanceBytes - workingSetBytes - room));
       return compute.priceRun('compute.pca', { key_added: 'large' });
     };
     let low = 0;
@@ -1559,6 +1685,9 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     const tight = await priceIn(low);
     assert.equal(holding.residentBytes, held.residentBytes);
     assert.deepEqual([tight.passes, tight.matrixReads, tight.residentBytes, tight.limit, tight.workers], [held.passes, held.passes, 0, null, held.workers], 'read on every traversal, on the same workers');
+    // Each is planned beside the reader's fills: what its price says it holds at its peak is within its room.
+    assert.ok(tight.peakBytes <= low, `${tight.peakBytes} bytes at its peak in ${low}`);
+    assert.ok(holding.peakBytes <= high, `${holding.peakBytes} bytes at its peak, holding the matrix, in ${high}`);
     // Reading on every traversal is never priced below holding the matrix: where a traversal's work outlasts its read,
     // the two take the same time. So they are compared as priced in one state of the pool's workers, bit for bit;
     // their times less a start would differ by how the subtraction rounds.
@@ -1577,6 +1706,194 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
   });
 }
 
+/**
+ * PCA as it would be on a million cells, handed over, as its plans say it: no such matrix is read. Its arena is about
+ * what the matrix held is, so a worker fewer makes room to hold it. `priceIn(room)`: its price in a room of as many bytes.
+ */
+async function pcaOfManyCells(t) {
+  const page = await openCountsPage(t, { isolated: false });
+  holdMachine({ ...heldMachine(), cores: 8, gangWorkers: null });
+  getWorkerPool().terminate();
+  t.after(() => setWorkingSet('elsewhere', 0));
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  const cells = 1_000_000;
+  const entries = 5 * SLOT_ENTRIES;
+  const grown = facts => ({ ...facts, rows: cells, storedRows: cells, entries, storedEntries: entries, entriesExact: false });
+  const plans = (await resolver.runPlans(methodOf('pca'), methodOf('pca').options.defaults(), { pricing: true })).map(plan => ({
+    ...plan,
+    scope: { ...plan.scope, n: cells, datasetCells: cells },
+    shape: { ...plan.shape, cells, expression: { ...plan.shape.expression, entries } },
+    facts: grown(plan.facts),
+    selection: { ...plan.selection, facts: grown(plan.selection.facts) },
+  }));
+  const priceIn = (room, price = priceOfPlans) => {
+    setWorkingSet('elsewhere', 0);
+    const { allowanceBytes, workingSetBytes } = memoryReport();
+    setWorkingSet('elsewhere', Math.max(0, allowanceBytes - workingSetBytes - room));
+    return price(plans);
+  };
+  return { cells, priceIn };
+}
+
+test('a run that fits a room fits every larger one: each plan tried is judged with what the reader holds beside that plan, on fewer workers and holding the matrix too', async t => {
+  const { priceIn } = await pcaOfManyCells(t);
+  const roomy = await priceIn(Number.MAX_SAFE_INTEGER);
+  assert.ok(roomy.workers > 2 && roomy.residentBytes > 0, `${roomy.workers} workers, holding ${roomy.residentBytes} bytes`);
+  // In no room it is planned on one worker, reading the matrix on every traversal: the least room it fits.
+  const least = (await priceIn(0)).peakBytes;
+  const chosen = new Set();
+  const ROOMS = 80;
+  for (let k = 0; k <= ROOMS; k++) {
+    const room = Math.ceil(least + ((roomy.peakBytes - least) * k) / ROOMS);
+    const price = await priceIn(room);
+    assert.equal(price.limit, null, `${room} bytes of room: it fits ${least}`);
+    assert.ok(price.peakBytes <= room, `${price.peakBytes} bytes at its peak in ${room}`);
+    chosen.add(`${price.workers} workers${price.residentBytes > 0 ? ', held' : ''}`);
+  }
+  assert.ok(chosen.size > 3, `the rooms take plans of every kind: ${[...chosen].join('; ')}`);
+});
+
+test('a price hands the page\'s thread back between the plans it tries: the gangs a tight room leaves, and the sizes it looks for an offer of fewer cells at, which costs less than the run', async t => {
+  const { cells, priceIn } = await pcaOfManyCells(t);
+  const roomy = await priceIn(Number.MAX_SAFE_INTEGER);
+  const least = (await priceIn(0)).peakBytes;
+  /** `work`, and how often it handed the thread back, every slice spent at once (a clock that runs a second a look). */
+  const handedBack = async work => {
+    let clock = performance.now();
+    const now = t.mock.method(performance, 'now', () => (clock += 1000));
+    const turns = t.mock.method(globalThis, 'setImmediate');
+    try {
+      return { price: await work(), turns: turns.mock.callCount() };
+    } finally {
+      now.mock.restore();
+      turns.mock.restore();
+    }
+  };
+  const tight = await handedBack(() => priceIn(least));
+  assert.equal(tight.price.workers, 1);
+  assert.ok(tight.turns >= roomy.workers, `${tight.turns} turns, with ${roomy.workers} gangs tried`);
+  const offered = await handedBack(() => priceIn(Math.floor(least / 2), priceWithOffer));
+  const { limit, smaller, ms } = offered.price;
+  assert.equal(limit?.what, 'memory');
+  assert.ok(smaller.cells > 0 && smaller.cells < cells && smaller.peakBytes <= least / 2 && smaller.ms < ms, `${JSON.stringify(smaller)} of ${cells} cells in ${ms} ms`);
+  assert.ok(offered.turns >= Math.floor(Math.log2(cells)), `${offered.turns} turns, a size halved each time`);
+});
+
+test('a run whose second part is sized by what its first finds is priced as a ceiling: at every room, no selection of genes the run may open on holds more, reads more or is priced longer; and a share of the cells, run and priced again, holds no more on no more workers than every cell at its selection', async t => {
+  const page = await openComputePage(t, { isolated: false, dataset: { n: 300, X: plantedCounts(300, 'csr').X, genes: [...PASS_GENES], latent: false, labels: true } });
+  loadFieldsOf(t, page);
+  holdMachine({ ...heldMachine(), cores: 8, gangWorkers: null });
+  getWorkerPool().terminate();
+  t.after(() => setWorkingSet('elsewhere', 0));
+  const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
+  // As many samples and genes as a real dataset's: what a worker holds then follows from the genes each sample keeps.
+  const [cells, genes, samples] = [50_000, 20_000, 25];
+  const asked = await resolver.runPlans(methodOf('scrublet'), { ...methodOf('scrublet').options.defaults(), batch_key: 'cell_type' }, { pricing: true });
+  /** The run on `n` of the dataset's cells, each sample its share of them, as the result `id` (the asked one's: undefined). */
+  const plansOf = (n, id = undefined) => asked.map(plan => {
+    const entries = Math.round((5 * SLOT_ENTRIES * n) / cells);
+    return {
+      ...plan,
+      ...(id === undefined ? {} : { id }),
+      scope: { ...plan.scope, n, datasetCells: cells },
+      shape: { ...plan.shape, cells: n, labelings: { samples: { ...plan.shape.labelings.samples, categories: samples } }, sized: { scope: n, cells: new Array(samples).fill(n / samples) }, expression: { ...plan.shape.expression, genes, selected: genes, entries } },
+      facts: { ...plan.facts, rows: n, storedRows: n, entries, storedEntries: entries, entriesExact: false, geneCount: genes, selected: genes },
+    };
+  });
+  const plans = plansOf(cells);
+  /** What the first part of a run on `n` cells reads into the page once each sample kept the same `kept` genes. */
+  const readOf = (n, kept) => ({
+    cells: new Int32Array(samples).fill(n / samples), selected: new Int32Array(samples).fill(kept), kept: Int32Array.from({ length: n }, (_, cell) => cell % samples),
+    positions: Int32Array.from({ length: kept }, (_, at) => at), member: Int32Array.from({ length: kept * samples }, (_, at) => Math.floor(at / samples)),
+  });
+  /**
+   * The second part of the run of `of` as the run opens it once its first part read `read` (`run.js` `openSecondPart`),
+   * and its plan in the room there is now.
+   */
+  const madeOf = (of, read) => {
+    const chain = chainOf(of);
+    const [doublets] = chain.methods;
+    const outputs = step => Object.fromEntries(Object.entries(doublets.reads).filter(([name, from]) => from.step === step && name in read).map(([name, from]) => [from.output, read[name]]));
+    const part = secondPartOf(chain, 0, wholeOf(of), { length: from => outputs(from.step)[from.output]?.length ?? 0, outputsOf: outputs });
+    const beside = fillsOf(of)(doublets.part);
+    return { plans: of, planned: () => priceChain(part.steps, { beside, ...part.bound }) };
+  };
+  /** The second part as the run on every cell opens it once each sample kept the same `kept` genes. */
+  const opened = kept => madeOf(plansOf(cells, `every cell, ${kept} genes`), readOf(cells, kept)).planned();
+  const roomOf = room => {
+    setWorkingSet('elsewhere', 0);
+    const { allowanceBytes, workingSetBytes } = memoryReport();
+    setWorkingSet('elsewhere', Math.max(0, allowanceBytes - workingSetBytes - room));
+  };
+  roomOf(0);
+  const least = (await priceOfPlans(plans)).peakBytes;
+  const workers = new Set();
+  for (let k = 0; k <= 12; k++) {
+    const room = Math.ceil(least * (1 + k / 2));
+    roomOf(room);
+    const price = await priceOfPlans(plans);
+    assert.equal(price.upTo, true);
+    assert.equal(price.limit, null, `${room} bytes of room: it fits ${least}`);
+    assert.ok(price.peakBytes <= room);
+    for (const share of [0.01, 0.1, 0.3, 0.6, 1]) {
+      const run = opened(share * genes);
+      workers.add(run.workers);
+      const reads = run.steps.reduce((sum, step) => sum + step.reads, 0);
+      const what = `${share * genes} genes kept, on ${run.workers} workers in ${room} bytes`;
+      assert.ok(run.peakBytes <= price.peakBytes, `${what}: holds ${run.peakBytes}, priced up to ${price.peakBytes}`);
+      assert.ok(run.ms <= price.ms, `${what}: ${run.ms} ms, priced up to ${price.ms}`);
+      assert.ok(reads <= price.matrixReads, `${what}: reads the matrix ${reads} times, priced up to ${price.matrixReads}`);
+    }
+  }
+  assert.ok(workers.size > 3, `the selections open on gangs of ${[...workers].join(', ')}`);
+
+  // A share of the cells, its samples each that share of theirs, run and then priced again at what its run made: at
+  // every room, its second part holds no more, on no more workers, than every cell's at the same selection.
+  roomOf(Infinity);
+  for (const kept of [0.01, 0.3].map(share => share * genes)) {
+    const every = madeOf(plansOf(cells, `every cell again, ${kept} genes`), readOf(cells, kept));
+    const top = every.planned().peakBytes;
+    const shares = [0.25, 0.5, 0.75].map(share => {
+      const n = Math.round((cells * share) / samples) * samples;
+      return { n, ...madeOf(plansOf(n, `${n} cells, ${kept} genes`), readOf(n, kept)) };
+    });
+    for (let k = 1; k <= 24; k += 2) {
+      const room = Math.ceil((top * k) / 12);
+      roomOf(room);
+      const whole = every.planned();
+      const wholeAgain = await priceOfPlans(every.plans);
+      for (const share of shares) {
+        const what = `${share.n} of ${cells} cells, ${kept} genes kept, in ${room} bytes`;
+        const run = share.planned();
+        assert.ok(run.workers <= whole.workers && run.peakBytes <= whole.peakBytes, `${what}: run on ${run.workers} workers holding ${run.peakBytes}, every cell on ${whole.workers} holding ${whole.peakBytes}`);
+        const again = await priceOfPlans(share.plans);
+        assert.equal(again.upTo, false, `${what}: priced again at what its run made`);
+        assert.ok(again.workers <= wholeAgain.workers && again.peakBytes <= wholeAgain.peakBytes, `${what}: priced again on ${again.workers} workers holding ${again.peakBytes}, every cell on ${wholeAgain.workers} holding ${wholeAgain.peakBytes}`);
+      }
+    }
+  }
+});
+
+test('a run whose second part is sized by what its first finds is priced again at what its run found: the same result up to no more; another seed up to the most again', async t => {
+  const page = await openComputePage(t, { isolated: false, dataset: { n: 300, X: plantedCounts(300, 'csr').X, genes: [...PASS_GENES], latent: false, labels: true } });
+  const asked = { batch_key: false };
+  const first = await page.compute.priceRun('compute.scrublet', asked);
+  assert.equal(first.upTo, true, 'a first run is priced up to the most its selection can be');
+  let held = 0;
+  const stop = onMemoryChange(() => { held = Math.max(held, memoryReport().workingSet[COMPUTE_PART] ?? 0); });
+  const ran = await page.act('compute.scrublet', asked);
+  await page.compute.queue.whenIdle();
+  stop();
+  assert.ok(held > 0 && held <= first.peakBytes, `the run held ${held} bytes, priced up to ${first.peakBytes}`);
+  assert.equal((await page.compute.priceRun('compute.scrublet', { ...asked, random_state: 1 })).upTo, true, 'another seed is another result');
+  // The same recipe, its result gone from the page and the browser, is computed again, and finds the same genes.
+  await removeForGood(page, ran);
+  const again = await page.compute.priceRun('compute.scrublet', asked);
+  assert.deepEqual(again.steps.map(step => [step.method, step.reuse]), [['scrublet', false]]);
+  assert.equal(again.upTo, false);
+  assert.ok(again.peakBytes >= held && again.peakBytes <= first.peakBytes, `${again.peakBytes} bytes, the run held ${held}, first priced up to ${first.peakBytes}`);
+});
+
 test('a run\'s chain stops before a plan whose pass reads a gene selection an earlier plan of it makes, and what follows is fed from there on', () => {
   const pass = { streams: { X: { matrix: 'matrix', order: 'scopeRow', genes: 'mask' } } };
   const reader = { id: 'reads', inputs: [{ role: 'matrix', kind: 'expression' }, { role: 'mask', kind: 'genes' }], kernel: { chain: () => ({ steps: [pass] }) } };
@@ -1588,6 +1905,12 @@ test('a run\'s chain stops before a plan whose pass reads a gene selection an ea
   assert.deepEqual(later.map(each => each.feeds), [{}, { rep: { method: 0, output: 'latent' } }], 'the selection is read from the store; the latent is fed in the later chain');
   // A selection stored already, or one the first plan of the chain reads: one chain.
   assert.deepEqual(chainSplit([plan(reader), plan(plain, { rep: { method: 0, output: 'latent' } })]).later, []);
+  // The plans that compute, as a forecast, a making and a price take them: a plan found made before two that compute,
+  // the second fed by the first, links the first by its place among them; a feed from the one left out is read stored.
+  const found = { ...plan(plain), reuse: true };
+  const computing = computingPlans([found, plan(plain, { rep: { method: 0, output: 'x' } }), plan(reader, { mask: { method: 1, output: 'selection' }, rep: { method: 0, output: 'x' } })], each => each.reuse !== true);
+  assert.deepEqual(computing.at, [1, 2]);
+  assert.deepEqual(computing.plans.map(each => each.feeds), [{}, { mask: { method: 0, output: 'selection' } }]);
 });
 
 test('a pass over a gene selection an earlier plan of the run makes is priced over the genes it marks at most, of a gene-major matrix whose genes holding an entry outnumber them', async t => {
@@ -1731,10 +2054,10 @@ test('a form needs a root before a price is asked, then a pseudotime where the d
   const record = { ...method.options.defaults() };
   const holds = reads => ({ pseudotimeChoices: () => ({ reads }) });
   const needed = neededOption(method, record, holds(null));
-  assert.equal(needed.line, 'Needs a root');
+  assert.equal(needed.option, 'root');
   assert.equal(needed.sentence, `${method.options.refuse('root', null, record)}.`);
   const rooted = { ...record, root: { field: 'clusters', category: 'Ductal', cell: null } };
-  assert.equal(neededOption(method, rooted, holds(null)).line, 'Needs a pseudotime');
+  assert.equal(neededOption(method, rooted, holds(null)).option, 'pseudotime');
   // A gene list a person must name (a score's): none, or one with no gene yet, is needed, said as its refusal says it.
   const scores = methodOf('score-genes');
   for (const list of [null, { name: 'Gene list', genes: [] }]) {
@@ -1792,7 +2115,7 @@ test('a method that reads a reference opens it at its plan: a link an agent name
     return answers[question.confirm];
   });
   const agent = { origin: 'agent', agent: 'Claude' };
-  const params = { reference: address, reference_labels: 'cell_type' };
+  const params = { reference: address, reference_labels: ['cell_type'] };
   const declined = error => error instanceof ActionRefused && error.code === 'declined';
   // Declined: the address is never requested.
   await assert.rejects(mapping.act(params, agent), declined);

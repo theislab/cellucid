@@ -50,6 +50,7 @@ import {
   validateEmbeddingColumns,
 } from './data-mapping.js';
 import { formatCountOf } from '../utils/format-units.js';
+import { deepFreeze } from '../formats/zarr/json.js';
 
 /**
  * Require one `obsp` key: a non-empty string naming a single HDF5/Zarr member.
@@ -569,13 +570,6 @@ export function assembleAnnDataCandidates(described, { slots, guessed, rejected 
   return deepFreeze(candidates);
 }
 
-function deepFreeze(value) {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-    Object.freeze(value);
-    for (const child of Object.values(value)) deepFreeze(child);
-  }
-  return value;
-}
 
 /**
  * The position of one `obsm` key in a catalog, or -1.

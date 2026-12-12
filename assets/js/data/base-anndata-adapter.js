@@ -2781,7 +2781,9 @@ export class BaseAnnDataAdapter {
    * meanwhile fails it. Once written, what the file says about itself
    * (`uns['cellucid']`: the results it holds, what saves into it wrote) is
    * read again, as the reader holds it after the save: the page then follows
-   * the file (`computed-data.js` `fileChanged`).
+   * the file (`computed-data.js` `fileChanged`). A cancel is the reader's to
+   * answer (`AnnDataReaderClient.writeInPlace`); once the save resolved,
+   * nothing it reads after is stopped by it.
    *
    * @param {FileSystemDirectoryHandle} folder - The folder, granted read and write
    * @param {Object} save - `InPlaceSave`
@@ -2796,10 +2798,26 @@ export class BaseAnnDataAdapter {
     this._assertLifecycleGeneration(generation);
     this._fileMetadata = requireCellucidFileMetadata(metadata?.cellucid ?? null, this.constructor.sourceType ?? 'anndata');
     // The columns this save wrote are the person's: a launch that names the file's columns shows them beside.
-    const written = await this._readWrittenObsKeys(signal);
+    // Read whatever the save's signal says now: the folder holds the save, and the adapter follows it.
+    const written = await this._readWrittenObsKeys(null);
     this._assertLifecycleGeneration(generation);
     this._writtenObsKeys = written;
     return result;
+  }
+
+  /**
+   * Remove the record of an interrupted save into the open folder that
+   * cannot be finished (`AnnDataReaderClient.removeInterruptedRecord`), at
+   * the person's word: the next save writes into the folder as it is now.
+   *
+   * @param {FileSystemDirectoryHandle} folder - The folder, granted read and write
+   * @returns {Promise<boolean>} Whether it held one
+   */
+  async removeInterruptedRecord(folder) {
+    const generation = this._captureLifecycleGeneration();
+    const held = await this._loader.removeInterruptedRecord(folder);
+    this._assertLifecycleGeneration(generation);
+    return held;
   }
 
   /**
@@ -3653,6 +3671,19 @@ export class BaseAnnDataAdapter {
       }
     }
     return changed;
+  }
+
+  /**
+   * Claim the waits on the person this dataset's reads meet while `claim`
+   * answers its wait for one (`AnnDataReaderClient.claimWaitsOnPerson`): an
+   * action reading the dataset claims them for as long as it reads. Returns
+   * the remover.
+   *
+   * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
+   * @returns {() => void}
+   */
+  claimWaitsOnPerson(claim) {
+    return this._loader.claimWaitsOnPerson(claim);
   }
 
   /**

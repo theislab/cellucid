@@ -12,7 +12,7 @@
  * A worker loads the code of the programs it runs and of no other: every
  * chain ends its gang's workers and starts new ones (that is how its arena
  * is given back), so what a worker loads to start is paid on every chain
- * (measured: developer doc 40).
+ * (measured: developer doc 40, the engine and the worker gang).
  *
  * @module numerics/programs
  */
@@ -37,6 +37,8 @@ const LOADERS = Object.freeze({
   leiden: () => import('./leiden.js').then(module => module.LEIDEN),
   'leiden-search': () => import('./leiden-search.js').then(module => module.LEIDEN_SEARCH),
   'matrix-totals': () => import('./matrix-totals.js').then(module => module.MATRIX_TOTALS),
+  'highly-expressed': () => import('./highly-expressed.js').then(module => module.HIGHLY_EXPRESSED),
+  'size-factors': () => import('./size-factors.js').then(module => module.SIZE_FACTORS),
   'pca-krylov': () => import('./pca-krylov.js').then(module => module.PCA_KRYLOV),
   'latent-columns': () => import('./latent-columns.js').then(module => module.LATENT_COLUMNS),
   'latent-stack': () => import('./latent-columns.js').then(module => module.LATENT_STACK),

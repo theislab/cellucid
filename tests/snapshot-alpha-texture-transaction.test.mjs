@@ -7,6 +7,7 @@ import {
 import { createCpuPermuter } from './helpers/cpu-permuter.mjs';
 import { bufferOf, pointStoreOver, vaoOf } from './helpers/point-stores.mjs';
 import { planLinearTexture } from '../assets/js/rendering/linear-texture.js';
+import { INK_POINT_UNITS } from '../assets/js/rendering/high-perf/ink-look.js';
 
 const MIB = 1024 * 1024;
 
@@ -119,7 +120,8 @@ function createTrackingGl(maxTextureSize = 4) {
     UNSIGNED_BYTE: 0x1401,
 
     activeTexture(unit) {
-      assert.ok(unit === this.TEXTURE0 || unit === this.TEXTURE1);
+      // Units 0 and 1 for the point looks, 4 and 5 for the density ink.
+      assert.ok([0, 1, 4, 5].includes(unit - this.TEXTURE0));
       activeTextureUnit = unit - this.TEXTURE0;
     },
     bindBuffer(target, buffer) {
@@ -1326,10 +1328,6 @@ test('every snapshot draw path binds source-order snapshot alpha through its geo
     HighPerfRenderer.prototype.renderWithSnapshot.toString(),
     /alphaTexture: useAlphaTexture \? this\._alphaTexture : snapshot\.alphaTexture/,
   );
-  assert.match(
-    HighPerfRenderer.prototype._drawPoints.toString(),
-    /this\._bindPointAlpha\(gl, uniforms, draw\.alphaTexture, draw\.alphaPlan, order\)/,
-  );
 
   const dummy = gl.createTexture();
   const liveTexture = gl.createTexture();
@@ -1385,6 +1383,18 @@ test('every snapshot draw path binds source-order snapshot alpha through its geo
     'the live-global alpha texture is used only for an explicit override',
   );
   assert.strictEqual(gl._state.textureBindings.get(1), permutation);
+
+  // The density ink reads on its own units, clear of the four its passes
+  // bind, and maps slots even with every cell shown: its positions on the
+  // colour map are in source order too.
+  renderer._bindPointAlpha(gl, uniforms, null, null, order, INK_POINT_UNITS);
+  assert.strictEqual(gl._state.textureBindings.get(INK_POINT_UNITS.slots), permutation);
+  assert.deepEqual(lastUniform('alpha'), { kind: 'uniform1i', location: 'alpha', value: INK_POINT_UNITS.alpha });
+  assert.deepEqual(lastUniform('lod-index'), { kind: 'uniform1i', location: 'lod-index', value: INK_POINT_UNITS.slots });
+  assert.deepEqual(lastUniform('ordered-slots'), { kind: 'uniform1i', location: 'ordered-slots', value: 7 });
+  // A point look with every cell shown reads no per-cell texture: no map.
+  renderer._bindPointAlpha(gl, uniforms, null, null, order);
+  assert.deepEqual(lastUniform('ordered-slots'), { kind: 'uniform1i', location: 'ordered-slots', value: 0 });
 });
 
 

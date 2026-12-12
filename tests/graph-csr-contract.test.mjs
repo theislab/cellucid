@@ -34,6 +34,7 @@ import {
   symmetricCsrFromLines,
 } from '../assets/js/data/connectivity-edges.js';
 import { fillGraph, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
+import { GRAPH_PIECE_ELEMENTS } from '../assets/js/data/anndata/reader/fill-held.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { bitsOf, graphTargets, openFixture, readerOf, scopeOf, target, unpacked } from './helpers/compute-reads.mjs';
 
@@ -109,6 +110,24 @@ test('what a fill holds is counted while it runs, never more than its shape said
     const most = Math.max(...seen.map(parts => parts.reduce((sum, [, bytes]) => sum + bytes, 0)));
     assert.ok(most <= shape.checkBytes, `${file}: the fill held ${most} bytes, its shape said ${shape.checkBytes}`);
     assert.deepEqual(Object.keys(memoryReport().workingSet).filter(part => part.startsWith('compute read')), [], `${file}: nothing is counted once it ended`);
+  }
+});
+
+test('a fill holds of its pieces and of the reads under way no more than the graph\'s rows have: a small graph\'s size is its own, not a whole piece\'s or the link\'s', async t => {
+  for (const file of ['priority.zarr.zip', 'own-order.h5ad']) {
+    const reader = await readerOf(t, file);
+    const asking = entries => {
+      reader._graphReadAhead = () => entries;
+      return graphShape(reader, 'connectivities');
+    };
+    const fromDisk = await asking(0);
+    const ownEntries = await asking(fromDisk.nnzBound);
+    // A web host's many connections, each filled: far more entries than this graph has.
+    const overLink = await asking(1e9);
+    // Its rows are written in pieces of at most a piece's entries, and none larger than the rows.
+    assert.ok(fromDisk.checkBytes < 12 * GRAPH_PIECE_ELEMENTS, `${file}: ${fromDisk.nnzBound} entries said to hold ${fromDisk.checkBytes} bytes`);
+    assert.ok(ownEntries.checkBytes > fromDisk.checkBytes, `${file}: what reads under way asked for is counted`);
+    assert.equal(overLink.checkBytes, ownEntries.checkBytes, `${file}: a link keeping more asked for reads no more than the graph's lines`);
   }
 });
 

@@ -25,7 +25,7 @@
  *    never searches.
  *
  * The band, the ladders and the share are recipe constants of the gesture:
- * the docs and developer doc 40 name them; the step records only the
+ * the docs and developer doc 40 (drawing on the plot) name them; the step records only the
  * resolution found.
  *
  * @module app/compute/ui/gestures/cut

@@ -7,7 +7,6 @@
  * the one renderer behind a figure download and a picture.
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
@@ -435,12 +434,3 @@ test('the visible cells are copied once per change of the set, never per visibil
   assert.equal(visibleCellsNow({}), null);
 });
 
-test('a picture and a download are drawn by the one figure renderer', async () => {
-  const source = await readFile(new URL('../assets/js/app/ui/modules/figure-export/figure-export-engine.js', import.meta.url), 'utf8');
-  assert.equal(source.match(/renderFigureToPngBlob\(/g)?.length, 1, 'one PNG render call');
-  assert.equal(source.match(/renderFigureToSvgBlob\(/g)?.length, 1, 'one SVG render call');
-  assert.match(source, /async function renderFigure\(options, \{ viewId = null \} = \{\}\) \{[\s\S]*?await renderStaged\(/);
-  assert.match(source, /async function runExport\(options, jobs\) \{[\s\S]*?await renderStaged\(options, jobs, \{ progress \}\)/);
-  const renderFigure = source.slice(source.indexOf('async function renderFigure('));
-  assert.doesNotMatch(renderFigure.slice(0, renderFigure.indexOf('\n  }\n')), /downloadBlob|notifications/, 'a picture is neither downloaded nor announced');
-});

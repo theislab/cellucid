@@ -367,7 +367,7 @@ test('the tests\' machines hold measures only, and the specs\' device holds ever
   assert.deepEqual(DEVICE_DEFAULTS.link, LINK_AT_REST, 'one link at rest in both suites');
   // A spec whose subject is a measurement leaves it measured; one about a slow link gives its link.
   const measuring = machineOf(deviceOf({ link: 'measured', decodeBytesPerMs: 'measured', openingMsPerCell: 'measured' }));
-  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'gangWorkers', 'indexPassMs', 'keptReadBytesPerMs', 'keptWriteBytesPerMs', 'kernelRuns', 'orderMadeMs', 'passEntryNs', 'passIntakeNs']);
+  assert.deepEqual(Object.keys(measuring).sort(), ['cores', 'gangWorkers', 'indexPassMs', 'keptReadBytesPerMs', 'keptWriteBytesPerMs', 'kernelRuns', 'orderMadeMs', 'passEntryNs', 'passIntakeNs', 'workerStartMs']);
   holdMachine(machineOf(deviceOf({ link: { latencyMs: 200, bytesPerMs: 100 } })));
   assert.deepEqual(heldMachine().link, { latencyMs: 200, bytesPerMs: 100 });
   assert.throws(() => deviceOf({ decodeRate: 5 }), /Unknown device input/);

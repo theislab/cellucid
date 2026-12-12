@@ -21,8 +21,9 @@ import { expressionMatrixName } from '../../data/data-mapping.js';
 import { matrixValue, varAxisOf } from '../../data/anndata/element-slots.js';
 import { formatCount, formatCountOf } from '../../utils/format-units.js';
 import { upperFirst } from '../../utils/text-case.js';
-import { outputsOf } from './methods/define-method.js';
+import { inputOfRole, outputsOf } from './methods/define-method.js';
 import { referenceWords, resultMethodOf } from './methods/index.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * A recipe value as text: a number as it is, a truth as yes or no, the
@@ -65,7 +66,7 @@ function inputWords(input, declared) {
   if (declared?.kind === 'geneList') return `its genes found by ${input.key === null ? `${input.slot}_names` : `${input.slot}['${input.key}']`}`;
   if (input.key === null) {
     const none = declared?.none ?? null;
-    if (none === null) throw new TypeError(`A recipe's ${declared?.kind ?? 'unknown'} input reads something: its key is not null.`);
+    if (none === null) throw new ContractError('recipe-input-reads', `A recipe's ${declared?.kind ?? 'unknown'} input reads something: its key is not null.`);
     return none;
   }
   if (input.keys !== undefined) return `${Object.values(input.keys).map(key => `${input.slot}/${key}`).join(', ')} (${fromWords(input)})`;
@@ -91,7 +92,7 @@ export function recipeRows(recipe) {
   const readBy = new Map();
   const ownRows = [];
   for (const input of recipe.inputs) {
-    const declared = method.inputs.find(candidate => candidate.role === input.role);
+    const declared = inputOfRole(method, input.role);
     const words = inputWords(input, declared);
     const option = declared?.option ?? null;
     if (option !== null && Object.hasOwn(recipe.params, option)) readBy.set(option, [...(readBy.get(option) ?? []), words]);
@@ -100,7 +101,7 @@ export function recipeRows(recipe) {
   for (const [key, value] of Object.entries(recipe.params)) {
     const entry = method.options.keys.includes(key) ? method.options.entry(key) : null;
     const label = entry?.label ?? method.recorded[key];
-    if (label === undefined) throw new TypeError(`Method '${method.id}' records '${key}' in a recipe and gives it no label (recorded).`);
+    if (label === undefined) throw new ContractError('recorded-label', `Method '${method.id}' records '${key}' in a recipe and gives it no label (recorded).`);
     const said = entry === null ? valueWords(key, value) : describeValue(entry, value);
     rows.push({ name: label, value: [said, ...(readBy.get(key) ?? [])].join('; ') });
   }

@@ -78,7 +78,14 @@ function columnMean(sum, compensation, n, zeros, minimum, maximum) {
   return (sum + compensation) / n;
 }
 
-function sampleOrderError(owner) {
+/**
+ * The error a sample whose indices are not strictly ascending within its
+ * length raises, named for `owner`.
+ *
+ * @param {string} owner
+ * @returns {RangeError}
+ */
+export function sampleOrderError(owner) {
   return new RangeError(`${owner}: sample indices must be strictly ascending and within its length`);
 }
 

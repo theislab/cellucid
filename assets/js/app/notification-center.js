@@ -90,6 +90,7 @@ const NOTIFICATION_OPTION_KEYS = new Set([
   'message',
   'onCancel',
   'progress',
+  'reason',
   'speed',
   'title',
   'type'
@@ -141,6 +142,11 @@ function assertNotificationOptions(options, { partial = false } = {}) {
     if (Object.hasOwn(options, key) && typeof options[key] !== 'string') {
       throw new TypeError(`Notification ${key} must be a string.`);
     }
+  }
+  // What the card says, as a key beside its words (`data-reason`): the code of the failure it tells, or the outcome
+  // it names, which a test or a tool finds the card by.
+  if (Object.hasOwn(options, 'reason')) {
+    requireNonEmptyString(options.reason, 'Notification reason');
   }
   if (
     Object.hasOwn(options, 'progress') &&
@@ -402,7 +408,7 @@ class NotificationCenter {
    * that comes, grows or leaves, and a custom property set on the root is
    * inherited by every element of the document, so each of those changes
    * would compute the style of all of them again (measured:
-   * 40_decisions_compute.md).
+   * developer doc 40, the page's frames).
    *
    * The observer reports the first size itself, after the next layout. A
    * measurement here would force that layout inside startup; and
@@ -532,13 +538,15 @@ class NotificationCenter {
       onCancel = null,
       action = null,
       secondaryAction = null,
-      details = ''
+      details = '',
+      reason = null
     } = options;
 
     const el = document.createElement('div');
     el.className = `notification notification-${type}`;
     el.id = id;
     el.dataset.type = type;
+    if (reason !== null) el.dataset.reason = reason;
 
     // Icon
     const icon = CategoryIcons[category];
@@ -923,6 +931,7 @@ class NotificationCenter {
       }
       msgEl.textContent = options.message;
     }
+    if (options.reason !== undefined) element.dataset.reason = options.reason;
 
     if (options.details !== undefined) {
       element.querySelector('.notification-details')?.remove();

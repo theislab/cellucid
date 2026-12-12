@@ -29,10 +29,18 @@ function compareKeys(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/**
+ * Whether a key or range is a prefix of array keys rather than one key.
+ *
+ * @param {IDBValidKey|import('./indexed-db-database.js').KeyPrefix} range
+ * @returns {range is import('./indexed-db-database.js').KeyPrefix}
+ */
+const isPrefix = range => Array.isArray(/** @type {{prefix?: unknown}} */ (range)?.prefix);
+
 /** Whether `key` is selected by `range`: a key, a prefix of array keys (`from`: whose next part is that or above), or nothing (every key). */
 function selects(range, key) {
   if (range === null || range === undefined) return true;
-  if (!Array.isArray(range?.prefix)) return compareKeys(key, range) === 0;
+  if (!isPrefix(range)) return compareKeys(key, range) === 0;
   const { prefix, from } = range;
   if (!Array.isArray(key) || key.length < prefix.length) return false;
   for (let i = 0; i < prefix.length; i++) if (compareKeys(prefix[i], key[i]) !== 0) return false;
@@ -48,6 +56,7 @@ function selects(range, key) {
 export function memoryDatabase(stores) {
   /** Each store's records by the text of their key, with the key itself. @type {Map<string, Map<string, {key: IDBValidKey, value: unknown}>>} */
   const held = new Map(stores.map(name => [name, new Map()]));
+  /** The last transaction, settled either way: the next one starts after it. @type {Promise<unknown>} */
   let tail = Promise.resolve();
   return {
     transaction(names, mode, work) {
@@ -79,7 +88,7 @@ export function memoryDatabase(stores) {
           },
           delete: (name, key) => write(() => {
             const store = held.get(name);
-            if (!Array.isArray(key?.prefix)) store.delete(JSON.stringify(key));
+            if (!isPrefix(key)) store.delete(JSON.stringify(key));
             else for (const [text, record] of [...store]) if (selects(key, record.key)) store.delete(text);
           }),
         });

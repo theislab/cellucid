@@ -435,7 +435,7 @@ function lowerBound(segment, from, to, value) {
  * matrix by feature with nothing to renumber, are returned as they are.
  *
  * @param {{format: string, shape: [number, number], indptr?: Object, indices?: Object, data?: Object}} matrix
- * @param {{space: import('./space.js').TranscodeSpace, readRegion: Function, signal?: AbortSignal|null}} context
+ * @param {{space: import('./space.js').TranscodeSpace, readRegion: import('./space.js').RegionReader, signal?: AbortSignal|null}} context
  * @param {{blockEntries?: number, rows?: Uint32Array|null, levels?: number[]|null}} [options] - `blockEntries`: the bucket and slice size (tests make it small)
  * @returns {Promise<Object>} The `csc_matrix` part set (with `prefixCounts` when `levels` were given)
  */
@@ -597,7 +597,7 @@ export async function byFeature(matrix, context, { blockEntries = SORT_BLOCK_ENT
  * appended.
  *
  * @param {{format: 'csr'|'csc', shape: [number, number], indptr: Object, indices: Object, data: Object}} matrix
- * @param {{space: import('./space.js').TranscodeSpace, readRegion: Function, signal?: AbortSignal|null}} context
+ * @param {{space: import('./space.js').TranscodeSpace, readRegion: import('./space.js').RegionReader, signal?: AbortSignal|null}} context
  * @param {{order: Uint32Array, position: Uint32Array, minor?: Uint32Array|null, blockEntries?: number}} options
  * @returns {Promise<Object>} The part set, in `matrix`'s format
  */

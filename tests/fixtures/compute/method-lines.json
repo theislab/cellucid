@@ -407,6 +407,7 @@
      "method": "ingest",
      "code": [
       "# adata_ref: \"pancreas reference\" as AnnData",
+      "n_neighbors = int(np.squeeze(adata_ref.uns.get(\"neighbors\", {}).get(\"params\", {}).get(\"n_neighbors\", 15)))",
       "sc.pp.normalize_total(adata_ref, target_sum=10000)",
       "sc.pp.log1p(adata_ref)",
       "sc.pp.normalize_total(adata, target_sum=10000)",
@@ -414,7 +415,7 @@
       "shared = adata_ref.var_names.intersection(adata.var_names)",
       "adata_ref, adata = adata_ref[:, shared].copy(), adata[:, shared].copy()",
       "sc.pp.pca(adata_ref, n_comps=30, random_state=0)",
-      "sc.pp.neighbors(adata_ref, n_neighbors=15, random_state=0)",
+      "sc.pp.neighbors(adata_ref, n_neighbors=n_neighbors, random_state=0)",
       "sc.tl.umap(adata_ref, random_state=0)",
       "sc.tl.ingest(adata, adata_ref, obs=\"clusters\", embedding_method=\"umap\")"
      ]
@@ -424,6 +425,7 @@
      "code": [
       "# adata_ref: \"pancreas reference\" as AnnData",
       "subset = adata[adata.obs[\"clusters\"].isin([\"Ductal\",\"Ngn3 low EP\",\"Ngn3 high EP\",\"Pre-endocrine\"])].copy()",
+      "n_neighbors = int(np.squeeze(adata_ref.uns.get(\"neighbors\", {}).get(\"params\", {}).get(\"n_neighbors\", 15)))",
       "sc.pp.normalize_total(adata_ref, target_sum=10000)",
       "sc.pp.log1p(adata_ref)",
       "sc.pp.normalize_total(subset, target_sum=10000)",
@@ -431,7 +433,7 @@
       "shared = adata_ref.var_names.intersection(subset.var_names)",
       "adata_ref, subset = adata_ref[:, shared].copy(), subset[:, shared].copy()",
       "sc.pp.pca(adata_ref, n_comps=20, random_state=0)",
-      "sc.pp.neighbors(adata_ref, n_neighbors=15, random_state=0)",
+      "sc.pp.neighbors(adata_ref, n_neighbors=n_neighbors, random_state=0)",
       "sc.tl.ingest(subset, adata_ref, obs=\"clusters\", embedding_method=[])"
      ]
     }
@@ -1164,6 +1166,30 @@
    ]
   },
   {
+   "id": "size factors of counts, and of a layer of some of the cells without the highly expressed genes",
+   "dataset": "pbmc",
+   "ran": {
+    "scanpy": "1.11.5",
+    "anndata": "0.12.19",
+    "umap-learn": "0.5.12"
+   },
+   "steps": [
+    {
+     "method": "normalize-total",
+     "code": [
+      "sc.pp.normalize_total(adata, target_sum=10000, key_added=\"size_factor\")"
+     ]
+    },
+    {
+     "method": "normalize-total",
+     "code": [
+      "subset = adata[adata.obs[\"sample\"].isin([\"a\"])].copy()",
+      "sc.pp.normalize_total(subset, target_sum=2471.5, exclude_highly_expressed=True, max_fraction=0.1, key_added=\"sf_kept\", layer=\"counts\")"
+     ]
+    }
+   ]
+  },
+  {
    "id": "QC of raw counts, the gene names in a column",
    "dataset": "pbmc",
    "ran": {
@@ -1395,7 +1421,7 @@
    "ran": {
     "scanpy": "1.11.5",
     "anndata": "0.12.19",
-    "umap-learn": "0.6.0",
+    "umap-learn": "0.5.12",
     "scikit-misc": "0.5.2"
    },
    "steps": [

@@ -324,7 +324,7 @@ test('condition enrichment: refused in its method\'s words, before anything is r
   assert.match(refusedWith(() => CONDITION_ENRICHMENT_KERNEL.chain(ratio, sizedOf({ condition: new Int32Array(100), samples: null, covariate: null })), 'side-empty'), /No cell of "b" \("stage"\)/);
 });
 
-test('condition enrichment on a page: its own neighbors made first, the condition\'s codes read before the chain (a sample of two conditions refused there, by its place), no samples landing the log-ratio', async t => {
+test('condition enrichment on a page: the condition\'s codes read before anything is made (a sample of two conditions refused there, by its place), then its own neighbors made first, no samples landing the log-ratio', async t => {
   const page = await openComputePage(t, { dataset: { labels: true } });
   const { n } = page;
   for (const [key, categories, codeOf] of [['cell_type', [...GROUPS], cell => cell % GROUPS.length], ['leiden', ['0', '1'], cell => cell % 2]]) {
@@ -332,11 +332,13 @@ test('condition enrichment on a page: its own neighbors made first, the conditio
     Object.assign(field, { categories, codes: Int8Array.from({ length: n }, (_, cell) => codeOf(cell)), loaded: true });
   }
   const condition = { field: 'cell_type', categories: [GROUPS[0], GROUPS[1]] };
-  // Each `leiden` sample holds two categories of cell_type (0 and 2, or 1 and 3): refused once its turn sizes it from
-  // the codes, in its words, before its own chain runs; the neighbors made first stay, for the next run.
-  await assert.rejects(page.act('compute.condition-enrichment', { condition, sample_key: 'leiden' }), error => /holds cells of two categories of "cell_type"/.test(error.message));
+  // Each `leiden` sample holds two categories of cell_type (0 and 2, or 1 and 3): refused from the codes, in its words,
+  // before the neighbors it needs first are made, and its price says so too.
+  const asked = { condition, sample_key: 'leiden' };
+  await assert.rejects(page.compute.priceRun('compute.condition-enrichment', asked), error => /holds cells of two categories of "cell_type"/.test(error.message));
+  await assert.rejects(page.act('compute.condition-enrichment', asked), error => /holds cells of two categories of "cell_type"/.test(error.message));
   await page.compute.queue.whenIdle();
-  assert.ok(!page.computed.value().results.some(result => result.method === 'condition-enrichment'), 'no result of the run refused');
+  assert.deepEqual(page.computed.value().results.map(result => result.method), [], 'nothing made for the run refused');
   // No samples: the log-ratio, on the neighbors made before; the keys, the record.
   const outcome = await page.act('compute.condition-enrichment', { condition, sample_key: false });
   await page.compute.queue.whenIdle();

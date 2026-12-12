@@ -91,6 +91,7 @@ import {
   openFigureExportWorkerSession,
   pagePixels,
   pointPassRenderState,
+  pointPassPaper,
   pointRasterArgs,
   requestPngDataUrl,
   requestDrawnCells,
@@ -201,6 +202,7 @@ async function rasterizePointsToDataUrl(session, {
   overlayColors = null,
   overlayPointDiameterViewportPx = null,
   pointLayers = null,
+  paper = null,
   signal = null
 }) {
   throwIfFigureExportAborted(signal);
@@ -280,6 +282,7 @@ async function rasterizePointsToDataUrl(session, {
     emphasizeSelection,
     selectionMutedOpacity,
     pointLayers,
+    paper,
   });
   // The PNG is stretched over the whole plot rectangle (pxW x pxH is the
   // plot at rasterScale): one to one, unless it was zoomed past the GPU's
@@ -601,6 +604,7 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
         overlayColors: includeCentroidPoints && hasCentroidPoints ? centroidColors : null,
         overlayPointDiameterViewportPx: includeCentroidPoints && hasCentroidPoints ? centroidDiameterViewportPx : null,
         pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, renderStateForPoints.bgColor),
+        paper: pointPassPaper({ renderState: renderStateForPoints, background, referenceGrid }),
         signal,
       });
       throwIfFigureExportAborted(signal);
@@ -843,6 +847,7 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
           overlayColors: includeCentroidPoints && hasCentroidPoints ? centroidColors : null,
           overlayPointDiameterViewportPx: includeCentroidPoints && hasCentroidPoints ? centroidDiameterViewportPx : null,
           pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, renderStateForPoints.bgColor),
+          paper: pointPassPaper({ renderState: renderStateForPoints, background, referenceGrid }),
           signal,
         });
         throwIfFigureExportAborted(signal);

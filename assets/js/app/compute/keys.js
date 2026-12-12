@@ -50,6 +50,7 @@
 import { ELEMENT_SLOTS, modalityKey, perCell, slotOnGeneAxis } from '../../data/anndata/element-slots.js';
 import { computedKeyRefusal, folderKey, requireElementKey } from '../../data/anndata/write/names.js';
 import { keysAt, outputsOf, supersetOf } from './methods/define-method.js';
+import { ContractError } from '../../utils/errors.js';
 
 /** An element as a refusal names it: `obs['leiden']`, a modality's `mod['rna'].obs['total_counts']`. */
 const elementWords = ({ slot, key, modality }) => (modality === null ? `${slot}['${key}']` : `mod['${modality}'].${slot}['${key}']`);
@@ -125,12 +126,15 @@ export function takenKeys({ stored, computed }) {
  * @param {TakenKeys} run.taken
  * @returns {{refusal: null, name: string|null, keys: Record<string, string>,
  *   replaces: Array<{slot: string, key: string, modality: string|null, result: string}>,
- *   renamed: Array<{slot: string, key: string, modality: string|null, from: string}>} | {refusal: string}}
+ *   renamed: Array<{slot: string, key: string, modality: string|null, from: string}>}
+ *   | {refusal: string, reason: 'not-portable'|'frame-index'|'reserved'|'reserved-prefix'|'held', free?: string}}
  *   `name`: a `named` result's (`leiden_2`), null for a set of fixed keys; `keys`: by output role, of the
  *   outputs this run writes; `replaces`: the mounted elements this run takes the place of (every element, under
  *   a key of the set, of a result holding a key it writes), in the outputs' order; `renamed`: each element this
  *   run writes under another key than its data made (`from`), in the outputs' order; `refusal`: one sentence,
- *   when the given name cannot be written
+ *   when the given name cannot be written, and `reason`, the rule that refuses it: a key no file can hold
+ *   (`not-portable`), one `computedKeyRefusal` refuses (its `code`), or one the dataset holds (`held`, with the
+ *   name that is `free`)
  */
 export function decideKeys({ method, params, modality = null, varAxis = 'var', taken }) {
   const given = typeof params.key_added === 'string' ? params.key_added : null;
@@ -158,11 +162,11 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     try {
       requireElementKey(key, `The ${slot} key`);
     } catch (error) {
-      if (error instanceof TypeError) return { refusal: error.message };
+      if (error instanceof TypeError) return { refusal: error.message, reason: 'not-portable' };
       throw error;
     }
     const reserved = given === null ? null : computedKeyRefusal(slot, key);
-    if (reserved !== null) return { refusal: reserved };
+    if (reserved !== null) return { refusal: reserved.words, reason: reserved.code };
   }
 
   /** The first element at a number that keeps the result from being written there, or undefined. */
@@ -180,7 +184,7 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     for (let blocker = blockerAt(number, rule); blocker !== undefined; blocker = blockerAt(number, rule)) {
       const next = at(number + 1).any.find(element => element.role === blocker.role);
       if (next.key === blocker.key || (computedKeyRefusal(blocker.slot, blocker.key) !== null && computedKeyRefusal(next.slot, next.key) !== null)) {
-        throw new TypeError(`Method '${method.id}': name.keys gives '${next.key}' to its output '${blocker.role}' at every number, so ${elementWords(blocker)} never frees.`);
+        throw new ContractError('name-keys-every-number', `Method '${method.id}': name.keys gives '${next.key}' to its output '${blocker.role}' at every number, so ${elementWords(blocker)} never frees.`);
       }
       number++;
     }
@@ -194,6 +198,8 @@ export function decideKeys({ method, params, modality = null, varAxis = 'var', t
     return {
       refusal: `The dataset holds ${elementWords(held)} (or a name that differs from it only in letter case), and a computed result never `
         + `replaces it: give another name (${given}_${number} is free).`,
+      reason: 'held',
+      free: `${given}_${number}`,
     };
   }
   if (params.if_exists === 'keep') number = firstFree(number, { orComputed: true });

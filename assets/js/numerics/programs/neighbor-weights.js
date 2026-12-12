@@ -113,7 +113,7 @@
  * the list, nearest first, with their distances (not squared), a neighbour
  * at distance 0 as a stored zero.
  *
- * Where `umap` leaves umap-learn (developer doc 40 has each with its
+ * Where `umap` leaves umap-learn (developer doc 40, the numeric library, has each with its
  * reason): a cell all of whose neighbours are at distance 0 needs no
  * `sigma` (each of its strengths is 1), so the floor umap-learn takes from
  * the mean of every distance is not computed; a row with fewer neighbours
@@ -440,7 +440,7 @@ function adaptiveStrengths(knnDistances, strength, row, count, sigma) {
 }
 
 /** The entries a row of `k` lists holds: up to its first `−1`. */
-function listedOf(knnIndices, row, k) {
+export function listedOf(knnIndices, row, k) {
   let count = 0;
   while (count < k && knnIndices[row + count] >= 0) count++;
   return count;
@@ -793,7 +793,7 @@ export const NEIGHBOR_WEIGHTS = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40); the adaptive and the distance kernels' strengths, Suo's alone, on handed-over buffers in
+  // own (developer doc 40, the numeric library); the adaptive and the distance kernels' strengths, Suo's alone, on handed-over buffers in
   // the proportion UMAP's strengths take there. The first run's own rates take their place.
   rates: {
     shared: { sigma: 810, scale: 37, length: 7, inCount: 6.5, inFill: 4.2, degree: 95, fill: 100, distances: 23 },
@@ -894,7 +894,7 @@ export function exampleGraph(rng, of) {
 /**
  * Evaluations of a cell's entropy it is priced at before the program has
  * run: what Pancreas and Suo take at a perplexity of 30, about (developer
- * doc 40).
+ * doc 40, t-SNE).
  */
 const PERPLEXITY_STEPS_EXPECTED = 8;
 
@@ -924,8 +924,9 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
 
   buffers: S => ({
     neighborsIndptr: { type: 'i32', length: S.n + 1, role: 'input' },
-    neighborsIndices: { type: 'i32', length: S.entries, role: 'input' },
-    neighborsDistances: { type: 'f32', length: S.entries, role: 'input' },
+    // Read by rows (`perplexity`): on handed-over buffers each worker holds its own rows' entries.
+    neighborsIndices: { type: 'i32', length: S.entries, role: 'input', held: { entries: 'neighborsIndptr' } },
+    neighborsDistances: { type: 'f32', length: S.entries, role: 'input', held: { entries: 'neighborsIndptr' } },
     // Each entry's directed strength and column, a row's in ascending column order.
     strength: { type: 'f32', length: S.entries, role: 'state' },
     column: { type: 'i32', length: S.entries, role: 'state' },
@@ -961,6 +962,7 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
     // it each entry's conditional; a range's entries begin at the call's argument of its unit.
     perplexity: {
       units: () => ROW_RANGES,
+      rows: (S, u) => [rangeFirst(S.n, ROW_RANGES, u), rangeFirst(S.n, ROW_RANGES, u + 1)],
       scratch: ['found'],
       sends: (S, b) => b.strength + b.column,
       writes: (S, a, u, P, into) => {
@@ -989,9 +991,9 @@ export const NEIGHBOR_GRAPH_WEIGHTS = defineProgram({
           weighed++;
           // The row in ascending column order first, its distances held where its strengths go: what a cell's
           // conditionals are computed from, in that order, is the set of its neighbours, however a row is ordered.
-          for (let e = first; e < end; e++) {
-            column[e] = neighborsIndices[e];
-            strength[e] = neighborsDistances[e];
+          for (let e = first, at = first - c.from.neighborsIndices; e < end; e++, at++) {
+            column[e] = neighborsIndices[at];
+            strength[e] = neighborsDistances[at];
           }
           sortByColumn(column, strength, first, end - first);
           const beta = perplexityPrecision(strength, first, end, true, target, PERPLEXITY_SEARCHES.openTSNE, found);

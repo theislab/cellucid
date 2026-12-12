@@ -12,10 +12,12 @@
  * mounted ones follow in the order of the requests. A key the dataset
  * already has is refused, and so is a name Cellucid or anndata writes for
  * itself (`write/names.js` `computedKeyRefusal`); the one exception is an
- * element an earlier save into the folder wrote (both its marks name it,
- * `write/in-place.js` `writtenInPlace`): a result is presented in its place,
+ * element a writer of Cellucid made from a computed result
+ * (`write/in-place.js` `writtenByCellucid`: an earlier save into the folder
+ * wrote it, or a copy or a package's apply recorded it in
+ * `uns['cellucid']['computed']`): a result is presented in its place,
  * keeping its key and its place in every list, until a save writes the
- * result there (`AnnDataReader.adoptFolderChanges`).
+ * result there (`AnnDataReader.adoptFolderChanges`) or the result leaves.
  *
  * **Where an element is.** Each slot of `element-slots.js` is mounted at
  * its path: `raw.var` and `raw.varm` below `raw/` (the gene axis of
@@ -87,7 +89,7 @@ import { loadFrameStructure } from '../dataframe.js';
 import { frameIndex } from '../views/view-nodes.js';
 import { computedKeyRefusal, requireElementKey } from '../write/names.js';
 import { readPriorityLayout } from '../priority-layout.js';
-import { IN_PLACE_RECORD, writtenInPlace } from '../write/in-place.js';
+import { writtenByCellucid } from '../write/in-place.js';
 import { cellMapOf, placedFrame, placedNumbers, placedObsColumn } from '../views/modalities.js';
 import {
   cellNames, cellRow, framedRows, modalityRowsOriginals, mountedRoot, notMadeElement, placedColumn, placedGraph,
@@ -422,16 +424,16 @@ export class AnnDataReaderMountedMethods {
   }
 
   /**
-   * Whether the stored element `ref` names is one an earlier save into the
-   * folder wrote, both its marks naming it alike (`write/in-place.js`
-   * `writtenInPlace`): a result may be presented in its place.
+   * Whether the stored element `ref` names is one a writer of Cellucid made
+   * from a computed result (`write/in-place.js` `writtenByCellucid`): a
+   * result may be presented in its place.
    *
    * @this {import('../reader.js').AnnDataReader}
    * @private
    */
-  _writtenInPlace(ref) {
+  _writtenByCellucid(ref) {
     const node = child(this._baseFullRoot, elementPath(ref));
-    return node !== null && writtenInPlace(this._cellucid?.[IN_PLACE_RECORD] ?? null, ref, node.attrs);
+    return node !== null && writtenByCellucid(this._cellucid, ref, node.attrs);
   }
 
   /**
@@ -708,9 +710,10 @@ export class AnnDataReaderMountedMethods {
         const presented = presentedRef(entry);
         const at = [elementPath(entry), ...(onModalityCells(entry) ? [`${presented.slot}/${presented.key}`] : [])];
         if (!at.some(path => base.has(path))) continue;
-        // An element an earlier save into the folder wrote is presented under a result in its place, which the
-        // next save writes over it (`write/in-place.js`); every other stored element keeps its key.
-        if (!this._writtenInPlace(entry)) {
+        // An element a writer of Cellucid made from a computed result is presented under a result in its place,
+        // which a save writes over it (`write/in-place.js` `writtenByCellucid`); every other stored element keeps
+        // its key.
+        if (!this._writtenByCellucid(entry)) {
           throw new Error(`${presented.slot}['${presented.key}'] is part of the dataset as stored: a computed element never takes a stored one's key.`);
         }
         entry.over = true;
@@ -720,7 +723,7 @@ export class AnnDataReaderMountedMethods {
       const frame = slotOf(entry.slot).form === 'column' ? child(this._baseFullRoot, elementGroupPath(entry)) : null;
       const index = frame === null ? undefined : attributeValue(frame, '_index');
       const refusal = computedKeyRefusal(entry.slot, entry.key, typeof index === 'string' ? { frameIndex: index } : {});
-      if (refusal !== null) throw new Error(refusal);
+      if (refusal !== null) throw new Error(refusal.words);
     }
     await this._originalsOfStoredRows({ signal });
     await this._readModalityRows(new Set([...wanted.values()].filter(onModalityRows).map(entry => entry.modality)), signal);

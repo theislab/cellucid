@@ -18,6 +18,7 @@ import { undoLater } from './helpers/teardown.mjs';
 
 import {
   initVelocityOverlayControls,
+  OVERLAY_INFO,
   SWITCH_UNAVAILABLE,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
 import { representationName } from '../assets/js/data/representation-names.js';
@@ -188,7 +189,9 @@ test('a field chosen while the overlay turns on is shown; nothing is left loadin
   assert.equal(dom.velocityEnabledCheckbox.disabled, false);
   assert.equal(dom.velocityEnabledCheckbox.title, '');
   assert.equal(dom.velocityFieldSelect.disabled, false);
-  assert.equal(dom.velocityInfo.textContent, 'Available on UMAP · 2D, t-SNE · 2D.');
+  // The line says where it is drawn, naming the embeddings the fields are bound to.
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.available);
+  for (const name of ['UMAP · 2D', 't-SNE · 2D']) assert.ok(dom.velocityInfo.textContent.includes(name), dom.velocityInfo.textContent);
 });
 
 test('the switch turned off during a load ends off and not loading', { timeout: 5000 }, async t => {
@@ -257,7 +260,8 @@ test('on, a field the embedding shown is not bound to draws nothing and says why
   assert.equal(viewer.enabled, false, 'nothing is drawn');
   // The line says it is not drawn here, and names the field and the embedding it is bound to.
   const here = dom.velocityInfo.textContent;
-  assert.ok(here.startsWith('Not drawn here') && here.includes('drift') && here.includes('UMAP · 2D'), here);
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.notDrawnHere);
+  assert.ok(here.includes('drift') && here.includes('UMAP · 2D'), here);
   assert.equal(dom.velocityEnabledCheckbox.disabled, false, 'on, it can be turned off');
   assert.equal(dom.velocitySettings.hidden, false);
 
@@ -270,7 +274,8 @@ test('on, a field the embedding shown is not bound to draws nothing and says why
   assert.deepEqual([dom.velocityEnabledCheckbox.checked, dom.velocityFieldSelect.value], [true, 'drift']);
   // Drawn: the line names the embeddings a field is bound to again, no longer that it is not drawn.
   const again = dom.velocityInfo.textContent;
-  assert.ok(!again.startsWith('Not drawn') && again.includes('UMAP · 2D') && again.includes('t-SNE · 2D'), again);
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.available);
+  assert.ok(again.includes('UMAP · 2D') && again.includes('t-SNE · 2D'), again);
 });
 
 test('the switch names the embeddings to show as the picker does', t => {
@@ -279,8 +284,7 @@ test('the switch names the embeddings to show as the picker does', t => {
     dom.velocityEnabledCheckbox.title,
     SWITCH_UNAVAILABLE.notShown('one of UMAP · 2D, t-SNE · 2D'),
   );
-  assert.equal(
-    dom.velocityInfo.textContent,
-    'Vector fields are bound to UMAP · 2D, t-SNE · 2D. Show one of them in this view to enable.',
-  );
+  // The line says no field is bound to the embedding shown, and names those they are bound to.
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.notBoundHere);
+  for (const name of ['UMAP · 2D', 't-SNE · 2D']) assert.ok(dom.velocityInfo.textContent.includes(name), dom.velocityInfo.textContent);
 });

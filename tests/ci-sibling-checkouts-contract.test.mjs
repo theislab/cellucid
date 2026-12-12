@@ -95,6 +95,9 @@ test('the viewers job checks out cellucid-python for its package and the golden 
     '/src/',
     // `viewer-channel.spec.mjs` serves the golden history from the Python checkout.
     '/tests/fixtures/history_golden/history_golden.cellucid-session',
+    // The round-trip matrix's cross-language driver reads each written file through Python's reader of the matrix,
+    // which imports nothing else under `tests/`.
+    '/tests/round_trip_dump.py',
   ].sort());
   assert.ok(sharedPathsIn('cellucid-python').includes('tests/fixtures/history_golden/history_golden.cellucid-session'));
   // The R package is installed from its whole checkout: `src/` is compiled.

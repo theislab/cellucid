@@ -4,8 +4,11 @@
  * kept kind, its form and its tips, its action with its versions, the
  * structures it writes in a saved history (every output any of its recipes
  * writes), what it stands for and the lines that ask for the same, its
- * plots, its validation test, its price, the docs, the data guard, and the
- * walk that holds a computed element to a stored one. A check that holds
+ * plots, its validation test, its price, the docs, the data guard, the
+ * walk that holds a computed element to a stored one, and a round-trip case
+ * (`tests/fixtures/anndata-round-trip.json`) for each writer and reader of
+ * what it writes, whose structures name their homes in R objects and the
+ * scanpy and Seurat calls that read them. A check that holds
  * over every recipe walks the method's parameter grid (`parameterGrid`),
  * each point resolved as a run resolves it, and is held also of two methods
  * that use, between them, every part of the vocabulary (`helpers/compute-example-method.mjs`). A method added later that lacks one of
@@ -34,7 +37,7 @@ import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { memoryAllowanceBytes, setWorkingSet } from '../assets/js/data/memory-budget.js';
 import {
   GESTURE_NEEDS, INPUT_KINDS, INPUT_PARTS, KERNEL_PARTS, MAKES_PARTS, METHOD_GESTURES, METHOD_PARTS, NAME_FORMS, SHARED_OPTIONS, SWEEP_PARTS, citesOf, defineMethod,
-  gestureOptions, isSharedOption, keysAt, makerParams,
+  gestureOptions, inputOfRole, inputsAt, isSharedOption, keysAt, makerParams,
   normalizedWords, outputsOf, parameterGrid, referenceCall, referenceLanguage, referenceName, referenceOf, requireEveryInputKind, resolvedParams, rungParams, shownRung,
   stepTitle, supersetOf, sweepValues,
 } from '../assets/js/app/compute/methods/define-method.js';
@@ -48,8 +51,9 @@ import { joinStep } from '../assets/js/app/compute/ui/gestures/join.js';
 import { separateStep } from '../assets/js/app/compute/ui/gestures/separate.js';
 import { recipeOf } from '../assets/js/app/compute/recipe.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
+import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
-import { forgetKernelRuns, priceChain } from '../assets/js/app/worker-pool/kernel-run.js';
+import { forgetKernelRuns } from '../assets/js/app/worker-pool/kernel-run.js';
 import { STREAM_SLOTS } from '../assets/js/numerics/engine/inline.js';
 import { AUTOMATIC_FLAVOR, CUTOFF_OPTIONS, HVG_FLAVORS, HVG_FLAVOR_IDS, orderOf, statisticsWritten } from '../assets/js/numerics/programs/hvg-flavors.js';
 import { KEPT_CODE_FINGERPRINTS } from '../assets/js/data/anndata/transcode/kept-code-fingerprints.js';
@@ -61,8 +65,10 @@ import { formatBytes } from '../assets/js/utils/format-units.js';
 import { holdMachine } from '../assets/js/utils/machine.js';
 import { computeReferencePath, embeddingsRead, recipeAt, referenceRead, referenceTarget, renderComputeReference } from '../scripts/generate-compute-reference.mjs';
 import { sortedKeys } from '../scripts/generate-action-catalog.mjs';
+import { ROUND_TRIP_CASES_PATH, roundTripCasesJson } from '../scripts/generate-round-trip-cases.mjs';
 import { codeDigest, computeKind, computeMethods, kernelModule, keptCodeClosure, keptKinds, sourceClosure } from '../scripts/kept-code-fingerprints.mjs';
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { priceChain } from './helpers/chain-price.mjs';
 import { EXAMPLE_LAYOUT_SPEC, EXAMPLE_REFERENCE_SPEC, EXAMPLE_SPEC } from './helpers/compute-example-method.mjs';
 
 /** The orders a ranked gene list is sorted in, by each of its statistics (`diagnostics.js` `rankedGenes`). */
@@ -103,6 +109,7 @@ function otherValue(entry) {
     case 'graph': return 'other_graph';
     case 'expression': return 'layer:counts';
     case 'labeling': return 'sample';
+    case 'labelings': return ['clusters', 'sample'];
     case 'genes': return 'other_genes';
     case 'result': return 'obs/other_result';
     case 'cell': return { field: 'clusters', category: 'Ductal', cell: null };
@@ -408,7 +415,7 @@ test('the registry is its methods, each of a family, and a family with a method 
   assert.ok(METHODS.length >= 3);
   assert.equal(new Set(METHODS.map(method => method.id)).size, METHODS.length);
   for (const method of METHODS) assert.equal(methodOf(method.id), method);
-  assert.throws(() => methodOf('no-such-method'), /There is no method 'no-such-method'/);
+  assert.throws(() => methodOf('no-such-method'), RangeError);
   const families = familiesWithMethods();
   assert.deepEqual(families.flatMap(family => family.methods), [...METHODS].sort((a, b) => METHOD_FAMILIES.findIndex(family => family.id === a.family) - METHOD_FAMILIES.findIndex(family => family.id === b.family)));
   assert.ok(families.every(family => family.methods.length > 0));
@@ -613,7 +620,8 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
         method, resolved, keys: keysAt(method, { params: { ...defaults, ...resolved.params } }).written, scope: { cells: null, n: shape.cells },
         // The matrix a method reads is in no one slot: its recipe names the one read (`X`).
         // Gene families are read by the patterns the recipe holds, a result by the element that names it and its keys.
-        inputs: Object.fromEntries(method.inputs.map(input => [input.role, {
+        // A list of labelings is read as each labeling the shape holds, by its instance's role (`labels.0`).
+        inputs: Object.fromEntries(inputsAt(method, Object.keys(shape.reference?.labelings ?? {})).map(input => [input.role, {
           ...(input.slot === null && input.kind === 'expression' ? { slot: 'X', key: null } : { key: 'key' }), from: { file: 'file' },
           ...(input.kind === 'families' ? { patterns: [] } : {}),
           ...(input.kind === 'result' ? { slot: 'obs', keys: {} } : {}),
@@ -627,7 +635,7 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
       if (twice.length > 0 && !gaps.includes(named)) gaps.push(named);
       const { steps, methods: [own] } = runChain([{ method, resolved, shape, passes: passesAt(method, resolved, shape) }]);
       if (steps.length === 0 || steps.some(step => !method.kernel.programs.includes(step.program))) gaps.push(`${method.id}: its chain runs a program its kernel does not list`);
-      const unknown = own.fills.filter(fill => !method.inputs.some(input => input.role === fill.role));
+      const unknown = own.fills.filter(fill => inputOfRole(method, fill.role) === undefined);
       if (unknown.length > 0) gaps.push(`${method.id}: its chain fills ${unknown.map(fill => fill.role).join(', ')}, which is no input of it`);
       // An input whose option the defaults hide, or set to its explicit none, is read by no recipe of them; one its
       // kernel is sized by is read on the page before the chain (`kernel.sizedBy`), where its chain may read it again or
@@ -635,7 +643,8 @@ test('every method resolves to a recipe it can say in words, a chain the engine 
       const read = method.inputs.filter(input => input.option === null || (method.options.isVisible(input.option, defaults) && defaults[input.option] !== false));
       const sizedRoles = method.kernel.sizedBy?.roles ?? [];
       for (const input of read) {
-        if (!own.fills.some(fill => fill.role === input.role) && !sizedRoles.includes(input.role)) gaps.push(`${method.id}: its chain reads nothing of its input '${input.role}'`);
+        const filled = own.fills.some(fill => fill.role === input.role || inputOfRole(method, fill.role)?.family === input.role);
+        if (!filled && !sizedRoles.includes(input.role)) gaps.push(`${method.id}: its chain reads nothing of its input '${input.role}'`);
       }
       const superset = supersetOf(method, { ...defaults, ...resolved.params });
       for (const role of Object.keys(own.gives)) if (!superset.some(output => output.role === role)) gaps.push(`${method.id}: its chain gives '${role}', which is no output of it`);
@@ -800,6 +809,123 @@ test('every structure a method writes is a structure, and a saved history holds 
     }
   }
   noGaps([...new Set(gaps)]);
+});
+
+/**
+ * Each writer › reader reading a round-trip case makes: the last writer read by the case's readers, against the case's
+ * expectation, and a writer whose output the next step reads (`reads`), against that step's.
+ */
+function roundTripReadings(entry) {
+  const readings = [];
+  entry.steps.forEach((step, at) => {
+    const next = entry.steps[at + 1];
+    if (next?.reads !== undefined) readings.push({ writer: step.writer, reader: next.reads, expect: step.expect });
+  });
+  for (const reader of entry.readers) readings.push({ writer: entry.steps.at(-1).writer, reader, expect: entry.expect });
+  return readings;
+}
+
+/**
+ * What each golden of the round-trip table runs, from its expected file: the methods of its results and the
+ * structures of every element they write (those an apply later replaces or takes off too).
+ */
+function goldenRuns(table) {
+  const runs = new Map();
+  for (const [id, { expected }] of Object.entries(table.sessions)) {
+    const { computed } = JSON.parse(readFileSync(path.join(ROOT, 'tests', 'fixtures', expected), 'utf8'));
+    const written = [computed?.elements ?? {}, ...Object.values(computed?.replaced ?? {}), ...Object.values(computed?.removed ?? {})];
+    runs.set(id, {
+      methods: new Set((computed?.results ?? []).map(result => result.method)),
+      structures: new Set(written.flatMap(elements => Object.values(elements).map(element => element.structure))),
+    });
+  }
+  return runs;
+}
+
+/**
+ * Every input format a reader opens, method and structure with no round-trip case for a writer › reader pair that
+ * applies to it, one line each. A pair applies to an input it takes (`pairs`), and, when its writer applies a
+ * golden, to each method and structure a golden of its inputs runs; a case covers a method or structure when the
+ * expectation its reader holds has an element of it (one an apply took off included).
+ */
+function roundTripGaps(table, runs) {
+  const gaps = [];
+  const formats = new Set(Object.values(table.inputs).map(input => input.format));
+  for (const format of INPUT_FORMATS) {
+    if (format.refusal === undefined && !formats.has(format.id)) gaps.push(`input format '${format.id}': no input of the round-trip table (scripts/generate-round-trip-cases.mjs INPUTS)`);
+  }
+  const readings = table.cases.flatMap(entry => roundTripReadings(entry).map(reading => ({ ...reading, input: entry.input })));
+  for (const { writer, reader, inputs } of table.pairs) {
+    const read = readings.filter(reading => reading.writer === writer && reading.reader === reader);
+    for (const input of inputs) {
+      if (!read.some(reading => reading.input === input)) gaps.push(`input '${input}': no case where ${writer} writes it and ${reader} reads it`);
+    }
+    if (!table.writers[writer].applies) continue;
+    const sessions = [...new Set(inputs.map(input => table.inputs[input].session).filter(session => session !== null))];
+    const held = read.map(reading => table.expectations[reading.expect]).filter(expectation => expectation !== undefined)
+      .flatMap(expectation => [...Object.values(expectation.elements), ...Object.values(expectation.absent)]);
+    for (const method of METHODS) {
+      if (sessions.some(session => runs.get(session).methods.has(method.id)) && !held.some(element => element.method === method.id)) {
+        gaps.push(`method ${method.id}: no case where ${writer} writes its elements and ${reader} reads them (${sessions.join(', ')})`);
+      }
+    }
+    for (const structure of Object.keys(STRUCTURES)) {
+      if (sessions.some(session => runs.get(session).structures.has(structure)) && !held.some(element => element.structure === structure)) {
+        gaps.push(`structure ${structure}: no case where ${writer} writes an element of it and ${reader} reads it (${sessions.join(', ')})`);
+      }
+    }
+  }
+  return gaps;
+}
+
+test('every input format, method and structure has a round-trip case for each writer › reader pair that applies to it, and a gap names what is missing', async () => {
+  const text = readFileSync(ROUND_TRIP_CASES_PATH, 'utf8');
+  const table = JSON.parse(text);
+  const runs = goldenRuns(table);
+  // Every structure a method writes is written by a golden the table runs, so each meets its pairs.
+  const ran = new Set([...runs.values()].flatMap(run => [...run.structures]));
+  noGaps([...new Set(METHODS.flatMap(method => method.outputs.map(output => output.structure)))].filter(structure => !ran.has(structure))
+    .map(structure => `structure ${structure}: written by no golden of the round-trip table`));
+  noGaps(roundTripGaps(table, runs));
+  // A method whose elements no case reads is named for each pair it lacks.
+  const [method] = METHODS.filter(each => runs.get('golden').methods.has(each.id));
+  const without = JSON.parse(text);
+  for (const expectation of Object.values(without.expectations)) {
+    for (const held of [expectation.elements, expectation.absent]) {
+      for (const [name, element] of Object.entries(held)) if (element.method === method.id) delete held[name];
+    }
+  }
+  assert.ok(roundTripGaps(without, runs).some(gap => gap.startsWith(`method ${method.id}: no case where copy writes its elements and web reads them`)), method.id);
+  // The table is the one its generator makes from the registries and the goldens as they are now.
+  assert.equal(text, await roundTripCasesJson(), 'tests/fixtures/anndata-round-trip.json is not what node scripts/generate-round-trip-cases.mjs makes');
+});
+
+test('every structure names its home in each R object and the scanpy and Seurat calls that read it, or none with the reason', () => {
+  const document = JSON.parse(readFileSync(path.join(ROOT, 'tests/fixtures/computed-structures.json'), 'utf8'));
+  const gaps = [];
+  for (const id of Object.keys(STRUCTURES)) {
+    const entry = document.structures[id];
+    if (entry === undefined) {
+      gaps.push(`${id}: not in computed-structures.json (node scripts/generate-protocol-documents.mjs)`);
+      continue;
+    }
+    for (const kind of ['seurat', 'sce', 'se']) {
+      const home = entry.r?.[kind];
+      if (home === undefined) gaps.push(`${id}: no R home for ${kind} (data/anndata/structure-homes.js; null when the object holds none)`);
+      else if (home !== null) {
+        for (const name of [home.home, home.also].filter(each => each !== null)) {
+          if (!Object.hasOwn(document.rHomes[kind === 'se' ? 'sce' : kind], name)) gaps.push(`${id}: ${kind} home '${name}' is not in rHomes`);
+        }
+      }
+    }
+    for (const consumer of ['scanpy', 'seurat']) {
+      const read = entry.consumers?.[consumer];
+      const named = Array.isArray(read) && read.length > 0 && read.every(each => Object.hasOwn(document.consumers[consumer], each.call));
+      const none = read !== undefined && !Array.isArray(read) && typeof read.none === 'string' && read.none.length > 0;
+      if (!named && !none) gaps.push(`${id}: names no ${consumer} call that reads it, nor none with the reason (data/anndata/structure-homes.js)`);
+    }
+  }
+  noGaps(gaps);
 });
 
 test('every recipe of every method writes outputs it declares, ranks and plots what it writes, and its lines call what it stands for', async () => {
@@ -979,14 +1105,14 @@ test('a method\'s sweep lands each value as the run of that value alone: the lis
   // A sweep declared wrong is refused by name.
   const layout = spec => () => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, ...spec });
   const options = EXAMPLE_LAYOUT_SPEC.options;
-  assert.throws(layout({ sweep: { list: 'spreads' } }), /its sweep is \{ list, each \}/);
-  assert.throws(layout({ sweep: { list: 'spread', each: 'spread' } }), /its sweep's list 'spread' is an option of its own of kind numbers/);
-  assert.throws(layout({ sweep: { list: 'spreads', each: 'random_state', extra: 1 } }), /its sweep is \{ list, each \}/);
-  assert.throws(layout({ options: options.map(option => (option.key === 'spreads' ? { ...option, default: [1] } : option)) }), /nullable and null by default/);
-  assert.throws(layout({ kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, sweepChain: undefined } }), /gives sweepChain\(resolved, shape, values, fed\) and sweepSplit\(made, at, count\)/);
-  assert.throws(layout({ name: { ...EXAMPLE_LAYOUT_SPEC.name, base: () => 'X_example' } }), /its sweep's rungs at 3 and 4 both write 'X_example'/);
-  assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, sweepChain: 1 } }), /as functions/);
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, diagnostics: [{ id: 'ladder', title: 'By spread', plot: 'barplot', reads: { summary: ['cells'], siblings: 'random_state' } }] }), /reads the rungs of a ladder by 'random_state', which is not the option its sweep sets/);
+  assert.throws(layout({ sweep: { list: 'spreads' } }), { code: 'sweep-shape' });
+  assert.throws(layout({ sweep: { list: 'spread', each: 'spread' } }), { code: 'sweep-list' });
+  assert.throws(layout({ sweep: { list: 'spreads', each: 'random_state', extra: 1 } }), { code: 'sweep-shape' });
+  assert.throws(layout({ options: options.map(option => (option.key === 'spreads' ? { ...option, default: [1] } : option)) }), { code: 'sweep-list' });
+  assert.throws(layout({ kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, sweepChain: undefined } }), { code: 'kernel-sweep' });
+  assert.throws(layout({ name: { ...EXAMPLE_LAYOUT_SPEC.name, base: () => 'X_example' } }), { code: 'sweep-rung-keys' });
+  assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, sweepChain: 1 } }), { code: 'kernel-sweep' });
+  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, diagnostics: [{ id: 'ladder', title: 'By spread', plot: 'barplot', reads: { summary: ['cells'], siblings: 'random_state' } }] }), { code: 'diagnostic-reads-siblings' });
 });
 
 test('every gesture a method offers fills in a step its action takes as it stands, so the step replays with no gesture; a gesture declared without what it fills is refused by name', () => {
@@ -1029,16 +1155,16 @@ test('every gesture a method offers fills in a step its action takes as it stand
 
   // Declared wrong, a gesture is refused with what it needs.
   const example = gestures => () => defineMethod({ ...EXAMPLE_SPEC, gestures });
-  assert.throws(example(['draw']), /its gestures are some of cut, join, separate, scrub, each once, in that order/);
-  assert.throws(example(['join', 'join']), /each once, in that order/);
-  assert.throws(example([]), /each once, in that order/);
-  assert.throws(example('join'), /each once, in that order/);
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['scrub', 'join'] }), /each once, in that order/);
-  assert.throws(example(['scrub']), /its gesture 'scrub' needs a sweep, whose value the gesture sets/);
-  assert.throws(example(['cut']), /its gesture 'cut' needs a sweep, whose value the gesture sets/);
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['separate'] }), /its gesture 'separate' needs a labeling it writes/);
+  assert.throws(example(['draw']), { code: 'gestures-list' });
+  assert.throws(example(['join', 'join']), { code: 'gestures-list' });
+  assert.throws(example([]), { code: 'gestures-list' });
+  assert.throws(example('join'), { code: 'gestures-list' });
+  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['scrub', 'join'] }), { code: 'gestures-list' });
+  assert.throws(example(['scrub']), { code: 'gesture-needs' });
+  assert.throws(example(['cut']), { code: 'gesture-needs' });
+  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, gestures: ['separate'] }), { code: 'gesture-needs' });
   const { searchChain: _chain, searched: _searched, ...unsearching } = methodOf('leiden').kernel;
-  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, outputs: [...EXAMPLE_LAYOUT_SPEC.outputs, { role: 'labels', structure: 'obs.labels', final: true }], kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, ...unsearching, searchChain: undefined, searched: undefined }, gestures: ['separate'] }), /needs its kernel's search/);
+  assert.throws(() => defineMethod({ ...EXAMPLE_LAYOUT_SPEC, outputs: [...EXAMPLE_LAYOUT_SPEC.outputs, { role: 'labels', structure: 'obs.labels', final: true }], kernel: { ...EXAMPLE_LAYOUT_SPEC.kernel, ...unsearching, searchChain: undefined, searched: undefined }, gestures: ['separate'] }), { code: 'gesture-needs' });
   for (const [gesture, needs] of Object.entries(GESTURE_NEEDS)) assert.ok(METHOD_GESTURES.includes(gesture) && Array.isArray(needs), gesture);
 });
 
@@ -1280,7 +1406,9 @@ test('every method is classified by the data guard: its numbers are summaries, a
     // A field an input groups the cells by (INPUT_KINDS groups), named as its option names one.
     for (const input of method.inputs.filter(each => each.option !== null && INPUT_KINDS[each.kind].groups)) {
       const { key } = INPUT_KINDS[input.kind];
-      if (!rule.fields({ [input.option]: key === undefined ? 'made' : { [key]: 'made' } }).includes('made')) {
+      // A list of labelings names its fields as a list.
+      const named = input.kind === 'labelings' ? ['made'] : key === undefined ? 'made' : { [key]: 'made' };
+      if (!rule.fields({ [input.option]: named }).includes('made')) {
         gaps.push(`${method.id}: the data guard does not check the field its ${input.kind} '${input.option}' groups the cells by against the groups an agent shaped`);
       }
     }
@@ -1293,16 +1421,15 @@ test('every method is classified by the data guard: its numbers are summaries, a
   noGaps(gaps);
 });
 
-test('a list a module keeps of every input kind is held to INPUT_KINDS where it is made, naming the list and a kind it lacks', async () => {
+test('a list a module keeps of every input kind is held to INPUT_KINDS where it is made: one lacking a kind, naming one it does not know or one twice is refused', async () => {
   // What a recipe's file input must find in the file, and the order a plan resolves its inputs in: an input kind
   // added to INPUT_KINDS that either leaves out fails every import of the resolver.
   await import('../assets/js/app/compute/resolve.js');
   const every = Object.keys(INPUT_KINDS);
   assert.doesNotThrow(() => requireEveryInputKind('a list', every));
-  assert.throws(() => requireEveryInputKind('app/compute/resolve.js FILE_HOLDS', every.filter(kind => kind !== 'pseudotime')),
-    /^TypeError: app\/compute\/resolve\.js FILE_HOLDS has no entry for the input kind 'pseudotime' of INPUT_KINDS/);
-  assert.throws(() => requireEveryInputKind('a list', [...every, 'trajectory']), /names 'trajectory', which is no input kind/);
-  assert.throws(() => requireEveryInputKind('a list', [...every, 'cell']), /names 'cell', which is no input kind of INPUT_KINDS or is named twice/);
+  assert.throws(() => requireEveryInputKind('a list', every.filter(kind => kind !== 'pseudotime')), { code: 'input-kinds-missing' });
+  assert.throws(() => requireEveryInputKind('a list', [...every, 'trajectory']), { code: 'input-kinds-unknown' });
+  assert.throws(() => requireEveryInputKind('a list', [...every, 'cell']), { code: 'input-kinds-unknown' });
   // Each kind says whether the field it names groups the cells, which the data guard reads.
   for (const [id, kind] of Object.entries(INPUT_KINDS)) assert.equal(typeof kind.groups, 'boolean', id);
 });

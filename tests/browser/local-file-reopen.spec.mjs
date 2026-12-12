@@ -88,6 +88,13 @@ test('a file picked with File… is offered back after a reload, and its click r
   const productErrors = await openStarted(page);
   await pickWithFileItem(page);
   await expectSettledOn(page, H5AD);
+  // The picker was offered the registry's endings it accepts, All files kept.
+  const { asked, registry } = await page.evaluate(async () => {
+    const { filePickerTypes } = await import('/assets/js/app/ui/modules/dataset-connections.js');
+    const { filePickerAccept } = await import('/assets/js/data/input-formats.js');
+    return { asked: window.__pickerAsked, registry: [{ types: filePickerTypes(filePickerAccept()) }] };
+  });
+  expect(asked).toEqual(registry);
   await expectFileToReopen(page);
 
   await reload(page);
@@ -177,9 +184,14 @@ test('without handles, Open… uses the file inputs and a reload offers nothing'
   test.skip(browserName === 'chromium', WITHOUT_HANDLES);
   const productErrors = await openStarted(page);
   await openCollapsedPanels(page);
+  // File… takes one file, of the endings the input-format registry opens one file of.
+  const accept = await page.evaluate(async () => (await import('/assets/js/data/input-formats.js')).filePickerAccept());
+  await expect(page.locator('#user-data-file-input')).toHaveAttribute('accept', accept);
   await page.locator('#user-data-open-btn').click();
+  await expect(page.locator('#user-data-open-menu [role="menuitem"] .open-menu-item-label')).toHaveText(['File…', 'Folder…']);
   const chooser = page.waitForEvent('filechooser');
   await page.locator('#user-data-file-item').click();
+  expect((await chooser).isMultiple()).toBe(false);
   await (await chooser).setFiles(H5AD_PATH);
   await expectSettledOn(page, H5AD);
   await expect.poll(() => keptHandles(page)).toEqual([]);

@@ -45,10 +45,12 @@ const spanWords = ladder => (ladder.length === 1 ? resolutionWords(ladder[0]) : 
  * both are in one (`same-cluster`); a region holds no cell (`empty-region`); the second region is in another view
  * (`other-view`); no rung of a mounted ladder separates the regions (`no-rung`); a step landed: `split`, `joined`,
  * `colored`, `separated`; or the mode took no stroke while one was under way (`busy`), a run was refused or failed
- * (`refused`), or Cancel stopped it (`cancelled`).
+ * (`refused`), or Cancel stopped it (`cancelled`). The Scrub with no ladder says what computing it would cost
+ * (`priced`).
  *
  * @typedef {'no-labeling'|'not-refinable'|'no-cluster'|'one-side'|'none-found'|'off-cluster'|'same-cluster'
- *   |'empty-region'|'other-view'|'no-rung'|'split'|'joined'|'colored'|'separated'|'busy'|'refused'|'cancelled'} StrokeReason
+ *   |'empty-region'|'other-view'|'no-rung'|'split'|'joined'|'colored'|'separated'|'busy'|'refused'|'cancelled'
+ *   |'priced'} StrokeReason
  */
 
 /**

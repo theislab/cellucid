@@ -71,8 +71,24 @@ export function trustworthiness(latent, d, positions, dim, k) {
  * @returns {Int32Array}
  */
 export function nearestNeighbours(values, n, d, k) {
+  return nearestWithDistances(values, n, d, k).indices;
+}
+
+/**
+ * `nearestNeighbours` with each neighbour's squared distance beside it
+ * (`squared`, the same `n` rows of `k`), as a neighbors result's distances
+ * are made from them.
+ *
+ * @param {ArrayLike<number>} values
+ * @param {number} n
+ * @param {number} d
+ * @param {number} k
+ * @returns {{ indices: Int32Array, squared: Float64Array }}
+ */
+export function nearestWithDistances(values, n, d, k) {
   if (!(k >= 1 && k < n)) throw new RangeError(`${k} neighbours of ${n} cells`);
   const out = new Int32Array(n * k);
+  const squared = new Float64Array(n * k);
   const best = new Float64Array(k);
   const who = new Int32Array(k);
   for (let i = 0; i < n; i++) {
@@ -96,8 +112,9 @@ export function nearestNeighbours(values, n, d, k) {
       who[at] = j;
     }
     out.set(who, i * k);
+    squared.set(best, i * k);
   }
-  return out;
+  return { indices: out, squared };
 }
 
 /**

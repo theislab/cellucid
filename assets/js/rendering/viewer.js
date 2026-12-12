@@ -82,6 +82,14 @@ import {
   SHADER_QUALITY_TRAITS,
 } from './shader-quality.js';
 import {
+  CATEGORICAL_INK_COLORING,
+  DEFAULT_INK_MIX,
+  DEFAULT_INK_STRENGTH,
+  requireInkColoring,
+  requireInkMix,
+  requireInkStrength,
+} from './ink/ink-coloring.js';
+import {
   readPositionBounds,
   readPositionXYZ,
   requirePositionArray
@@ -247,6 +255,10 @@ const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'measureFullDetailFrameCost',
   'onPresentedViewStateChanged',
   'setCellMarker',
+  // The ink's settings and colorings draw again only while the look is on.
+  'setInkColoring',
+  'setInkMix',
+  'setInkStrength',
   'setLiveViewLabel',
   'setPagaOverlay',
   'setShowConnectivity',
@@ -733,6 +745,13 @@ export function createViewer({
   // Highlight toolset (renderer + interactive tools)
   let highlightTools = null;
   let currentShaderQuality = DEFAULT_SHADER_QUALITY;
+  // The density ink's strength and mix, and what colours each view's cells
+  // as it needs it (`rendering/ink/ink-coloring.js`), kept here so a
+  // renderer made again on a restored context draws them as before.
+  let inkStrength = DEFAULT_INK_STRENGTH;
+  let inkMix = DEFAULT_INK_MIX;
+  /** @type {Map<string, Readonly<import('./ink/ink-coloring.js').InkColoring>>} */
+  const inkColorings = new Map();
 
   // === OVERLAYS (opt-in render passes, e.g. vector field particles) ===
   let overlayManager = null;
@@ -796,7 +815,9 @@ export function createViewer({
       : new Error('Velocity rendering failed with a non-Error value.');
     let reportedError = renderError;
     try {
-      vectorFieldOverlay?.setEnabled?.(false);
+      // Turned off as every change to it is, so each view it stops drawing in says so; inside a frame, as a level of
+      // detail does, without restarting the camera's burst.
+      changeVectorFieldOverlay(() => vectorFieldOverlay?.setEnabled?.(false), { resetFrameBaseline: false });
     } catch (cleanupError) {
       reportedError = new AggregateError(
         [renderError, cleanupError],
@@ -819,7 +840,7 @@ export function createViewer({
     if (vectorFieldOverlay) return vectorFieldOverlay;
     overlayManager?.retryRetirement(VELOCITY_OVERLAY_ID);
     const candidate = new VelocityOverlay(gl);
-    candidate.setFailureHandler(reportVelocityRenderFailure);
+    candidate.setFailureHandler(settleVelocityRenderFailure);
     candidate.setPositionRetention(positions => hpRenderer.holdsGeometryFor(positions));
     try {
       candidate.init();
@@ -837,6 +858,36 @@ export function createViewer({
     }
     vectorFieldOverlay = candidate;
     return candidate;
+  }
+
+  /** What the vector field overlay draws in each view it draws in (`VelocityOverlay.drawnIn`). */
+  function vectorFieldDrawnByView() {
+    const drawn = new Map();
+    if (vectorFieldOverlay === null) return drawn;
+    for (const [viewId, layoutKey] of viewLayoutKeys) {
+      const field = vectorFieldOverlay.drawnIn(layoutKey);
+      if (field !== null) drawn.set(viewId, field);
+    }
+    return drawn;
+  }
+
+  /**
+   * Make a change to the vector field overlay. Each view whose drawn field
+   * it changed says so (an `overlay` change), so what shows the view's
+   * picture without a frame of its own (the figure preview) draws it again;
+   * a change that draws the same says nothing. A failed draw turns it off
+   * here too (`settleVelocityRenderFailure`), with `resetFrameBaseline`
+   * false: it is no camera change.
+   */
+  function changeVectorFieldOverlay(change, { resetFrameBaseline = true } = {}) {
+    const before = vectorFieldDrawnByView();
+    change();
+    const after = vectorFieldDrawnByView();
+    for (const viewId of new Set([...before.keys(), ...after.keys()])) {
+      if (before.get(viewId) !== after.get(viewId) && viewExists(viewId)) {
+        publishPresentedViewStateChange('overlay', viewId, resetFrameBaseline);
+      }
+    }
   }
 
   // === THE CELL MARKER AND THE CELL PICK ===
@@ -1239,6 +1290,15 @@ export function createViewer({
    * Upload the live centroids (`setCentroids`, and again on a restored
    * context, `restoreLostGraphics`).
    */
+  /**
+   * Hand a view's ink coloring to the renderer: the live cells', or a kept
+   * view's (`setSnapshotInkColoring`).
+   */
+  function publishInkColoring(viewId, coloring) {
+    if (viewId === LIVE_VIEW_ID) hpRenderer.setInkColoring(coloring);
+    else hpRenderer.setSnapshotInkColoring(viewId, coloring);
+  }
+
   function publishLiveCentroids(payload) {
     const {
       positions,
@@ -2782,6 +2842,7 @@ export function createViewer({
     _renderVelocityViewIds.length = 0;
     snapshotViews.length = 0;
     snapshotViewsById.clear();
+    inkColorings.clear();
     pendingSnapshotCleanupIds.clear();
     pagaPlans.clear();
     positionsArray = null;
@@ -3003,6 +3064,8 @@ export function createViewer({
     handleHpRendererContextLost = hpRenderer.handleContextLost.bind(hpRenderer);
     disposeHpRenderer = hpRenderer.dispose.bind(hpRenderer);
     hpRendererFacade = createHpRendererFacade();
+    hpRenderer.setInkStrength(inkStrength);
+    hpRenderer.setInkMix(inkMix);
     hpRenderer.setQuality(settings.quality);
     hpRenderer.setAdaptiveLOD(settings.adaptiveLOD);
     hpRenderer.setFrustumCulling(settings.frustumCulling);
@@ -3058,6 +3121,11 @@ export function createViewer({
       }
     }
     if (liveCentroidPayload !== null) publishLiveCentroids(liveCentroidPayload);
+    // The views made again above draw their ink as before (with no cells
+    // published, no kept view was made again).
+    for (const [viewId, coloring] of inkColorings) {
+      if (viewId === LIVE_VIEW_ID || hpRenderer.hasSnapshotBuffer(viewId)) publishInkColoring(viewId, coloring);
+    }
 
     edgeLayer = createEdgeLayerOwner();
     if (settings.edgeLayer !== null) {
@@ -10805,6 +10873,7 @@ export function createViewer({
         // that a no-longer-renderable snapshot still exists.
         snapshotViews.splice(idx, 1);
         snapshotViewsById.delete(exactId);
+        inkColorings.delete(exactId);
         pendingSnapshotCleanupIds.add(exactId);
         const cleanupFailures = [];
         const cleanup = operation => {
@@ -10866,6 +10935,7 @@ export function createViewer({
       );
       snapshotViewsById.clear();
       for (const snapshot of removedSnapshots) {
+        inkColorings.delete(snapshot.id);
         pendingSnapshotCleanupIds.add(snapshot.id);
       }
       const cleanupIds = Array.from(pendingSnapshotCleanupIds);
@@ -11165,8 +11235,7 @@ export function createViewer({
     setVectorFieldOverlayEnabled(enabled) {
       const on = assertExactBoolean(enabled, 'Vector field overlay visibility');
       if (!on && !vectorFieldOverlay) return;
-      const overlay = ensureVectorFieldOverlay();
-      overlay.setEnabled(on);
+      changeVectorFieldOverlay(() => ensureVectorFieldOverlay().setEnabled(on));
     },
 
     setVectorFieldConfig(key, value) {
@@ -11178,29 +11247,27 @@ export function createViewer({
         value,
         particleCapacity
       );
-      const overlay = vectorFieldOverlay || ensureVectorFieldOverlay();
-      overlay.setConfig(validated.key, validated.value);
+      changeVectorFieldOverlay(() => ensureVectorFieldOverlay().setConfig(validated.key, validated.value));
     },
 
     setActiveVectorField(fieldId) {
       const exactFieldId = validateActiveVelocityFieldId(fieldId);
       if (exactFieldId === null && vectorFieldOverlay === null) return;
-      const overlay = vectorFieldOverlay || ensureVectorFieldOverlay();
-      overlay.setActiveField(exactFieldId);
+      changeVectorFieldOverlay(() => ensureVectorFieldOverlay().setActiveField(exactFieldId));
     },
 
     setVectorFieldData(fieldId, layoutKey, fieldData) {
       if (vectorFieldOverlay !== null) {
-        vectorFieldOverlay.setVectorFieldData(
+        changeVectorFieldOverlay(() => vectorFieldOverlay.setVectorFieldData(
           fieldId,
           layoutKey,
           fieldData
-        );
+        ));
         return;
       }
       overlayManager?.retryRetirement(VELOCITY_OVERLAY_ID);
       const candidate = new VelocityOverlay(gl);
-      candidate.setFailureHandler(reportVelocityRenderFailure);
+      candidate.setFailureHandler(settleVelocityRenderFailure);
       candidate.setPositionRetention(positions => hpRenderer.holdsGeometryFor(positions));
       try {
         candidate.setVectorFieldData(fieldId, layoutKey, fieldData);
@@ -11217,6 +11284,16 @@ export function createViewer({
         throw error;
       }
       vectorFieldOverlay = candidate;
+    },
+
+    /**
+     * Whether the vector field overlay draws a field in the view: on, its
+     * field bound to the view's embedding, and not stopped by a failed draw
+     * (which leaves the page's switch on). A figure draws the field where
+     * the screen does.
+     */
+    isVectorFieldDrawnIn(viewId) {
+      return vectorFieldDrawnByView().has(assertKnownViewId(viewId));
     },
 
     hasVectorFieldForLayout(fieldId, layoutKey) {
@@ -11242,8 +11319,10 @@ export function createViewer({
           'Velocity overlay ownership is published without its overlay manager.'
         );
       }
-      vectorFieldOverlay = null;
-      overlayManager.unregister(retiringOverlay.id);
+      changeVectorFieldOverlay(() => {
+        vectorFieldOverlay = null;
+        overlayManager.unregister(retiringOverlay.id);
+      });
     },
 
     // ---------------------------------------------------------------------
@@ -11274,9 +11353,16 @@ export function createViewer({
         next.set(exactViewId, plan);
       }
       if (next.size === pagaPlans.size && [...next].every(([viewId, plan]) => pagaPlans.get(viewId) === plan)) return;
+      // Each view whose graph changed says so (an `overlay` change), so what
+      // shows the view's picture without a frame of its own (the figure
+      // preview) draws it again.
+      const changed = [...new Set([...pagaPlans.keys(), ...next.keys()])].filter(viewId => pagaPlans.get(viewId) !== next.get(viewId));
       pagaPlans.clear();
       for (const [viewId, plan] of next) pagaPlans.set(viewId, plan);
       publishPagaPlans();
+      for (const viewId of changed) {
+        if (viewExists(viewId)) publishPresentedViewStateChange('overlay', viewId);
+      }
     },
 
     getRenderState() {
@@ -11657,6 +11743,69 @@ export function createViewer({
         'style',
         focusedViewId
       );
+    },
+    /**
+     * The density ink's strength (`HighPerfRenderer.setInkStrength`): 1
+     * inks each pane's typical cell to `TYPICAL_INK`.
+     *
+     * @param {number} strength
+     */
+    setInkStrength(strength) {
+      const next = requireInkStrength(strength);
+      if (next === inkStrength) return;
+      hpRenderer.setInkStrength(next);
+      inkStrength = next;
+      if (SHADER_QUALITY_TRAITS[currentShaderQuality].ink) invalidateFrame();
+      publishPresentedViewStateChange('style', focusedViewId);
+    },
+    getInkStrength() {
+      return inkStrength;
+    },
+    /**
+     * How the density ink of a continuous field mixes its cells: `values`
+     * (the colour map at their mean position) or `colors` (their mean
+     * colour). Any other field mixes colours.
+     *
+     * @param {'values'|'colors'} mix
+     */
+    setInkMix(mix) {
+      const next = requireInkMix(mix);
+      if (next === inkMix) return;
+      hpRenderer.setInkMix(next);
+      inkMix = next;
+      if (SHADER_QUALITY_TRAITS[currentShaderQuality].ink) invalidateFrame();
+      publishPresentedViewStateChange('style', focusedViewId);
+    },
+    getInkMix() {
+      return inkMix;
+    },
+    /**
+     * What colours a view's cells, for the density ink
+     * (`rendering/ink/ink-coloring.js`), published beside its colours: no
+     * field, a categorical field, or a continuous field with its colour map
+     * and each cell's position on it.
+     *
+     * @param {string} viewId - The live view or a kept view.
+     * @param {import('./ink/ink-coloring.js').InkColoring} coloring
+     */
+    setInkColoring(viewId, coloring) {
+      const exactId = assertKnownViewId(viewId);
+      const exact = requireInkColoring(coloring);
+      // The state publishes a view's coloring with each of its colours: the
+      // same record changes nothing.
+      if (inkColorings.get(exactId) === exact) return;
+      publishInkColoring(exactId, exact);
+      inkColorings.set(exactId, exact);
+      if (SHADER_QUALITY_TRAITS[currentShaderQuality].ink) invalidateFrame();
+    },
+    /**
+     * The coloring a view's ink is drawn with (a view none was published
+     * for mixes its colours): what a figure of it inks with.
+     *
+     * @param {string} viewId
+     */
+    getInkColoring(viewId) {
+      return inkColorings.get(assertKnownViewId(viewId)) ?? CATEGORICAL_INK_COLORING;
     },
     setFrustumCulling(enabled) {
       hpRenderer.setFrustumCulling(

@@ -4,7 +4,8 @@
  * 160 px cap (within the GPU's own largest point, rendering/point-sprite.js),
  * is picked, and is in the figure, however near the camera comes and in
  * every shader quality. The spec fails if any distance-based fade or shrink
- * returns.
+ * returns. Density ink sums the cells rather than drawing one over another,
+ * so there the near cell is inked whole alone, the cells behind it hidden.
  *
  * One camera eye, one direction, targets on the same line of sight: with the
  * target at the subject the near cell lies at 0.13 of the orbit radius; with
@@ -195,9 +196,17 @@ test('a cell near the camera is drawn whole at the cap, picked and in the figure
     const accepted = await page.evaluate(async () => [...(await import('/assets/js/rendering/shader-quality.js')).SHADER_QUALITIES]);
     expect(offered).toEqual(accepted);
     expect(offered[0]).toBe('full');
+    const traits = await page.evaluate(async () => (await import('/assets/js/rendering/shader-quality.js')).SHADER_QUALITY_TRAITS);
     for (const quality of offered) {
       await dispatch(page, 'setting.set', { setting: 'hp-shader-quality', value: quality });
+      // A look that sums cells (density ink) hides none behind another: the
+      // subject's ink mixes with the near cell's, as it should. The near
+      // cell's own ink is measured alone, the subject hidden (a hidden cell
+      // adds no ink); the pick, which never reads the frame, with it shown.
+      const sums = traits[quality].ink;
+      if (sums) await dispatch(page, 'filter.category.visibility', { field: FIELD, categories: ['subject'], visible: false });
       const frame = await screen(page);
+      if (sums) await dispatch(page, 'filter.category.visibility', { field: FIELD, categories: ['subject'], visible: true });
       // A disc covers pi/4 of its square; Ultra-light draws the square.
       const whole = quality === 'ultralight' ? cap * cap : (Math.PI / 4) * cap * cap;
       expect(frame.red / whole, `${quality}: the near cell's share drawn (${frame.red} px)`).toBeGreaterThan(0.9);

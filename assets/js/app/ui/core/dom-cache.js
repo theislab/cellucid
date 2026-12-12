@@ -396,6 +396,11 @@ export function collectDOMReferences(root) {
       sizeAttenuationDisplay: byId('size-attenuation-display'),
 
       hpShaderQualitySelect: byId('hp-shader-quality'),
+      inkControls: byId('ink-controls'),
+      hpInkStrengthInput: byId('hp-ink-strength'),
+      hpInkStrengthDisplay: byId('hp-ink-strength-display'),
+      inkMixRow: byId('ink-mix-row'),
+      hpInkMixSelect: byId('hp-ink-mix'),
       hpLodEnabledCheckbox: byId('hp-lod-enabled'),
       hpLodForceInput: byId('hp-lod-force'),
       hpLodForceContainer: byId('lod-force-container'),

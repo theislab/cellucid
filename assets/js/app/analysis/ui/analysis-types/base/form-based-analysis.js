@@ -1437,7 +1437,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
 
     const actions = document.createElement('div');
     actions.className = 'analysis-actions';
-    const expandBtn = this._plotPanel.expandButton(() => this._openExpandedView());
+    const expandBtn = this._plotPanel.expandButton(opener => this._openExpandedView(opener));
     expandBtn.title = 'Open in full view with statistics and export options';
     // The full view shows the published result: its preview is drawn first and the result is
     // published once its drawing has committed, so Expand waits for that (a click in between
@@ -1483,8 +1483,10 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    * Open the expanded view of the published result: its options, plot,
    * statistics and annotations (the `_renderModal*` methods), through the
    * plot panel.
+   *
+   * @param {HTMLElement} opener - The control that opens it
    */
-  async _openExpandedView() {
+  async _openExpandedView(opener) {
     const result = this._lastResult;
     if (!result) {
       throw new Error(
@@ -1492,6 +1494,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       );
     }
     const rendered = await this._plotPanel.expand({
+      opener,
       fill: modal => this._renderExpandedViewContent(modal, result)
     });
     // An unrendered view is closed only when its result was discarded and

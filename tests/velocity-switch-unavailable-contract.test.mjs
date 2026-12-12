@@ -12,6 +12,7 @@ import test from 'node:test';
 
 import {
   initVelocityOverlayControls,
+  OVERLAY_INFO,
   SWITCH_UNAVAILABLE,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
 import { unavailableReasonOf } from '../assets/js/app/utils/control-availability.js';
@@ -80,6 +81,7 @@ function makeElement(value = '') {
   const listeners = new Map();
   return {
     checked: false,
+    dataset: {},
     disabled: false,
     innerHTML: '',
     style: {},
@@ -201,7 +203,8 @@ test('a field bound to another embedding, or none chosen: each says its cause; a
   assert.equal(dom.velocityEnabledCheckbox.disabled, true);
   // The embeddings named as the View N shows picker names them.
   assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.notShown('UMAP · 2D'));
-  assert.match(dom.velocityInfo.textContent, /^Vector fields are bound to UMAP · 2D\. /);
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.notBoundHere);
+  assert.ok(dom.velocityInfo.textContent.includes('UMAP · 2D'), dom.velocityInfo.textContent);
   layout = 'X_umap';
   state.emit('view:representation-changed');
   assert.equal(dom.velocityEnabledCheckbox.title, SWITCH_UNAVAILABLE.noneSelected);

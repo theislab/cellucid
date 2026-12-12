@@ -71,7 +71,8 @@ import { debug } from '../../../utils/debug.js';
 import { installFieldActions } from '../../state/actions/field-actions.js';
 import { getActions } from '../../actions/index.js';
 import { openCellsKey } from '../../state/domains/cells.js';
-import { visitingViews } from '../../state/domains/view-list.js';
+import { createFocusedViewFrame } from './focused-view-frame.js';
+import { settleSessionsOnFields } from './session-field-settlement.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
 
 /**
@@ -301,7 +302,8 @@ export function initUI({
   const renderControls = initRenderControls({
     viewer,
     dom: dom.render,
-    smoke
+    smoke,
+    state
   });
   const velocityOverlayControls = initVelocityOverlayControls({
     state,
@@ -386,19 +388,13 @@ export function initUI({
   const cancelFrame = typeof cancelAnimationFrame === 'function'
     ? cancelAnimationFrame
     : clearTimeout;
-  let visibilityUiFrame = null;
-
-  function scheduleVisibilityUiUpdate() {
-    if (destroyed || visibilityUiFrame !== null) return;
-    visibilityUiFrame = scheduleFrame(function update() {
-      visibilityUiFrame = null;
+  // What the sidebar shows of the focused view, drawn in one frame after a
+  // burst of visibility changes, never mid-restore (`focused-view-frame.js`).
+  const focusedViewFrame = createFocusedViewFrame({
+    requestFrame: scheduleFrame,
+    cancelFrame,
+    draw() {
       if (destroyed) return;
-      // A restore visiting the views one by one (`visitingViews`): the
-      // focused view is its cursor, not the person's; redrawn once it ends.
-      if (visitingViews()) {
-        visibilityUiFrame = scheduleFrame(update);
-        return;
-      }
       // Field activation publishes visibility before the selector can commit
       // the replacement legend. Refreshing counts in the same frame keeps the
       // DOM and active model in one completed UI generation.
@@ -407,7 +403,12 @@ export function initUI({
       filterControls.render?.();
       highlightControls.renderHighlightSummary?.();
       viewControls?.renderSplitViewBadges?.();
-    });
+    },
+  });
+
+  function scheduleVisibilityUiUpdate() {
+    if (destroyed) return;
+    focusedViewFrame.schedule();
   }
 
   function buildStatsInfoFromState() {
@@ -541,28 +542,8 @@ export function initUI({
       onGroupCategories: (fieldIndex, opener) => groupCategoriesDialog.open(fieldIndex, opener)
     }
   });
-  if (sessionSerializer !== null) {
-    if (
-      typeof sessionSerializer.setCaptureSettlement !== 'function'
-      || typeof sessionSerializer.setRestoreSettlement !== 'function'
-    ) {
-      throw new TypeError(
-        'Session serializer must implement capture and restore settlement.'
-      );
-    }
-    // A dataset just shown reads its genes after its first view
-    // (`DataState.listPublishedGenes`): a session records them (its
-    // mapping's gene names, its gene count, its gene colorings), so a
-    // capture or a restore waits for them before it holds the fields.
-    sessionSerializer.setCaptureSettlement(async () => {
-      await state.whenGenesListed();
-      return fieldSelector.acquireSessionCaptureOperation();
-    });
-    sessionSerializer.setRestoreSettlement(async () => {
-      await state.whenGenesListed();
-      return fieldSelector.acquireSessionRestoreOperation();
-    });
-  }
+  // A save or a load waits for the dataset's gene list, then holds the fields.
+  if (sessionSerializer !== null) settleSessionsOnFields({ sessionSerializer, state, fieldSelector });
 
   viewControls = initViewControls({
     state,
@@ -1142,10 +1123,7 @@ export function initUI({
   const destroy = createStableTerminalDestroy({
     closeAdmission: () => {
       destroyed = true;
-      if (visibilityUiFrame !== null) {
-        cancelFrame(visibilityUiFrame);
-        visibilityUiFrame = null;
-      }
+      focusedViewFrame.end();
     },
     getOperations: () => [
       retireDataSourceReadiness,

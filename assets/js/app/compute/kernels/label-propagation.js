@@ -35,23 +35,10 @@ import { shapeOf } from '../../../numerics/program.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { CODES_SUBSET } from '../../../numerics/programs/codes-subset.js';
 import { LABEL_SPREADING } from '../../../numerics/programs/label-spreading.js';
+import { classesOf, labelingOf } from './labeling.js';
 
 /** scikit-learn's `LabelSpreading` stop: its `tol` and `max_iter`, every recipe alike. */
 export const SPREADING = Object.freeze({ tol: 1e-3, maxIter: 30 });
-
-/** The labeling a plan reads (`shape.labelings.labels`), or a refusal: a run carries one labeling over. */
-function labelingOf(shape) {
-  const labeling = shape.labelings.labels;
-  if (labeling === null) throw new KernelRefusal('no-labels');
-  return labeling;
-}
-
-/**
- * The categories a run is laid out for: the labeling's; for one a step of
- * the same run makes, an estimate for the price alone (`√cells`), which the
- * run replaces once they are known (`resolve.js` `planSignature`).
- */
-const classesOf = (labeling, cells) => labeling.categories ?? Math.max(2, Math.round(Math.sqrt(cells)));
 
 /**
  * The categories read as no label, as the plan placed them on the

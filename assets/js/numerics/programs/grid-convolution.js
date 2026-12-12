@@ -291,7 +291,7 @@ export function convolutionWork(S, kernels, convolutions, tables) {
  * passes as FIt-SNE's convolutions at Suo took them in the page (shared on
  * 8 workers, handed over on 2), the engine's parts a run and a call taken
  * out; the 3D passes as their twins on another axis; the tables, one
- * unit's work a value, as one thread makes them (developer doc 40, the FFT).
+ * unit's work a value, as one thread makes them (developer doc 40, the embeddings: the new programs' stated rates).
  */
 const CONVOLUTION_RATES = Object.freeze({
   shared: Object.freeze({

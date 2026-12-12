@@ -52,7 +52,7 @@ import { spearman } from './helpers/statistics.mjs';
 
 const METHOD = methodOf('embedding-density');
 
-/** The bars of the binned estimate against the exact one, on the [0, 1] scale (developer doc 40). */
+/** The bars of the binned estimate against the exact one, on the [0, 1] scale (developer doc 40, the embedding density). */
 const WHOLE = Object.freeze({ rho: 0.9999, error: 0.01 });
 const BY_GROUP = Object.freeze({ rho: 0.9995, error: 0.015 });
 

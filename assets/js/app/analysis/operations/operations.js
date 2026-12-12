@@ -31,6 +31,7 @@ export const OperationType = {
   COMPUTE_SUMMARY_STATISTICS: 'COMPUTE_SUMMARY_STATISTICS',
   COMPUTE_STATISTICAL_TESTS: 'COMPUTE_STATISTICAL_TESTS',
   COMPUTE_ORDER_STATISTICS: 'COMPUTE_ORDER_STATISTICS',
+  COMPUTE_MEDIAN: 'COMPUTE_MEDIAN',
   COMPUTE_HISTOGRAM_SAMPLES: 'COMPUTE_HISTOGRAM_SAMPLES',
   COMPUTE_SCATTER_DENSITY: 'COMPUTE_SCATTER_DENSITY',
   COMPUTE_DENSITY_PLAN: 'COMPUTE_DENSITY_PLAN',
@@ -162,6 +163,14 @@ const Operations = {
     id: OperationType.COMPUTE_ORDER_STATISTICS,
     name: 'Compute Order Statistics',
     description: 'Values at given positions of the ascending order of finite values',
+    workerCapable: true,
+    cpuCapable: true
+  },
+
+  [OperationType.COMPUTE_MEDIAN]: {
+    id: OperationType.COMPUTE_MEDIAN,
+    name: 'Compute Median',
+    description: 'The median of the finite values among values of any kind',
     workerCapable: true,
     cpuCapable: true
   },

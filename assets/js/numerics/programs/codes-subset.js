@@ -90,7 +90,7 @@ export const CODES_SUBSET = defineProgram({
   work: S => [{ phase: 'pick', count: S.n, calls: S.codes === 0 ? 0 : 1 }],
 
   // One worker's nanoseconds a cell, for a price before this machine has run it: a read, a look-up and two writes
-  // (developer doc 40).
+  // (developer doc 40, sub-clustering).
   rates: {
     shared: { pick: 3 },
     handed: { pick: 3 },

@@ -17,6 +17,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { parsePage } from './helpers/parsed-page.mjs';
+
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = relative => readFile(path.join(ROOT, relative), 'utf8');
 
@@ -35,17 +37,14 @@ async function listFiles(relativeDir, extension) {
 
 const indexHtml = (await read('index.html')).replace(/<!--[\s\S]*?-->/g, '');
 
-/** Sidebar and selection-bar markup. */
-function sidebarMarkup() {
-  const start = indexHtml.indexOf('<section id="select-bar"');
-  const end = indexHtml.indexOf('<div id="stats"');
-  assert.ok(start > 0 && end > start, 'the sidebar markup must be found');
-  return indexHtml.slice(start, end);
-}
-const SIDEBAR = sidebarMarkup();
-const DOCUMENT_IDS = new Set(
-  Array.from(indexHtml.matchAll(/\sid="([^"]+)"/g), match => match[1])
-);
+const page = parsePage(indexHtml);
+/** The sidebar's and the selection bar's elements: from the selection bar to the stats line, in the page's order. */
+const SIDEBAR = (() => {
+  const [first, after] = [page.getElementById('select-bar'), page.getElementById('stats')];
+  assert.ok(first !== null && after !== null && first.start < after.start, 'the sidebar markup must be found');
+  return page.descendants().filter(element => element.start >= first.start && element.start < after.start);
+})();
+const inSidebar = selector => SIDEBAR.filter(element => element.matches(selector));
 
 const UI_JS_DIRS = ['assets/js/app/ui', 'assets/js/app/analysis/ui'];
 const UI_JS_FILES = [
@@ -68,45 +67,38 @@ const CSS = new Map(
 
 test('every sidebar label names exactly one control', () => {
   const offenders = [];
-  for (const match of SIDEBAR.matchAll(/<label\b([^>]*)>([\s\S]*?)<\/label>/g)) {
-    const [, attributes, body] = match;
-    const target = attributes.match(/\bfor="([^"]+)"/)?.[1];
-    const wrapped = (body.match(/<input\b/g) ?? []).length;
-    if (target !== undefined) {
-      if (!DOCUMENT_IDS.has(target)) offenders.push(`for="${target}" names no element`);
+  for (const label of inSidebar('label')) {
+    const target = label.getAttribute('for');
+    if (target !== null) {
+      if (page.getElementById(target) === null) offenders.push(`for="${target}" names no element`);
       continue;
     }
-    if (!/\bclass="[^"]*\bcheckbox-inline\b/.test(attributes) || wrapped !== 1) {
-      offenders.push(`<label${attributes}>${body.trim().slice(0, 40)}`);
+    if (!label.classNames.includes('checkbox-inline') || label.querySelectorAll('input').length !== 1) {
+      offenders.push(`<label> ${label.textContent.trim().slice(0, 40)}`);
     }
   }
   assert.deepEqual(offenders, []);
 });
 
 test('every sidebar button states its type and every disclosure owns its region', () => {
-  const untyped = Array.from(SIDEBAR.matchAll(/<button\b([^>]*)>/g))
-    .filter(([, attributes]) => !/\btype="(button|submit)"/.test(attributes))
-    .map(([tag]) => tag);
+  const untyped = inSidebar('button').filter(button => !['button', 'submit'].includes(button.getAttribute('type'))).map(button => `#${button.id}`);
   assert.deepEqual(untyped, []);
 
-  for (const [tag] of SIDEBAR.matchAll(/<button\b[^>]*class="disclosure-header"[^>]*>/g)) {
-    const expanded = tag.match(/aria-expanded="(true|false)"/)?.[1];
-    const controls = tag.match(/aria-controls="([^"]+)"/)?.[1];
-    assert.ok(expanded && controls, `${tag} must carry aria-expanded and aria-controls`);
-    const region = SIDEBAR.match(new RegExp(`<[^>]*\\sid="${controls}"[^>]*>`))?.[0];
-    assert.ok(region, `${controls} must exist`);
-    assert.equal(/\shidden(?=[\s>])/.test(region), expanded === 'false', `${controls} hidden state`);
+  const states = ['true', 'false'];
+  for (const header of inSidebar('button.disclosure-header')) {
+    const expanded = header.getAttribute('aria-expanded');
+    const controls = header.getAttribute('aria-controls');
+    assert.ok(states.includes(expanded) && controls, `#${header.id} must carry aria-expanded and aria-controls`);
+    const region = page.getElementById(controls);
+    assert.ok(region !== null && SIDEBAR.includes(region), `${controls} must exist`);
+    assert.equal(region.hidden, expanded === 'false', `${controls} hidden state`);
   }
-  for (const [tag] of SIDEBAR.matchAll(/<button\b[^>]*role="switch"[^>]*>/g)) {
-    assert.match(tag, /aria-checked="(true|false)"/);
-  }
-  for (const [tag] of SIDEBAR.matchAll(/<button\b[^>]*class="segmented-btn"[^>]*>/g)) {
-    assert.match(tag, /aria-pressed="(true|false)"/);
-  }
+  for (const toggle of inSidebar('button[role="switch"]')) assert.ok(states.includes(toggle.getAttribute('aria-checked')), `#${toggle.id}`);
+  for (const segment of inSidebar('button.segmented-btn')) assert.ok(states.includes(segment.getAttribute('aria-pressed')), `#${segment.id}`);
 });
 
 test('state is ARIA and hidden, never inline display', () => {
-  assert.doesNotMatch(SIDEBAR, /\sstyle="/, 'sidebar markup carries no inline style');
+  assert.deepEqual(SIDEBAR.filter(element => element.hasAttribute('style')).map(element => `#${element.id}`), [], 'sidebar markup carries no inline style');
 
   // The one remaining owner: the points/smoke render-mode switch, which is
   // the smoke controls' own code and out of this standard's reach.
@@ -142,7 +134,7 @@ test('every interface number goes through the shared formatter', () => {
   }
   assert.deepEqual(offenders, [], 'use ui/components/display-format.js');
   // Multipliers are drawn with the multiplication sign, never the letter x.
-  assert.doesNotMatch(SIDEBAR, /class="slider-value">[0-9.]+x</);
+  assert.deepEqual(inSidebar('.slider-value').map(value => value.textContent).filter(text => /^[0-9.]+x$/.test(text)), []);
 });
 
 test('the replaced control classes are gone from markup, code and CSS', () => {

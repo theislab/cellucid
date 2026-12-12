@@ -65,6 +65,7 @@ class FakeElement {
     this.title = '';
     this.innerHTML = '';
     this.textContent = '';
+    this.dataset = {};
     this.style = {};
     this.options = [];
     this.labels = [];

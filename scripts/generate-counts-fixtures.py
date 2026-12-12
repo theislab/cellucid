@@ -27,7 +27,8 @@ fixture of Compute's Prepare methods:
     That file with a stored twin of each structure the Prepare methods write,
     as scanpy computes them on it: ``obs['total_counts']`` (float32),
     ``obs['n_genes_by_counts']`` (int32), ``obs['outlier']`` (bool, the MAD
-    flags), ``var['highly_variable']``, ``var['means']``, ``var['dispersions']``,
+    flags), ``obs['size_factor']`` (float32, ``normalize_total``'s factors at
+    10,000), ``var['highly_variable']``, ``var['means']``, ``var['dispersions']``,
     ``var['dispersions_norm']`` and ``uns['hvg']`` (``seurat``),
     ``var['highly_variable_intersection']`` (``seurat`` by sample),
     ``obsm['X_pca']`` (float32), ``varm['PCs']`` and ``uns['pca']`` with its
@@ -536,6 +537,7 @@ def first_class_anndata(data: dict[str, Any]):
     adata.obs["total_counts"] = metrics.obs["total_counts"].to_numpy(np.float32)
     adata.obs["n_genes_by_counts"] = metrics.obs["n_genes_by_counts"].to_numpy(np.int32)
     adata.obs["outlier"] = metrics.obs["outlier"].to_numpy(bool)
+    adata.obs["size_factor"] = sc.pp.normalize_total(adata, target_sum=1e4, inplace=False)["norm_factor"]
     values = lognormalised(adata)
     batched = values.copy()
     sc.pp.highly_variable_genes(values, flavor="seurat", n_top_genes=100)

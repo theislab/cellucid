@@ -16,6 +16,8 @@ import { createButton, createInfoTip, createStatusLine, renderFactList } from '.
  * The tones a fact of a result takes, least pressing first. The line takes
  * the most pressing of what it holds; a fact that only informs (`info`)
  * leaves it muted, since the line's color says that something needs a look.
+ *
+ * @type {ReadonlyArray<'muted'|'info'|'warning'|'danger'>}
  */
 const TONES = Object.freeze(['muted', 'info', 'warning', 'danger']);
 
@@ -33,7 +35,8 @@ export function mostPressingTone(tones) {
     if (rank < 0) throw new TypeError(`Unknown result tone "${tone}"`);
     at = Math.max(at, rank);
   }
-  return TONES[at] === 'info' ? 'muted' : TONES[at];
+  const tone = TONES[at];
+  return tone === 'info' ? 'muted' : tone;
 }
 
 /**

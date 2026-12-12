@@ -62,7 +62,7 @@ function display(layout, swap = false) {
 for (const layout of ['dot', 'matrix', 'violin']) {
   for (const swap of [false, true]) {
     test(`${layout}${swap ? ' (swapped)' : ''}: a gene in two sets is drawn in two columns`, () => {
-      const data = dotplotPlotData(summaryWithRepeatedGene(), display(layout, swap), 40);
+      const data = dotplotPlotData(summaryWithRepeatedGene(), display(layout, swap), 40, [0, 1, 2]);
       assert.deepEqual(data.genes, ['Cyr61', 'Anxa2', 'Anxa2', 'Gsta3']);
       const traces = dotplotDefinition.buildTraces(data, {}, null, VIEWPORT);
       const plotted = dotplotDefinition.buildLayout(data, {}, null, VIEWPORT);

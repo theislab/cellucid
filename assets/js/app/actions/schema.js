@@ -46,6 +46,7 @@
  */
 
 import { ELEMENT_SLOT_NAMES } from '../../data/anndata/element-slots.js';
+import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 
 /**
@@ -99,8 +100,9 @@ const KEYWORDS = new Set([
 ]);
 const TYPES = new Set(['object', 'array', 'string', 'integer', 'number', 'boolean', 'null']);
 
-function fail(path, message) {
-  throw new TypeError(`Action schema ${path}: ${message}`);
+/** Refuse the schema at `path`: `code` names the rule it breaks (`ContractError`). */
+function fail(path, code, message) {
+  throw new ContractError(code, `Action schema ${path}: ${message}`);
 }
 
 function typesOf(schema) {
@@ -117,62 +119,62 @@ function typesOf(schema) {
  */
 export function assertActionSchema(schema, path = 'params') {
   if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
-    fail(path, 'must be an object');
+    fail(path, 'schema-object', 'must be an object');
   }
   for (const key of Object.keys(schema)) {
-    if (!KEYWORDS.has(key)) fail(path, `uses unsupported keyword "${key}"`);
+    if (!KEYWORDS.has(key)) fail(path, 'schema-keyword', `uses unsupported keyword "${key}"`);
   }
   const types = typesOf(schema);
   if (types === null && schema.oneOf === undefined && schema.const === undefined && schema.enum === undefined) {
-    fail(path, 'must name a type, an enum, a const or oneOf');
+    fail(path, 'schema-type-named', 'must name a type, an enum, a const or oneOf');
   }
   for (const type of types ?? []) {
-    if (!TYPES.has(type)) fail(path, `has unknown type "${type}"`);
+    if (!TYPES.has(type)) fail(path, 'schema-type', `has unknown type "${type}"`);
   }
   if (types?.includes('object')) {
-    if (schema.additionalProperties !== false) fail(path, 'objects must set additionalProperties: false');
+    if (schema.additionalProperties !== false) fail(path, 'schema-additional-properties', 'objects must set additionalProperties: false');
     const properties = schema.properties ?? {};
-    if (properties === null || typeof properties !== 'object') fail(path, 'properties must be an object');
+    if (properties === null || typeof properties !== 'object') fail(path, 'schema-properties', 'properties must be an object');
     for (const [name, sub] of Object.entries(properties)) assertActionSchema(sub, `${path}.${name}`);
     for (const name of schema.required ?? []) {
-      if (!Object.hasOwn(properties, name)) fail(path, `requires undeclared "${name}"`);
+      if (!Object.hasOwn(properties, name)) fail(path, 'schema-required-declared', `requires undeclared "${name}"`);
     }
   }
   if (types?.includes('array')) {
-    if (schema.items === undefined) fail(path, 'arrays must declare items');
+    if (schema.items === undefined) fail(path, 'schema-items', 'arrays must declare items');
     assertActionSchema(schema.items, `${path}[]`);
   }
   if (schema['x-cells'] === true) {
     if (!types?.includes('array') || schema.items?.type !== 'integer') {
-      fail(path, 'x-cells must annotate an array of integers');
+      fail(path, 'schema-x-cells', 'x-cells must annotate an array of integers');
     }
   }
   if (schema['x-cell'] !== undefined) {
     if (schema['x-cell'] !== true || !types?.includes('integer') || types.some(type => type !== 'integer' && type !== 'null')
       || schema.minimum !== 0 || schema['x-cells'] === true || schema['x-values'] === true) {
-      fail(path, 'x-cell is true on one integer from 0 (or null), a cell by its original position, never beside x-cells or x-values');
+      fail(path, 'schema-x-cell', 'x-cell is true on one integer from 0 (or null), a cell by its original position, never beside x-cells or x-values');
     }
   }
   if (schema['x-values'] === true) {
     if (!types?.includes('array') || !['integer', 'number'].includes(schema.items?.type) || schema['x-cells'] === true) {
-      fail(path, 'x-values must annotate an array of numbers that is not x-cells');
+      fail(path, 'schema-x-values', 'x-values must annotate an array of numbers that is not x-cells');
     }
   }
   if (schema['x-array'] !== undefined) {
     if (!types?.includes('string') || (!ARRAY_SLOTS.includes(schema['x-array']) && schema['x-array'] !== ARRAY_BY_SLOT)) {
-      fail(path, `x-array annotates a string with the slot its array is in, one of ${ARRAY_SLOTS.join(', ')}, or with ${ARRAY_BY_SLOT}`);
+      fail(path, 'schema-x-array', `x-array annotates a string with the slot its array is in, one of ${ARRAY_SLOTS.join(', ')}, or with ${ARRAY_BY_SLOT}`);
     }
   }
   if (schema['x-doc'] !== undefined && (typeof schema['x-doc'] !== 'string' || schema['x-doc'].trim() === '' || schema.description !== undefined)) {
-    fail(path, 'x-doc is the words of a parameter that has no description of its own');
+    fail(path, 'schema-x-doc', 'x-doc is the words of a parameter that has no description of its own');
   }
   if (schema['x-tool'] !== undefined && (schema['x-tool'] !== false || schema.default === undefined)) {
-    fail(path, 'x-tool is false on a parameter with a default, which an agent\'s tool leaves out');
+    fail(path, 'schema-x-tool', 'x-tool is false on a parameter with a default, which an agent\'s tool leaves out');
   }
   if (schema.contentEncoding !== undefined || schema.contentMediaType !== undefined) {
     if (!types?.includes('string') || schema.contentEncoding !== 'base64'
       || typeof schema.contentMediaType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/.test(schema.contentMediaType)) {
-      fail(path, 'contentEncoding (base64) and contentMediaType (a media type) annotate a string of bytes together');
+      fail(path, 'schema-bytes', 'contentEncoding (base64) and contentMediaType (a media type) annotate a string of bytes together');
     }
   }
   if (schema.pattern !== undefined) new RegExp(schema.pattern, 'u');
@@ -181,11 +183,11 @@ export function assertActionSchema(schema, path = 'params') {
   }
   if (schema.default !== undefined) {
     const problem = schemaProblem(schema, schema.default, `${path}.default`);
-    if (problem !== null) fail(path, `default does not match: ${problem}`);
+    if (problem !== null) fail(path, 'schema-default', `default does not match: ${problem}`);
   }
   for (const example of schema.examples ?? []) {
     const problem = schemaProblem(schema, example, `${path} example`);
-    if (problem !== null) fail(path, `example does not match: ${problem}`);
+    if (problem !== null) fail(path, 'schema-example', `example does not match: ${problem}`);
   }
   return schema;
 }

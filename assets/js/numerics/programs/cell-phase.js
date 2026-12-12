@@ -74,7 +74,7 @@ export const CELL_PHASE = defineProgram({
   work: S => [{ phase: 'place', count: S.n, calls: S.n === 0 ? 0 : 1 }],
 
   // One worker's nanoseconds a cell, for a price before this machine has run it: two reads, two comparisons and a
-  // write, about what codes-subset takes a cell (developer doc 40).
+  // write, about what codes-subset takes a cell (developer doc 40, sub-clustering).
   rates: {
     shared: { place: 3 },
     handed: { place: 3 },

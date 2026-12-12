@@ -73,7 +73,7 @@ export const OUTSIDE_CONNECTION_KINDS = Object.freeze(['connector', 'local']);
  *   kind: 'connector'|'local',
  *   permissionFor?: (question: {kind: string, connection: {id: string, kind: string}}) => ('ask'|'allow'|'deny'|null),
  *   questionFor?: (signal: AbortSignal) => (string|null),
- *   decorate?: (tool: string, result: {content: object[], isError: boolean}) => void,
+ *   decorate?: (tool: string, result: {content: object[], isError: boolean}, made: {summariesOnly: boolean}) => void,
  *   onResult: (id: string, result: {content: object[], isError: boolean}) => void,
  *   onAsking?: (id: string, question: {detail: string|null, message: string}) => void,
  *   onAnswered?: (id: string, allowed: boolean) => void,
@@ -85,7 +85,9 @@ export const OUTSIDE_CONNECTION_KINDS = Object.freeze(['connector', 'local']);
  *   a connection (the presence's), which the agent is told after its results; `questionFor`:
  *   the sentence the person is asked about the call whose signal this is
  *   (the presence's confirm card), or null; `decorate`: add to a successful
- *   result (the relay's view card metadata); `onResult`: a call's answer;
+ *   result (the relay's view card metadata), told whether it was made under
+ *   the dataset's switch "names and summaries only" (what leaves the browser
+ *   with it is said for that reader); `onResult`: a call's answer;
  *   `history`: the page's history (its tracker shown is what the agent is told
  *   changed); `seenStore`: where what each connection saw is kept for the tab
  *   (`sessionStorage` by default; null keeps it in memory only)
@@ -265,7 +267,8 @@ export function createAgentCalls({
     const start = startTree === null ? null : { tracker: startTree.id, next: startTree.nextStep ?? 0 };
     let result;
     try {
-      ({ result } = await runToolCall({
+      let summariesOnly;
+      ({ result, summariesOnly = false } = await runToolCall({
         actions, tools, name: tool, args, agent, turn, signal: controller.signal,
         // The person's settings, said after the result when this connection was not told them yet or they changed;
         // then what changed in the history since its last call.
@@ -280,7 +283,7 @@ export function createAgentCalls({
           known: connection.known === true,
         },
       }));
-      if (!result.isError) decorate(tool, result);
+      if (!result.isError) decorate(tool, result, { summariesOnly });
     } finally {
       calls.delete(id);
       const current = turns.get(connection.id);

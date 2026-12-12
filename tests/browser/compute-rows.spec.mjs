@@ -87,7 +87,7 @@
 import { writeFile } from 'node:fs/promises';
 
 import { expect, test } from './helpers/test.mjs';
-import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, ROWS_FIXTURE, act, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
+import { NO_FIELDS_CELLS, NO_FIELDS_FILE, PREPARE_CELLS, PREPARE_FIXTURE, PREPARE_LOG1P_FIXTURE, ROWS_FIXTURE, TIMED, act, expectPriced, look, lookInWindow, openRows } from './helpers/compute-rows.mjs';
 import { keptCollected, workersKeepFiles } from './helpers/origin-storage.mjs';
 import { tabKey } from './helpers/dialog-keys.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
@@ -96,6 +96,7 @@ import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { lookAt } from './helpers/walk.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
+import { shownPlot } from './helpers/shown-plot.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { RSCRIPT, R_ENV, SKIP_R } from '../helpers/r-package.mjs';
@@ -112,6 +113,40 @@ const exposeAdapter = page => page.evaluate(async () => {
 });
 
 const stateOf = page => page.evaluate(() => window._cellucidCompute.results().map(row => [row.result, row.state]));
+
+/**
+ * Hold the adapter's `read` (a read a run makes, or its claim in the computed store) until the walk lets it
+ * through with `window.__readOn()`: a run that reaches it is under way for as long as the walk needs, whatever the
+ * machine's speed. With `step`, only while the running run's step under way is that method (a claim is made once
+ * its step has begun); the steps before it go through. `window.__readReached` resolves once a run has reached the
+ * hold. A run cancelled meanwhile ends where it stands once the hold is let go, keeping nothing of the step held.
+ */
+async function holdRead(page, read = 'fillObsmRows', { step = null } = {}) {
+  await exposeAdapter(page);
+  await page.evaluate(([method, stepMethod]) => {
+    const adapter = window.__adapter;
+    const fill = adapter[method].bind(adapter);
+    let release;
+    let reached;
+    const held = new Promise(resolve => { release = resolve; });
+    window.__readReached = new Promise(resolve => { reached = resolve; });
+    const holds = () => {
+      if (stepMethod === null) return true;
+      const [running] = window._cellucidCompute.queue.state().runs;
+      return running?.state === 'running' && running.steps[running.step]?.method === stepMethod;
+    };
+    adapter[method] = async (...args) => {
+      if (!holds()) return fill(...args);
+      reached();
+      await held;
+      return fill(...args);
+    };
+    window.__readOn = () => {
+      adapter[method] = fill;
+      release();
+    };
+  }, [read, step]);
+}
 
 test('a family row prices a run and says its steps, runs it, and the Computed row lists, shows, runs again and removes what was computed', async ({ page }, testInfo) => {
   test.setTimeout(240_000);
@@ -290,25 +325,7 @@ test('with Show when done on, a result lands without changing the view of someon
   const other = (await act(page, 'fields.list', { kind: 'categorical' })).fields.map(field => field.key).find(key => key !== before.field);
   // The run's read of its input (a latent space, a graph) is held until the walk lets it through: the run is under
   // way meanwhile.
-  await exposeAdapter(page);
-  const holdRead = (read = 'fillObsmRows') => page.evaluate(method => {
-    const adapter = window.__adapter;
-    const fill = adapter[method].bind(adapter);
-    let release;
-    let reached;
-    const held = new Promise(resolve => { release = resolve; });
-    window.__readReached = new Promise(resolve => { reached = resolve; });
-    adapter[method] = async (...args) => {
-      reached();
-      await held;
-      return fill(...args);
-    };
-    window.__readOn = () => {
-      adapter[method] = fill;
-      release();
-    };
-  }, read);
-  await holdRead();
+  await holdRead(page);
 
   // A UMAP, Show when done on as the form has it.
   await header('neighbors').click();
@@ -381,7 +398,7 @@ test('with Show when done on, a result lands without changing the view of someon
   // Run is brought into view first, as clicking it would: the places are of the window the person runs it from.
   await clustering.locator('.compute-run').scrollIntoViewIfNeeded();
   const atRun = await places();
-  await holdRead('fillGraph');
+  await holdRead(page, 'fillGraph');
   await clustering.locator('.compute-run').click();
   await page.evaluate(() => window.__readReached);
   await expect(clustering.locator('.compute-cancel')).toBeVisible();
@@ -419,7 +436,7 @@ test('with Show when done on, a result lands without changing the view of someon
   await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
   await readyForGesture(page);
   const [atRest, graphAtRest] = [await shownNow(), await graphNow()];
-  await holdRead();
+  await holdRead(page);
   await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     window.__underLasso = getActions().dispatch('compute.neighbors', { n_neighbors: 12, key_added: 'under_lasso', show: true });
@@ -676,7 +693,11 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   const { header, region } = await openRows(page, 'compute-rows-queue');
   await act(page, 'mapping.set', { knn: null });
 
-  // A layout of very many epochs is under way for as long as this walk needs it.
+  // A UMAP whose layout step is held at its claim in the store: the run is under way for as long as this walk needs
+  // it. Its neighbors step lands first, under the usual name; the neighbors run that fails below is named apart, so it
+  // is another result (a recipe holds the keys it writes). Very many epochs price the layout long, so its share moves
+  // while it is held.
+  await holdRead(page, 'computedClaim', { step: 'umap' });
   await header('neighbors').click();
   const neighbors = region('neighbors');
   await neighbors.getByRole('combobox', { name: 'Method' }).selectOption('umap');
@@ -711,10 +732,10 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   await expect(status).toHaveAttribute('aria-live', 'polite');
   await expect(status.locator('[aria-hidden="true"]')).toHaveText(/\d+\s?%/);
   await look(page, testInfo, 'running', 'neighbors');
-  // The steps behind the (i) say which one is running.
+  // The steps behind the (i) say which one is running, and the time left in full, which the line says in one unit.
   await neighbors.getByRole('button', { name: 'About a run of neighbors and embeddings' }).click();
   const tip = page.getByRole('dialog', { name: 'About a run of neighbors and embeddings' });
-  await expect(tip.locator('.compute-status-steps dt')).toHaveCount(2);
+  await expect(tip.locator('.compute-status-steps dt')).toHaveText(['Neighbors', 'UMAP', 'Time left']);
   await look(page, testInfo, 'running-detail', 'neighbors', { with: '.info-tooltip:not([hidden])' });
   await page.keyboard.press('Escape');
 
@@ -747,21 +768,24 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   await expect(clustering.locator('.compute-status [aria-hidden="true"]')).toHaveCount(0);
   await look(page, testInfo, 'queued-cancelled', 'clustering');
 
-  // The running one is cancelled from its row: the line is the price again and no result of it is listed.
+  // The running one is cancelled from its row, then its claim let through: the line is the price again and no
+  // layout of it is listed, only the neighbors its first step landed.
+  await page.evaluate(() => window.__readReached);
   await header('neighbors').click();
   await cancel.click();
+  await page.evaluate(() => window.__readOn());
   await idle(page);
   await expect(cancel).toBeHidden();
   await expect(status.locator('[aria-hidden="true"]')).toHaveCount(0);
-  expect((await stateOf(page)).map(([name]) => name)).not.toContain('obsm/X_umap_2');
+  expect((await stateOf(page)).map(([name]) => name.split('/')[0])).toEqual(['obsp']);
   await look(page, testInfo, 'cancelled', 'neighbors');
-  // The share a person saw moved many times; what was read out changed a few times only.
+  // What was read out changed a few times only. (Held at its claim, this run's share barely moves, and the time left
+  // is said in one unit: that the shown line moves with every share is `compute-run-contract`'s.)
   const said = await page.evaluate(() => ({ heard: window.__heard.size, seen: window.__seen.size }));
-  expect(said.seen).toBeGreaterThan(said.heard);
+  expect(said.seen).toBeGreaterThan(0);
   expect(said.heard).toBeLessThanOrEqual(12);
 
   // A run that fails: the browser's storage refuses its result. One line says so, the sentence is behind the (i).
-  await exposeAdapter(page);
   await page.evaluate(() => {
     const adapter = window.__adapter;
     const put = adapter.computedPut.bind(adapter);
@@ -803,21 +827,7 @@ test('the keyboard alone runs a method, cancels one and removes a result', async
   };
   // A run's read of the latent space is held until the walk lets it through, so the run is under way while the
   // keyboard reaches its Cancel.
-  await exposeAdapter(page);
-  await page.evaluate(() => {
-    const adapter = window.__adapter;
-    const fill = adapter.fillObsmRows.bind(adapter);
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    adapter.fillObsmRows = async (...args) => {
-      await held;
-      return fill(...args);
-    };
-    window.__readOn = () => {
-      adapter.fillObsmRows = fill;
-      release();
-    };
-  });
+  await holdRead(page);
 
   await header('neighbors').focus();
   await page.keyboard.press('Enter');
@@ -1130,13 +1140,13 @@ test('the Prepare row offers what the data holds as selects saying what Automati
   await header('prepare').click();
   const prepare = region('prepare');
   const method = prepare.getByRole('combobox', { name: 'Method' });
-  await expect(method.locator('option')).toHaveText(['QC metrics', 'QC flags', 'Gene selection', 'PCA']);
+  await expect(method.locator('option')).toHaveText(['QC metrics', 'QC flags', 'Size factors', 'Gene selection', 'PCA']);
   const status = prepare.locator('.compute-status');
   const run = prepare.locator('.compute-run');
 
   // QC metrics: the gene families counted on the genes of the matrix it reads, the line its cells and time.
   await expect(prepare.locator('[data-option="qc_vars"] .analysis-flag')).toHaveText(['Mitochondrial (13)', 'Ribosomal (12)', 'Hemoglobin (4)']);
-  await expect(status).toHaveText(/^600 cells · (about|time)/);
+  await expectPriced(status, { cells: PREPARE_CELLS, time: TIMED });
   await expect(run).toBeEnabled();
   await look(page, testInfo, 'prepare-qc-metrics', 'prepare');
   let { tip, facts } = await lineFacts(page, prepare, 'prepare');
@@ -1166,7 +1176,7 @@ test('the Prepare row offers what the data holds as selects saying what Automati
   // QC flags: the samples by the field the data names so, the QC metrics it would compute first.
   await method.selectOption('qc-flags');
   await expect(prepare.getByRole('combobox', { name: 'Samples' }).locator('option').first()).toHaveText('Automatic: sample');
-  await expect(status).toHaveText(/^Needs QC metrics · (about|time)/);
+  await expectPriced(status, { first: 'qc-metrics', time: TIMED });
   await prepare.getByRole('button', { name: 'More options' }).click();
   await expect(prepare.getByRole('combobox', { name: 'QC metrics' }).locator('option')).toHaveText(['Automatic: computes one']);
   await look(page, testInfo, 'prepare-qc-flags', 'prepare');
@@ -1187,6 +1197,15 @@ test('the Prepare row offers what the data holds as selects saying what Automati
   expect(facts['Normalized to']).toBe('10,000 counts');
   await page.keyboard.press('Escape');
   await look(page, testInfo, 'prepare-normalized-to', 'prepare');
+  // Size factors divide the totals of the values as stored by the target: no value is normalized or logged.
+  await method.selectOption('normalize-total');
+  await expect(target).toBeVisible();
+  ({ facts } = await lineFacts(page, prepare, 'prepare'));
+  expect(facts.Values).toBe('as stored');
+  expect(facts['Normalized to']).toBe('10,000 counts');
+  await page.keyboard.press('Escape');
+  await method.selectOption('highly-variable-genes');
+  await flavor.selectOption('seurat');
 
   // A pressed segment keeps its fill under the pointer.
   const fixed = target.getByRole('button', { name: '10,000' });
@@ -1227,7 +1246,7 @@ test('the Prepare row offers what the data holds as selects saying what Automati
 
   // PCA: the gene selection it reads is made first, and said in the (i).
   await method.selectOption('pca');
-  await expect(status).toHaveText(/^Needs gene selection · (about|time)/);
+  await expectPriced(status, { first: 'highly-variable-genes', time: TIMED });
   await expect(prepare.getByRole('combobox', { name: 'Gene selection' }).locator('option').first()).toHaveText('Automatic: computes one');
   ({ facts } = await lineFacts(page, prepare, 'prepare'));
   expect(facts['Gene selection']).toMatch(/made first/);
@@ -1238,7 +1257,7 @@ test('the Prepare row offers what the data holds as selects saying what Automati
 
   // Clustering on a file with no latent space: three steps first, counted.
   await header('clustering').click();
-  await expect(region('clustering').locator('.compute-status')).toHaveText(/^Needs 3 steps first · (about|time)/);
+  await expectPriced(region('clustering').locator('.compute-status'), { first: 'highly-variable-genes pca neighbors', time: TIMED });
   await look(page, testInfo, 'clustering-three-steps', 'clustering');
 
   // The keyboard on a gene family stays there while a result lands and the form reads the data again.
@@ -1249,7 +1268,7 @@ test('the Prepare row offers what the data holds as selects saying what Automati
   const held = await ribosomal.elementHandle();
   expect(await act(page, 'compute.qc-metrics', {})).not.toHaveProperty('refused');
   await idle(page);
-  await expect(status).toHaveText(/computed already/);
+  await expectPriced(status, { time: 'computed' });
   expect(await held.evaluate(element => element.isConnected && document.activeElement === element)).toBe(true);
 });
 
@@ -1274,7 +1293,7 @@ test('on a matrix that holds no counts, the choices that model counts are ruled 
   // its sentence behind the (i): nothing of the price before it stays, and Run stays, as no refusal stops it.
   const status = prepare.locator('.compute-status');
   const run = prepare.locator('.compute-run');
-  await expect(status).toHaveText(/^600 cells · (about|time)/);
+  await expectPriced(status, { cells: PREPARE_CELLS, time: TIMED });
   await exposeAdapter(page);
   await page.evaluate(() => {
     const adapter = window.__adapter;
@@ -1295,7 +1314,7 @@ test('on a matrix that holds no counts, the choices that model counts are ruled 
   // Read again, the next price is the line again.
   await page.evaluate(() => window.__readsAgain());
   await flavor.selectOption('seurat');
-  await expect(status).toHaveText(/^600 cells · (about|time)/);
+  await expectPriced(status, { cells: PREPARE_CELLS, time: TIMED });
   await prepare.getByRole('combobox', { name: 'Method' }).selectOption('pca');
   await prepare.getByRole('button', { name: 'More options' }).click();
   await expect(prepare.getByRole('combobox', { name: 'Values' }).locator('option[value="pearson_residuals"]')).toBeDisabled();
@@ -1315,7 +1334,7 @@ test('Prepare\'s steps run one after another from its row: each result lands wit
   // Each step reads what the one before it made: nothing is made first, so each line is its cells and its time.
   for (const [id, lands] of [['qc-metrics', 'obs/total_counts'], ['qc-flags', 'obs/outlier'], ['highly-variable-genes', 'var/highly_variable'], ['pca', 'obsm/X_pca']]) {
     await method.selectOption(id);
-    await expect(status).toHaveText(/^600 cells · about /);
+    await expectPriced(status, { cells: PREPARE_CELLS });
     await expect(run).toBeEnabled();
     await look(page, testInfo, `prepare-steps-${id}`, 'prepare');
     await run.click();
@@ -1326,7 +1345,7 @@ test('Prepare\'s steps run one after another from its row: each result lands wit
     await expect(header('prepare'), `the row open after ${id} landed`).toHaveAttribute('aria-expanded', 'true');
     expect(await drawn.evaluate(node => node.isConnected), `the row drawn as it was after ${id} landed`).toBe(true);
     await expect(method).toHaveValue(id);
-    await expect(status).toHaveText(/computed already$/);
+    await expectPriced(status, { time: 'computed' });
     await look(page, testInfo, `prepare-steps-${id}-landed`, 'prepare');
   }
   // The gene selection landed as the highly variable genes the data mapping names.
@@ -1351,7 +1370,7 @@ test('on a file with no field each labeling left to Automatic says what its run 
   await qualityMethod.selectOption('label-purity');
   await expect(quality.getByRole('combobox', { name: 'Labeling' }).locator('option')).toHaveText(['Automatic: none found']);
   // Purity is of a labeling's categories: with none found, the line asks for one and Run is off, as a required one.
-  await expect(quality.locator('.compute-status')).toHaveText('Needs a labeling');
+  await expect(quality.locator('.compute-status')).toHaveAttribute('data-needs', 'labels');
   await expect(quality.locator('.compute-run')).toBeDisabled();
   await look(page, testInfo, 'label-purity-no-fields', 'quality');
   await header('conditions').click();
@@ -1367,7 +1386,7 @@ test('on a file with no field each labeling left to Automatic says what its run 
   await expect(prepare.getByRole('switch', { name: 'Per sample' })).toHaveAttribute('aria-checked', 'true');
   const samples = prepare.getByRole('combobox', { name: 'Samples' });
   await expect(samples.locator('option')).toHaveText(['Automatic: every cell together']);
-  await expect(prepare.locator('.compute-status')).toHaveText(/^Needs QC metrics · /);
+  await expectPriced(prepare.locator('.compute-status'), { first: 'qc-metrics', time: TIMED });
   await look(page, testInfo, 'qc-flags-no-sample', 'prepare');
   await prepare.locator('.compute-run').click();
   await expect.poll(() => stateOf(page)).toContainEqual(['obs/outlier', 'ready']);
@@ -1398,7 +1417,7 @@ test('a row drawn anew while its run is under way prices and runs the method cho
   const status = prepare.locator('.compute-status');
   const run = prepare.locator('.compute-run');
   await method.selectOption('highly-variable-genes');
-  await expect(status).toHaveText(/^600 cells · about /);
+  await expectPriced(status, { cells: PREPARE_CELLS });
   // Another method chosen: the line says nothing of the one before while the new one is priced.
   const lineBefore = await status.textContent();
   const lineAtChange = await method.evaluate(select => {
@@ -1408,9 +1427,9 @@ test('a row drawn anew while its run is under way prices and runs the method cho
   });
   expect(lineAtChange, `the line as the method changes, the one before having said "${lineBefore}"`).toBe('');
   // PCA priced: it needs the gene selection first.
-  await expect(status).toHaveText(/^Needs gene selection · about /);
+  await expectPriced(status, { first: 'highly-variable-genes', cells: PREPARE_CELLS });
   await method.selectOption('highly-variable-genes');
-  await expect(status).toHaveText(/^600 cells · about /);
+  await expectPriced(status, { cells: PREPARE_CELLS });
   // The run's claim in the computed store is held until the walk lets it through, so the run is under way meanwhile;
   // the prices asked are counted while they are out.
   await exposeAdapter(page);
@@ -1464,13 +1483,13 @@ test('a row drawn anew while its run is under way prices and runs the method cho
   });
   await expect.poll(() => page.evaluate(() => window.__pricesOut)).toBe(0);
   // PCA is priced and run with its own options.
-  await expect(status).toHaveText(/^600 cells · about /);
+  await expectPriced(status, { cells: PREPARE_CELLS });
   await expect(run).toBeEnabled();
   await run.click();
   await expect.poll(() => stateOf(page)).toContainEqual(['obsm/X_pca', 'ready']);
   await idle(page);
   await whenActionsDone(page);
-  await expect(status).toHaveText(/computed already$/);
+  await expectPriced(status, { time: 'computed' });
 });
 
 test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'s and a gene selection\'s draw, expand and download with the numbers compute.result answers', async ({ page }, testInfo) => {
@@ -1644,7 +1663,7 @@ test('layout quality compares a second layout: None by default, Automatic its ot
   await look(page, testInfo, 'layout-quality-one', 'quality');
   // Automatic: the first layout's other dimension, which the file does not hold: the line says what is needed.
   await second.selectOption({ label: 'Automatic: none' });
-  await expect(status).toHaveText('Needs a second layout');
+  await expect(status).toHaveAttribute('data-needs', 'basis2');
   await expect(run).toBeDisabled();
   expect(await run.getAttribute('title')).toMatch(/compares X_umap with its layout in the other dimension .* name a layout in Second layout, or choose None\./);
   await look(page, testInfo, 'layout-quality-needs-second', 'quality');
@@ -1653,7 +1672,7 @@ test('layout quality compares a second layout: None by default, Automatic its ot
   expect((await act(page, 'compute.umap', { n_components: 3, maxiter: 5, show: false })).refused).toBeUndefined();
   await idle(page);
   await expect(second.locator('option').nth(0)).toHaveText('Automatic: X_umap_3d');
-  await expect(status).not.toHaveText(/^Needs a second layout/);
+  await expect(status).not.toHaveAttribute('data-needs');
   await expect(run).toBeEnabled();
   await look(page, testInfo, 'layout-quality-two', 'quality');
   await run.click();
@@ -1717,19 +1736,16 @@ test('the empty view\'s Compute one opens UMAP priced with its chain, which runs
   await expect(neighbors.getByRole('combobox', { name: 'Method' })).toHaveValue('umap');
   const run = neighbors.locator('.compute-run');
   await expect(run).toBeFocused();
-  await expect(neighbors.locator('.compute-status')).toHaveText(/^Needs 3 steps first · (about|time)/);
+  await expectPriced(neighbors.locator('.compute-status'), { first: 'highly-variable-genes pca neighbors', time: TIMED });
   await look(page, testInfo, 'compute-one', 'neighbors');
-  // A layout of very many epochs keeps the run going while it is looked at.
-  await neighbors.getByRole('button', { name: 'More options' }).click();
-  const epochs = neighbors.getByLabel('Epochs', { exact: true });
-  await epochs.fill('400000');
-  await epochs.press('Tab');
-  await neighbors.getByRole('button', { name: 'More options' }).click();
+  // The layout step is held at its claim in the store, so the run is under way while it is looked at.
+  await holdRead(page, 'computedClaim', { step: 'umap' });
   await run.click();
   const cancel = neighbors.locator('.compute-cancel');
   await expect(cancel).toHaveAccessibleName('Cancel UMAP');
   const { facts } = await lineFacts(page, neighbors, 'neighbors and embeddings');
-  expect(Object.keys(facts)).toEqual(['Gene selection', 'PCA', 'Neighbors', 'UMAP']);
+  // Its steps, then the time left once its share is known.
+  expect(Object.keys(facts).filter(key => key !== 'Time left')).toEqual(['Gene selection', 'PCA', 'Neighbors', 'UMAP']);
   await page.keyboard.press('Escape');
   // The Prepare row shows no run it did not ask for, and no Cancel of it.
   await header('prepare').click();
@@ -1737,8 +1753,10 @@ test('the empty view\'s Compute one opens UMAP priced with its chain, which runs
   await expect(prepare.locator('.compute-cancel')).toBeHidden();
   await expect(prepare.locator('.compute-status [aria-hidden="true"]')).toHaveCount(0);
   await look(page, testInfo, 'chain-prepare-row', 'prepare');
+  await page.evaluate(() => window.__readReached);
   await header('neighbors').click();
   await cancel.click();
+  await page.evaluate(() => window.__readOn());
   await idle(page);
   expect((await stateOf(page)).map(([name]) => name)).not.toContain('obsm/X_umap');
 });
@@ -1769,14 +1787,14 @@ test('trajectory results draw their diagnostics, expand and download them with t
   await header('trajectory').click();
   const trajectory = region('trajectory');
   const root = trajectory.locator('[data-option="root"]');
-  await expect(trajectory.locator('.compute-status')).toHaveText('Needs a root');
+  await expect(trajectory.locator('.compute-status')).toHaveAttribute('data-needs', 'root');
   const categories = root.getByRole('combobox', { name: 'Root: category' });
   await expect(categories.locator('optgroup[label="This file"] option')).toHaveText(['The file\'s root']);
   await categories.selectOption({ label: 'The file\'s root' });
   await expect(root.locator('.options-cell-state')).toHaveText('File\'s root');
   await expect(categories).toHaveValue(category);
   await expect(root.locator('.options-cell-now')).toHaveText(`Root: cell 7 (cell7), of ${category} (cell_type), the root the file stores (uns['iroot']).`);
-  await expect(trajectory.locator('.compute-status')).toHaveText(/^Needs diffusion map · about /);
+  await expectPriced(trajectory.locator('.compute-status'), { first: 'diffmap' });
   await look(page, testInfo, 'trajectory-file-root', 'trajectory');
   const names = async () => (await stateOf(page)).map(([name]) => name);
   // A click's run joins the queue in its own time: its result is waited for, then the queue.
@@ -1926,7 +1944,8 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
   expect(answered.reference).toBe('Palantir');
   await expect(item.locator('.compute-detail-title').filter({ hasText: /^(In|Where it differs from) / })).toHaveText([`In ${answered.reference}`, `Where it differs from ${answered.reference}`]);
   expect(await item.locator('.compute-reference-line').innerText()).toBe(answered.reference_line);
-  const plot = item.locator('.compute-diagnostic .js-plotly-plot');
+  // The plot read is the one shown: a redraw (another order) draws the new one hidden beside it until it is whole.
+  const plot = shownPlot(item.locator('.compute-diagnostic'));
   await expect(plot).toHaveCount(1);
   // What the plot says it shows: the line above it, the row axis's title, the window's bar.
   const shown = view => view.locator('.annotation-text').first().textContent();
@@ -1984,8 +2003,8 @@ test('gene trends draw every gene, the strongest first: the heatmap scrolls and 
 
   // Ordered by where each gene peaks: the row axis says so, the table stays by strength.
   await item.getByRole('combobox', { name: 'Order' }).selectOption('peak');
-  await expect(item.locator('.compute-diagnostic .js-plotly-plot .ytitle')).toHaveText('by peak');
-  await expect.poll(async () => (await range(item.locator('.compute-diagnostic .js-plotly-plot'))).first).toBe(1);
+  await expect(plot.locator('.ytitle')).toHaveText('by peak');
+  await expect.poll(async () => (await range(plot)).first).toBe(1);
 
   // Expanded: opened on the first genes again, as many as its plot has room for, a band a gene; a drag over rows
   // zooms to them.
@@ -2170,6 +2189,9 @@ test('a reference named by a link is priced once it opens: Run stays on, and the
   await header('reference').click();
   const row = region('reference');
   const name = row.getByRole('textbox', { name: 'Reference' });
+  // None named yet: the field says what it stands for on one line, at either width.
+  await expect(name).toHaveValue('');
+  await look(page, testInfo, 'reference-empty', 'reference');
   const asked = [];
   page.on('request', request => {
     if (new URL(request.url()).hostname === 'reference.example') asked.push(request.url());

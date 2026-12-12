@@ -31,16 +31,19 @@ import {
 import {
   scanContinuousColumn,
   writeContinuousColors,
+  writeContinuousPositions,
 } from './continuous-colors.js';
 import { BaseManager } from '../core/base-manager.js';
 import { RAW_VALUES, isRawValues } from '../../../data/expression-transform.js';
 import { colorOutlierMethods } from './color-outliers.js';
 import {
+  recordInkColoring,
   writableColors,
 } from './per-cell-array-ownership.js';
 import { isCategoricalCodes, missingCategoryCode } from '../../../data/categorical-storage-contract.js';
 import { BENEATH_ALPHA_BYTE } from '../../../rendering/alpha-visibility.js';
 import { isColumnForm } from '../../../data/column-forms.js';
+import { CATEGORICAL_INK_COLORING } from '../../../rendering/ink/ink-coloring.js';
 
 /**
  * One range scan per continuous values array.
@@ -511,12 +514,21 @@ export class DataStateColorMethods {
     ) {
       throw new TypeError('Continuous coloring requires a complete color buffer.');
     }
-    writeContinuousColors(
-      writableColors(this),
-      field.values,
-      domain,
-      colormap
-    );
+    const colors = writableColors(this);
+    const column = field.values;
+    writeContinuousColors(colors, column, domain, colormap);
+    // The ink's mix of values reads each cell's place on the map, made only
+    // when it draws them.
+    recordInkColoring(colors, {
+      field: 'continuous',
+      cells: n,
+      colorMap: colormap.colors,
+      readValues: () => {
+        const positions = new Float32Array(n);
+        writeContinuousPositions(positions, column, domain);
+        return positions;
+      },
+    });
   }
 
   /**
@@ -607,6 +619,7 @@ export class DataStateColorMethods {
     // Byte-identical words in both views, so platform byte order is moot.
     const rgbaWords = new Uint32Array(rgbaBytes.buffer);
     const colors = writableColors(this);
+    recordInkColoring(colors, CATEGORICAL_INK_COLORING);
     if (colors.byteOffset % 4 !== 0) {
       for (let i = 0; i < n; i++) {
         const code = codes[i];

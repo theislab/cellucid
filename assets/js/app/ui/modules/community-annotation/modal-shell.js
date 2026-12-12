@@ -13,8 +13,8 @@
  * and the secondary's re-render with focus kept across each rebuild. Content
  * that handles Escape itself (an inline editor, the ORCID suggestions) calls
  * `preventDefault()` on the key, and the dialog stays open.
- * `tests/community-annotation-modal-shell-parity-contract.test.mjs` pins both
- * on the one dialog implementation.
+ * The community annotation browser specs open both and read them as the
+ * modal `<dialog>` they are.
  *
  * @module ui/modules/community-annotation/modal-shell
  */

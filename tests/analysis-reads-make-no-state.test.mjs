@@ -3,15 +3,12 @@
  * on first use, and every mode it made is part of the `analysis` state
  * domain (`ComparisonModule.exportSessionState`), so a read that made one
  * changed the state with no step, which undo could not take back (undo of a
- * turn would leave `analysis` changed after `analysis.<mode>.get`). This
- * guard holds the class shut in the sources:
+ * turn would leave `analysis` changed after `analysis.<mode>.get`). So:
  *
- * - no provider of a read (effect `read`) or of a stop (effect `control`,
- *   `analysis.cancel`: no step either) in `app/analysis/actions.js`, and
- *   no estimate, reaches `analysisAt` (which makes a mode for a change) or
- *   makes a mode itself; they read through `readAnalysisAt`
- *   (`ComparisonModule.readPanelUI`, which unmakes what it made, in the same
- *   task);
+ * - every read of the analyses (effect `read`), every stop (effect `control`,
+ *   `analysis.cancel`: no step either) and the run's estimate reach a mode
+ *   through `ComparisonModule.readPanelUI`, which unmakes what it made in the
+ *   same task, and never through the panel's maker `getPanelUI`;
  * - the comparison module's public `getUI` peeks (`peekUI`) and never makes,
  *   and one analysis reads another's results by peeking.
  *
@@ -20,53 +17,78 @@
  * fingerprint.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
+import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
+import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
 import { ANALYSIS_MODES } from '../assets/js/app/analysis/options/analysis-modes.js';
 import { AnalysisUIManager } from '../assets/js/app/analysis/ui/analysis-ui-manager.js';
 
-const source = path => readFileSync(new URL(`../assets/js/app/analysis/${path}`, import.meta.url), 'utf8');
-
-/** What makes a mode: `analysisAt`, the panel's maker, the UI manager's maker. */
-const MAKERS = [/\banalysisAt\(/, /\bgetPanelUI\(/, /\buiManager\.getUI\(/, /\b_uiManager\.getUI\(/, /getUIManager\(\)\??\.getUI\(/];
-
-/** Each provider in `actions.js`: its kind (`provide`, `provideEstimate`), its type pattern and its body. */
-function providers(text) {
-  const out = [];
-  const pattern = /actions\.(provide|provideEstimate)\((`[^`]+`|'[^']+')/g;
-  const starts = [...text.matchAll(pattern)];
-  starts.forEach((match, index) => {
-    const end = index + 1 < starts.length ? starts[index + 1].index : text.indexOf('function record(', match.index);
-    out.push({ kind: match[1], type: match[2].slice(1, -1), body: text.slice(match.index, end) });
-  });
-  return out;
-}
-
-/** The catalog types a provider's type (a template over the modes) stands for. */
-function typesOf(type) {
-  if (!type.includes('${mode.name}')) return [type];
-  return ANALYSIS_MODES.filter(mode => mode.options !== null).map(mode => type.replace('${mode.name}', mode.name));
-}
-
-test('no read of the analyses, and no estimate, reaches what makes a mode', () => {
+test('no read of the analyses, no stop and no estimate makes a mode: each reads through readPanelUI', async () => {
+  const made = [];
+  const read = [];
+  const ui = {
+    getOptions: () => ({}),
+    getSelectedPages: () => [],
+    describeResult: () => ({ columns: [], rows: [], total: 0 }),
+    getLastResult: () => null,
+    isRunning: () => false,
+    cancelRun: () => false,
+    estimateRun: () => ({ ms: 1, bytes: null, what: 'a run' }),
+    requiredSteps: () => [],
+    isShown: () => false,
+    getResultProvenance: () => null,
+    getStaleReasons: async () => [],
+    exportSettings: () => ({}),
+    setOptions() {},
+    whenSettled: async () => {},
+  };
+  const comparisonModule = {
+    dataLayer: { getPages: () => [], getAvailableVariables: () => [] },
+    getAnalysisWindowManager: () => ({ listWindows: () => [] }),
+    getPanelUI: modeId => { made.push(modeId); return ui; },
+    readPanelUI: (modeId, reader) => { read.push(modeId); return reader(ui); },
+    listPanelUIs: () => [],
+    getRows: () => [],
+    getOpenMode: () => null,
+    openMode() {},
+    closeOpenMode() {},
+    locateUI: () => null,
+    setChangeRecorder() {},
+    setRunRequester() {},
+    setComputedResults() {},
+    setOpenDatasetDescriber() {},
+  };
   const catalog = createActionCatalog(ACTION_DEFINITIONS);
-  const found = providers(source('actions.js'));
-  assert.ok(found.length > 10, 'the providers are found');
-  const reads = found.filter(({ kind, type }) => kind === 'provideEstimate' || typesOf(type).every(t => ['read', 'control'].includes(catalog.get(t).effect)));
-  assert.deepEqual(
-    [...new Set(reads.map(({ kind, type }) => `${kind}:${type}`))].sort(),
-    ['provide:analysis.${mode.name}.get', 'provide:analysis.cancel', 'provide:analysis.list', 'provide:analysis.result', 'provideEstimate:analysis.run'].sort(),
-    'every read of the analyses (and the run\'s estimate) is held here',
-  );
-  for (const { kind, type, body } of reads) {
-    for (const maker of MAKERS) assert.doesNotMatch(body, maker, `${kind} ${type} must read through readAnalysisAt, never ${maker}`);
+  const dispatcher = createActionDispatcher({ catalog });
+  const estimators = new Map();
+  const actions = { ...dispatcher, provideEstimate: (type, estimator) => { estimators.set(type, estimator); return dispatcher.provideEstimate(type, estimator); } };
+  const remove = installAnalysisActions({ actions, comparisonModule, dockable: { place() {} }, section: null, describeOpenDataset: () => null, pictures: null, diagnosticTarget: () => null });
+  try {
+    const reads = catalog.list()
+      .filter(({ type, effect }) => type.startsWith('analysis.') && ['read', 'control'].includes(effect) && dispatcher.provided(type))
+      .map(({ type, params }) => [type, (params.required ?? []).includes('analysis') ? { analysis: 'markers' } : {}]);
+    assert.ok(reads.length > 5, 'the reads are found');
+    for (const [type, params] of reads) {
+      read.length = 0;
+      await dispatcher.dispatch(type, params);
+      assert.deepEqual(made, [], `${type} made no mode`);
+      if (type !== 'analysis.list') assert.equal(read.length > 0, true, `${type} read through readPanelUI`);
+    }
+    // The run's estimate, for the agent presence's heavy work, reads as a read does.
+    read.length = 0;
+    assert.deepEqual(await estimators.get('analysis.run')({ analysis: 'markers' }), { ms: 1, bytes: null, what: 'a run' });
+    assert.deepEqual(made, [], 'the estimate made no mode');
+    assert.ok(read.length > 0, 'the estimate read through readPanelUI');
+    // A change makes the mode it names, inside its step (an analysis with no result, so nothing is redrawn).
+    ui.describeResult = () => null;
+    await dispatcher.dispatch('analysis.markers.set', { options: {} });
+    assert.deepEqual(made, [ANALYSIS_MODES.find(mode => mode.name === 'markers').id]);
+  } finally {
+    remove();
   }
-  // Changes may make a mode (inside their step); a read never.
-  const readAt = source('actions.js').match(/function readAnalysisAt[\s\S]*?\n {2}}\n/)[0];
-  assert.match(readAt, /comparisonModule\.readPanelUI\(/);
 });
 
 test('peekUI never makes a mode; getUI makes it', () => {

@@ -277,7 +277,7 @@ test('a figure of a plot is of what its read names: an analysis\'s window, Detai
   assert.deepEqual({ kind: markers.kind, params: markers.params, title: markers.title }, { kind: 'analysis', params: { analysis: 'markers', in: 2 }, title: 'T' });
   assert.equal((await take({ analysis: 'detailed' }, { kind: 'analysis', analysis: 'detailed', in: 'panel', label: 'Detailed' })).kind, 'detailed');
   const pick = [{ key: 'metric', value: 'total_counts' }];
-  const diagnostic = await take({ result: 'obsm/X_pca' }, { kind: 'diagnostic', result: 'obsm/X_pca', method: 'pca', diagnostic: 'variance', pick, fields: [], label: 'PCA' });
+  const diagnostic = await take({ result: 'obsm/X_pca' }, { kind: 'diagnostic', result: 'obsm/X_pca', method: 'pca', diagnostic: 'variance', pick, fields: [], pages: [], label: 'PCA' });
   // The picks it was drawn with are kept; what the read only says (the method, the pages, the fields) is not a parameter.
   assert.deepEqual({ kind: diagnostic.kind, params: diagnostic.params }, { kind: 'diagnostic', params: { result: 'obsm/X_pca', diagnostic: 'variance', pick } });
   // With no history it keeps no step and no state.

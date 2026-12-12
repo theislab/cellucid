@@ -64,7 +64,7 @@ export const CORE_CONTRACT_TESTS = Object.freeze([
   {
     layer: 'exports',
     files: [
-      'history-anndata-copy', 'cell-export-reads', 'figure-export-scientific-fidelity',
+      'anndata-round-trip', 'history-anndata-copy', 'cell-export-reads', 'figure-export-scientific-fidelity',
       'figure-export-viewer-layer-fidelity', 'figure-export-vector-field', 'element-names-contract',
       'figure-export-multiview-parity', 'history-exports', 'figure-export-physical-size',
       'figure-export-crop-raster-parity',
@@ -213,6 +213,14 @@ export const BROWSER_SMOKE = Object.freeze({
  * out of every run but `CELLUCID_BROWSER_SET=alone`.
  */
 export const BROWSER_ALONE_TAG = '@alone';
+
+/**
+ * The tag a browser test declares when it opens Suo at full size
+ * (`tests/browser/helpers/suo-sample.mjs`, whose opener fails a test without
+ * it): CI's viewer job runs those tests in its part `suo` (`--grep`) and
+ * every other in its part `packages` (`--grep-invert`).
+ */
+export const SUO_TAG = '@suo';
 
 /** Every core contract test file, as an absolute path, in the order of the list. */
 export function coreTestFiles() {

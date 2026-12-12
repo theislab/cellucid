@@ -240,9 +240,10 @@ test('a tool call through the relay runs as the agent: a dataset opened by name,
   expect(undone.head).not.toBe(stepId);
   const shown = resultJson((await callTool(page, relay, 'history_jump', { step: stepId })).result.content[0].text);
   expect(shown.head).toBe(stepId);
-  // The card's picture says which step it is after.
+  // The card's picture says which step it is after, named as the chat's figure cards and the State panel name it.
   const after = await callTool(page, relay, 'view_picture', { width: 320, height: 240, legend: false });
-  expect(after.result._meta['cellucid/view'].step).toEqual({ id: stepId, label: step.label });
+  const stepNamed = await page.evaluate(async id => (await import('/assets/js/app/history/model.js')).stepName(id), stepId);
+  expect(after.result._meta['cellucid/view'].step).toEqual({ name: stepNamed, label: step.label });
 
   // A plot's picture: a composition run as the agent (one categorical field's shares in each category of
   // another), then its plot at the size asked, with the card's metadata.

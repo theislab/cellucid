@@ -189,7 +189,7 @@ export class FieldDatasetListMethods {
     this._obsFieldDescriptors = Object.freeze(nextDescriptors);
     for (const { key } of gone) {
       this._fieldDataCache.delete(key);
-      this._fieldUseOrder?.delete(`${FieldSource.OBS}\u0000${key}`);
+      this._fieldUseOrder.delete(`${FieldSource.OBS}\u0000${key}`);
     }
     // Highlight groups name a field by its place: a field that moved moves them, one that left is named no more.
     const left = new Set(gone.map(({ field }) => field));

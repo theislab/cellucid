@@ -45,7 +45,7 @@
  *   chosen meanwhile is decoded first. A pass's chunks take
  *   every decode worker while its kernel runs on the page's pool: the two
  *   ask for more threads than there are cores, which costs a pass less than
- *   either waiting for the other (measured: 40_decisions_compute.md).
+ *   either waiting for the other (measured: developer doc 40, the engine and the worker gang).
  * - **Errors** come back as their name, message and fields, and the caller
  *   rebuilds its own error classes from them (`revive`), so a damaged chunk
  *   fails with the same error and message wherever it was decoded.

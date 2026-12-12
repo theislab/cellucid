@@ -41,11 +41,22 @@ import { allocateTypedArray, copyTypedArray } from '../../../utils/large-arrays.
 import { throwIfAborted } from '../../../utils/abort.js';
 
 /**
- * What one R matrix is.
+ * An R matrix's class, shape and names (`dimnames`, null where it has none).
+ * @typedef {{className: string, nrow: number, ncol: number, rownames: string[]|null, colnames: string[]|null}} RMatrixShape
+ */
+
+/**
+ * What one R matrix is: its kind, and the slots that kind is read from
+ * (`p`, `i`, `j`, `x`: a sparse matrix's vectors, `x` null for a pattern
+ * matrix; `values`: a dense one's vector).
  *
  * @param {Object} node
- * @returns {{kind: 'csc'|'csr'|'coo'|'dense'|'external'|'unknown', nrow?: number, ncol?: number,
- *   rownames?: string[]|null, colnames?: string[]|null, className: string, where?: string}}
+ * @returns {{kind: 'unknown', className: string, nrow?: number, ncol?: number, rownames?: string[]|null, colnames?: string[]|null}
+ *   | (RMatrixShape & {kind: 'external', where: string})
+ *   | (RMatrixShape & {kind: 'csc', p: Object, i: Object, x: Object|null})
+ *   | (RMatrixShape & {kind: 'csr', p: Object, j: Object, x: Object|null})
+ *   | (RMatrixShape & {kind: 'coo', i: Object, j: Object, x: Object|null})
+ *   | (RMatrixShape & {kind: 'dense', values: Object})}
  */
 export function describeMatrix(node) {
   const className = classesOf(node)[0] ?? node?.kind ?? 'NULL';
@@ -117,7 +128,7 @@ function part(node, what) {
  * in the cells' and features' own order.
  *
  * @param {ReturnType<typeof describeMatrix>} matrix
- * @param {{space: Object, readRegion: Function}} context
+ * @param {{space: Object, readRegion: import('./space.js').RegionReader}} context
  * @returns {Promise<{format: 'csr'|'csc'|'dense', shape: [number, number], data: Object, indices?: Object, indptr?: Object}>}
  */
 export async function cellsByFeatures(matrix, context) {
@@ -210,7 +221,7 @@ function logicalNumbers(ArrayType, numbers) {
  *   assembled features (null: the same features in the same order)
  * @param {number} nCells
  * @param {number} nFeatures
- * @param {{space: Object, readRegion: Function, signal?: AbortSignal|null}} context
+ * @param {{space: Object, readRegion: import('./space.js').RegionReader, signal?: AbortSignal|null}} context
  * @param {{blockEntries?: number}} [options] - The block size (tests make it small)
  * @returns {Promise<Object>} An AnnData `csr_matrix` part set
  */

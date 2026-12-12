@@ -18,22 +18,20 @@ import test from 'node:test';
 import {
   SHORTCUT_COMMANDS, SHORTCUT_GROUPS, SHORTCUT_PRESSES, renderShortcutPanel, shortcutGroup, shortcutKeysText,
 } from '../assets/js/app/ui/onboarding/shortcut-table.js';
-import { NAVIGATION_KEYS, NAVIGATION_KEY_MODES } from '../assets/js/rendering/navigation-keys.js';
+import { NAVIGATION_KEY_CODES, NAVIGATION_KEYS, NAVIGATION_KEY_MODES } from '../assets/js/rendering/navigation-keys.js';
 import { MOVE_KEYS } from '../assets/js/app/ui/keyboard-move.js';
 import { historyKeyOf } from '../assets/js/app/ui/modules/state/keyboard.js';
 import { renderShortcutReference, shortcutReferencePath } from '../scripts/generate-shortcut-reference.mjs';
 import { skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { parsePage } from './helpers/parsed-page.mjs';
 import { sourceFiles } from './helpers/source-files.mjs';
+import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 const ROOT = new URL('../', import.meta.url);
 const read = relative => readFile(new URL(relative, ROOT), 'utf8');
 
-const [viewerSource, highlightRenderer, graphSource, indexHtml] = await Promise.all([
-  read('assets/js/rendering/viewer.js'),
-  read('assets/js/rendering/highlight-renderer.js'),
-  read('assets/js/app/ui/modules/state/graph.js'),
-  read('index.html'),
-]);
+// The page as served: its Keyboard shortcuts panel is drawn into its lists.
+const servedPage = parsePage(await read('index.html'));
 
 const rows = SHORTCUT_GROUPS.flatMap(group => group.rows.map(row => ({ ...row, group: group.id })));
 const rowsSaying = pattern => rows.filter(row => pattern.test(row.label));
@@ -48,12 +46,11 @@ for (const file of sourceFiles('assets/js')) sources.set(file.relative, await re
 
 test('every group has its list in the panel, and the panel is drawn from the table', () => {
   for (const group of SHORTCUT_GROUPS) {
-    assert.match(indexHtml, new RegExp(`data-shortcut-group="${group.id}"`), `the panel has a list for ${group.id}`);
-    assert.match(indexHtml, new RegExp(`data-info-tip="shortcuts-${group.id}"`), `${group.id} has its (i)`);
+    assert.notEqual(servedPage.querySelector(`[data-info-tip="shortcuts-${group.id}"]`), null, `${group.id} has its (i)`);
   }
-  assert.doesNotMatch(indexHtml, /class="shortcut-item"/, 'no row is written by hand in index.html');
+  assert.deepEqual(servedPage.querySelectorAll('.shortcut-item'), [], 'no row is served written by hand');
 
-  // Drawn into a stand-in document: one item per row, the keys as <kbd>.
+  // Drawn into the served page's lists (a stand-in each): one item per row, the keys as <kbd>.
   const lists = new Map();
   const make = tag => {
     const node = { tagName: tag.toUpperCase(), children: [], className: '', textContent: '', title: '' };
@@ -64,13 +61,16 @@ test('every group has its list in the panel, and the panel is drawn from the tab
   const ownerDocument = {
     createElement: make,
     querySelector: selector => {
-      const id = /data-shortcut-group="([^"]+)"/.exec(selector)[1];
+      const list = servedPage.querySelector(selector);
+      if (list === null) return null;
+      const id = list.dataset.shortcutGroup;
       if (!lists.has(id)) lists.set(id, make('div'));
       return lists.get(id);
     },
   };
   renderShortcutPanel(ownerDocument);
   for (const group of SHORTCUT_GROUPS) {
+    assert.ok(lists.has(group.id), `the panel has a list for ${group.id}`);
     const items = lists.get(group.id).children;
     assert.equal(items.length, group.rows.length, group.id);
     items.forEach((item, index) => {
@@ -126,23 +126,111 @@ test('every page-wide key listener serves rows of the table, or is a widget\'s o
 // The camera keys
 // ---------------------------------------------------------------------------
 
-function viewerFunctionBody(name, nextName) {
-  const start = viewerSource.indexOf(`function ${name}(`);
-  const end = viewerSource.indexOf(`function ${nextName}(`, start);
-  assert.ok(start !== -1 && end > start, `viewer.js must still define ${name} before ${nextName}`);
-  return viewerSource.slice(start, end);
+/** The camera numbers a key or a drag moves. */
+function pose(viewer) {
+  const { orbit, freefly } = viewer.getCameraState();
+  return [orbit.theta, orbit.phi, orbit.radius, ...orbit.target, ...freefly.position, freefly.yaw, freefly.pitch];
+}
+const distance = (from, to) => from.reduce((sum, value, index) => sum + Math.abs(to[index] - value), 0);
+
+/** A viewer with cells in `mode`, after its first frames. */
+async function cameraIn(t, mode) {
+  const harness = await viewerInNode(t);
+  harness.publishCells(500, 3);
+  harness.viewer.setNavigationMode(mode);
+  harness.viewer.start();
+  for (let frame = 0; frame < 4; frame++) harness.frame(16);
+  return harness;
 }
 
-test('the viewer moves the camera by exactly the movements each mode is listed with', () => {
-  const freefly = viewerFunctionBody('updateFreefly', 'updateOrbitPlanarKeys');
-  const orbitPlanar = viewerFunctionBody('updateOrbitPlanarKeys', 'syncFreeflyFromOrbit');
-  const read = body => new Set([...body.matchAll(/keyShare\('([a-zA-Z]+)'\)/g)].map(match => match[1]));
-  const listed = mode => new Set(Object.keys(NAVIGATION_KEY_MODES).filter(movement => NAVIGATION_KEY_MODES[movement].includes(mode)));
-  assert.deepEqual(read(freefly), listed('free'), 'free-fly');
-  assert.deepEqual(listed('orbit'), listed('planar'));
-  assert.deepEqual(read(orbitPlanar), listed('orbit'), 'orbit and planar');
-  assert.doesNotMatch(viewerSource, /activeKeys\.has\('/, 'no camera key is named outside NAVIGATION_KEYS');
+const key = (harness, type, code) => harness.windowEvent(type, { code, key: code, timeStamp: harness.now(), target: null, preventDefault() {} });
+
+/** How far holding `codes` together for a sixth of a second moves the camera, and lets it settle. */
+async function heldMotion(t, mode, codes) {
+  const harness = await cameraIn(t, mode);
+  const before = pose(harness.viewer);
+  for (const code of codes) key(harness, 'keydown', code);
+  for (let frame = 0; frame < 10; frame++) harness.frame(1000 / 60);
+  for (const code of codes) key(harness, 'keyup', code);
+  for (let frame = 0; frame < 120; frame++) harness.frame(1000 / 60);
+  return distance(before, pose(harness.viewer));
+}
+
+const MODES = ['orbit', 'planar', 'free'];
+
+test('the viewer moves the camera by exactly the movements each mode is listed with, and by no other key', async t => {
+  assert.deepEqual(
+    Object.keys(NAVIGATION_KEY_MODES).filter(movement => NAVIGATION_KEY_MODES[movement].includes('orbit')),
+    Object.keys(NAVIGATION_KEY_MODES).filter(movement => NAVIGATION_KEY_MODES[movement].includes('planar')),
+  );
+  for (const mode of MODES) {
+    for (const [movement, codes] of Object.entries(NAVIGATION_KEYS)) {
+      if (movement === 'faster') continue;
+      for (const code of codes) {
+        const moved = await heldMotion(t, mode, [code]);
+        assert.equal(moved > 0, NAVIGATION_KEY_MODES[movement].includes(mode), `${mode}: ${code} (${movement}) moves the camera: ${moved}`);
+      }
+    }
+    // Shift moves nothing alone, and speeds up a movement.
+    for (const code of NAVIGATION_KEYS.faster) {
+      assert.equal(await heldMotion(t, mode, [code]), 0, `${mode}: ${code} alone`);
+      assert.ok(await heldMotion(t, mode, [code, 'KeyA']) > await heldMotion(t, mode, ['KeyA']), `${mode}: ${code} speeds A up`);
+    }
+    // Every other key of the keyboard moves nothing.
+    const harness = await cameraIn(t, mode);
+    const others = [
+      ...Array.from({ length: 26 }, (_, index) => `Key${String.fromCharCode(65 + index)}`),
+      ...Array.from({ length: 10 }, (_, index) => `Digit${index}`),
+      'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'PageUp', 'PageDown', 'Home', 'End',
+      'Comma', 'Period', 'Slash', 'Semicolon', 'Quote', 'Backquote', 'Backslash', 'Enter', 'Tab',
+      'NumpadAdd', 'NumpadSubtract', 'ControlLeft', 'AltLeft', 'MetaLeft',
+    ].filter(code => !NAVIGATION_KEY_CODES.has(code));
+    for (const code of others) {
+      const before = pose(harness.viewer);
+      key(harness, 'keydown', code);
+      for (let frame = 0; frame < 10; frame++) harness.frame(1000 / 60);
+      key(harness, 'keyup', code);
+      for (let frame = 0; frame < 30; frame++) harness.frame(1000 / 60);
+      assert.equal(distance(before, pose(harness.viewer)), 0, `${mode}: ${code} moves no camera`);
+    }
+  }
 });
+
+test('Esc lets go of the free-fly camera\'s pointer lock', async t => {
+  const harness = await cameraIn(t, 'free');
+  key(harness, 'keydown', 'Escape');
+  assert.equal(harness.pointerLockExits(), 0, 'with no lock held, Esc lets nothing go');
+  // The browser gives the canvas the lock.
+  globalThis.document.pointerLockElement = harness.canvas;
+  harness.documentEvent('pointerlockchange');
+  key(harness, 'keydown', 'Escape');
+  assert.equal(harness.pointerLockExits(), 1, 'Esc lets the lock go');
+  harness.documentEvent('pointerlockchange');
+  key(harness, 'keydown', 'Escape');
+  assert.equal(harness.pointerLockExits(), 1, 'let go, Esc has nothing more to let go');
+});
+
+const mouse = (type, x, y, extra = {}) => ({
+  type, clientX: x, clientY: y, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse',
+  altKey: false, shiftKey: false, ctrlKey: false, metaKey: false,
+  movementX: 0, movementY: 0, preventDefault() {}, stopPropagation() {}, ...extra,
+});
+
+/** A drag across the plot with `held`, and what it moved: the orbit's angle and its target. */
+async function drag(t, held) {
+  const harness = await cameraIn(t, 'orbit');
+  const before = harness.viewer.getCameraState().orbit;
+  harness.canvas.dispatchEvent(mouse('pointerdown', 200, 150, held));
+  harness.canvas.dispatchEvent(mouse('mousedown', 200, 150, held));
+  for (const x of [215, 235, 260]) {
+    harness.windowEvent('mousemove', mouse('mousemove', x, 160, held));
+    harness.frame(16);
+  }
+  harness.windowEvent('mouseup', mouse('mouseup', 260, 160, { ...held, buttons: 0 }));
+  harness.frame(16);
+  const after = harness.viewer.getCameraState().orbit;
+  return { turned: Math.abs(after.theta - before.theta), panned: distance(before.target, after.target) };
+}
 
 test('every camera key is a row, under the group that names its modes', () => {
   const camera = rows.filter(row => row.movements !== undefined);
@@ -153,7 +241,6 @@ test('every camera key is a row, under the group that names its modes', () => {
   assert.equal(wasd.group, 'navigation');
   assert.match(wasd.label, /move/i, 'W A S D also move the free-fly camera');
   assert.deepEqual(comboKeys(rowsSaying(/^up \/ down$/i)[0]), [['E'], ['Q']]);
-  assert.match(viewerSource, /pointerLockActive[\s\S]{0,120}?code === 'Escape'[\s\S]{0,200}?exitPointerLock\(\)/);
   assert.equal(rowsSaying(/release pointer/i)[0].group, 'free-fly');
 });
 
@@ -171,19 +258,43 @@ test('the undo and redo rows name every chord the history answers', () => {
   assert.deepEqual(comboKeys(rowsSaying(/^redo$/i)[0]), [['Shift', 'Ctrl', 'Z'], ['Ctrl', 'Y']]);
 });
 
-function assertOneSelectionGate() {
-  assert.match(
-    highlightRenderer,
-    /handlePointerDown\(e\) \{\s*\n\s*const combine = resolveSelectionGestureCombine\(e, this\.selectMode\);\s*\n\s*if \(combine === null\) return false;/,
-  );
-}
+test('the selection rows name the modifiers the one selection gate reads', async t => {
+  // On the real viewer with the lasso on: a drag with Alt (and Shift or Ctrl
+  // beside it) draws a lasso and leaves the camera; Shift alone, or the right
+  // button, pans and selects nothing; a plain drag orbits.
+  const lasso = async held => {
+    const harness = await cameraIn(t, 'orbit');
+    const steps = [];
+    harness.viewer.setLassoEnabled(true);
+    harness.viewer.setLassoStepCallback(step => steps.push(step));
+    const before = pose(harness.viewer);
+    harness.canvas.dispatchEvent(mouse('pointerdown', 40, 40, held));
+    harness.canvas.dispatchEvent(mouse('mousedown', 40, 40, held));
+    for (const [x, y] of [[360, 40], [360, 260], [40, 260], [40, 45]]) {
+      harness.windowEvent('mousemove', mouse('mousemove', x, y, held));
+      harness.frame(16);
+    }
+    harness.windowEvent('mouseup', mouse('mouseup', 40, 45, { ...held, buttons: 0 }));
+    harness.frame(16);
+    return { modes: steps.map(step => step.mode), moved: distance(before, pose(harness.viewer)) };
+  };
+  for (const [held, mode] of [[{ altKey: true }, 'intersect'], [{ altKey: true, shiftKey: true }, 'union'], [{ altKey: true, ctrlKey: true }, 'subtract']]) {
+    const { modes, moved } = await lasso(held);
+    assert.deepEqual(modes, [mode], JSON.stringify(held));
+    assert.equal(moved, 0, `${JSON.stringify(held)}: a selection leaves the camera`);
+  }
+  for (const held of [{ shiftKey: true }, { button: 2, buttons: 2 }]) {
+    assert.deepEqual((await lasso(held)).modes, [], `${JSON.stringify(held)} selects nothing`);
+    const { turned, panned } = await drag(t, held);
+    assert.equal(turned, 0, `${JSON.stringify(held)} does not orbit`);
+    assert.ok(panned > 0, `${JSON.stringify(held)} pans`);
+  }
+  const plain = await drag(t, {});
+  assert.ok(plain.turned > 0 && plain.panned === 0, 'a plain drag orbits');
 
-test('the selection rows name the modifiers the one selection gate reads', () => {
-  assertOneSelectionGate();
+  // The rows say so.
   assert.deepEqual(rowsSaying(/add to selection/i).map(row => row.combos), [[{ keys: ['Shift', 'Alt'], gesture: 'click' }]]);
   assert.deepEqual(rowsSaying(/^subtract$/i).map(row => row.combos), [[{ keys: ['Ctrl', 'Alt'], gesture: 'click' }]]);
-  // Plain Shift+drag pans: no row promises a selection from Shift alone.
-  assert.match(viewerSource, /\} else if \(e\.button === 2 \|\| e\.shiftKey\) \{\s*\n\s*beginCameraDrag\(e\.clientX, e\.clientY, 'pan'\);/);
   for (const row of shortcutGroup('selection').rows) {
     for (const combo of row.combos) {
       if (combo.keys.includes('Shift')) assert.ok(combo.keys.includes('Alt'), row.label);
@@ -210,18 +321,8 @@ test('Escape cancels a selection, then leaves Select mode, as the Selection rows
 // Keyed widgets: the History list and the move grammar
 // ---------------------------------------------------------------------------
 
-test('every key the History list answers is a row of its group, and every row a key it answers', () => {
-  const start = graphSource.indexOf("container.addEventListener('keydown'");
-  const end = graphSource.indexOf("container.addEventListener('focusin'", start);
-  assert.ok(start !== -1 && end > start, 'the History list\'s key handler');
-  const body = graphSource.slice(start, end);
-  const answered = new Set([
-    ...[...body.matchAll(/case '([^']+)':/g)].map(match => match[1]),
-    ...[...body.matchAll(/key(?:\.toLowerCase\(\))? === '([^']+)'/g)].map(match => match[1]),
-  ]);
-  const listed = new Set(shortcutGroup('history').rows.flatMap(row => row.handles ?? []));
-  assert.deepEqual([...answered].sort(), [...listed].sort());
-});
+// The History list answers every chord of its rows and no other key:
+// state-graph-drawing.test.mjs presses each on a focused row.
 
 test('the move grammar\'s keys are the Moving by keys rows', () => {
   const listed = new Set(shortcutGroup('move').rows.flatMap(row => row.handles));

@@ -59,8 +59,9 @@
  *   shortest paths), so the run opens the second part on a chain of its own
  *   once the first ran, and hands each output of the first part a step of
  *   the second reads over at the length it was made (`partSteps`). A price
- *   plans the two as one chain, at the lengths the outputs are declared:
- *   the most they can hold. A method in two parts is the last of the chain
+ *   plans each part as the run opens it, the second at the lengths the
+ *   outputs are declared, the most they can hold, until a run of the same
+ *   result has made them (`price.js` `secondPartOf`). A method in two parts is the last of the chain
  *   it runs on (`price.js` `chainSplit`).
  * - **A second part made from what the first made** (`second`: a sample's
  *   cells and genes, known once the first part counted and selected them,
@@ -71,7 +72,10 @@
  *   `reads`): each step's params where they differ, and the arrays it hands
  *   the second part from the page (`second.inputs`, laid out at the most
  *   they hold). The run lays the second part out at those
- *   (`secondPartMade`, `partSteps`).
+ *   (`secondPartMade`, `partSteps`). Made of what a run of fewer cells read
+ *   (a share's, which lays out the dataset's every cell at the share's
+ *   selection: `price.js` `secondPartOf`), it keeps the selection and
+ *   scales each count of cells to its own.
  * - An output a method gives or reads is read by the run before the first
  *   step the engine no longer holds it for starts (`outputsLeaving`): the
  *   engine holds an output up to its last reader in the chain, and no
@@ -86,6 +90,7 @@
 import { fillHandoff, readHandoff } from '../../numerics/engine/handoff.js';
 import { ELEMENTS } from '../../numerics/program.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * @typedef {Object} RunMethod - One method of a run
@@ -100,6 +105,9 @@ import { formatCountOf } from '../../utils/format-units.js';
  *   absent or null: one run of its recipe
  * @property {Object|null} [search] - What a search looks for (`kernel.searchChain`, `search.js`); absent or null: no
  *   search
+ * @property {string|null} [recipe] - The id of the result it makes (`recipe.js` `recipeId`): what tells this run of
+ *   its recipe from another (its params, cells, seed, inputs and keys); absent or null where its steps make no one
+ *   result (a ladder, a search)
  */
 
 /**
@@ -207,14 +215,16 @@ function madePart(maker, made, part) {
  *
  * @param {ReadonlyArray<RunMethod>} run - The methods of the run, in the order they are computed
  * @returns {{steps: Array<{program: Object, params: Object, inputLengths: Record<string, number>, links: Record<string, {step: number, output: string}>,
- *   streams?: Record<string, import('../../numerics/pass/cuts.js').PassCut & {readMs: Pass['readMs']}>}>,
- *   methods: MethodSteps[]}} `steps`: what `openChain` and `priceChain` take
+ *   streams?: Record<string, import('../../numerics/pass/cuts.js').PassCut & {readMs: Pass['readMs']}>,
+ *   recipe?: import('../worker-pool/kernel-run.js').StepRecipe}>,
+ *   methods: MethodSteps[]}} `steps`: what `openChain` and `priceChainSteps` take; a step of a method that makes one
+ *   result names it and the step's place among the method's own (`recipe`)
  */
 export function runChain(run) {
   const steps = [];
   /** @type {MethodSteps[]} */
   const methods = [];
-  run.forEach(({ method, resolved, shape, reuse = false, feeds = {}, passes = {}, sweep = null, search = null }, index) => {
+  run.forEach(({ method, resolved, shape, reuse = false, feeds = {}, passes = {}, sweep = null, search = null, recipe = null }, index) => {
     const widths = method.kernel.widths?.(resolved, shape) ?? {};
     if (reuse) {
       methods.push({ method: method.id, reuse: true, steps: [], fills: [], empties: [], given: [], gives: {}, passes: {}, reads: {}, widths, part: null, second: null, carries: [], outputStreams: [], streamReads: [] });
@@ -235,7 +245,7 @@ export function runChain(run) {
     /** @type {MethodSteps['streamReads']} */
     const streamReads = [];
     if (own.part !== undefined && (!Number.isSafeInteger(own.part) || own.part < 1 || own.part >= own.steps.length)) {
-      throw new RangeError(`Method '${method.id}': its chain's second part starts at a step after its first and at or before its last, not at ${String(own.part)}.`);
+      throw new ContractError('chain-second-part-start', `Method '${method.id}': its chain's second part starts at a step after its first and at or before its last, not at ${String(own.part)}.`);
     }
     const second = secondOf(method.id, own, first);
     /** The roles whose matrix an earlier step of this method read already. */
@@ -247,6 +257,7 @@ export function runChain(run) {
         inputLengths: { ...step.inputLengths },
         links: Object.fromEntries(Object.entries(step.links).map(([input, link]) => [input, { step: first + link.step, output: link.output }])),
       };
+      if (recipe !== null) planned.recipe = { id: recipe, step: at };
       if (step.streams === undefined) return planned;
       planned.streams = {};
       for (const [name, spec] of Object.entries(step.streams)) {
@@ -257,7 +268,7 @@ export function runChain(run) {
         }
         if (spec.from !== undefined) {
           if (!(spec.from.step < at) || own.steps[spec.from.step]?.streams?.[spec.from.stream]?.output !== true) {
-            throw new RangeError(`Method '${method.id}': its stream '${name}' reads the output stream '${spec.from.stream}' of its step ${spec.from.step}, which no earlier step of it writes.`);
+            throw new ContractError('chain-stream-output', `Method '${method.id}': its stream '${name}' reads the output stream '${spec.from.stream}' of its step ${spec.from.step}, which no earlier step of it writes.`);
           }
           const from = { step: first + spec.from.step, stream: spec.from.stream };
           planned.streams[name] = { from };
@@ -267,7 +278,7 @@ export function runChain(run) {
         const { matrix: role, order, genes = null } = spec;
         const key = passKey(role, genes);
         const pass = passes[key];
-        if (pass === undefined) throw new RangeError(`Method '${method.id}': its stream '${name}' reads the matrix of its input '${role}'${genes === null ? '' : ` at the genes of its input '${genes}'`}, of which the run has no pass.`);
+        if (pass === undefined) throw new ContractError('chain-stream-matrix', `Method '${method.id}': its stream '${name}' reads the matrix of its input '${role}'${genes === null ? '' : ` at the genes of its input '${genes}'`}, of which the run has no pass.`);
         // A later step's traversals are all later ones: the first step's first traversal fetched what the source keeps.
         const later = read.has(role);
         planned.streams[name] = { ...pass.cut, readMs: later ? t => pass.readMs(t + 1) : pass.readMs };
@@ -281,9 +292,9 @@ export function runChain(run) {
     for (const [role, taken] of Object.entries(own.takes)) {
       const feed = feeds[role];
       const maker = feed === undefined ? undefined : methods[feed.method];
-      if (feed !== undefined && (maker === undefined || feed.method >= index)) throw new RangeError(`Method '${method.id}' of a run reads its input '${role}' from a method that is not before it in the run.`);
+      if (feed !== undefined && (maker === undefined || feed.method >= index)) throw new ContractError('run-feed-before', `Method '${method.id}' of a run reads its input '${role}' from a method that is not before it in the run.`);
       const made = maker === undefined || maker.reuse ? undefined : maker.gives[feed.output];
-      if (feed !== undefined && !maker.reuse && made === undefined) throw new RangeError(`Method '${method.id}' reads its input '${role}' from the output '${feed.output}' of '${maker.method}', which that method's kernel does not give.`);
+      if (feed !== undefined && !maker.reuse && made === undefined) throw new ContractError('run-feed-output', `Method '${method.id}' reads its input '${role}' from the output '${feed.output}' of '${maker.method}', which that method's kernel does not give.`);
       for (const takes of Array.isArray(taken) ? taken : [taken]) {
         const step = local[takes.step];
         for (const [part, input] of Object.entries({ ...takes.parts, ...takes.optional })) {
@@ -296,7 +307,7 @@ export function runChain(run) {
           } else if (Object.hasOwn(takes.optional, part)) {
             step.inputLengths[input] = 0;
           } else {
-            throw new RangeError(`Method '${method.id}' needs the part '${part}' of its input '${role}', which the output '${feed.output}' of '${maker.method}' does not have.`);
+            throw new ContractError('run-feed-part', `Method '${method.id}' needs the part '${part}' of its input '${role}', which the output '${feed.output}' of '${maker.method}' does not have.`);
           }
         }
       }
@@ -304,7 +315,7 @@ export function runChain(run) {
     const reads = Object.fromEntries(Object.entries(own.reads ?? {}).map(([name, { step, output }]) => [name, { step: first + step, output }]));
     for (const [role, gives] of Object.entries(own.gives)) {
       const both = Object.entries(own.reads ?? {}).find(([, each]) => each.step === gives.step && Object.values(gives.parts).includes(each.output));
-      if (both !== undefined) throw new RangeError(`Method '${method.id}' reads its output '${both[1].output}' into the page (${both[0]}) and gives it as '${role}': an array handed over crosses once.`);
+      if (both !== undefined) throw new ContractError('run-output-twice', `Method '${method.id}' reads its output '${both[1].output}' into the page (${both[0]}) and gives it as '${role}': an array handed over crosses once.`);
     }
     const empties = [];
     // An array handed from the page says its own length.
@@ -314,11 +325,11 @@ export function runChain(run) {
     });
     local.forEach((step, at) => {
       for (const [input, length] of Object.entries(step.inputLengths)) {
-        if (!Number.isSafeInteger(length) || length < 0) throw new RangeError(`Method '${method.id}': its engine input '${input}' is handed over, so the run says how many elements it holds at most.`);
+        if (!Number.isSafeInteger(length) || length < 0) throw new ContractError('run-engine-input-length', `Method '${method.id}': its engine input '${input}' is handed over, so the run says how many elements it holds at most.`);
         const filled = fills.some(fill => fill.step === first + at && fill.input === input) || given.some(each => each.step === first + at && each.input === input)
           || (second?.inputs.some(each => each.step === first + at && each.input === input) ?? false);
         if (filled) continue;
-        if (length !== 0) throw new RangeError(`Method '${method.id}': nothing fills its engine input '${input}'.`);
+        if (length !== 0) throw new ContractError('run-engine-input-filled', `Method '${method.id}': nothing fills its engine input '${input}'.`);
         empties.push({ step: first + at, input });
       }
       steps.push(step);
@@ -383,9 +394,9 @@ function secondOf(id, own, first) {
   if (own.second === undefined) return null;
   const said = `its chain's second part is made from its first as second: {inputs: [{step, input}], make(read)}, the inputs of steps of its second part it hands from the page, laid out at the most they hold`;
   const { inputs, make } = own.second ?? {};
-  if (own.part === undefined || !Array.isArray(inputs) || typeof make !== 'function') throw new RangeError(`Method '${id}': ${said}, of a chain in two parts.`);
+  if (own.part === undefined || !Array.isArray(inputs) || typeof make !== 'function') throw new ContractError('part-inputs-shape', `Method '${id}': ${said}, of a chain in two parts.`);
   for (const { step, input } of inputs) {
-    if (!(step >= own.part && step < own.steps.length) || !Number.isSafeInteger(own.steps[step].inputLengths[input])) throw new RangeError(`Method '${id}': ${said}; its input '${input}' of step ${String(step)} is not one.`);
+    if (!(step >= own.part && step < own.steps.length) || !Number.isSafeInteger(own.steps[step].inputLengths[input])) throw new ContractError('part-input-step', `Method '${id}': ${said}; its input '${input}' of step ${String(step)} is not one.`);
   }
   return {
     inputs: inputs.map(({ step, input }) => ({ step: first + step, input })),
@@ -393,10 +404,10 @@ function secondOf(id, own, first) {
       const made = make(read);
       const params = new Map(Object.entries(made.params ?? {}).map(([step, value]) => [first + Number(step), value]));
       const given = (made.given ?? []).map(({ step, input, values }) => ({ step: first + step, input, values }));
-      for (const step of params.keys()) if (!(step >= first + own.part && step < first + own.steps.length)) throw new RangeError(`Method '${id}': its second part made params for step ${step - first}, which is not one of it.`);
+      for (const step of params.keys()) if (!(step >= first + own.part && step < first + own.steps.length)) throw new ContractError('part-params-step', `Method '${id}': its second part made params for step ${step - first}, which is not one of it.`);
       const handed = inputs.map(({ step, input }) => `${first + step}:${input}`);
       const handing = given.map(({ step, input }) => `${step}:${input}`);
-      if (handed.length !== handing.length || handed.some(key => !handing.includes(key))) throw new RangeError(`Method '${id}': its second part hands the inputs ${handing.join(', ')} from the page, where its chain laid out ${handed.join(', ')}.`);
+      if (handed.length !== handing.length || handed.some(key => !handing.includes(key))) throw new ContractError('part-handed', `Method '${id}': its second part hands the inputs ${handing.join(', ')} from the page, where its chain laid out ${handed.join(', ')}.`);
       return { params, given };
     },
   };
@@ -418,7 +429,7 @@ export function secondPartMade(method, outputsOf) {
   for (const [name, { step, output }] of Object.entries(method.reads)) {
     if (step >= /** @type {number} */ (method.part)) continue;
     const array = outputsOf(step)[output];
-    if (!ArrayBuffer.isView(array)) throw new TypeError(`Method '${method.method}': its second part is made of '${name}', which is not read into the page yet.`);
+    if (!ArrayBuffer.isView(array)) throw new ContractError('part-made-read', `Method '${method.method}': its second part is made of '${name}', which is not read into the page yet.`);
     read[name] = array;
   }
   return method.second.make(read);
@@ -510,7 +521,7 @@ export function heldOn(chain, offset) {
  */
 export function partSteps(chainSteps, method, madeLength, made = null) {
   const { part } = method;
-  if (part === null) throw new TypeError(`Method '${method.method}' runs in one part.`);
+  if (part === null) throw new ContractError('chain-one-part', `Method '${method.method}' runs in one part.`);
   const carried = [];
   const given = made?.given ?? [];
   const steps = method.steps.filter(at => at >= part).map(at => {
@@ -518,7 +529,7 @@ export function partSteps(chainSteps, method, madeLength, made = null) {
     const inputLengths = { ...step.inputLengths };
     for (const each of given.filter(one => one.step === at)) {
       if (!(each.values.length <= inputLengths[each.input])) {
-        throw new RangeError(`Method '${method.method}': its second part hands '${each.input}' ${formatCountOf(each.values.length, 'element')}, laid out to hold at most ${inputLengths[each.input]}.`);
+        throw new ContractError('part-handed-length', `Method '${method.method}': its second part hands '${each.input}' ${formatCountOf(each.values.length, 'element')}, laid out to hold at most ${inputLengths[each.input]}.`);
       }
       inputLengths[each.input] = each.values.length;
     }
@@ -533,7 +544,7 @@ export function partSteps(chainSteps, method, madeLength, made = null) {
     }
     const streams = step.streams === undefined ? undefined : Object.fromEntries(Object.entries(step.streams).map(([name, stream]) => {
       if (stream.from === undefined) return [name, stream];
-      if (stream.from.step < part) throw new RangeError(`Method '${method.method}': its stream '${name}' reads an output stream of its first part, which ends before the second opens.`);
+      if (stream.from.step < part) throw new ContractError('chain-stream-first-part', `Method '${method.method}': its stream '${name}' reads an output stream of its first part, which ends before the second opens.`);
       return [name, { ...stream, from: { step: stream.from.step - part, stream: stream.from.stream } }];
     }));
     return { ...step, params: made?.params.get(at) ?? step.params, inputLengths, links, ...(streams === undefined ? {} : { streams }) };

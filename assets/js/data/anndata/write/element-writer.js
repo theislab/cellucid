@@ -40,6 +40,14 @@ export function isLeaf(value, name) {
     && Object.keys(value).length === 1 && Object.hasOwn(value, name);
 }
 
+/** Whether an `uns` value is an array of numbers of two or more dimensions: `{$array, shape}`, row-major. */
+function isShapedArray(value) {
+  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  const keys = Object.keys(value);
+  return keys.length === 2 && ArrayBuffer.isView(value.$array) && Array.isArray(value.shape)
+    && value.shape.reduce((product, extent) => product * extent, 1) === value.$array.length;
+}
+
 /**
  * One array of a column as an array spec: its values in hand (a typed
  * array), or `{region, dtype}`, bytes a writer over a space already keeps
@@ -150,10 +158,14 @@ export class AnnDataElementWriter {
    * A JSON-like value under `uns`: a record becomes a dict, a string or
    * number a scalar, a list of strings a string array, a list of numbers an
    * array, `null` anndata's null element (`nullElement`), as anndata writes
-   * `None`; two leaves name what JSON cannot: `{$recordBytes: {rows, dtype,
+   * `None`; four leaves name what JSON cannot: `{$recordBytes: {rows, dtype,
    * bytes}}` a record array, its records packed (`records`; `write/changes.js`
    * packs a copy's `{$records}` so), `{$frame: {index, columns}}` a data frame
-   * of numeric columns (`dataframe`). A key of `uns` its caller removes is
+   * of numeric columns (`dataframe`), `{$array, shape}` an array of numbers
+   * of two or more dimensions, row-major, and `{$sparse: {format, shape,
+   * indptr, indices, data}}` a compressed sparse matrix (`sparse`): the
+   * leaves `reader/compute-reads.js` `readUns` reads such elements as, so a
+   * record read is written back as it was. A key of `uns` its caller removes is
    * left out by the caller (`copy.js`). Anything else uns cannot hold (a
    * mixed or nested list, a class instance, a BigInt, `undefined`) is
    * refused, never left out unsaid.
@@ -165,6 +177,11 @@ export class AnnDataElementWriter {
       const { index, columns } = value.$frame;
       return this.dataframe(path, { index, columns: columns.map(({ name, values }) => ({ name, column: { kind: 'numbers', values } })) });
     }
+    if (isLeaf(value, '$sparse')) {
+      const { format, shape, indptr, indices, data } = value.$sparse;
+      return this.sparse(path, { format, shape, indptr: { values: indptr }, indices: { values: indices }, data: { values: data } });
+    }
+    if (isShapedArray(value)) return this.array(path, { values: value.$array, shape: value.shape });
     if (typeof value === 'string') return this.string(path, value);
     if (typeof value === 'number' || typeof value === 'boolean') return this.number(path, value);
     if (Array.isArray(value)) {

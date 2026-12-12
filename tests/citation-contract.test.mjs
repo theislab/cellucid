@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot, skipAbsentSibling } from '../scripts/shared-files.mjs';
+import { parsePage } from './helpers/parsed-page.mjs';
 import {
   CITING_PAGE_URL,
   PLACEHOLDER_NOTE,
@@ -108,13 +109,11 @@ test('the reader refuses a citation it cannot represent exactly', () => {
 });
 
 test('every Cite opener is a real link to the citing page, and the dialog is complete', () => {
-  const openers = [...INDEX.matchAll(/<a\b[^>]*\bdata-cite-open\b[^>]*>/g)].map(match => match[0]);
-  assert.equal(openers.length, 1, 'the sidebar footer');
-  for (const opener of openers) {
-    assert.ok(opener.includes(`href="${CITING_PAGE_URL}"`), opener);
-  }
+  const page = parsePage(INDEX);
+  const openers = page.querySelectorAll('[data-cite-open]');
+  assert.deepEqual(openers.map(opener => [opener.tagName, opener.getAttribute('href')]), [['a', CITING_PAGE_URL]], 'the sidebar footer');
   for (const id of ['cite-dialog', 'cite-placeholder', 'cite-reference', 'cite-bibtex', 'cite-copy-reference', 'cite-copy-bibtex']) {
-    assert.ok(INDEX.includes(`id="${id}"`), `index.html has #${id}`);
+    assert.notEqual(page.getElementById(id), null, `index.html has #${id}`);
   }
 });
 

@@ -127,7 +127,7 @@ export const LAYOUT_NEIGHBORS = defineProgram({
   // One worker's nanoseconds for one count of each call, for a price before this machine has run the program: the
   // tree's as ForceAtlas2 measured them; the walk and the answer the mean of Suo's 2D and 3D layouts at 15 and 42
   // neighbours in one thread, and on handed-over buffers half as much again, as a gang's search took there (developer
-  // doc 40, the space tree's nearest). The first run's own rates take their place.
+  // doc 40, layout quality: the space tree's nearest). The first run's own rates take their place.
   rates: {
     shared: { ...TREE_RATES.shared, ...TREE_BOX_RATES.shared, nearWalk: 183, nearAnswer: 6.5 },
     handed: { ...TREE_RATES.handed, ...TREE_BOX_RATES.handed, nearWalk: 275, nearAnswer: 10 },

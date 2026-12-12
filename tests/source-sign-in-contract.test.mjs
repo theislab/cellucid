@@ -49,6 +49,7 @@ import {
 import { callbackMessage, serveCallback } from '../assets/js/data/sources/auth/callback-page.js';
 import { embeddedInOtherSite, embeddingOrigin } from '../assets/js/data/sources/auth/page-context.js';
 
+import { parsePage } from './helpers/parsed-page.mjs';
 import { SITE, fakeBrowser } from './helpers/sign-in-windows.mjs';
 import { until } from './helpers/until.mjs';
 
@@ -1204,8 +1205,8 @@ test('the provider config holds public identifiers only', async () => {
 });
 
 test('Google\'s window has a policy of its own: Google\'s two scripts by exact path, their frames, and no connection', async () => {
-  const page = await readFile(path.join(ROOT, GOOGLE_WINDOW_PATH), 'utf8');
-  const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)" \/>/.exec(page)[1];
+  const page = parsePage(await readFile(path.join(ROOT, GOOGLE_WINDOW_PATH), 'utf8'));
+  const policy = page.querySelector('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
   const directives = new Map(policy.split(';').map(part => part.trim().split(/\s+/)).map(([name, ...sources]) => [name, sources]));
   assert.deepEqual(Object.fromEntries([...directives].map(([name, sources]) => [name, sources.filter(source => !source.startsWith("'sha256-"))])), {
     'default-src': ["'none'"],
@@ -1228,23 +1229,26 @@ test('Google\'s window has a policy of its own: Google\'s two scripts by exact p
     );
   }
   // The one inline script it allows is its import map: no code of the page's own is inline.
-  const importMap = /<script type="importmap">([\s\S]*?)<\/script>/.exec(page)[1];
+  const importMap = page.querySelector('script[type="importmap"]').rawText;
   assert.deepEqual(
     directives.get('script-src').filter(source => source.startsWith("'sha256-")),
     [`'sha256-${createHash('sha256').update(importMap, 'utf8').digest('base64')}'`]
   );
   // It runs the one module, and keeps the browser's default referrer policy, as the app's page does.
   assert.deepEqual(
-    [...page.matchAll(/<script type="module" src="([^"?]+)/g)].map(match => match[1]),
+    page.querySelectorAll('script[type="module"]').map(script => script.getAttribute('src').split('?')[0]),
     ['/assets/js/data/sources/auth/google-window-page.js']
   );
-  assert.doesNotMatch(page, /name="referrer"/);
+  assert.equal(page.querySelector('meta[name="referrer"]'), null);
 });
 
 test('the privacy page keeps its canonical link and a policy without inline code or styles', async () => {
-  const page = await readFile(path.join(ROOT, 'privacy.html'), 'utf8');
-  assert.match(page, /<link rel="canonical" href="https:\/\/www\.cellucid\.com\/privacy\.html" \/>/);
-  const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)" \/>/.exec(page)[1];
-  assert.doesNotMatch(policy, /unsafe-inline|unsafe-eval/);
-  assert.doesNotMatch(page, /style=/);
+  const page = parsePage(await readFile(path.join(ROOT, 'privacy.html'), 'utf8'));
+  assert.equal(page.querySelector('link[rel="canonical"]').getAttribute('href'), 'https://www.cellucid.com/privacy.html');
+  const policy = page.querySelector('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+  for (const directive of policy.split(';')) {
+    const sources = directive.trim().split(/\s+/).slice(1);
+    assert.ok(!sources.includes("'unsafe-inline'") && !sources.includes("'unsafe-eval'"), directive);
+  }
+  assert.deepEqual(page.querySelectorAll('[style]'), []);
 });

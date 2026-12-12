@@ -566,7 +566,7 @@ export const QC_PASS = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
   rates: {
     shared: { census: 21, rows: 29, gsum: 13, cells: 45, genes: 4.5, place: 89 },
     handed: { census: 67, rows: 43, gsum: 21, cells: 62, genes: 11, place: 94 },

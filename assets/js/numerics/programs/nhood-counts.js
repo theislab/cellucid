@@ -151,7 +151,7 @@ export const NHOOD_COUNTS = defineProgram({
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it, for a price before this machine has run the program: measured in Chromium at Suo's 561,947 cells (51,395
-  // neighbourhoods by 25 samples) on 8 workers, alone (developer doc 40). The first run's own rates take their place.
+  // neighbourhoods by 25 samples) on 8 workers, alone (developer doc 40, condition enrichment). The first run's own rates take their place.
   rates: {
     shared: { count: 17, totals: 3 },
     handed: { count: 47, totals: 5 },

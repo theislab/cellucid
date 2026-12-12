@@ -19,14 +19,12 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
+import { EMBEDDING_KEY_PREFIX, basisName } from '../../../data/data-mapping.js';
 import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { LAYOUT_QUALITY_KERNEL } from '../kernels/layout-quality.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode, firstCode } from './lines.js';
 import { SEED_OPTION } from './shared.js';
-
-/** The prefix scanpy gives an embedding's key and leaves off a basis's name (`X_umap`, `umap`). */
-const EMBEDDING_PREFIX = 'X_';
 
 /**
  * The names of the two layouts a usual key is made of before the layout is
@@ -36,8 +34,8 @@ const EMBEDDING_PREFIX = 'X_';
 const UNNAMED_BASIS = 'embedding';
 const UNNAMED_BASIS2 = 'second_embedding';
 
-/** scanpy's name of a basis: its key without the prefix (`umap` of `X_umap`, `umap_2d` of `X_umap_2d`). */
-const basisName = (key, unnamed = UNNAMED_BASIS) => (typeof key !== 'string' ? unnamed : key.startsWith(EMBEDDING_PREFIX) ? key.slice(EMBEDDING_PREFIX.length) : key);
+/** scanpy's name of a basis (`basisName`), or `unnamed` for a layout not yet known. */
+const nameOfBasis = (key, unnamed = UNNAMED_BASIS) => (typeof key !== 'string' ? unnamed : basisName(key));
 
 /** Whether params compare a second layout: one named, or left to Automatic (the first's other dimension). */
 const compares = params => params.basis2 !== false;
@@ -118,13 +116,13 @@ export const LAYOUT_QUALITY = defineMethod({
     // scanpy's way of naming what is of a basis: its name without the prefix (`umap_quality` of `X_umap`); the
     // comparison of two, both (`umap_vs_umap_3d_quality`).
     keys: {
-      quality: { from: params => `${basisName(params.basis)}_quality` },
-      torn: { from: params => `${basisName(params.basis)}_torn` },
-      crushed: { from: params => `${basisName(params.basis)}_crushed` },
-      compared_quality: { from: params => `${basisName(params.basis2, UNNAMED_BASIS2)}_quality` },
-      compared_torn: { from: params => `${basisName(params.basis2, UNNAMED_BASIS2)}_torn` },
-      compared_crushed: { from: params => `${basisName(params.basis2, UNNAMED_BASIS2)}_crushed` },
-      versus: { from: params => `${basisName(params.basis)}_vs_${basisName(params.basis2, UNNAMED_BASIS2)}_quality` },
+      quality: { from: params => `${nameOfBasis(params.basis)}_quality` },
+      torn: { from: params => `${nameOfBasis(params.basis)}_torn` },
+      crushed: { from: params => `${nameOfBasis(params.basis)}_crushed` },
+      compared_quality: { from: params => `${nameOfBasis(params.basis2, UNNAMED_BASIS2)}_quality` },
+      compared_torn: { from: params => `${nameOfBasis(params.basis2, UNNAMED_BASIS2)}_torn` },
+      compared_crushed: { from: params => `${nameOfBasis(params.basis2, UNNAMED_BASIS2)}_crushed` },
+      versus: { from: params => `${nameOfBasis(params.basis)}_vs_${nameOfBasis(params.basis2, UNNAMED_BASIS2)}_quality` },
     },
   },
   kernel: LAYOUT_QUALITY_KERNEL,
@@ -165,7 +163,7 @@ export const LAYOUT_QUALITY = defineMethod({
   // Each cell's nearest in the latent space from its row of the graph's distances, and in each layout by scikit-learn.
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
-    const basis = read.embedding?.key ?? params.basis ?? `${EMBEDDING_PREFIX}umap`;
+    const basis = read.embedding?.key ?? params.basis ?? `${EMBEDDING_KEY_PREFIX}umap`;
     const graph = read.graph?.key ?? params.graph ?? `${NEIGHBORS_NAME}_distances`;
     const k = (params.n_neighbors ?? USUAL_NEIGHBORS) - 1;
     // A set's keys take a name given as a suffix, each (`umap_quality_mine`).
@@ -174,7 +172,7 @@ export const LAYOUT_QUALITY = defineMethod({
     /** The lines of one layout's shares, its arrays named with `suffix` (the second layout's: `share2`). */
     const layoutLines = (key, suffix) => {
       const [layout, near, share, torn, crushed] = ['layout', 'near', 'share', 'torn', 'crushed'].map(name => `${name}${suffix}`);
-      const name = basisName(key);
+      const name = nameOfBasis(key);
       const lines = [
         `${layout} = np.asarray(${data}.obsm[${pythonLiteral(key)}], dtype=np.float64)`,
         ...(suffix === '' ? [`k = ${k}`] : []),
@@ -208,8 +206,8 @@ export const LAYOUT_QUALITY = defineMethod({
     const lines = [...before, ...made, 'import sklearn.neighbors', `distances = ${data}.obsp[${pythonLiteral(graph)}].tocsr()`, ...layoutLines(basis, '')];
     if (compares(params)) {
       // The second layout's key, as the run read it, or as named; scanpy's UMAP in 3 dimensions where neither says one.
-      const basis2 = read.compared?.key ?? (typeof params.basis2 === 'string' ? params.basis2 : `${EMBEDDING_PREFIX}umap_3d`);
-      lines.push(...layoutLines(basis2, '2'), `${data}.obs[${pythonLiteral(keyOf(`${basisName(basis)}_vs_${basisName(basis2)}`, 'quality'))}] = share - share2`);
+      const basis2 = read.compared?.key ?? (typeof params.basis2 === 'string' ? params.basis2 : `${EMBEDDING_KEY_PREFIX}umap_3d`);
+      lines.push(...layoutLines(basis2, '2'), `${data}.obs[${pythonLiteral(keyOf(`${nameOfBasis(basis)}_vs_${nameOfBasis(basis2)}`, 'quality'))}] = share - share2`);
     }
     return lines.join('\n');
   },

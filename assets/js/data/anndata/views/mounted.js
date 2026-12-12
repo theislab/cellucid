@@ -62,7 +62,7 @@
  * through its page checksums: every read is whole 16 KiB pages. So a
  * gather joins the reads of rows less than a page apart
  * (`RESULT_MERGE_GAP_BYTES`): they cost the same bytes in one read
- * (measured: 40_decisions_compute.md).
+ * (measured: developer doc 40, the reader's mounted view).
  *
  * @module data/anndata/views/mounted
  */
@@ -98,7 +98,7 @@ export const RESULT_GATHER = Object.freeze({ mergeGapBytes: () => RESULT_MERGE_G
  * @property {Int32Array|null} at - The scope row of each base row, -1 where it has none; null for `same`
  * @property {CellRows|null} rows - `all`: the scope row of each base row; `some`: of each base row that has one, in base order
  * @property {Function|null} map - `some`: where each base row is among those (`modalities.js` `cellMapOf`'s shape: it ascends)
- * @property {{rows: CellRows|null, arrays: ArrayBufferLike[], given: ArrayBufferLike|null, cells?: Object}} made - What it
+ * @property {{rows: CellRows|null, arrays: ReadonlyArray<ArrayBufferLike>, given: ArrayBufferLike|null, cells?: Object}} made - What it
  *   made and holds: rows of its own (null when they are the reader's), other arrays, the buffer it was given
  *   (not its own) and, for `some`, each base row's place among those that have a scope row
  */
@@ -456,7 +456,16 @@ function dtypeOf(descr, what) {
   return parseV2Dtype(descr, what).dtype;
 }
 
-/** An array node of `shape` whose every value read refuses: the element's values are not in this browser now. */
+/**
+ * An array node of `shape` whose every value read refuses: the element's values are not in this browser now.
+ *
+ * @param {string} path
+ * @param {Object} dtype
+ * @param {number[]} shape
+ * @param {() => Error} refusal - The error a read throws
+ * @param {Record<string, unknown>} [attrs] - Its attributes: an array's encoding by default, none for a part of a sparse matrix
+ * @returns {Object}
+ */
 function refusingArray(path, dtype, shape, refusal, attrs = encodingAttrs('array')) {
   const refuse = async () => {
     throw refusal();

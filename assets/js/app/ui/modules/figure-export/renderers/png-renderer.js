@@ -75,6 +75,7 @@
 import {
   openFigureExportWorkerSession,
   pagePixelsInBands,
+  pointPassPaper,
   pointRasterArgs,
   requestPngEncoding,
   requestDrawnCells,
@@ -482,6 +483,7 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
       emphasizeSelection,
       selectionMutedOpacity,
       pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, renderStateForPoints.bgColor),
+      paper: pointPassPaper({ renderState: renderStateForPoints, background, referenceGrid }),
     }));
     frames.push(raster);
     throwIfFigureExportAborted(signal);

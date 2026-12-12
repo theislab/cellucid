@@ -36,7 +36,7 @@ import { describeRow, rowGlyph } from './model.js';
 import { isPanelShown } from '../../core/visibility-gate.js';
 import { StyleManager } from '../../../../utils/style-manager.js';
 import { isValueEntry } from '../../../../utils/key-ownership.js';
-import { idNumber } from '../../../history/model.js';
+import { stepName } from '../../../history/model.js';
 import { debounce } from '../../../../utils/debounce.js';
 import { mediaMatches } from '../../../../utils/media-query.js';
 
@@ -400,7 +400,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   function detailsNoun(row) {
     switch (row.kind) {
-      case 'step': return row.step.parent === null ? 'the opening' : `step ${idNumber(row.step.id)}`;
+      case 'step': return stepName(row.step.id);
       case 'fork': return `branch “${row.branch.name}”`;
       case 'turn': return 'this turn';
       case 'group': return `group “${row.group.name}”`;
@@ -643,7 +643,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       const below = offsets[layout.headRow] >= scrollTop + shown;
       if (above || below) {
         const row = layout.rows[layout.headRow];
-        const at = row.kind === 'step' ? (row.step.parent === null ? 'the opening' : `step ${idNumber(row.step.id)}`) : `step ${idNumber(view.headId)}`;
+        const at = stepName(row.kind === 'step' ? row.step.id : view.headId);
         words = { text: `Shown: ${at} ${above ? '↑' : '↓'}`, label: `Scroll to the step shown, ${at}` };
       }
     }

@@ -279,7 +279,7 @@ export const QC_FLAGS = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
   rates: {
     shared: { group: 24, logit: 220, select: 130, flags: 160, record: 1700 },
     handed: { group: 62, logit: 260, select: 140, flags: 300, record: 9800 },

@@ -38,7 +38,7 @@ test('neighbors: its recipe records the search that runs, its rule\'s numbers, t
   // Under the size where the exact search is cheaper: no forest, no rounds, no seed.
   const exact = resolve({}, { cells: EXACT_BELOW_CELLS - 1, width: 30 });
   assert.deepEqual(exact, { params: { n_neighbors: 15, dimensions: 30, metric: 'euclidean', method: 'umap', exact: true }, seed: null, columns: {} });
-  // From there the approximate search, with what its rule gives a latent of this size (measured: developer doc 40).
+  // From there the approximate search, with what its rule gives a latent of this size (measured: developer doc 40, the neighbor search).
   const sizes = [
     [{ cells: EXACT_BELOW_CELLS, width: 24 }, { trees: 16, columns_searched: 20, columns_joined: 20 }],
     [{ cells: 561_947, width: 24 }, { trees: 16, columns_searched: 20, columns_joined: 20 }],

@@ -90,7 +90,7 @@ import { positionsOf, positionsUnavailableReason } from '../../dataset/positions
 import { markCell, requestCellPick } from '../../ui/modules/cell-pick.js';
 import { firstColoringCandidates, sampleFieldRank } from '../../utils/field-roles.js';
 import { debounce } from '../../../utils/debounce.js';
-import { countNoun, formatBytes, formatCompactCount, formatCount, formatCountOf, formatDuration, formatPercent, formatRemaining } from '../../../utils/format-units.js';
+import { countNoun, formatBytes, formatCompactCount, formatCount, formatCountOf, formatPercent, formatRemaining } from '../../../utils/format-units.js';
 import { lowerFirst, upperFirst } from '../../../utils/text-case.js';
 import {
   automaticGeneColumn, automaticGraphKey, automaticLabelingKey, automaticLatentKey, automaticPseudotimeKey, geneAxisOfMatrix,
@@ -100,6 +100,7 @@ import {
 import { INPUT_KINDS, STATUS_TIP, methodTipKey, readsAnotherDataset } from '../methods/define-method.js';
 import { referenceStateOf } from '../reference-source.js';
 import { PRICED_ONCE_OPEN } from '../resolve.js';
+import { timeSaid } from '../price.js';
 import { createReferenceField } from './reference-field.js';
 import { methodOf } from '../methods/index.js';
 import { resultName } from '../results.js';
@@ -131,11 +132,28 @@ function ordinal(place) {
 const QUARTER = 25;
 
 /**
+ * The time a run under way has left, as its line and its (i) say it: on the
+ * line in one unit, its largest (`formatRemaining` compact: "~45 s",
+ * "~12 min", "~1.3 h", "~99 h"), off by at most half that unit, so the
+ * longest title, its share and the time fit the narrowest sidebar (two
+ * units, "~99 h 24 min", run past it); in the (i) in full ("~99 h 24 min").
+ * Null where it is not known yet.
+ *
+ * @param {number|null} ms
+ * @returns {{line: string, words: string}|null}
+ */
+const timeLeft = ms => (ms === null ? null : { line: formatRemaining(ms, { compact: true }), words: formatRemaining(ms) });
+
+/**
  * The line of a run that is running or waiting, in its parts: what stays
  * for the run's step (`steady`), what moves with its progress (`moving`,
- * '' when nothing does), and the line as it is read out (`announced`).
+ * '' when nothing does), and the line as it is read out (`announced`). Its
+ * words are of a known length (a title, a place, a share, a time in one
+ * unit), so it fits the narrowest sidebar: what the run is doing (its
+ * phase, which can name an array) and the time left in full are behind the
+ * row's (i) (`runRows`).
  *
- * @param {{state: string, title: string, place: number, progress: number|null, remainingMs: number|null, phase: string|null}} run
+ * @param {{state: string, title: string, place: number, progress: number|null, remainingMs: number|null}} run
  * @returns {{steady: string, moving: string, announced: string}}
  */
 export function queueLineParts(run) {
@@ -144,15 +162,13 @@ export function queueLineParts(run) {
     const steady = `Queued, ${ordinal(run.place)} · ${title}`;
     return { steady, moving: '', announced: steady };
   }
-  if (run.progress === null) {
-    const steady = run.phase === null ? title : `${title} · ${run.phase}`;
-    return { steady, moving: '', announced: steady };
-  }
+  if (run.progress === null) return { steady: title, moving: '', announced: title };
   // The whole percents passed: a share that is a whole percent is that percent, not the one below it that the
   // binary product of a decimal share can fall to (0.29 × 100 is 28.999999999999996).
   const percent = Math.floor(Number((run.progress * 100).toPrecision(12)));
   const moving = [formatPercent(percent)];
-  if (run.remainingMs !== null) moving.push(formatRemaining(run.remainingMs));
+  const left = timeLeft(run.remainingMs);
+  if (left !== null) moving.push(left.line);
   const quarters = Math.floor(percent / QUARTER) * QUARTER;
   return { steady: title, moving: moving.join(' · '), announced: quarters === 0 ? title : `${title} · ${formatPercent(quarters)}` };
 }
@@ -168,16 +184,14 @@ export function queueLine(run) {
   return moving === '' ? steady : `${steady} · ${moving}`;
 }
 
-const about = (ms, upTo = false) => (ms === null ? 'time not known yet' : `${upTo ? 'up to ' : ''}about ${formatDuration(ms)}`);
-
 /**
- * A price's time on its status line, in words of a known length: in its largest unit, rounded up under a minute
- * ("about 2 s", "about 12 min", "about 1.3 h", as the narrowest places say a time: `formatRemaining` compact), a
- * second at the least; null where it is not known (a program that states no rate and has not run here), which the
- * line then leaves out: "time not known yet" beside the longest title does not fit the narrowest sidebar. The exact
- * time, or that it is not known, is behind the (i).
+ * A price's time, its kind and its words (`price.js` `timeSaid`): of the run's steps, computed already where every one
+ * is; its line leaves out a time not known ("time not known yet" beside the longest title does not fit the narrowest
+ * sidebar), which the (i) says.
+ *
+ * @param {{steps: ReadonlyArray<{reuse: boolean}>, ms: number|null, upTo?: boolean}} price
  */
-const lineTime = (ms, upTo = false) => (ms === null ? null : `${upTo ? 'up to ' : ''}about ${formatRemaining(Math.max(ms, 1000), { compact: true }).replace(/^~/, '')}`);
+const priceTime = price => timeSaid({ ms: price.ms, upTo: price.upTo === true, computed: price.steps.every(step => step.reuse) });
 
 /**
  * The status line of a price: only words whose length is known (a method's
@@ -189,7 +203,7 @@ const lineTime = (ms, upTo = false) => (ms === null ? null : `${upTo ? 'up to ' 
  * latent space that would make nothing first, the line is that choice
  * alone, "Needs PCA or a latent space", as the time is the first way's),
  * what the run's passes fetch over the link, the cells; then the time in
- * its largest unit where it is known (`lineTime`), or that it is computed
+ * its largest unit where it is known (`priceTime`), or that it is computed
  * already. The rest is in the form above it and behind the (i), which
  * names the steps, the exact time and the arrays passed over.
  * `tests/browser/compute-status-line.spec.mjs` lays out every line it can
@@ -202,7 +216,7 @@ const lineTime = (ms, upTo = false) => (ms === null ? null : `${upTo ? 'up to ' 
  */
 export function priceLine(price) {
   if (price.limit !== null) return 'May not fit in this browser';
-  const first = price.steps.slice(0, -1).filter(step => !step.reuse);
+  const first = stepsFirst(price);
   // Both ways, the step the method reads or a latent space (what a plan passes over): the time is the first way's
   // only, and is behind the (i).
   if (offersLatent(price, first)) return `Needs ${first.at(-1).title} or a latent space`;
@@ -212,10 +226,28 @@ export function priceLine(price) {
   else if (first.length === 1) parts.push(first[0].why === 'out of date' ? 'Updates 1 step first' : `Needs ${first[0].title}`);
   if (first.length === 0) parts.push((price.fetchBytes ?? 0) > 0 ? `Reads ${formatBytes(price.fetchBytes)}` : formatCountOf(price.cells, 'cell'));
   // A run whose steps the data decide is priced at its most (`price.upTo`): "up to".
-  const time = price.steps.every(step => step.reuse) ? 'computed already' : lineTime(price.ms, price.upTo === true);
-  if (time !== null) parts.push(time);
+  const { line } = priceTime(price);
+  if (line !== null) parts.push(line);
   return parts.join(' · ');
 }
+
+/** The steps a run makes before its method's own: every step but the last that is not reused. */
+const stepsFirst = price => price.steps.slice(0, -1).filter(step => !step.reuse);
+
+/**
+ * What a priced line says, as keys beside its words (`data-first`, `data-time`, `data-cells` on the status line, as
+ * `data-needs` beside a needed option): the methods it makes first, space-separated and empty when none; its time, an
+ * `estimate`, a `ceiling` (`price.upTo`, said "up to"), `computed` already, or `unknown`; and its cells.
+ *
+ * @param {{steps: ReadonlyArray<{method: string, reuse: boolean}>, cells: number, ms: number|null, upTo?: boolean}} price
+ * @returns {{first: string, time: 'estimate'|'ceiling'|'computed'|'unknown', cells: string}}
+ */
+export function priceKeys(price) {
+  return { first: stepsFirst(price).map(step => step.method).join(' '), time: priceTime(price).kind, cells: String(price.cells) };
+}
+
+/** The keys a priced line sets on the status line (`priceKeys`), each removed from any other line. */
+const PRICE_KEYS = /** @type {const} */ (['first', 'time', 'cells']);
 
 /**
  * From this many steps made first a line counts them: two titles beside the time do not fit the narrowest sidebar
@@ -296,11 +328,19 @@ function readRows(price, { holdsCounts, target }) {
   return rows;
 }
 
-/** The values a run computes from, by its recipe: counts, normalized and log1p, Pearson residuals, or as stored. */
+/**
+ * The values a run computes from, by its recipe: counts, normalized (and log1p), log1p of the values as stored,
+ * Pearson residuals, or as stored. A recipe's `values` says it where it has one; a target alone (gene selection, PCA,
+ * gene trends) is of log-normalised values. Size factors hold a target and read the values as stored (`stored`).
+ */
 function valuesWords(resolved, counts) {
-  if (resolved?.values === 'pearson_residuals' || resolved?.flavor === 'pearson_residuals') return `Pearson residuals (θ ${resolved.theta})`;
+  const values = resolved?.values;
+  if (values === 'pearson_residuals' || resolved?.flavor === 'pearson_residuals') return `Pearson residuals (θ ${resolved.theta})`;
+  if (values === 'stored') return 'as stored';
+  if (values === 'normalized') return `counts normalized to ${targetSumWords(resolved.target_sum)}`;
+  if (values === 'log1p' && resolved?.target_sum === undefined) return 'log1p of the values as stored';
   if (resolved?.target_sum !== undefined) return `counts normalized to ${targetSumWords(resolved.target_sum)}, log1p`;
-  if (resolved?.values === 'stored' || resolved?.log_base !== undefined || counts === false) return 'as stored';
+  if (resolved?.log_base !== undefined || counts === false) return 'as stored';
   return 'counts';
 }
 
@@ -337,16 +377,17 @@ export function chosenCellsRows(price, method, record) {
 /** The steps of a price as the rows of the table behind the status line's (i). */
 function priceRows(price, data) {
   const why = { needs: 'made first', 'out of date': 'out of date, made again first' };
-  const rows = price.steps.map(step => ({
-    label: upperFirst(step.title),
-    value: step.reuse ? 'computed already' : [why[step.why], about(step.ms)].filter(part => part !== undefined).join(' · '),
-  }));
+  const rows = price.steps.map(step => {
+    // The step whose time is the most the data may make it says so, as the run's time does.
+    const time = timeSaid({ ms: step.ms, upTo: step.upTo === true, computed: step.reuse }).words;
+    return { label: upperFirst(step.title), value: step.reuse ? time : [why[step.why], time].filter(part => part !== undefined).join(' · ') };
+  });
   rows.push(...chosenCellsRows(price, data.method, data.record));
   rows.push(...passedOverRows(price));
   rows.push({ label: 'Cells', value: formatCountOf(price.cells, 'cell') });
   if (price.steps.some(step => !step.reuse)) {
     rows.push(...readRows(price, data));
-    const time = about(price.ms, price.upTo === true);
+    const time = priceTime(price).words;
     rows.push({ label: 'Time', value: price.ms !== null && price.estimated ? `${time} (an estimate)` : time });
     if (price.peakBytes > 0) rows.push({ label: 'Memory', value: `up to ${formatBytes(price.peakBytes)}` });
     rows.push({ label: 'Runs on', value: formatCountOf(price.workers, 'worker') });
@@ -354,15 +395,22 @@ function priceRows(price, data) {
   return rows;
 }
 
-/** The steps of a run under way as the rows of the same table. */
+/**
+ * The steps of a run under way as the rows of the same table, with what the
+ * line leaves out: what the running step is doing (its phase) and the time
+ * left in full.
+ */
 function runRows(run) {
   const words = { waiting: 'waiting', done: 'done', reused: 'computed already' };
-  return run.steps.map((step, at) => ({
+  const rows = run.steps.map((step, at) => ({
     label: upperFirst(step.title),
     // What is being done now, where it says more than the step's own name.
     value: step.state !== 'running' ? words[step.state]
       : at === run.step && run.phase !== null && run.phase.toLowerCase() !== step.title.toLowerCase() ? `running · ${run.phase}` : 'running',
   }));
+  const left = timeLeft(run.remainingMs);
+  if (left !== null) rows.push({ label: 'Time left', value: left.words });
+  return rows;
 }
 
 /** "a root", "an input": a label as the line says what is needed. */
@@ -1061,9 +1109,19 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
 
     const ownRun = () => compute.queue.state().runs.find(each => each.family === family.id) ?? null;
 
-    /** The line and its detail: a short line, the sentence behind it (or none), the rows of the steps. */
-    function say(line, tone, sentence, rows) {
+    /**
+     * The line and its detail: a short line, the sentence behind it (or none), the rows of the steps, the key
+     * of the option the form needs named (`data-needs`, `neededOption`'s `option`) where the line says one, and
+     * the keys of a price (`priceKeys`) where the line is one.
+     */
+    function say(line, tone, sentence, rows, needs = null, priced = null) {
       status.set(line, tone);
+      if (needs === null) delete status.root.dataset.needs;
+      else status.root.dataset.needs = needs;
+      for (const key of PRICE_KEYS) {
+        if (priced === null) delete status.root.dataset[key];
+        else status.root.dataset[key] = priced[key];
+      }
       status.root.title = sentence ?? '';
       why.textContent = sentence ?? '';
       renderFactList(steps, rows);
@@ -1084,6 +1142,8 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
         return [heardNow, seenNow];
       })();
       status.root.dataset.tone = 'info';
+      delete status.root.dataset.needs;
+      for (const key of PRICE_KEYS) delete status.root.dataset[key];
       status.root.title = '';
       if (heard.textContent !== announced) heard.textContent = announced;
       const line = moving === '' ? steady : `${steady} · ${moving}`;
@@ -1130,7 +1190,7 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           }
           targetRow.hidden = true;
           setControlAvailability(run, needed.sentence);
-          if (!showStatus()) say(needed.line, 'muted', needed.sentence, chosenCellsRows(null, of, draftOf(of)));
+          if (!showStatus()) say(needed.line, 'muted', needed.sentence, chosenCellsRows(null, of, draftOf(of)), needed.option);
           return;
         }
         try {
@@ -1147,9 +1207,9 @@ export function createFamilyRow({ family, compute, actions, state, computed, get
           if (showStatus()) return;
           const limit = price.limit === null ? null
             : price.smaller === null ? price.limit.words
-              : `${price.limit.words} ${formatCountOf(price.smaller.cells, 'cell')} would fit: ${about(price.smaller.ms)}.`;
+              : `${price.limit.words} ${formatCountOf(price.smaller.cells, 'cell')} would fit: ${timeSaid({ ms: price.smaller.ms }).words}.`;
           const normalizedTo = state.getExpressionTransform?.()?.target ?? { rule: 'fixed', sum: price.resolved?.target_sum, cells: null };
-          say(priceLine(price), limit === null ? 'muted' : 'warning', limit, priceRows(price, { holdsCounts: matrix => matrixRead(state, matrix)?.counts ?? null, target: normalizedTo, method: of, record }));
+          say(priceLine(price), limit === null ? 'muted' : 'warning', limit, priceRows(price, { holdsCounts: matrix => matrixRead(state, matrix)?.counts ?? null, target: normalizedTo, method: of, record }), null, priceKeys(price));
         } catch (error) {
           if (stale() || isCancellation(error)) return;
           // Nothing of an earlier price stands for this form: not its line, its steps, what its Automatic resolved to,

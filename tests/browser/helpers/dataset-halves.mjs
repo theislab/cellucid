@@ -1,7 +1,7 @@
 /**
  * A sample of the datasets checkout split in two, as reference mapping's
  * quality is measured against scanpy's `tl.ingest`
- * (`scripts/generate-ingest-reference.py`, developer doc 40): a reference
+ * (`scripts/generate-ingest-reference.py`, developer doc 40, reference mapping): a reference
  * and a query, each written by cellucid-python's `prepare()` as a
  * Cellucid-ready `.zarr.zip` and served where the page reads a dataset host
  * (the permissive-CORS sample port, `helpers/served-fixture.mjs`), so a spec

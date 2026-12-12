@@ -81,7 +81,7 @@ const edgeCount = page => page.evaluate(() => window._cellucidState.getConnectiv
 
 async function apply(page) {
   await page.locator('#data-mapping-apply').click();
-  await expect(page.locator('.data-mapping-status')).not.toHaveText('Loading…');
+  await expect(page.locator('.data-mapping-status')).not.toHaveAttribute('data-reason', 'loading');
 }
 
 /** The step the history of the dataset shown is at. */
@@ -136,9 +136,9 @@ for (const [format, input, file] of [
       await expect.poll(() => page.evaluate(() => window._cellucidViewer.hasConnectivityData())).toBe(true);
       await expect.poll(() => edgeCount(page)).toBe(EXPECTED.knn.connectivities.n_edges);
       await select.selectOption('scvi_connectivities');
-      await expect(page.locator('.data-mapping-status')).toHaveText('Apply replaces the neighbor graph.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'graph-replaced');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       expect(await mappingGroup(page, 'knn')).toBe('scvi_connectivities');
       expect(await edgeCount(page)).toBe(EXPECTED.knn.scvi_connectivities.n_edges);
       await expect(page.locator('#toggle-connectivity')).toBeChecked();
@@ -188,7 +188,7 @@ for (const [format, input, file] of [
       // None removes the graph: no edges, and the KNN tool says so.
       await page.locator('#data-mapping-knn').selectOption('');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       expect(await mappingGroup(page, 'knn')).toBeNull();
       await expect(page.locator('#connectivity-controls')).toBeHidden();
       await expect(page.locator('#dataset-connectivity')).toHaveText('None');
@@ -270,7 +270,7 @@ for (const [format, input, file] of [
       // X is one choice away.
       await expression.selectOption('X');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       await expect(expression).toHaveValue('X');
       await expect(expression.locator('option')).toHaveText([
         'None', 'X', "layers['counts'] · counts", "layers['log1p']", 'raw.X · 8 genes · counts',
@@ -305,9 +305,9 @@ for (const [format, input, file] of [
 
       // Symbols instead of Ensembl ids: the same gene, now called LYZ.
       await names.selectOption('column:gene_symbols');
-      await expect(page.locator('.data-mapping-status')).toHaveText('Apply keeps each colored gene it finds and closes analysis windows.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'genes-kept');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       expect(await activeGene(page)).toEqual({ key: 'LYZ', index: 2, filter: range });
       expect(await page.evaluate(() => window._cellucidState.getDataMapping().geneNames)).toBe('column:gene_symbols');
       await expect(hint).toHaveText(
@@ -321,7 +321,7 @@ for (const [format, input, file] of [
       await expect(names).toHaveValue('column:gene_symbols');
       await expect(names.locator('option')).toHaveText(['var index', 'gene_symbols']);
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       expect((await activeGene(page)).key).toBe('LYZ');
       expect(await page.evaluate(() => window._cellucidState.getVarAxisGeneCount())).toBe(8);
       await expect(page.locator('#dataset-genes')).toHaveText('8');
@@ -334,9 +334,8 @@ for (const [format, input, file] of [
       await (await downloadPromise).saveAs(sessionPath);
       await expression.selectOption('X');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText(
-        "Applied. 'PPBP' is not on the new gene list; its coloring was removed."
-      );
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied-genes-dropped');
+      await expect(page.locator('.data-mapping-status')).toContainText('PPBP');
       expect(await activeGene(page)).toBeNull();
 
       expect(errors).toEqual([]);
@@ -400,9 +399,9 @@ for (const [format, input, file] of [
       await expect(page.locator('#outlier-filter-action')).toHaveAttribute('title', /X_scVI/);
 
       await latent.selectOption('X_scVI');
-      await expect(page.locator('.data-mapping-status')).toHaveText('Apply measures outliers in the new space.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'outliers-measured');
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       // Applying reads nothing; the control says what the first use reads.
       await expect(page.locator('#outlier-filter')).toBeEnabled();
       await expect(note).toHaveText(/^First use reads X_scVI \(.+\)\.$/);
@@ -516,7 +515,7 @@ for (const [format, input, file] of [
       await expect(section.locator('fieldset[data-embedding="X_pca[2,3]"]')).toHaveCount(1);
       await box('X_pca[2,3]', 'velocity_pca').check();
       await apply(page);
-      await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       expect(await mappingGroup(page, 'vectorFields')).toEqual([
         { key: 'velocity_pca', embedding: { key: 'X_pca', columns: [2, 3] } },
         { key: 'velocity_tsne', embedding: { key: 'X_tsne', columns: [0, 1] } },
@@ -536,11 +535,11 @@ for (const [format, input, file] of [
 
       // A field still bound keeps the overlay's settings; it is drawn where its embedding is shown.
       await box('X_pca[2,3]', 'velocity_pca').uncheck();
-      await expect(page.locator('.data-mapping-status')).toHaveText('Apply rebinds vector fields; the overlay draws one only where its embedding is shown.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'vector-fields-rebound');
       // Unbinding every field hides the overlay, turns it off and drops its GPU data.
       await box('X_tsne', 'velocity_tsne').uncheck();
       await box('X_umap', 'velocity_umap').uncheck();
-      await expect(page.locator('.data-mapping-status')).toHaveText('Apply removes the vector fields; the overlay turns off.');
+      await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'vector-fields-removed');
       await waitForHistory(page);
       const bound = await headStep(page);
       await apply(page);

@@ -828,7 +828,7 @@ export function createActionDispatcher({ catalog }) {
         runningChanged();
         try {
           // Stopped, it ends at once wherever its implementation is: it holds no state, so nothing waits for it.
-          prepared = await awaitWithSignal(Promise.resolve().then(() => implementation.prepare(planned, { signal, meta: exactMeta, heavy: ctx.heavy })), signal);
+          prepared = await awaitWithSignal(Promise.resolve().then(() => implementation.prepare(planned, { signal, meta: exactMeta, heavy: ctx.heavy, waitOnPerson: ctx.waitOnPerson })), signal);
         } finally {
           work.preparing = false;
           runningChanged();
@@ -1035,13 +1035,15 @@ export function createActionDispatcher({ catalog }) {
      * @param {{
      *   requires?: ((params: object, ctx: {signal: AbortSignal, meta: object}) => (Array<{type: string, params?: object}>|Promise<Array<{type: string, params?: object}>>))|null,
      *   plan?: ((params: object, ctx: object) => unknown)|null,
-     *   prepare?: ((planned: unknown, ctx: {signal: AbortSignal, meta: object, heavy: Function}) => unknown)|null,
+     *   prepare?: ((planned: unknown, ctx: {signal: AbortSignal, meta: object, heavy: Function,
+     *     waitOnPerson: <T>(answer: Promise<T>) => Promise<T>}) => unknown)|null,
      * }} [stages] `requires`: the actions to apply first, in order, none when the state has what it
      *   needs (only for an action that records a step). `plan` and `prepare`: exactly for a
      *   definition with `prepares`. `plan` takes the handler's `ctx` and reads the state, changing
      *   nothing; what it answers is handed to `prepare` and the handler as it is, and its `reads`,
      *   when it has one, names the declared inputs it read (the step records those alone).
-     *   `prepare` does the long work with no state held, and stops when its signal aborts.
+     *   `prepare` does the long work with no state held, and stops when its signal aborts; what it
+     *   asks the person, or a read of it meets, waits through its `ctx.waitOnPerson`, the dispatch's.
      */
     provide(type, handler, { requires = null, plan = null, prepare = null } = {}) {
       const definition = catalog.get(type);

@@ -27,7 +27,7 @@
  *   under the key of (seed, vertex, epoch): no generator is shared.
  * - **A power that is the same bits everywhere**: `det-math.js`'s
  *   `tablePow`, written out in the loop, as the draw is (a call there costs
- *   more than its arithmetic; measured: developer doc 40).
+ *   more than its arithmetic; measured: developer doc 40, the numeric library).
  *
  * The start is handed over (`start`: `latent-start.js`, `spectral-start.js`
  * or `paga-start.js` makes it), each of its dimensions stretched to [0, 10]
@@ -108,7 +108,7 @@ export const TRANSFORM_ALPHA = 0.25;
  * The epochs a transform runs, at every size: umap-learn's transform runs
  * 100 up to 10,000 new vertices and 30 above, and 100 placed new cells as
  * well as 30 or better wherever both were measured, at a cost the rest of a
- * mapping dwarfs (developer doc 40).
+ * mapping dwarfs (developer doc 40, reference mapping).
  */
 export const TRANSFORM_EPOCHS = 100;
 
@@ -637,9 +637,9 @@ export const UMAP_LAYOUT = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own; the extent, one more read of what the stretch reads, the stretch's (developer doc 40). The first run's own
+  // own; the extent, one more read of what the stretch reads, the stretch's (developer doc 40, the numeric library). The first run's own
   // rates take their place. Handed over, an epoch also costs what its positions take to reach the other workers. A
-  // transform's start: its own run at Suo's size (developer doc 40).
+  // transform's start: its own run at Suo's size (developer doc 40, reference mapping).
   rates: {
     shared: { extent: 87, stretch: 87, transformStart: 33, weightMost: 7.4, epoch: 76 },
     handed: { extent: 110, stretch: 110, transformStart: 61, weightMost: 10, epoch: 110 },

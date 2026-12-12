@@ -51,7 +51,7 @@ import { OperationType } from '../assets/js/app/analysis/operations/operations.j
 import { GeneRoute } from '../assets/js/app/analysis/data/gene-route.js';
 import { FRAME_BUDGET_MS, forgetGangWorkers, learnFromFrames, setPageDrawingProbe, taughtGangWorkers, watchFrames } from '../assets/js/app/worker-pool/frame-watch.js';
 import {
-  COMPUTE_PART, STATED_PHASE_NS, STATED_WORKER_START_MS, chainTransport, forgetKernelRuns, measuredKernelRuns, openChain, passEntryNs, passIntakeNs, priceChain, runKernel,
+  COMPUTE_PART, STATED_PHASE_NS, STATED_WORKER_START_MS, chainTransport, forgetKernelRuns, measuredKernelRuns, openChain, passEntryNs, passIntakeNs, runKernel,
 } from '../assets/js/app/worker-pool/kernel-run.js';
 import { KERNEL_RUN } from '../assets/js/app/worker-pool/task-types.js';
 import { getWorkerPool, poolWorkerCount } from '../assets/js/app/worker-pool/worker-pool.js';
@@ -59,16 +59,20 @@ import { memoryAllowanceBytes, memoryReport, resetMemoryModel, setWorkingSet } f
 import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { fillHandoff, fillStream, heldRows, readHandoff, rowsSource } from '../assets/js/numerics/engine/handoff.js';
 import { ARENA_PAGE_BYTES, ARENA_REFUSED } from '../assets/js/numerics/engine/layout.js';
-import { STREAM_SLOTS, runInline } from '../assets/js/numerics/engine/inline.js';
+import { STREAM_SLOTS, inputLengthsOf, runInline, splitInputs } from '../assets/js/numerics/engine/inline.js';
 import { defineProgram, rateOn, shapeOf, workAtMost, workOf } from '../assets/js/numerics/program.js';
+import { loadPrograms } from '../assets/js/numerics/programs/index.js';
+import { FORCEATLAS2 } from '../assets/js/numerics/programs/forceatlas2.js';
 import { LABEL_SPREADING } from '../assets/js/numerics/programs/label-spreading.js';
 import { NEIGHBOR_EXACT, exampleLatent } from '../assets/js/numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../assets/js/numerics/programs/neighbor-search.js';
+import { PALANTIR_ORDER } from '../assets/js/numerics/programs/palantir-order.js';
 import { SHORTEST_PATHS } from '../assets/js/numerics/programs/shortest-paths.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
+import { priceChain } from './helpers/chain-price.mjs';
 import { twin } from './helpers/numerics-twin.mjs';
 import { cancel, cancellationKind, isCancellation, onAbort } from '../assets/js/utils/abort.js';
-import { holdMachine } from '../assets/js/utils/machine.js';
+import { heldMachine, holdMachine } from '../assets/js/utils/machine.js';
 import { watchPageLeave } from '../assets/js/utils/page-leave.js';
 import { determinismDifferences } from '../scripts/compare-determinism.mjs';
 import { assertSameRun } from './helpers/compare-program.mjs';
@@ -480,31 +484,79 @@ test('a price follows the pool, the frames, the room and the rates, and names a 
   near(priceWith([1, 2, 4], workers => ({ 1: 12, 2: 5, 4: 1 })[workers]), priceWith([1, 2, 3], workers => ({ 1: 12, 2: 5, 3: divided / 3 })[workers]), 'no fixed part');
 });
 
-test('a step whose work the data decide is priced at its most and said so, and a run of it is measured at the work it did', async t => {
+test('a step whose work the data decide is priced up to its most until the page ran its result\'s recipe, then at the work that run did, which is what the run is measured at; another result of it is priced up to its most', async t => {
   page(t, true);
-  // Label spreading stops at the first step whose change is small: on this graph, before its most steps.
-  const example = LABEL_SPREADING.examples[0];
-  const inputs = example.inputs(makeStream(5));
-  const params = example.params;
-  const lengths = Object.fromEntries(Object.entries(inputs).map(([name, values]) => [name, values.length]));
-  const steps = [{ program: LABEL_SPREADING, params, inputLengths: lengths }];
-  const S = shapeOf(LABEL_SPREADING, params, lengths);
-  const stated = workOf(LABEL_SPREADING, S, params);
-  assert.equal(stated.find(({ phase }) => phase === 'step').calls, params.maxIter, 'priced at the most steps');
-  assert.equal(workAtMost(LABEL_SPREADING, S, params), true);
-  assert.equal(priceChain(steps).upTo, true, 'a price of a step whose work the data decide is of the most');
   assert.equal(priceChain([{ program: NEIGHBOR_EXACT, params: { d: 4, k: 3 }, inputLengths: { latent: 400 } }]).upTo, false);
-  const { summary } = await runKernel(LABEL_SPREADING, { params, inputs });
-  await closesSettled();
-  assert.ok(summary.steps > 1 && summary.steps < params.maxIter, `stopped at ${summary.steps} of ${params.maxIter}`);
-  // Measured at the steps it took, not the most: the next price of the most is its time a step, as many times as the most.
-  const runs = measuredKernelRuns();
-  const [key] = Object.keys(runs).filter(each => each.startsWith('label-spreading.step@'));
-  const [[calls, count]] = runs[key];
-  const done = workOf(LABEL_SPREADING, S, params, summary).find(({ phase }) => phase === 'step');
-  assert.deepEqual([calls, count], [done.calls, done.count]);
-  assert.equal(done.calls, summary.steps);
-  assert.equal(done.count * params.maxIter, stated.find(({ phase }) => phase === 'step').count * summary.steps);
+  // Label spreading stops at the first step whose change is small, Palantir at the first refinement that leaves the
+  // pseudotime in place: on these examples, each before its most.
+  const decided = [
+    { program: LABEL_SPREADING, phase: 'step', most: params => params.maxIter, took: summary => summary.steps },
+    { program: PALANTIR_ORDER, phase: 'update', most: params => params.maxIterations - 1, took: summary => summary.iterations },
+  ];
+  for (const { program, phase, most, took } of decided) {
+    const example = program.examples[0];
+    const inputs = example.inputs(makeStream(5));
+    const params = example.params;
+    const { arrays, sources, streams } = splitInputs(program, inputs, params);
+    const lengths = inputLengthsOf(arrays);
+    const S = shapeOf(program, params, lengths, streams, Object.fromEntries(Object.keys(streams).map(name => [name, STREAM_SLOTS])));
+    const stated = workOf(program, S, params).find(each => each.phase === phase);
+    assert.equal(workAtMost(program, S, params), true, program.id);
+    // The step as a run lays it out: part of one result, named by its recipe's id (`app/compute/chain.js` `runChain`).
+    const step = recipe => ({ program, params, inputLengths: lengths, streams, ...(recipe === null ? {} : { recipe }) });
+    const made = { id: `${program.id}-result`, step: 0 };
+    const first = priceChain([step(made)]);
+    assert.equal(first.upTo, true, `${program.id}: a price of a step whose work the data decide is of the most`);
+    const chain = await openChain([step(made)]);
+    let summary;
+    try {
+      const fills = {
+        ...Object.fromEntries(Object.entries(arrays).map(([name, view]) => [name, (target, stop) => fillHandoff(target, view, stop)])),
+        ...Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, (target, stop) => fillStream(target, source, stop)])),
+      };
+      ({ summary } = await chain.run(0, { inputs: fills }));
+    } finally {
+      await chain.close();
+    }
+    await closesSettled();
+    assert.ok(took(summary) >= 1 && took(summary) < most(params), `${program.id} stopped at ${took(summary)} of ${most(params)}`);
+    // Measured at the work it did, not the most: the next price of the most is its time a step, as many times as the most.
+    const runs = measuredKernelRuns();
+    const [key] = Object.keys(runs).filter(each => each.startsWith(`${program.id}.${phase}@`));
+    const [[calls, count]] = runs[key];
+    const done = workOf(program, S, params, summary).find(each => each.phase === phase);
+    assert.deepEqual([calls, count], [done.calls, done.count], program.id);
+    assert.equal(done.count * most(params), stated.count * took(summary), program.id);
+    assert.equal(done.calls * most(params), stated.calls * took(summary), program.id);
+    // The same result's recipe again is priced at the work its run did. Another result of the same program and params
+    // (on other cells, with another seed or other inputs: another recipe id) and a step of no one result are priced at
+    // their most.
+    const again = priceChain([step(made)]);
+    const another = priceChain([step({ id: `${program.id}-another`, step: 0 })]);
+    const none = priceChain([step(null)]);
+    assert.deepEqual([again.upTo, another.upTo, none.upTo], [false, true, true], program.id);
+    assert.equal(another.ms, none.ms, `${program.id}: another result is priced at the most, as one of no result is`);
+    assert.ok(again.ms < another.ms, `${program.id}: the same recipe priced ${again.ms} ms, another at its most ${another.ms}`);
+  }
+});
+
+test('a run whose work the data decide without a bound is priced as estimated and measured at the work it did: ForceAtlas2\'s walks at their visits, in 2D and 3D', async t => {
+  page(t, true);
+  for (const example of FORCEATLAS2.examples.slice(0, 2)) {
+    forgetKernelRuns();
+    const inputs = example.inputs(makeStream(5));
+    const { params } = example;
+    const lengths = Object.fromEntries(Object.entries(inputs).map(([name, values]) => [name, values.length]));
+    const S = shapeOf(FORCEATLAS2, params, lengths);
+    assert.equal(workAtMost(FORCEATLAS2, S, params), false, 'an estimate, not a bound');
+    const { summary } = await runKernel(FORCEATLAS2, { params, inputs });
+    await closesSettled();
+    const repel = done => workOf(FORCEATLAS2, S, params, done).find(each => each.phase === 'repel');
+    const [key] = Object.keys(measuredKernelRuns()).filter(each => each.startsWith('forceatlas2.repel@'));
+    const [[calls, count]] = measuredKernelRuns()[key];
+    assert.deepEqual([calls, count], [repel(summary).calls, repel(summary).count], `${params.dim}D: measured at the visits made`);
+    assert.notEqual(count, repel(undefined).count, `${params.dim}D: not at the estimate`);
+  }
 });
 
 test('while a chain is open its memory is taken, and a price for once it is closed (what it makes, made again) counts that memory given back', async t => {
@@ -708,6 +760,14 @@ test('a share never costs more than a larger share: shares of one shape priced a
   const near = (said, ms, what) => assert.ok(Math.abs(said - ms) <= 1e-9 * ms, `${what}: ${said} against ${ms}`);
   near(priced(400, 10), runs[0][2], 'the run of 400 calls');
   near(priced(2, 200_000), runs[1][2], 'the run of 2 calls');
+  // A shape between them is on the line between their times by stated time: the one rule a run's own parts are priced
+  // by too (`price.js` `sizedMs`), whatever share of its stated time each run took.
+  const between = (ms0, ms1) => ms0 + ((ms1 - ms0) * (stated(40, 40_000) - stated(400, 4000))) / (stated(2, 400_000) - stated(400, 4000));
+  near(priced(40, 1000), between(runs[0][2], runs[1][2]), '40 calls of 1000, between the two runs');
+  // A run under the clock's step (no time at all) is a measurement like any other.
+  holdMachine({ cores: 5, gangWorkers: 1, kernelRuns: { 'toy-calls.tick@1': [[400, 4000, 0], runs[1]] } });
+  near(priced(40, 1000), between(0, runs[1][2]), '40 calls of 1000, after a run of no time');
+  holdMachine({ cores: 5, gangWorkers: 1, kernelRuns: { 'toy-calls.tick@1': runs } });
   // Shares of 40 calls, from a few counts to many: past each run's stated time and between them.
   for (const calls of [2, 40, 400]) {
     let before = 0;
@@ -822,6 +882,13 @@ test('a chain waits for the pool\'s workers to start where they are not running 
       starts.holding = false;
       getWorkerPool()._retireIdleWorkers();
       assert.equal(priceChain(steps, { opensAfterMs: 500 }).startMs, took, 'the pool\'s own start, as this page measured it');
+      // A later page on this machine starts its own pool: what the latest start here took a worker, for each of its
+      // workers, not the stated start; held, the machine's.
+      getWorkerPool().terminate();
+      const machineStart = priceChain(steps).startMs;
+      assert.ok(Math.abs(machineStart - 20) < 1e-9 && machineStart !== stated, `a new pool priced ${machineStart}, the latest start here (the gang's) 20`);
+      holdMachine({ ...heldMachine(), workerStartMs: 9 });
+      assert.equal(priceChain(steps).startMs, 9 * poolWorkerCount());
     });
   }
 });
@@ -1564,6 +1631,26 @@ for (const [transport, isolated] of TRANSPORTS) {
     assert.deepEqual(wrote, [2 * inputs.X.integers.blocks], 'every traversal filled');
     assertSameRun(runInline(TOY_PASS, { params, inputs }), { summary: ran.summary, outputs: await readOutputs(ran.outputs) }, `${transport}, room too small`);
     await chain.close();
+  });
+
+  test(`${transport}: every example of every kernel program is planned as the page runs it, a stream of no blocks among them: such a stream is held by no plan, and its run gives the bytes of one thread`, async t => {
+    page(t, isolated);
+    const empty = [];
+    for (const program of await loadPrograms()) {
+      for (const example of program.examples) {
+        const inputs = example.inputs(makeStream(1));
+        const { arrays, streams } = splitInputs(program, inputs, example.params);
+        const where = `${transport}, ${program.id}, ${example.name}`;
+        // The planner tries the chain on each number of workers, each stream it reads again held, each output stream held.
+        const price = priceChain([{ program, params: example.params, inputLengths: inputLengthsOf(arrays), streams }]);
+        if (!Object.values(streams).some(cut => cut.integers.blocks === 0)) continue;
+        empty.push(where);
+        assert.equal(price.residentBytes, 0, `${where}: a stream of no blocks holds nothing resident`);
+        assertSameRun(runInline(program, { params: example.params, inputs }), await runKernel(program, { params: example.params, inputs }), where);
+      }
+    }
+    // An empty matrix read on two traversals: the size factors' genes that hold a large share of a cell's counts.
+    assert.ok(empty.some(where => where.includes('highly-expressed')), `the examples of a stream of no blocks: ${empty.join('; ')}`);
   });
 }
 

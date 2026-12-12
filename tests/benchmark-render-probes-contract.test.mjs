@@ -26,7 +26,8 @@ import {
 import {
   classifyProgramUniforms,
   createPassProfiler,
-  OTHER_PASS
+  OTHER_PASS,
+  SHARED_PASS
 } from '../assets/js/app/ui/modules/benchmark/pass-profiler.js';
 import * as harness from '../assets/js/app/ui/modules/benchmark/index.js';
 import * as pointShaders from '../assets/js/rendering/shaders/high-perf-shaders.js';
@@ -37,6 +38,9 @@ import * as anchorShaders from '../assets/js/rendering/shaders/orbit-anchor-shad
 import * as velocityShaders from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
 import * as smokeShaders from '../assets/js/rendering/shaders/smoke-shaders.js';
 import * as densityShaders from '../assets/js/rendering/shaders/density-shaders.js';
+import { FULL_PANE_VS } from '../assets/js/rendering/density/full-pane.js';
+import { reductionFoldSource } from '../assets/js/rendering/density/reduce.js';
+import * as inkShaders from '../assets/js/rendering/ink/ink-shaders.js';
 import * as noiseShaders from '../assets/js/rendering/shaders/noise-shaders.js';
 
 const ENUMS = Object.freeze({
@@ -238,6 +242,9 @@ test('every program the application links classifies to its own pass', () => {
     ['points', pointShaders.HP_VS_FULL, pointShaders.HP_FS_FULL],
     ['points', pointShaders.HP_VS_FULL, pointShaders.HP_FS_SCULPTED_NO_DEPTH],
     ['points', pointShaders.HP_VS_LIGHT, pointShaders.HP_FS_ULTRALIGHT],
+    ['points', inkShaders.INK_VS, inkShaders.INK_FS],
+    ['ink-reduce', FULL_PANE_VS, inkShaders.INK_BLOCK_FS],
+    ['ink-resolve', FULL_PANE_VS, inkShaders.INK_RESOLVE_FS],
     ['highlight', pointShaders.HP_VS_HIGHLIGHT, pointShaders.HP_FS_HIGHLIGHT],
     ['edges', edgeGridShaders.LINE_INSTANCED_VS_SOURCE, edgeGridShaders.LINE_INSTANCED_FS_SOURCE],
     ['grid', edgeGridShaders.GRID_VS_SOURCE, edgeGridShaders.GRID_FS_SOURCE],
@@ -255,7 +262,9 @@ test('every program the application links classifies to its own pass', () => {
     ['smoke-composite', smokeShaders.SMOKE_COMPOSITE_VS, smokeShaders.SMOKE_COMPOSITE_FS],
     ['smoke-build', densityShaders.SPLAT_VS, densityShaders.SPLAT_FS],
     ['smoke-build', densityShaders.SPLAT_COLOR_VS, densityShaders.SPLAT_COLOR_FS],
-    ['smoke-build', densityShaders.NORMALIZE_VS, densityShaders.REDUCE_MAX_FS],
+    // The density reduction is smoke's and the ink's: the pass that runs it.
+    [SHARED_PASS, FULL_PANE_VS, reductionFoldSource('max')],
+    [SHARED_PASS, FULL_PANE_VS, reductionFoldSource('sum')],
     ['smoke-build', densityShaders.NORMALIZE_VS, densityShaders.NORMALIZE_FS],
     ['smoke-build', densityShaders.NORMALIZE_VS, densityShaders.LIGHT_VOLUME_FS],
     ['smoke-build', densityShaders.NORMALIZE_VS, densityShaders.OCCUPANCY_FS],
@@ -317,6 +326,61 @@ test('draws are attributed to the pass whose program issued them', async () => {
   for (const name of ['useProgram', 'blitFramebuffer', 'clear']) {
     assert.equal(Object.hasOwn(gl, name), false, `${name} is handed back`);
   }
+});
+
+test('a program several passes share counts in the pass that runs it', async () => {
+  const splat = {};
+  const fold = {};
+  const points = {};
+  const block = {};
+  const resolve = {};
+  const gl = new FakeContext({
+    uniformsByProgram: new Map([
+      [splat, ['u_slicesPerRow', 'u_layer']],
+      [fold, ['u_input', 'u_inputSize']],
+      [points, ['u_lodIndexTex', 'u_drawPass']],
+      [block, ['u_coloured', 'u_region']],
+      [resolve, ['u_typical', 'u_strength']]
+    ])
+  });
+  const uploads = instrumentGlUploads(gl);
+  const profiler = createPassProfiler(gl, { uploadCounters: uploads });
+  const windowToken = profiler.openWindow();
+
+  // A frame that opens on the shared program has no pass to give it.
+  gl.useProgram(fold);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  profiler.endFrame();
+  uploads.closeFrame();
+  // Smoke's build folds its largest density, a clear between.
+  gl.useProgram(splat);
+  gl.drawArrays(gl.POINTS, 0, 100);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.useProgram(fold);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  // The ink draws its points, its blocks, folds them and resolves.
+  gl.useProgram(points);
+  gl.drawArrays(gl.POINTS, 0, 1000);
+  gl.useProgram(block);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.useProgram(fold);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.useProgram(resolve);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  profiler.endFrame();
+  uploads.closeFrame();
+
+  const { passes } = await profiler.closeWindow(windowToken);
+  assert.equal(SHARED_PASS in passes, false, 'a shared program is no pass of its own');
+  assert.equal(passes.unattributed.drawCalls, 1);
+  assert.equal(passes['smoke-build'].drawCalls, 3);
+  assert.equal(passes['smoke-build'].entries, 2, 'the build resumes after the clear');
+  assert.equal(passes.points.drawCalls, 1);
+  assert.equal(passes['ink-reduce'].drawCalls, 2);
+  assert.equal(passes['ink-resolve'].drawCalls, 1);
+  profiler.restore();
+  uploads.restore();
 });
 
 test('timed passes use one query per run, never nested, and report GPU time', async () => {

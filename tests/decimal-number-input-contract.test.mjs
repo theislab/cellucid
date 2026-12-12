@@ -18,6 +18,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { parsePage } from './helpers/parsed-page.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function sources() {
@@ -99,15 +101,52 @@ test('the decimal boxes are the control kit\'s, read by the one rule', async () 
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
   }
-  // A plot option of a type chosen at run time routes a fractional step to it.
-  const options = readFileSync(path.join(ROOT, 'assets/js/app/analysis/ui/components/options.js'), 'utf8');
-  assert.match(options, /if \(type === 'number' && !Number\.isInteger\(step\)\) \{\s*\n\s*input = createDecimalInput\(/);
+  // A plot option of a type chosen at run time routes a fractional step to it;
+  // a whole step stays a number box.
+  const { renderPlotOptions } = await import('../assets/js/app/analysis/ui/components/options.js');
+  const { PlotRegistry } = await import('../assets/js/app/analysis/shared/plot-registry-utils.js');
+  const element = tagName => ({
+    tagName, children: [], attributes: {}, listeners: {}, dataset: {}, style: {}, className: '', value: '', type: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    appendChild(child) { this.children.push(child); return child; },
+    append(...children) { this.children.push(...children); },
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+  });
+  const within = node => [node, ...(node.children ?? []).flatMap(within)];
+  globalThis.document = { createElement: element, createTextNode: text => ({ textContent: String(text) }) };
+  const probe = 'decimal-routing-probe';
+  PlotRegistry.register({
+    id: probe, name: 'Decimal routing probe', supportedTypes: ['continuous'], supportsLegend: false,
+    defaultOptions: { rate: 0.25, count: 3 },
+    optionSchema: {
+      rate: { type: 'number', label: 'Rate', min: 0, max: 1, step: 0.05 },
+      count: { type: 'number', label: 'Count', min: 1, max: 9, step: 1 },
+    },
+    render() {},
+  });
+  try {
+    const changed = [];
+    const container = element('div');
+    renderPlotOptions(container, probe, {}, (key, value) => changed.push([key, value]), { idPrefix: 'probe' });
+    const inputs = within(container).filter(node => node.type === 'text' || node.type === 'number');
+    const rate = inputs.find(node => node.inputMode === 'decimal');
+    assert.equal(rate?.type, 'text', 'the fractional step is typed in the decimal box');
+    assert.equal(inputs.filter(node => node.type === 'number').length, 1, 'the whole step stays a number box');
+    rate.value = '0,5';
+    rate.listeners.change();
+    assert.deepEqual(changed, [['rate', 0.5]]);
+  } finally {
+    PlotRegistry.unregister(probe);
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
   // Static boxes in index.html carry the same attributes.
-  const page = readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const page = parsePage(readFileSync(path.join(ROOT, 'index.html'), 'utf8'));
   for (const id of ['subsample-percent', 'cinematic-set-all-duration']) {
-    const tag = new RegExp(`<input\\b[^>]*\\bid="${id}"[^>]*>`, 's').exec(page)?.[0] ?? '';
-    assert.match(tag, /type="text"/, id);
-    assert.match(tag, /inputmode="decimal"/, id);
+    const box = page.getElementById(id);
+    assert.equal(box?.getAttribute('type'), 'text', id);
+    assert.equal(box.getAttribute('inputmode'), 'decimal', id);
   }
   const { parseDecimalText } = await import('../assets/js/utils/format-units.js');
   assert.equal(parseDecimalText('0,15'), 0.15);

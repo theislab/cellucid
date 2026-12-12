@@ -42,7 +42,7 @@ import { LATENT, idOf, openComputePage, plantedLatent, readElement, stepsOf } fr
 import { elementOf, resolvedMethod } from './helpers/compute-run.mjs';
 import { datasetReader, readRows } from './helpers/dataset-folder.mjs';
 import { EMBEDDING_REFERENCE, embeddingArray, embeddingGraph } from './helpers/embedding-reference.mjs';
-import { keptShare, tsneKL } from './helpers/layout-quality.mjs';
+import { keptShare, nearestWithDistances, tsneKL } from './helpers/layout-quality.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
 
 const METHOD = methodOf('tsne');
@@ -143,7 +143,7 @@ test('tsne: the grid\'s room is a rule of the cells and the iterations, never un
     assert.ok(room >= 50 && room === fftLengthAtLeast(room) && room >= before, `${cells} cells: ${room}`);
     before = room;
   }
-  // Over every span measured at openTSNE's 500 iterations, with room to spare (developer doc 40).
+  // Over every span measured at openTSNE's 500 iterations, with room to spare (developer doc 40, t-SNE).
   for (const [cells, boxes] of [[3696, 125], [50_000, 192], [561_947, 216]]) assert.ok(gridRoom(cells, 500) > boxes, `${cells} cells: ${gridRoom(cells, 500)} boxes for ${boxes}`);
   assert.ok(gridRoom(561_947, 2000) > gridRoom(561_947, 500), 'more iterations spread the layout further');
   // The chain lays the grid out at the room and prices it at the span the rule expects, under the room's margin; one
@@ -231,26 +231,9 @@ test('tsne: its lines call scanpy\'s tl.tsne with the closest settings and say w
 
 /** Each planted cell's `k` nearest others by distance (ties to the smaller cell), as a neighbors result's distances hold them. */
 function nearestOf(latent, n, width, k) {
-  const indptr = new Int32Array(n + 1);
-  const indices = new Int32Array(n * k);
-  const data = new Float32Array(n * k);
-  const order = Array.from({ length: n }, (_, j) => j);
-  for (let i = 0; i < n; i++) {
-    const distance = order.map(j => {
-      let sum = 0;
-      for (let c = 0; c < width; c++) {
-        const difference = latent[i * width + c] - latent[j * width + c];
-        sum += difference * difference;
-      }
-      return Math.sqrt(sum);
-    });
-    order.filter(j => j !== i).sort((a, b) => distance[a] - distance[b] || a - b).slice(0, k).forEach((j, at) => {
-      indices[i * k + at] = j;
-      data[i * k + at] = distance[j];
-    });
-    indptr[i + 1] = (i + 1) * k;
-  }
-  return { indptr, indices, data };
+  const { indices, squared } = nearestWithDistances(latent, n, width, k);
+  const indptr = Int32Array.from({ length: n + 1 }, (_, i) => i * k);
+  return { indptr, indices, data: Float32Array.from(squared, Math.sqrt) };
 }
 
 /** A value of an `uns` record as a store holds it: a mapping of strings, numbers and mappings. */

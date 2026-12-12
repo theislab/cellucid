@@ -38,11 +38,11 @@ import { emptyFill, partSteps, runChain, secondPartMade } from '../assets/js/app
 import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { decideKeys, takenKeys } from '../assets/js/app/compute/keys.js';
 import {
-  INPUT_KINDS, defineMethod, elementsOf, keysAt, outputsOf, parameterGrid, referenceLanguage, referenceName, referenceOf, summaryOf, supersetOf,
+  INPUT_KINDS, defineMethod, elementsOf, inputOfRole, inputsAt, keysAt, outputsOf, parameterGrid, referenceLanguage, referenceName, referenceOf, summaryOf, supersetOf,
 } from '../assets/js/app/compute/methods/define-method.js';
 import { METHODS, methodOf, methodSentence, referenceWords, requiresSentence } from '../assets/js/app/compute/methods/index.js';
 import { recipeId, recipeOf } from '../assets/js/app/compute/recipe.js';
-import { STRUCTURES, structuresJson } from '../assets/js/app/compute/structures.js';
+import { STRUCTURES, structuresDocument } from '../assets/js/app/compute/structures.js';
 import { createHistory } from '../assets/js/app/history/history.js';
 import { mapParams, mappingWithArrays, replayPlanOf } from '../assets/js/app/history/replay.js';
 import { readHandoff } from '../assets/js/numerics/engine/handoff.js';
@@ -80,6 +80,7 @@ test('the option kinds of a computation: the values each takes, how each reads, 
       { key: 'matrix', kind: 'expression', label: 'Matrix', tip: 't', group: 'essentials', default: null },
       { key: 'groupby', kind: 'labeling', automatic: 'sample', label: 'Per sample', tip: 't', group: 'essentials', default: null },
       { key: 'batch', kind: 'labeling', automatic: 'none', label: 'Batch', tip: 't', group: 'essentials', default: null },
+      { key: 'carried', kind: 'labelings', automatic: 'cluster', explicitNone: { label: 'None', means: 'none carried' }, label: 'Carried', tip: 't', group: 'essentials', default: null },
       { key: 'mask', kind: 'genes', label: 'Genes', tip: 't', group: 'essentials', default: null },
       { key: 'metrics', kind: 'result', label: 'Metrics', tip: 't', group: 'essentials', default: null },
       { key: 'time', kind: 'pseudotime', label: 'Pseudotime', tip: 't', group: 'essentials', default: null },
@@ -95,68 +96,90 @@ test('the option kinds of a computation: the values each takes, how each reads, 
     ],
   });
   const refuse = (key, value, context) => options.refuse(key, value, options.defaults(), context);
+  /** `value` refused by option `key`, its reason naming the option as a person reads it (its label). */
+  const refusedBy = (key, value, context) => {
+    const reason = refuse(key, value, context);
+    assert.equal(typeof reason, 'string', `${key} refuses ${JSON.stringify(value)}`);
+    assert.ok(reason.toLowerCase().includes(options.entry(key).label.toLowerCase()), `${reason}: names ${options.entry(key).label}`);
+    return reason;
+  };
+  /** `value` refused by option `key` for the data's own reason (`said`, from the context), whole. */
+  const refusedForData = (key, value, context, said) => {
+    const reason = refusedBy(key, value, context);
+    assert.ok(reason.endsWith(said), `${reason}: carries the data's reason "${said}"`);
+  };
   // Cells: a word, a page, or the categories of a field.
   for (const value of ['all', 'visible', 'page:Page 1', { field: 'cell_type', categories: ['T cells', 'B cells'] }]) assert.equal(refuse('cells', value), null, JSON.stringify(value));
   for (const value of ['some', 'page:', null, { field: 'cell_type' }, { field: '', categories: ['a'] }, { field: 'f', categories: [] }, { field: 'f', categories: ['a', 'a'] }, { field: 'f', categories: ['a'], more: 1 }]) {
-    assert.match(refuse('cells', value), /^Cells must be all, visible/, JSON.stringify(value));
+    refusedBy('cells', value);
   }
-  assert.equal(refuse('cells', 'page:Gone', { cellsRefusal: value => (value === 'page:Gone' ? 'there is no page "Gone"' : null) }), 'Cells: there is no page "Gone"');
+  refusedForData('cells', 'page:Gone', { cellsRefusal: value => (value === 'page:Gone' ? 'there is no page "Gone"' : null) }, 'there is no page "Gone"');
   // A latent space and a graph: a key, or nothing for the one the data offers; the open dataset says which keys it has.
   assert.equal(refuse('rep', null), null);
   assert.equal(refuse('rep', 'X_pca'), null);
-  assert.match(refuse('rep', ''), /Latent space must be a latent space \(an obsm key\)/);
-  assert.match(refuse('graph', 7), /Graph must be a neighbor graph \(an obsp key\)/);
-  assert.equal(refuse('rep', 'X_none', { latentRefusal: key => `obsm has no "${key}"` }), 'Latent space: obsm has no "X_none"');
+  refusedBy('rep', '');
+  refusedBy('graph', 7);
+  refusedForData('rep', 'X_none', { latentRefusal: key => `obsm has no "${key}"` }, 'obsm has no "X_none"');
   assert.equal(refuse('graph', 'g', { graphRefusal: () => null }), null);
   // A number that may be nothing, one over a bound it may not reach, one of a few values; a text that may be nothing.
   assert.equal(refuse('columns', null), null);
-  assert.match(refuse('columns', 0), /at least 1/);
-  assert.match(refuse('scale', 0), /Scale must be more than 0/);
+  assert.equal(refuse('columns', 1), null);
+  refusedBy('columns', 0);
+  refusedBy('columns', 1.5);
+  refusedBy('scale', 0);
   assert.equal(refuse('scale', 1e-9), null);
-  assert.match(refuse('scale', null), /must be a number/);
-  assert.match(refuse('dimensions', 4), /Dimensions must be 2 or 3/);
+  refusedBy('scale', null);
+  for (const value of [2, 3]) assert.equal(refuse('dimensions', value), null);
+  refusedBy('dimensions', 4);
   assert.equal(refuse('name', null), null);
-  assert.match(refuse('name', 5), /Name must be text/);
-  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'boolean', nullable: true, label: 'A', tip: 't', group: 'essentials', default: false }] }), /nullable is true on a number, a numbers or a text/);
+  refusedBy('name', 5);
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'boolean', nullable: true, label: 'A', tip: 't', group: 'essentials', default: false }] }), { code: 'option-nullable' });
   // A list of numbers that may be nothing: distinct, at least one, each within the bounds a number takes, in the order
   // given; its preset is one it takes.
   for (const value of [null, [1], [2, 0.5, 5]]) assert.equal(refuse('ladder', value), null, JSON.stringify(value));
-  for (const value of [[], 0.5, [1, Number.NaN], ['1']]) assert.match(refuse('ladder', value), /^Resolutions|^Each of resolutions/, JSON.stringify(value));
-  assert.match(refuse('ladder', [1, 0]), /more than 0/);
-  assert.match(refuse('ladder', [1, 6]), /at most 5/);
-  assert.match(refuse('ladder', [1, 2, 1]), /1 twice/);
+  for (const value of [[], 0.5, [1, Number.NaN], ['1'], [1, 0], [1, 5.01], [1, 2, 1]]) refusedBy('ladder', value);
+  assert.equal(refuse('ladder', [5, 1e-9]), null, 'each bound is where it is');
   for (const preset of [{ label: 'Ladder', value: [1, 1] }, { label: 'ladder', value: [1] }, { label: 'Ladder', value: [9] }]) {
-    assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'numbers', max: 5, label: 'A', tip: 't', group: 'essentials', default: [1], preset }] }), /preset is \{ label, value \} on a numbers option/, JSON.stringify(preset));
+    assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'numbers', max: 5, label: 'A', tip: 't', group: 'essentials', default: [1], preset }] }), { code: 'option-preset' }, JSON.stringify(preset));
   }
-  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'number', label: 'A', tip: 't', group: 'essentials', default: 1, preset: { label: 'One', value: [1] } }] }), /preset is \{ label, value \} on a numbers option/);
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'number', label: 'A', tip: 't', group: 'essentials', default: 1, preset: { label: 'One', value: [1] } }] }), { code: 'option-preset' });
   assert.equal(describeValue(options.entry('ladder'), null), 'One resolution');
   assert.equal(describeValue(options.entry('ladder'), [0.5, 1, 2]), '0.5, 1, 2');
   // A matrix as Data mapping names it; a labeling, a gene column and a result by their keys; the data says which it has.
   for (const value of [null, 'X', 'raw', 'layer:counts']) assert.equal(refuse('matrix', value), null, String(value));
-  for (const value of ['', 'layer:', 'layers/counts', 7]) assert.match(refuse('matrix', value), /Matrix must be X, raw or layer:<layer name>/, String(value));
-  assert.equal(refuse('matrix', 'layer:gone', { matrixRefusal: value => `there is no ${value}` }), 'Matrix: there is no layer:gone');
+  for (const value of ['', 'layer:', 'layers/counts', 7]) refusedBy('matrix', value);
+  refusedForData('matrix', 'layer:gone', { matrixRefusal: value => `there is no ${value}` }, 'there is no layer:gone');
   assert.equal(refuse('groupby', 'sample'), null);
-  assert.match(refuse('groupby', ''), /Per sample must be a categorical field \(an obs key\)/);
-  assert.equal(refuse('groupby', 'n_counts', { labelingRefusal: () => 'n_counts is not categorical' }), 'Per sample: n_counts is not categorical');
-  assert.match(refuse('mask', 3), /Genes must be a boolean column of the genes \(a var key\)/);
+  refusedBy('groupby', '');
+  refusedForData('groupby', 'n_counts', { labelingRefusal: () => 'n_counts is not categorical' }, 'n_counts is not categorical');
+  refusedBy('mask', 3);
+  // Several labelings: distinct keys, at least one, each a labeling the data has; or Automatic's one, or none in so many
+  // words. The parameter is a list of obs keys a replay follows, each as a labeling's.
+  for (const value of [null, false, ['cell_type'], ['cell_type', 'coarse']]) assert.equal(refuse('carried', value), null, JSON.stringify(value));
+  for (const value of [[], ['a', 'a'], ['a', ''], 'cell_type', [7], true]) refusedBy('carried', value);
+  refusedForData('carried', ['cell_type', 'n_counts'], { labelingRefusal: key => (key === 'n_counts' ? 'n_counts is not categorical' : null) }, 'n_counts is not categorical');
+  assert.deepEqual([null, false, ['cell_type', 'coarse']].map(value => describeValue(options.entry('carried'), value)), ['Automatic', 'None', 'cell_type, coarse']);
+  assert.deepEqual(optionParamSchema(options.entry('carried')).oneOf[1], { type: ['array', 'null'], minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1, 'x-array': 'obs' } });
+  assert.deepEqual(optionParamSchema({ ...options.entry('carried'), source: 'reference' }).oneOf[1].items, { type: 'string', minLength: 1 }, 'another dataset\'s keys follow no replay');
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'labelings', automatic: 'none', label: 'A', tip: 't', group: 'essentials', default: null }] }), { code: 'option-automatic-labelings' });
   // A pseudotime: any numeric field by its key, stored or computed, or Automatic.
   for (const value of [null, 'dpt_pseudotime', 'latent_time']) assert.equal(refuse('time', value), null, String(value));
-  assert.match(refuse('time', ''), /^Pseudotime must be a numeric field \(an obs key\), or left to Automatic$/);
-  assert.equal(refuse('time', 'leiden', { pseudotimeRefusal: key => `${key} is not numeric` }), 'Pseudotime: leiden is not numeric');
+  refusedBy('time', '');
+  refusedForData('time', 'leiden', { pseudotimeRefusal: key => `${key} is not numeric` }, 'leiden is not numeric');
   // An embedding: an obsm key of 2 or 3 columns, stored or computed, or Automatic (the one the view in focus shows).
   for (const value of [null, 'X_umap', 'X_umap_3d']) assert.equal(refuse('basis', value), null, String(value));
-  assert.ok(refuse('basis', '')?.startsWith('Embedding '), 'an empty embedding is refused, in its option\'s name');
-  assert.equal(refuse('basis', 'X_pca', { embeddingRefusal: key => `${key} has 50 columns` }), 'Embedding: X_pca has 50 columns');
+  refusedBy('basis', '');
+  refusedForData('basis', 'X_pca', { embeddingRefusal: key => `${key} has 50 columns` }, 'X_pca has 50 columns');
   assert.equal(refuse('mask', 'highly_variable', { genesRefusal: () => null }), null);
   for (const value of ['obs/total_counts', 'obs/rna:total_counts', 'rna:var/highly_variable', 'raw.var/highly_variable']) assert.equal(refuse('metrics', value), null, value);
-  for (const value of ['total_counts', 'cells/x', 'var/']) assert.match(refuse('metrics', value), /Metrics must be a computed result as slot\/key/, value);
-  assert.equal(refuse('metrics', 'obs/x', { resultRefusal: name => `no result ${name}` }), 'Metrics: no result obs/x');
-  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'labeling', label: 'A', tip: 't', group: 'essentials', default: null }] }), /automatic says what a labeling left to Automatic is/);
-  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'genes', automatic: 'sample', label: 'A', tip: 't', group: 'essentials', default: null }] }), /automatic says what a labeling, an embedding or a matrix left to Automatic is, on those only/);
+  for (const value of ['total_counts', 'cells/x', 'var/']) refusedBy('metrics', value);
+  refusedForData('metrics', 'obs/x', { resultRefusal: name => `no result ${name}` }, 'no result obs/x');
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'labeling', label: 'A', tip: 't', group: 'essentials', default: null }] }), { code: 'option-automatic-labeling' });
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'genes', automatic: 'sample', label: 'A', tip: 't', group: 'essentials', default: null }] }), { code: 'option-automatic-kind' });
   // A choice the data rules out stays a choice, refused with its reason; with no data nothing rules it out.
   assert.equal(refuse('flavor', 'counted'), null);
   assert.equal(refuse('flavor', 'counted', { holdsCounts: true }), null);
-  assert.equal(refuse('flavor', 'counted', { holdsCounts: false }), 'Flavor: needs counts');
+  refusedForData('flavor', 'counted', { holdsCounts: false }, 'needs counts');
   assert.equal(refuse('flavor', 'auto', { holdsCounts: false }), null);
   // A choice that needs counts, against the matrix the form's context says a record reads (`candidates.js`
   // `matrixRead`, what the run's plan reads): ruled out exactly where the run's resolve refuses it. Automatic reads a
@@ -211,9 +234,9 @@ test('the option kinds of a computation: the values each takes, how each reads, 
   assert.deepEqual(matrixRead(datasets[1][1], null), { key: 'layer:counts', counts: true });
   assert.deepEqual(matrixRead({ getMappingGroupChoices: () => null, getDataMapping: () => ({ expression: 'X' }) }, null), { key: 'X', counts: null }, 'a dataset that lists no matrices says nothing of their counts');
   assert.deepEqual(matrixRead(datasets[1][1], null, 'mapped'), { key: 'X', counts: false }, 'a matrix whose Automatic is the mapped one reads it beside a layer of counts');
-  assert.equal(refuse('families', ['mt', 'odd'], {}), 'Families: this dataset names no gene so');
+  refusedForData('families', ['mt', 'odd'], {}, 'this dataset names no gene so');
   assert.equal(refuse('families', ['mt'], {}), null);
-  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'select', label: 'A', tip: 't', group: 'essentials', default: 'b', choices: [{ value: 'b', label: 'B', unusable: 'no' }] }] }), /unusable is a function of the context/);
+  assert.throws(() => defineOptions({ id: 'x', groups: [], options: [{ key: 'a', kind: 'select', label: 'A', tip: 't', group: 'essentials', default: 'b', choices: [{ value: 'b', label: 'B', unusable: 'no' }] }] }), { code: 'option-choice-unusable' });
 
   const said = key => describeValue(options.entry(key), options.defaults()[key]);
   assert.deepEqual(['cells', 'rep', 'graph', 'columns', 'name', 'matrix', 'groupby', 'batch', 'mask', 'metrics', 'time'].map(said), ['All open cells', 'Automatic', 'Automatic', 'None', 'None', 'Automatic', 'Automatic', 'None', 'Automatic', 'Automatic', 'Automatic']);
@@ -274,53 +297,53 @@ test('a method is declared whole or refused by name, and the structures it may w
   const refining = { ...spec, options: [...spec.options, refine], inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'every cell' }] };
   assert.equal(defineMethod(refining).inputs[1].none, 'every cell');
   assert.equal(defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to' }] }).inputs[1].none, 'found by the method');
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], none: 'no graph' }] }), /an input of kind graph always reads something/);
-  assert.throws(() => defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'Every cell' }] }), /starting in lower case/);
+  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], none: 'no graph' }] }), { code: 'input-none-always-reads' });
+  assert.throws(() => defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: 'Every cell' }] }), { code: 'input-none-lower-case' });
   // One that cannot read nothing says so (none: null) where it is found or named, never where something makes it.
   assert.equal(defineMethod({ ...refining, inputs: [...spec.inputs, { role: 'restrict', kind: 'categories', option: 'restrict_to', none: null }] }).inputs[1].none, null);
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], none: null }] }), /an input of kind graph always reads something/);
+  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], none: null }] }), { code: 'input-none-always-reads' });
   const made = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: [] } };
   const grouped = { ...spec, options: [...spec.options, { key: 'groupby', kind: 'labeling', automatic: 'cluster', label: 'Groups', default: null, scanpy: 'groupby', help: 'The groups.' }] };
   assert.equal(defineMethod({ ...grouped, inputs: [...spec.inputs, made] }).inputs[1].none, 'every cell together');
-  assert.throws(() => defineMethod({ ...grouped, inputs: [...spec.inputs, { ...made, none: null }] }), /reads one always \(none: null\) only where/);
+  assert.throws(() => defineMethod({ ...grouped, inputs: [...spec.inputs, { ...made, none: null }] }), { code: 'input-none-null' });
   // A labeling that carries the categories of a field it read names an input of a field; nothing else carries them.
   assert.equal(defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'restrict' }] }).outputs[0].carries, 'restrict');
-  assert.throws(() => defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'graph' }] }), /carries the categories of the field its input 'graph' read, which is no input of it that names a categorical field/);
-  assert.throws(() => defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], structure: 'obs.numbers', carries: 'restrict' }] }), /only as a labeling of the cells/);
+  assert.throws(() => defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], carries: 'graph' }] }), { code: 'output-carries-input' });
+  assert.throws(() => defineMethod({ ...refining, outputs: [{ ...spec.outputs[0], structure: 'obs.numbers', carries: 'restrict' }] }), { code: 'output-carries-labeling' });
   // A graph input may read the graph's distances where it has them; no other kind has distances.
   assert.equal(defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], distances: true }] }).inputs[0].distances, true);
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], distances: 'yes' }] }), /distances: true\) only as an input of kind graph/);
+  assert.throws(() => defineMethod({ ...spec, inputs: [{ ...spec.inputs[0], distances: 'yes' }] }), { code: 'input-distances' });
   // A second embedding that may be none, left to the other dimension of the first: read after the first, which always
   // reads one; its none is the kind's words.
   const layout = { key: 'basis', kind: 'embedding', label: 'Layout', default: null, scanpy: null, help: 'The layout.' };
   const second = { key: 'basis2', kind: 'embedding', label: 'Second layout', default: false, scanpy: null, help: 'A second.', explicitNone: { label: 'None', means: 'one layout' }, automatic: { otherDimensionOf: 'basis' } };
   const layouts = { ...spec, options: [...spec.options, layout, second], inputs: [...spec.inputs, { role: 'embedding', kind: 'embedding', option: 'basis' }, { role: 'compared', kind: 'embedding', option: 'basis2' }] };
   assert.equal(defineMethod(layouts).inputs[2].none, 'none');
-  assert.throws(() => defineMethod({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2]] }), /names no embedding input declared before it that always reads one/);
-  assert.throws(() => defineMethod({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2], layouts.inputs[1]] }), /names no embedding input declared before it that always reads one/);
-  assert.throws(() => defineMethod({ ...layouts, options: [...spec.options, { ...layout, explicitNone: second.explicitNone }, second] }), /names no embedding input declared before it that always reads one/);
+  assert.throws(() => defineMethod({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2]] }), { code: 'input-other-dimension' });
+  assert.throws(() => defineMethod({ ...layouts, inputs: [...spec.inputs, layouts.inputs[2], layouts.inputs[1]] }), { code: 'input-other-dimension' });
+  assert.throws(() => defineMethod({ ...layouts, options: [...spec.options, { ...layout, explicitNone: second.explicitNone }, second] }), { code: 'input-other-dimension' });
   assert.equal(method.options.entry('key_added').scanpy, 'key_added', 'a name scanpy takes as key_added');
-  assert.throws(() => defineMethod({ ...spec, family: 'other' }), /Method 'example': its family is one of/);
-  assert.throws(() => defineMethod({ ...spec, options: [...spec.options, { key: 'cells', kind: 'cells', label: 'Cells', default: 'all', scanpy: null, help: 'x' }] }), /every method has the option 'cells'/);
-  assert.throws(() => defineMethod({ ...spec, outputs: [{ role: 'labels', structure: 'obs.unknown', final: true }] }), /structure 'obs.unknown', which app\/compute\/structures.js does not list/);
+  assert.throws(() => defineMethod({ ...spec, family: 'other' }), { code: 'method-family' });
+  assert.throws(() => defineMethod({ ...spec, options: [...spec.options, { key: 'cells', kind: 'cells', label: 'Cells', default: 'all', scanpy: null, help: 'x' }] }), { code: 'option-shared-declared' });
+  assert.throws(() => defineMethod({ ...spec, outputs: [{ role: 'labels', structure: 'obs.unknown', final: true }] }), { code: 'output-structure' });
   // A pseudotime's lineages are the columns of a data frame of the cells the method writes once.
-  assert.throws(() => defineMethod({ ...spec, outputs: [{ role: 'labels', structure: 'obs.labels', final: true, lineages: 'labels' }] }), /has its lineages in the columns of 'labels', which is no data frame of the cells/);
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ role: 'graph', kind: 'graph', option: 'missing' }] }), /named by the option 'missing', which the method does not have/);
-  assert.throws(() => defineMethod({ ...spec, inputs: [{ role: 'rep', kind: 'latent', option: 'graph' }] }), /is a latent, named by an option of kind latent, and its option 'graph' is a graph/);
-  assert.throws(() => defineMethod({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({}) } }), /gives no key for its output 'labels'/);
-  assert.throws(() => defineMethod({ ...spec, name: { base: () => 'example', keys: base => ({ labels: base }) } }), /name is of the form 'named'/);
+  assert.throws(() => defineMethod({ ...spec, outputs: [{ role: 'labels', structure: 'obs.labels', final: true, lineages: 'labels' }] }), { code: 'output-lineages-frame' });
+  assert.throws(() => defineMethod({ ...spec, inputs: [{ role: 'graph', kind: 'graph', option: 'missing' }] }), { code: 'input-option-missing' });
+  assert.throws(() => defineMethod({ ...spec, inputs: [{ role: 'rep', kind: 'latent', option: 'graph' }] }), { code: 'input-option-kind' });
+  assert.throws(() => defineMethod({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({}) } }), { code: 'name-keys-output-key' });
+  assert.throws(() => defineMethod({ ...spec, name: { base: () => 'example', keys: base => ({ labels: base }) } }), { code: 'name-form' });
   // A key that does not follow from the name would leave numbering no free key to find.
-  assert.throws(() => defineMethod({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({ labels: 'fixed' }) } }), /name.keys gives 'fixed' to its output 'labels' for every name/);
-  assert.throws(() => defineMethod({ ...spec, diagnostics: () => [] }), /diagnostics lists the plots its details draw/);
-  assert.throws(() => defineMethod({ ...spec, notes: [] }), /notes is a function/);
-  assert.throws(() => defineMethod({ ...spec, cite: [{ text: 'A paper.', doi: 'none' }] }), /cite lists what to cite/);
-  assert.throws(() => defineMethod({ ...spec, extra: 1 }), /unknown part 'extra'/);
+  assert.throws(() => defineMethod({ ...spec, name: { form: 'named', base: () => 'example', keys: () => ({ labels: 'fixed' }) } }), { code: 'name-keys-follow-name' });
+  assert.throws(() => defineMethod({ ...spec, diagnostics: () => [] }), { code: 'diagnostics-list' });
+  assert.throws(() => defineMethod({ ...spec, notes: [] }), { code: 'method-functions' });
+  assert.throws(() => defineMethod({ ...spec, cite: [{ text: 'A paper.', doi: 'none' }] }), { code: 'cite-list' });
+  assert.throws(() => defineMethod({ ...spec, extra: 1 }), { code: 'method-unknown-part' });
   // What a kernel answers is held to what the method declares.
-  assert.throws(() => summaryOf(method, { resolved: { params: {} }, shape: {}, summaries: [{ cells: 0 }, { vertices: 3, edgeless: 0, clusters0: 1, quality0: 0 }], about: { labels: { sizes: [3] } } }), /gives the summary number 'clusters', which its summary does not list/);
-  assert.throws(() => elementsOf({ ...method, kernel: { elements: () => ({}) } }, { resolved: { params: {} }, keys: { labels: 'example' } }), /says nothing of what the output 'labels' holds/);
+  assert.throws(() => summaryOf(method, { resolved: { params: {} }, shape: {}, summaries: [{ cells: 0 }, { vertices: 3, edgeless: 0, clusters0: 1, quality0: 0 }], about: { labels: { sizes: [3] } } }), { code: 'summary-number-unlisted' });
+  assert.throws(() => elementsOf({ ...method, kernel: { elements: () => ({}) } }, { resolved: { params: {} }, keys: { labels: 'example' } }), { code: 'kernel-output-held' });
 
   for (const method of METHODS) for (const output of method.outputs) assert.equal(output.slot, STRUCTURES[output.structure].slot);
-  assert.deepEqual(Object.keys(JSON.parse(structuresJson()).structures), Object.keys(STRUCTURES));
+  assert.deepEqual(Object.keys(structuresDocument().structures), Object.keys(STRUCTURES));
 });
 
 /** A planted method of one option, `scale`, whose step a test records and replays: `version` and `upgrade` as given. */
@@ -385,9 +408,9 @@ test('a method\'s action carries its version and the upgrader of each earlier on
   assert.equal(Object.hasOwn(ranSecond[0], 'scale'), false);
   assert.equal(b.history.active.steps.get(replayed.report[0].step).v, 2, 'and is recorded at the version now');
   // The catalog's rule on versions is the one that holds: an upgrader for each earlier version, no more.
-  assert.throws(() => methodAction(plantedScale({ version: 2 })), /upgrade must hold exactly one function for each of versions 1/);
-  assert.throws(() => plantedScale({ version: 0 }), /version is the version of its action's parameters, a whole number from 1/);
-  assert.throws(() => plantedScale({ upgrade: { 1: 'no' } }), /upgrade maps each earlier version/);
+  assert.throws(() => methodAction(plantedScale({ version: 2 })), { code: 'action-upgrade-versions' });
+  assert.throws(() => plantedScale({ version: 0 }), { code: 'version' });
+  assert.throws(() => plantedScale({ upgrade: { 1: 'no' } }), { code: 'upgrade' });
 
   // Every method's step changes what every computation changes; a PAGA shown as the overlay changes its settings too.
   const touches = getActionCatalog().get('compute.leiden').touches;
@@ -400,7 +423,7 @@ test('a method\'s action carries its version and the upgrader of each earlier on
     name: { form: 'named', base: () => 'example', keys: base => ({ labels: base, paga: `${base}_paga` }) },
   };
   // A graph of groups is by the categories of the labeling its result read: its method reads exactly one.
-  assert.throws(() => plantedScale(abstraction), /output 'paga' is by the categories of the labeling its result reads, so the method reads exactly one labeling/);
+  assert.throws(() => plantedScale(abstraction), { code: 'output-by-labeling-one' });
   const grouped = plantedScale({
     ...abstraction,
     options: [
@@ -414,7 +437,7 @@ test('a method\'s action carries its version and the upgrader of each earlier on
   const holds = { ...grouped, kernel: { ...grouped.kernel, elements: () => ({ labels: { column: {} }, paga: { value: { groups: 'leiden' } } }) } };
   const ran = { resolved: { params: {} }, keys: { labels: 'example', paga: 'example_paga' }, inputs: { groups: { key: 'leiden' } }, filled: { groups: { codes: { categories: ['0', '1', '2'] } } } };
   assert.deepEqual(elementsOf(holds, ran).map(element => element.labeling ?? null), [null, { key: 'leiden', categories: ['0', '1', '2'] }]);
-  assert.throws(() => elementsOf(holds, { ...ran, filled: {} }), /by the categories of the labeling its input 'groups' read, and the run read none/);
+  assert.throws(() => elementsOf(holds, { ...ran, filled: {} }), { code: 'result-labeling-read' });
 });
 
 test('a method that reads a reference names it by the reference options and its inputs of it by source; its action asks before an unseen link and a download; one declared otherwise is refused by name', () => {
@@ -431,15 +454,17 @@ test('a method that reads a reference names it by the reference options and its 
   const params = action.params.properties;
   assert.deepEqual(params.reference.type, ['string', 'null']);
   assert.deepEqual(params.reference_kind.enum, getActionCatalog().get('dataset.open').params.properties.kind.enum);
-  assert.equal(params.reference_labels['x-array'], undefined, 'an array of the reference is no array of the dataset a replay maps');
+  for (const schema of [params.reference_labels, params.reference_labels.items]) {
+    assert.equal(schema['x-array'], undefined, 'an array of the reference is no array of the dataset a replay maps');
+  }
   const refused = (change, words) => assert.throws(() => defineMethod({ ...spec, ...change }), words);
   const input = (role, part) => ({ inputs: spec.inputs.map(each => (each.role === role ? { ...each, ...part } : each)) });
-  refused(input('matrix', { source: 'open' }), /input 'matrix' is read of the reference \(source: 'reference'\), or says nothing of it/);
-  refused({ inputs: [...spec.inputs, { role: 'cells_of', kind: 'categories', option: 'cells_of', source: 'reference' }] }, /input 'cells_of' is read of the reference, which is read for a expression, latent/);
-  refused(input('labels', { source: undefined }), /input 'labels' is read of the dataset open, and its option 'reference_labels' chooses among the arrays of the reference/);
-  refused({ options: spec.options.filter(option => option.key !== 'reference_cells') }, /named by the options of REFERENCE_OPTIONS \(reference, reference_kind, reference_cells, reference_modality\)/);
-  refused({ options: spec.options.filter(option => option.kind !== 'dataset'), inputs: spec.inputs.filter(each => each.source === undefined) }, /its option 'reference_labels' chooses among the arrays of the reference \(source\), and it reads none/);
-  refused(input('reference_matrix', { source: undefined }), /input 'reference_matrix' is named by an option of the method \(option\), or follows another input \(from\): one of the two/);
+  refused(input('matrix', { source: 'open' }), { code: 'input-source' });
+  refused({ inputs: [...spec.inputs, { role: 'cells_of', kind: 'categories', option: 'cells_of', source: 'reference' }] }, { code: 'input-reference-kind' });
+  refused(input('labels', { source: undefined }), { code: 'input-source-arrays' });
+  refused({ options: spec.options.filter(option => option.key !== 'reference_cells') }, { code: 'reference-options' });
+  refused({ options: spec.options.filter(option => option.kind !== 'dataset'), inputs: spec.inputs.filter(each => each.source === undefined) }, { code: 'reference-option-arrays' });
+  refused(input('reference_matrix', { source: undefined }), { code: 'input-option-or-from' });
 });
 
 test('a method\'s vocabulary: inputs of every kind, outputs by its options, a set of fixed keys, lists, plots and what it stands for', () => {
@@ -452,7 +477,16 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
     ['matrix', 'expression', null], ['groups', 'labeling', 'obs'], ['genes', 'genes', 'var'], ['families', 'families', 'var'], ['metrics', 'result', null],
     ['root', 'cell', 'obs'], ['states', 'categories', 'obs'], ['time', 'pseudotime', 'obs'], ['signature', 'geneList', 'var'],
   ]);
-  assert.deepEqual(Object.keys(INPUT_KINDS), ['latent', 'embedding', 'graph', 'labeling', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'geneList', 'expression', 'result']);
+  assert.deepEqual(Object.keys(INPUT_KINDS), ['latent', 'embedding', 'graph', 'labeling', 'labelings', 'cell', 'categories', 'pseudotime', 'genes', 'families', 'geneList', 'expression', 'result']);
+  // A list of labelings is read as its labelings: each instance role a labeling of its own, named by the list's option
+  // and of its dataset, in the list's order; a role of no list, or past no place, is no input.
+  const ingest = methodOf('ingest');
+  const second = inputOfRole(ingest, 'labels.1');
+  assert.deepEqual([second.role, second.kind, second.option, second.source, second.family, second.at, second.slot], ['labels.1', 'labeling', 'labels', 'reference', 'labels', 1, 'obs']);
+  assert.equal(inputOfRole(ingest, 'labels.1'), second, 'one input an instance, made once');
+  for (const role of ['labels.x', 'labels.01', 'embedding.0', 'nowhere']) assert.equal(inputOfRole(ingest, role), undefined, role);
+  assert.deepEqual(inputsAt(ingest, ['embedding', 'labels.1', 'matrix', 'labels.0']).map(input => input.role), ['matrix', 'reference_matrix', 'basis', 'labels.0', 'labels.1', 'embedding']);
+  assert.deepEqual(inputsAt(ingest, ['matrix']).map(input => input.role), ['matrix', 'reference_matrix', 'basis', 'embedding'], 'no labeling carried, none read');
   // A root and terminal states name their field inside the option's value; each is read as that field's codes.
   assert.deepEqual(Object.entries(INPUT_KINDS).filter(([, kind]) => kind.key !== undefined).map(([id, kind]) => [id, kind.slot, kind.key]), [['cell', 'obs', 'field'], ['categories', 'obs', 'field']]);
   const metrics = method.inputs.find(input => input.role === 'metrics');
@@ -460,16 +494,16 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.equal(method.inputs[2].orAll, true);
   const without = role => EXAMPLE_SPEC.inputs.filter(input => input.role !== role);
   const refused = (change, words) => assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, ...change }), words);
-  refused({ inputs: [...without('metrics'), { role: 'metrics', kind: 'result', option: 'metrics', of: 'leiden' }] }, /exactly when it is of kind result/);
-  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', of: 'leiden', reads: () => ({}) }] }, /exactly when it is of kind result/);
-  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', orAll: true }] }, /only as an input of kind genes/);
-  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', distances: true }] }, /only as an input of kind graph/);
-  refused({ inputs: [...without('matrix'), { role: 'matrix', kind: 'expression', option: 'matrix', makes: { method: 'pca', output: 'latent', pass: [] } }] }, /which no method makes/);
+  refused({ inputs: [...without('metrics'), { role: 'metrics', kind: 'result', option: 'metrics', of: 'leiden' }] }, { code: 'input-result-of' });
+  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', of: 'leiden', reads: () => ({}) }] }, { code: 'input-result-of' });
+  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', orAll: true }] }, { code: 'input-or-all' });
+  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', distances: true }] }, { code: 'input-distances' });
+  refused({ inputs: [...without('matrix'), { role: 'matrix', kind: 'expression', option: 'matrix', makes: { method: 'pca', output: 'latent', pass: [] } }] }, { code: 'input-makes-kind' });
   // A maker's options set from the method's (a t-SNE's own neighbors) are a function, of a graph's maker alone.
   const setting = sets => ({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], sets } }] });
-  refused(setting(() => ({ resolution: 2 })), /only a graph input does/);
-  refused(setting({ resolution: 2 }), /only a graph input does/);
-  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], given: 1 } }] }, /makes it as \{ method, output, pass, sets\? \}/);
+  refused(setting(() => ({ resolution: 2 })), { code: 'input-makes-sets' });
+  refused(setting({ resolution: 2 }), { code: 'input-makes-sets' });
+  refused({ inputs: [...without('groups'), { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'], given: 1 } }] }, { code: 'input-makes-shape' });
   const own = methodOf('tsne').inputs.find(input => input.kind === 'graph').makes;
   assert.deepEqual(own.sets({ perplexity: 30 }, 10_000), { n_neighbors: 91, key_added: 'tsne_neighbors' });
   // A root, terminal states and a pseudotime are fields of the cells, each named by an option of its own kind; clusters
@@ -479,24 +513,24 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
     ['root', 'root', null], ['states', 'terminal_states', null], ['time', 'pseudotime', null], ['signature', 'signature', null],
   ]);
   // A gene list is one gene set an option holds, read with the matrix whose gene names it is matched to.
-  refused({ inputs: [...without('signature'), { role: 'signature', kind: 'geneList', option: 'signature', makes: { method: 'leiden', output: 'labels', pass: [] } }] }, /which no method makes/);
-  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'signature' ? { ...option, single: undefined, automatic: undefined, default: [] } : option)) }, /a gene list, named by an option of one gene set/);
-  refused({ inputs: without('matrix'), options: EXAMPLE_SPEC.options.filter(option => option.key !== 'matrix') }, /reads a gene list, which is matched to the gene names of the matrix it reads/);
+  refused({ inputs: [...without('signature'), { role: 'signature', kind: 'geneList', option: 'signature', makes: { method: 'leiden', output: 'labels', pass: [] } }] }, { code: 'input-makes-kind' });
+  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'signature' ? { ...option, single: undefined, automatic: undefined, default: [] } : option)) }, { code: 'input-gene-list-single' });
+  refused({ inputs: without('matrix'), options: EXAMPLE_SPEC.options.filter(option => option.key !== 'matrix') }, { code: 'gene-list-matrix' });
   const grouped = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'] } };
   assert.deepEqual(defineMethod({ ...EXAMPLE_SPEC, inputs: [...without('groups'), grouped] }).inputs.at(-1).makes, grouped.makes);
   const replaced = (inputs, words) => refused({ inputs: [...EXAMPLE_SPEC.inputs.filter(input => !inputs.some(other => other.role === input.role)), ...inputs] }, words);
   for (const [role, kind, option] of [['root', 'cell', 'root'], ['states', 'categories', 'terminal_states'], ['time', 'pseudotime', 'pseudotime']]) {
-    replaced([{ role, kind, option, makes: { method: 'leiden', output: 'labels', pass: [] } }], new RegExp(`input '${role}' is a ${kind}, which no method makes`));
+    replaced([{ role, kind, option, makes: { method: 'leiden', output: 'labels', pass: [] } }], { code: 'input-makes-kind' });
   }
-  replaced([{ role: 'root', kind: 'cell', option: 'terminal_states' }], /input 'root' is a cell, named by an option of kind cell, and its option 'terminal_states' is a categories/);
-  replaced([{ role: 'time', kind: 'pseudotime', option: 'groupby' }], /input 'time' is a pseudotime, named by an option of kind pseudotime, and its option 'groupby' is a labeling/);
-  refused({ inputs: [...without('metrics'), { ...EXAMPLE_SPEC.inputs.find(input => input.role === 'metrics'), makes: { method: 'neighbors', output: 'connectivities', pass: [] } }] }, /reads a result of 'leiden', so that is what makes it/);
-  refused({ inputs: [...without('genes'), { role: 'genes', kind: 'genes', option: 'groupby' }] }, /is a genes, named by an option of kind genes, and its option 'groupby' is a labeling/);
-  refused({ inputs: [...EXAMPLE_SPEC.inputs, { role: 'rep', kind: 'labeling', from: 'groups' }] }, /the one input that does is the latent space a graph was made from/);
+  replaced([{ role: 'root', kind: 'cell', option: 'terminal_states' }], { code: 'input-option-kind' });
+  replaced([{ role: 'time', kind: 'pseudotime', option: 'groupby' }], { code: 'input-option-kind' });
+  refused({ inputs: [...without('metrics'), { ...EXAMPLE_SPEC.inputs.find(input => input.role === 'metrics'), makes: { method: 'neighbors', output: 'connectivities', pass: [] } }] }, { code: 'input-makes-result-of' });
+  refused({ inputs: [...without('genes'), { role: 'genes', kind: 'genes', option: 'groupby' }] }, { code: 'input-option-kind' });
+  refused({ inputs: [...EXAMPLE_SPEC.inputs, { role: 'rep', kind: 'labeling', from: 'groups' }] }, { code: 'input-follows-latent' });
   const many = Array.from({ length: 9 }, (_, at) => ({ value: `f${at}`, label: `F ${at}` }));
-  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'qc_vars' ? { ...option, choices: many, default: [] } : option)) }, /reads at most 8 gene families/);
+  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'qc_vars' ? { ...option, choices: many, default: [] } : option)) }, { code: 'input-families-most' });
   // A family is found by its pattern, named by scanpy's key: a choice with no pattern is refused where the method is defined, not when it is run.
-  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'qc_vars' ? { ...option, choices: [...option.choices, { value: 'odd', label: 'Odd' }] } : option)) }, /offers odd, which none is/);
+  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'qc_vars' ? { ...option, choices: [...option.choices, { value: 'odd', label: 'Odd' }] } : option)) }, { code: 'input-families-offered' });
 
   // Outputs: the superset is every output any recipe writes whose role the declaration fixes; a recipe writes the ones its
   // options say, a family of a flags option in the choices' order, a family over a list its recipe resolves in the list's
@@ -512,17 +546,17 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.deepEqual(supersetOf(method, paper).map(output => output.role), ['pct.20', 'pct.50', 'embedding', 'extra', 'sizes', 'trend.0', 'trend.1'], 'the recipe\'s superset holds its list\'s instances');
   assert.deepEqual(outputsOf(method, { ...paper, lineages: [] }).filter(output => output.family === 'trend'), [], 'an empty list, no instance');
   for (const lineages of [null, ['Alpha', 'Alpha'], ['Alpha', ''], [1]]) {
-    assert.throws(() => outputsOf(method, { ...paper, lineages }), /written for each value of the list 'lineages', and the recipe holds .* not distinct names/, JSON.stringify(lineages));
+    assert.throws(() => outputsOf(method, { ...paper, lineages }), { code: 'output-each-values-distinct' }, JSON.stringify(lineages));
   }
   assert.deepEqual(outputsOf(method, recipe({ ...defaults, percent_top: [] })).map(output => output.role), ['embedding'], 'no value, no instance');
-  assert.throws(() => outputsOf(method, { ...defaults, percent_top: null }), /written for each value of 'percent_top', and the recipe holds null/);
-  refused({ outputs: [{ role: 'pct', structure: 'obs.labels', final: true, each: 'flavor' }, EXAMPLE_SPEC.outputs[1]] }, /names 'flavor', which is no flags option/);
-  refused({ outputs: [EXAMPLE_SPEC.outputs[1], { role: 'extra', structure: 'uns.record', final: true, when: () => true }] }, /says when it is written in a clause \(writtenWhen\)/);
-  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'percent_top' ? { ...option, choices: [{ value: 'Top 20', label: 'Top 20' }] } : option)) }, /whose choice 'Top 20' is no end of a role/);
+  assert.throws(() => outputsOf(method, { ...defaults, percent_top: null }), { code: 'output-each-values' });
+  refused({ outputs: [{ role: 'pct', structure: 'obs.labels', final: true, each: 'flavor' }, EXAMPLE_SPEC.outputs[1]] }, { code: 'flags-option-named' });
+  refused({ outputs: [EXAMPLE_SPEC.outputs[1], { role: 'extra', structure: 'uns.record', final: true, when: () => true }] }, { code: 'output-written-when' });
+  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'percent_top' ? { ...option, choices: [{ value: 'Top 20', label: 'Top 20' }] } : option)) }, { code: 'output-each-choice' });
   const withTrend = trend => ({ outputs: EXAMPLE_SPEC.outputs.map(output => (output.role === 'trend' ? { ...output, ...trend } : output)) });
-  refused(withTrend({ each: { list: 'nowhere' } }), /of a list its recipe resolves \(each: \{list: '<option or recorded value>'\}\), not \{"list":"nowhere"\}/);
-  refused(withTrend({ each: { list: 'lineages', more: 1 } }), /of a list its recipe resolves/);
-  refused(withTrend({ each: { list: 'percent_top' } }), /a flags option of fixed choices: say it as each: 'percent_top'/);
+  refused(withTrend({ each: { list: 'nowhere' } }), { code: 'output-each-shape' });
+  refused(withTrend({ each: { list: 'lineages', more: 1 } }), { code: 'output-each-shape' });
+  refused(withTrend({ each: { list: 'percent_top' } }), { code: 'output-each-flags' });
   assert.doesNotThrow(() => defineMethod({ ...EXAMPLE_SPEC, ...withTrend({ each: { list: 'groupby' } }) }), 'a list may be an option its kernel resolves');
 
   // A set of fixed keys: a number or a given name is a suffix every key takes, so the set moves as one.
@@ -537,35 +571,43 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.deepEqual(keysAt(method, { params: recipe(defaults), number: 2 }).written, { 'pct.20': 'pct_top_20_2', embedding: 'X_example_2' });
   assert.deepEqual(keysAt(method, { params: { ...recipe(defaults), key_added: 'raw' }, number: 3 }).written, { 'pct.20': 'pct_top_20_raw_3', embedding: 'X_example_raw_3' });
   assert.equal(method.options.entry('key_added').scanpy, null, 'scanpy has no argument for a suffix of fixed keys');
-  assert.throws(() => keysAt(method, { params: defaults, number: 0 }), /a whole number from 1/);
+  assert.throws(() => keysAt(method, { params: defaults, number: 0 }), { code: 'result-number' });
   const setKeys = keys => ({ name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, ...keys } } });
-  refused(setKeys({ pct: 'pct' }), /name.keys gives its output 'pct' a function of the value it is written for/);
-  refused(setKeys({ trend: 'trend' }), /name.keys gives its output 'trend' a function of the value it is written for/);
-  refused(setKeys({ sizes: { from: 'sizes' } }), /name.keys gives its output 'sizes' its key, \{from: params => key\}, or \{follows: role, ending\}/);
-  // A key that follows another's follows an output written with it, which follows none.
-  refused(setKeys({ sizes: { follows: 'absent', ending: '_x' } }), /name.keys gives its output 'sizes' its key/);
-  refused(setKeys({ sizes: { from: () => 'x', more: 1 } }), /its key, \{from: params => key\}, or \{follows: role, ending\}/);
-  refused(setKeys({ embedding: 'same', extra: 'same', more: 'x' }), /names 'more', which is no output of it/);
-  refused(setKeys({ pct: () => 'one' }), /'pct.20' and 'pct.50' are both written as obs\['one'\]/);
+  refused(setKeys({ pct: 'pct' }), { code: 'name-keys-output' });
+  refused(setKeys({ trend: 'trend' }), { code: 'name-keys-output' });
+  refused(setKeys({ sizes: { from: 'sizes' } }), { code: 'name-keys-output' });
+  // A key that follows another's follows an output written with it, which follows none; a family follows the family
+  // written for the same values, instance by instance (each labeling carried, its confidence beside it).
+  refused(setKeys({ sizes: { follows: 'absent', ending: '_x' } }), { code: 'name-keys-output' });
+  refused(setKeys({ trend: { follows: 'pct', ending: '_x' } }), { code: 'name-keys-output' });
+  const carried = { ...methodOf('ingest').options.defaults(), labels: ['cell_type', 'cell_type_coarse'], embedding: false };
+  assert.deepEqual(keysAt(methodOf('ingest'), { params: carried, number: 2 }).written, {
+    'labels.0': 'cell_type_2', 'labels.1': 'cell_type_coarse_2', 'confidence.0': 'cell_type_2_confidence', 'confidence.1': 'cell_type_coarse_2_confidence',
+    projection: 'X_pca_2', record: 'ingest_2',
+  });
+  assert.deepEqual(keysAt(methodOf('ingest'), { params: { ...carried, labels: [] } }).written, { projection: 'X_pca', record: 'ingest' }, 'no labeling carried, none written');
+  refused(setKeys({ sizes: { from: () => 'x', more: 1 } }), { code: 'name-keys-output' });
+  refused(setKeys({ embedding: 'same', extra: 'same', more: 'x' }), { code: 'name-keys-unknown-output' });
+  refused(setKeys({ pct: () => 'one' }), { code: 'output-keys-distinct' });
   // Each value of a list gets a key of its own: two planted values must give two keys.
-  refused(setKeys({ trend: () => 'trend' }), /'trend.0' and 'trend.1' are both written as varm\['trend'\]/);
+  refused(setKeys({ trend: () => 'trend' }), { code: 'output-keys-distinct' });
   // A key from the options is probed over the parameter grid: one that lands on another output's key at some point is refused there.
-  refused(setKeys({ sizes: { from: params => (params.flavor === 'stored' ? 'example' : 'sizes') } }), /'extra' and 'sizes' are both written as uns\['example'\] for the number 1 at \{.*"flavor":"stored"/);
-  refused({ name: { form: 'named', base: () => 'example', keys: base => ({ pct: base, embedding: base, extra: base, sizes: base, trend: base }) } }, /written for each value of an option or a list, which only a set of fixed keys can name/);
+  refused(setKeys({ sizes: { from: params => (params.flavor === 'stored' ? 'example' : 'sizes') } }), { code: 'output-keys-distinct' });
+  refused({ name: { form: 'named', base: () => 'example', keys: base => ({ pct: base, embedding: base, extra: base, sizes: base, trend: base }) } }, { code: 'name-named-each' });
 
   // Summary: a list as long as the recipe says, a number answered only where its options say.
   const made = (summary, params = recipe(defaults)) => summaryOf({ ...method, kernel: { summary: () => summary } }, { resolved: { params }, shape: {}, summaries: [], about: {} });
   assert.deepEqual(made({ cells: 4, shares: [0.5] }), { cells: 4, shares: [0.5] });
   assert.deepEqual(made({ cells: 4, shares: [0.5, 0.25], extra_cells: 2 }, recipe({ ...defaults, percent_top: ['20', '50'], with_extra: true })), { cells: 4, shares: [0.5, 0.25], extra_cells: 2 });
-  assert.throws(() => made({ cells: 4, shares: [0.5, 0.25] }), /gives \[0.5,0.25\] for the summary number 'shares', which is a list of 1 finite numbers/);
-  assert.throws(() => made({ cells: 4, shares: [Number.NaN] }), /which is a list of 1 finite numbers/);
-  assert.throws(() => made({ cells: 4, shares: [0.5], extra_cells: 1 }), /'extra_cells', which this recipe does not answer/);
-  assert.throws(() => made({ cells: 4, shares: [0.5] }, recipe({ ...defaults, with_extra: true })), /gives undefined for the summary number 'extra_cells'/);
-  refused({ summary: [{ key: 'shares', label: 'Shares', type: 'numbers' }] }, /gives length\(params\) exactly when it is a list of numbers/);
-  refused({ summary: [{ key: 'cells', label: 'Cells', type: 'integer', length: () => 1 }] }, /gives length\(params\) exactly when it is a list of numbers/);
+  assert.throws(() => made({ cells: 4, shares: [0.5, 0.25] }), { code: 'summary-number-value' });
+  assert.throws(() => made({ cells: 4, shares: [Number.NaN] }), { code: 'summary-number-value' });
+  assert.throws(() => made({ cells: 4, shares: [0.5], extra_cells: 1 }), { code: 'summary-number-unanswered' });
+  assert.throws(() => made({ cells: 4, shares: [0.5] }, recipe({ ...defaults, with_extra: true })), { code: 'summary-number-value' });
+  refused({ summary: [{ key: 'shares', label: 'Shares', type: 'numbers' }] }, { code: 'summary-length' });
+  refused({ summary: [{ key: 'cells', label: 'Cells', type: 'integer', length: () => 1 }] }, { code: 'summary-length' });
   const schema = anySummarySchema([method, LEIDEN]);
   assert.deepEqual(schema.properties.shares, { type: 'array', items: { type: 'number' } });
-  assert.throws(() => anySummarySchema([method, { id: 'other', summary: [{ key: 'shares', type: 'number' }] }]), /'shares' is a numbers of 'example-set' and a number of 'other'/);
+  assert.throws(() => anySummarySchema([method, { id: 'other', summary: [{ key: 'shares', type: 'number' }] }]), { code: 'summary-number-type' });
   const step = getActionCatalog();
   // Leiden answers a run of one resolution or a ladder: each of its rungs answers its numbers.
   assert.equal(step.get('compute.leiden').result.oneOf[0].required.includes('clusters'), true);
@@ -578,17 +620,17 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
     ['trends', 'histogram', { summary: [], elements: ['trend'], inputs: [], ranked: false, dependants: false, siblings: null }, null],
   ]);
   const plot = (reads, more = {}) => ({ diagnostics: [{ id: 'spread', title: 'Shares by group', plot: 'histogram', reads, ...more }] });
-  refused(plot({ summary: ['gone'] }), /reads summary 'gone', which it does not have/);
-  refused(plot({ elements: ['pct.100'], inputs: ['nothing'] }), /reads output 'pct.100', input 'nothing'/);
-  refused(plot({ elements: ['pct', 'trend.0'] }), /reads output 'pct', output 'trend.0', which it does not have/);
-  refused(plot({ elsewhere: ['x'] }), /reads \{ summary, elements, inputs, ranked, dependants, siblings \}/);
-  refused(plot({ elements: ['pct.20'], dependants: 'yes' }), /dependants: true for the results computed from it/);
+  refused(plot({ summary: ['gone'] }), { code: 'diagnostic-reads-missing' });
+  refused(plot({ elements: ['pct.100'], inputs: ['nothing'] }), { code: 'diagnostic-reads-missing' });
+  refused(plot({ elements: ['pct', 'trend.0'] }), { code: 'diagnostic-reads-missing' });
+  refused(plot({ elsewhere: ['x'] }), { code: 'diagnostic-reads-shape' });
+  refused(plot({ elements: ['pct.20'], dependants: 'yes' }), { code: 'diagnostic-reads-shape' });
   // The genes a method ranks are read only of a method that ranks them; points say which elements their axes are.
-  refused(plot({ elements: ['pct.20'], ranked: true }), /reads the genes it ranks \(ranked\), and it ranks none/);
-  refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot' }), /draws points, so it says which elements its axes are/);
-  refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot', axes: { x: null, y: 'pct.50' } }), /draws its y axis from 'pct.50', which is none of the elements it reads/);
-  refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot', axes: { x: null, y: 'pct.20', log: ['z'] } }), /names the axes on a log scale/);
-  refused({ diagnostics: [{ id: 'Spread', title: 'Spread', plot: 'histogram', reads: { summary: ['cells'] } }] }, /an id of its own, lowercase words/);
+  refused(plot({ elements: ['pct.20'], ranked: true }), { code: 'diagnostic-reads-ranked' });
+  refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot' }), { code: 'diagnostic-axes-scatter' });
+  refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot', axes: { x: null, y: 'pct.50' } }), { code: 'diagnostic-axis-element' });
+  refused(plot({ elements: ['pct.20'] }, { plot: 'scatterplot', axes: { x: null, y: 'pct.20', log: ['z'] } }), { code: 'diagnostic-axes-log' });
+  refused({ diagnostics: [{ id: 'Spread', title: 'Spread', plot: 'histogram', reads: { summary: ['cells'] } }] }, { code: 'diagnostic-id' });
 
   // What it stands for, by flavour; scanpy having none is said by a reference, and a reference is one of three forms.
   assert.deepEqual(referenceOf(method, recipe(defaults)), { package: 'scry', function: 'exampleSelection' });
@@ -596,7 +638,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.equal(referenceWords(method, defaults), 'scry::exampleSelection');
   assert.equal(referenceWords(NEIGHBORS, NEIGHBORS.options.defaults()), 'sc.pp.neighbors');
   assert.match(methodSentence(method), /^An example of every part \(scry::exampleSelection\): obs pct_top/);
-  assert.throws(() => referenceOf({ ...method, reference: () => ({ package: 'scanpy', function: 'nowhere' }) }, defaults), /'nowhere' is no function name of scanpy/);
+  assert.throws(() => referenceOf({ ...method, reference: () => ({ package: 'scanpy', function: 'nowhere' }) }, defaults), { code: 'reference-function-name' });
   // Each package is called in its own language: Python's dotted module path, R's `::`; one no row lists is refused.
   const ofPackage = name => ({ ...method, reference: () => ({ package: name, function: 'utils.run_diffusion_maps' }) });
   assert.equal(referenceWords(ofPackage('palantir'), defaults), 'palantir.utils.run_diffusion_maps');
@@ -607,42 +649,43 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.equal(referenceName(referenceOf(ofPackage('scipy'), defaults)), 'SciPy');
   assert.equal(referenceName(referenceOf(method, defaults)), 'scry');
   assert.equal(referenceName(referenceOf(method, recipe({ ...defaults, flavor: 'paper' }))), 'An example paper');
-  assert.throws(() => referenceOf(ofPackage('nowhere'), defaults), /'nowhere' is no package REFERENCE_PACKAGES lists/);
-  assert.throws(() => referenceOf({ ...method, reference: () => ({ paper: 'no doi', words: 'w', call: 'c' }) }, defaults), /a paper is \{ paper: doi, words, call \}/);
-  refused({ reference: undefined }, /scanpy has no function for it, so its reference says what it stands for/);
+  assert.throws(() => referenceOf(ofPackage('nowhere'), defaults), { code: 'reference-package' });
+  assert.throws(() => referenceOf({ ...method, reference: () => ({ paper: 'no doi', words: 'w', call: 'c' }) }, defaults), { code: 'reference-paper' });
+  refused({ reference: undefined }, { code: 'method-reference-needed' });
   assert.doesNotThrow(() => defineMethod({ ...EXAMPLE_SPEC, scanpy: 'experimental.pp.highly_variable_genes' }));
-  refused({ scanpy: 'experimental.highly_variable_genes' }, /scanpy names the scanpy function it stands for/);
+  refused({ scanpy: 'experimental.highly_variable_genes' }, { code: 'method-scanpy' });
 
   // A row a later step reads is said before it is made: its width, of an array of rows.
-  refused({ kernel: { ...EXAMPLE_SPEC.kernel, widths: undefined } }, /its kernel gives widths\(resolved, shape\)/);
-  refused({ kernel: { ...EXAMPLE_SPEC.kernel, marked: () => ({}) } }, /marked\(resolved, shape\).*exactly when it writes a gene selection/);
-  refused({ ranked: () => ({ flag: 'pct', by: [], order: [] }) }, /it ranks genes \(ranked\), and writes no gene selection to rank/);
+  refused({ kernel: { ...EXAMPLE_SPEC.kernel, widths: undefined } }, { code: 'kernel-widths' });
+  refused({ kernel: { ...EXAMPLE_SPEC.kernel, marked: () => ({}) } }, { code: 'kernel-marked' });
+  refused({ ranked: () => ({ flag: 'pct', by: [], order: [] }) }, { code: 'method-ranked-selection' });
   // A kernel's every part is of its vocabulary, and one sized by what it reads, or laid out again with more room, says
   // so as a run reads it: what is wrong fails where the method is defined, not when a run sizes or is refused.
-  refused({ kernel: { ...EXAMPLE_SPEC.kernel, sizeBy: {} } }, /^TypeError: Method 'example-set': its kernel gives the unknown part 'sizeBy'; a kernel gives programs, .*sizedBy, roomFor/);
-  refused({ kernel: { ...EXAMPLE_SPEC.kernel, roomFor: 42 } }, /^TypeError: Method 'example-set': its kernel gives roomFor\(refusal, shape\) as a function/);
+  refused({ kernel: { ...EXAMPLE_SPEC.kernel, sizeBy: {} } }, { code: 'kernel-unknown-part' });
+  refused({ kernel: { ...EXAMPLE_SPEC.kernel, roomFor: 42 } }, { code: 'kernel-room-for' });
+  // The medians its summary takes are named once each, as reads: the run selects them before the summary.
+  assert.doesNotThrow(() => defineMethod({ ...EXAMPLE_SPEC, kernel: { ...EXAMPLE_SPEC.kernel, medians: Object.freeze(['scores']) } }));
+  for (const medians of [['scores'], Object.freeze([]), Object.freeze(['scores', 'scores']), Object.freeze(['Scores']), 'scores']) {
+    refused({ kernel: { ...EXAMPLE_SPEC.kernel, medians } }, { code: 'kernel-medians' });
+  }
   const layout = EXAMPLE_LAYOUT_SPEC;
-  const sizedBy = sized => assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, ...sized } } }), error => {
-    assert.match(String(error), /^TypeError: Method 'example-layout': its kernel is sized by what it reads as sizedBy: \{roles, sizes\(shape, read\), measured\(shape\)\}/);
-    return true;
-  });
+  const sizedBy = sized => assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, ...sized } } }), { code: 'sized-by' });
   assert.doesNotThrow(() => defineMethod(layout));
-  sizedBy({ roles: ['no-such-input'] });
-  assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['no-such-input'] } } }), /it names 'no-such-input', which is no input of it/);
+  assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['no-such-input'] } } }), { code: 'sized-by-input' });
   sizedBy({ roles: [] });
   sizedBy({ sizes: () => ({}) });
   sizedBy({ sizes: undefined });
   sizedBy({ measured: 42 });
   sizedBy({ more: true });
-  assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['graph'] } } }), /its input 'graph' is a neighbor graph, whose values no plan reads before its run/);
+  assert.throws(() => defineMethod({ ...layout, kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['graph'] } } }), { code: 'sized-by-kind' });
   // A labeling made first when missing is made by a step of the run, whose values no plan holds.
   const madeGroups = { role: 'groups', kind: 'labeling', option: 'groupby', makes: { method: 'leiden', output: 'labels', pass: ['cells'] } };
   const groupby = EXAMPLE_SPEC.options.find(option => option.key === 'groupby');
   assert.throws(() => defineMethod({
     ...layout, options: [...layout.options, groupby], inputs: [...layout.inputs, madeGroups],
     kernel: { ...layout.kernel, sizedBy: { ...layout.kernel.sizedBy, roles: ['embedding', 'groups'] } },
-  }), /its input 'groups' is made first when missing, and what a run makes is not there when its plan sizes it: size it by an input nothing makes/);
-  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'flavor' ? { ...option, choices: () => [] } : option)) }, /has choices fixed in its declaration/);
+  }), { code: 'sized-by-made' });
+  refused({ options: EXAMPLE_SPEC.options.map(option => (option.key === 'flavor' ? { ...option, choices: () => [] } : option)) }, { code: 'option-choices-fixed' });
 
   // The grid every recipe check walks: each own option moved alone to each value its declaration names.
   const grid = parameterGrid(method);
@@ -693,7 +736,7 @@ test('a method\'s vocabulary: inputs of every kind, outputs by its options, a se
   assert.equal(nothingRead('qc-flags', 'groups', 'obs'), 'every cell together');
   assert.equal(nothingRead('batch-mixing', 'labels', 'obs'), 'no cell types');
   assert.equal(nothingRead('condition-enrichment', 'covariate', 'obs'), 'no covariate');
-  assert.throws(() => nothingRead('neighbors', 'rep', 'obsm'), /latent input reads something/);
+  assert.throws(() => nothingRead('neighbors', 'rep', 'obsm'), { code: 'recipe-input-reads' });
   // A gene list is its option's value: its input, in that option's row, says what its genes were found by, the axis's
   // index (no column of names named, the usual) or a column.
   const listed = (key, slot = 'var') => recipeRows({
@@ -765,9 +808,8 @@ test('the name and keys of a result: scanpy\'s keys, a file\'s key never replace
   assert.deepEqual(keysFor(UMAP, {}, taken(['obsm/X_umap'])).keys, { embedding: 'X_umap_2', umap: 'umap_2' });
   // A name the person gave that the file stores is refused, with the one that is free.
   const refusedGiven = keysFor(LEIDEN, { key_added: 'cell_type' }, taken(['obs/cell_type', 'obs/cell_type_2']));
-  assert.deepEqual(Object.keys(refusedGiven), ['refusal']);
-  assert.ok(refusedGiven.refusal.includes('obs[\'cell_type\']') && refusedGiven.refusal.includes('cell_type_3 is free'), refusedGiven.refusal);
-  assert.match(keysFor(LEIDEN, { key_added: 'a/b' }, taken()).refusal, /The obs key 'a\/b' contains a character/);
+  assert.deepEqual({ ...refusedGiven, refusal: typeof refusedGiven.refusal }, { refusal: 'string', reason: 'held', free: 'cell_type_3' });
+  assert.equal(keysFor(LEIDEN, { key_added: 'a/b' }, taken()).reason, 'not-portable');
 
   // Among computed keys the person says: replace (each mounted element under a key it writes), or keep both.
   const computed = { 'obs/leiden': 'result-a', 'uns/leiden': 'result-a', 'obs/leiden_2': 'result-b' };
@@ -820,10 +862,11 @@ test('a set of fixed keys is numbered as one over every key the method can write
   ]);
   assert.deepEqual(keysFor(lineagesOf(['Alpha', 'Beta Gamma']), { with_extra: true }, taken()).renamed, [], 'a space inside a name is portable');
   // A given name is the person's: one no store can hold is refused, saying why.
-  assert.match(keysFor(example, { key_added: 'a/b' }, taken()).refusal, /^The obs key 'pct_top_20_a\/b' contains a character that cannot appear in a file name/);
+  assert.equal(keysFor(example, { key_added: 'a/b' }, taken()).reason, 'not-portable');
   // A given name is a suffix every key takes; refused when the file stores any key of the suffixed set, with the one that is free.
   assert.deepEqual(keysFor(example, { key_added: 'raw' }, taken()).keys, { 'pct.20': 'pct_top_20_raw', embedding: 'X_example_raw' });
-  assert.match(keysFor(example, { key_added: 'raw' }, taken(['obsm/X_example_raw'])).refusal, /obsm\['X_example_raw'\].*raw_2 is free/);
+  const heldRaw = keysFor(example, { key_added: 'raw' }, taken(['obsm/X_example_raw']));
+  assert.deepEqual([heldRaw.reason, heldRaw.free], ['held', 'raw_2']);
 
   // A modality's element is that modality's: another modality's key and the global one's do not hold it, and
   // the global column a MuData stores for it (`obs['rna:pct_top_20']`) does, as the page shows both under one name.
@@ -852,8 +895,9 @@ test('a set of fixed keys is numbered as one over every key the method can write
 
   // Names are compared as a file system compares them: letter case and Unicode form are one folder.
   assert.equal(keysFor(LEIDEN, {}, taken(['obs/Leiden'])).name, 'leiden_2');
-  assert.match(keysFor(LEIDEN, { key_added: 'Cell_Type' }, taken(['obs/cell_type'])).refusal, /obs\['Cell_Type'\].*Cell_Type_2 is free/);
-  assert.match(keysFor(LEIDEN, { key_added: 'café' }, taken(['uns/café'])).refusal, /is free/, 'one name in two Unicode forms');
+  const heldCased = keysFor(LEIDEN, { key_added: 'Cell_Type' }, taken(['obs/cell_type']));
+  assert.deepEqual([heldCased.reason, heldCased.free], ['held', 'Cell_Type_2']);
+  assert.equal(keysFor(LEIDEN, { key_added: 'café' }, taken(['uns/café'])).reason, 'held', 'one name in two Unicode forms');
   // Two computed keys of one slot that fold to one are kept apart: the usual name moves past a computed
   // element spelled otherwise, and replaces only one under its own key.
   const mine = taken([], { 'obs/Leiden': 'result-given', 'uns/Leiden': 'result-given' });
@@ -863,32 +907,32 @@ test('a set of fixed keys is numbered as one over every key the method can write
 
 test('a computed result never takes a name Cellucid or anndata writes for itself, and a name that cannot move refuses its method', () => {
   // Refused when given, each with its reason; compared as folders too.
-  for (const [given, words] of [
-    ['cellucid', /uns\['cellucid'\] is reserved/],
-    ['Cellucid', /uns\['Cellucid'\] is reserved/],
-    ['cellucid_highlight__mine', /obs\['cellucid_highlight__mine'\] starts with cellucid_highlight__/],
-    ['cellucid_original_position', /obs\['cellucid_original_position'\] is reserved/],
-    ['_index', /obs\['_index'\] is the name of the obs frame's index/],
-  ]) assert.match(keysFor(LEIDEN, { key_added: given }, taken()).refusal, words, given);
+  for (const [given, reason] of [
+    ['cellucid', 'reserved'],
+    ['Cellucid', 'reserved'],
+    ['cellucid_highlight__mine', 'reserved-prefix'],
+    ['cellucid_original_position', 'reserved'],
+    ['_index', 'frame-index'],
+  ]) assert.equal(keysFor(LEIDEN, { key_added: given }, taken()).reason, reason, given);
   // A usual name skips a number whose keys hit one.
   const reservedRecord = defineMethod({ ...EXAMPLE_SPEC, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, extra: 'cellucid' } } });
   assert.deepEqual(keysFor(reservedRecord, { with_extra: true }, taken()).keys, { 'pct.20': 'pct_top_20_2', embedding: 'X_example_2', extra: 'cellucid_2', sizes: 'sample_sizes_2', 'trend.0': 'trend_all_2' });
   // A key that does not move with the number, or a reserved start every number keeps, would never free:
   // the method is refused by name instead of numbering for ever.
   const fixed = { ...LEIDEN, name: { form: 'named', base: () => 'leiden', keys: () => ({ labels: 'fixed', leiden: 'fixed_record' }) } };
-  assert.throws(() => keysFor(fixed, {}, taken(['obs/fixed'])), /Method 'leiden': name.keys gives 'fixed' to its output 'labels' at every number/);
+  assert.throws(() => keysFor(fixed, {}, taken(['obs/fixed'])), { code: 'name-keys-every-number' });
   assert.deepEqual(keysFor(fixed, {}, taken()).keys, { labels: 'fixed', leiden: 'fixed_record' }, 'nothing blocks it: nothing to number');
   const highlighted = defineMethod({ ...EXAMPLE_SPEC, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, pct: value => `cellucid_highlight__${value}` } } });
-  assert.throws(() => keysFor(highlighted, {}, taken()), /Method 'example-set': name.keys gives 'cellucid_highlight__20_2' to its output 'pct.20' at every number/);
+  assert.throws(() => keysFor(highlighted, {}, taken()), { code: 'name-keys-every-number' });
 
   // The rule itself: every slot has its reserved names; the frame's own index is one in a frame's slot only.
   assert.deepEqual(Object.keys(RESERVED_ELEMENT_NAMES), [...ELEMENT_SLOT_NAMES]);
-  assert.equal(computedKeyRefusal('var', 'gene_ids', { frameIndex: 'gene_ids' }), 'var[\'gene_ids\'] is the name of the var frame\'s index: give another name.');
+  assert.equal(computedKeyRefusal('var', 'gene_ids', { frameIndex: 'gene_ids' }).code, 'frame-index');
   assert.equal(computedKeyRefusal('obsm', 'gene_ids', { frameIndex: 'gene_ids' }), null);
-  assert.match(computedKeyRefusal('raw.var', 'CELLUCID_GENE_SET__T'), /starts with cellucid_gene_set__/);
-  assert.match(computedKeyRefusal('varm', 'cellucid_prefix_counts'), /is reserved/);
+  assert.equal(computedKeyRefusal('raw.var', 'CELLUCID_GENE_SET__T').code, 'reserved-prefix');
+  assert.equal(computedKeyRefusal('varm', 'cellucid_prefix_counts').code, 'reserved');
   assert.equal(computedKeyRefusal('raw.varm', 'cellucid_prefix_counts'), null, 'raw has no prefix counts');
-  assert.throws(() => computedKeyRefusal('layers', 'counts'), /A computed element is in one of/);
+  assert.throws(() => computedKeyRefusal('layers', 'counts'), TypeError);
   assert.equal(folderKey('café'), folderKey('CAFÉ'));
   assert.notEqual(folderKey('leiden'), folderKey('leiden_2'));
 });
@@ -935,10 +979,10 @@ test('a recipe is what the numbers depend on, in one form, and its id is one for
   const slower = { ...umap, params: UMAP.kernel.resolve({ ...UMAP.options.defaults(), alpha: 0.5 }, { cells: 100, width: 10 }).params };
   assert.deepEqual([umap.params.alpha, slower.params.alpha], [1, 0.5]);
   assert.notEqual(await recipeId(slower), await recipeId(umap));
-  assert.throws(() => recipeOf({ method: UMAP, resolved: UMAP.kernel.resolve(UMAP.options.defaults(), { cells: 100, width: 10 }), scope: { cells: null, n: 100 }, keys: {}, inputs: { graph: { key: 'g', from: { file: 'f' } } } }), /needs its input 'rep'/);
-  await assert.rejects(async () => recipeId({ ...usual, params: { ...usual.params, delta: Infinity } }), /finite numbers: recipe.params.delta is Infinity/);
-  await assert.rejects(async () => recipeId({ ...usual, seed: undefined }), /recipe.seed is undefined/);
-  await assert.rejects(async () => recipeId({ ...usual, scope: { cells: new Uint32Array(2), n: 2 } }), /recipe.scope.cells is a typed array/);
+  assert.throws(() => recipeOf({ method: UMAP, resolved: UMAP.kernel.resolve(UMAP.options.defaults(), { cells: 100, width: 10 }), scope: { cells: null, n: 100 }, keys: {}, inputs: { graph: { key: 'g', from: { file: 'f' } } } }), { code: 'recipe-input-needed' });
+  await assert.rejects(async () => recipeId({ ...usual, params: { ...usual.params, delta: Infinity } }), { code: 'recipe-finite' });
+  await assert.rejects(async () => recipeId({ ...usual, seed: undefined }), { code: 'recipe-plain' });
+  await assert.rejects(async () => recipeId({ ...usual, scope: { cells: new Uint32Array(2), n: 2 } }), { code: 'recipe-plain' });
 });
 
 test('a run\'s chain: a method that needs another reads its arrays where they lie, a stored graph is handed over, a kept result computes nothing', async () => {
@@ -986,9 +1030,9 @@ test('a run\'s chain: a method that needs another reads its arrays where they li
   assert.deepEqual([searched.gives, searched.empties], [{}, []]);
 
   // What the run cannot be is said: a graph handed over with no size, a method read before it is made.
-  assert.throws(() => runChain([entry(LEIDEN)]), /its engine input 'indices' is handed over, so the run says how many elements it holds at most/);
-  assert.throws(() => runChain([entry(LEIDEN, { feeds }), entry(NEIGHBORS)]), /reads its input 'graph' from a method that is not before it in the run/);
-  assert.throws(() => runChain([entry(NEIGHBORS), entry(LEIDEN, { feeds: { graph: { method: 0, output: 'neighbors' } } })]), /which that method's kernel does not give/);
+  assert.throws(() => runChain([entry(LEIDEN)]), { code: 'run-engine-input-length' });
+  assert.throws(() => runChain([entry(LEIDEN, { feeds }), entry(NEIGHBORS)]), { code: 'run-feed-before' });
+  assert.throws(() => runChain([entry(NEIGHBORS), entry(LEIDEN, { feeds: { graph: { method: 0, output: 'neighbors' } } })]), { code: 'run-feed-output' });
 
   // An empty input is filled with no element of its type.
   const { port1, port2 } = new MessageChannel();
@@ -1018,16 +1062,16 @@ test('a second part made from what the first made: each step at the params made 
   assert.equal(part.steps[0].inputLengths.member, 30);
   assert.deepEqual(Array.from(part.given.find(each => each.step === 6).values.slice(18, 22)), [0, 0, -1, -1]);
   // A made part that hands an input more than it was laid out to hold, or other inputs than laid out, is refused.
-  assert.throws(() => partSteps(steps, own, () => 0, { params: new Map(), given: [{ step: 4, input: 'groupOf', values: new Int32Array(41) }] }), /laid out to hold at most 40/);
+  assert.throws(() => partSteps(steps, own, () => 0, { params: new Map(), given: [{ step: 4, input: 'groupOf', values: new Int32Array(41) }] }), { code: 'part-handed-length' });
   // A chain that names an input of its first part as made from it is refused where it is planned.
   const firstPartInput = { ...scrublet, kernel: { ...scrublet.kernel, chain: (...args) => ({ ...scrublet.kernel.chain(...args), second: { inputs: [{ step: 1, input: 'groupOf' }], make: () => ({}) } }) } };
-  assert.throws(() => runChain([{ method: firstPartInput, resolved, shape, passes: { matrix: { cut: { integers: {}, plan: {} }, rows: 40, permuted: false, genes: null } } }]), /its input 'groupOf' of step 1 is not one/);
+  assert.throws(() => runChain([{ method: firstPartInput, resolved, shape, passes: { matrix: { cut: { integers: {}, plan: {} }, rows: 40, permuted: false, genes: null } } }]), { code: 'part-input-step' });
 });
 
 test('x-array: a string that names an array says its slot, changes no value, and follows the keys a replay made', () => {
   for (const slot of ARRAY_SLOTS) assertActionSchema({ type: ['string', 'null'], 'x-array': slot }, slot);
-  assert.throws(() => assertActionSchema({ type: 'integer', 'x-array': 'obs' }, 'p'), /x-array annotates a string with the slot/);
-  assert.throws(() => assertActionSchema({ type: 'string', 'x-array': 'cells' }, 'p'), /one of obs, var, obsm/);
+  assert.throws(() => assertActionSchema({ type: 'integer', 'x-array': 'obs' }, 'p'), { code: 'schema-x-array' });
+  assert.throws(() => assertActionSchema({ type: 'string', 'x-array': 'cells' }, 'p'), { code: 'schema-x-array' });
   assert.deepEqual(actionParamsShape({ type: 'string', minLength: 1, 'x-array': 'obs' }), { type: 'string', minLength: 1 }, 'saying which array a string names is no new version of a parameter');
 
   const catalog = getActionCatalog();
@@ -1115,9 +1159,9 @@ test('x-array: a string that names an array says its slot, changes no value, and
   assert.equal(Object.hasOwn(mcpToolOf({ ...leiden, tool: 'compute_leiden' }).inputSchema.properties, 'n_iterations'), false);
   assert.equal(Object.hasOwn(mcpToolOf({ ...leiden, tool: 'compute_leiden' }).inputSchema.properties, 'graph'), true);
   assert.deepEqual(actionParamsShape({ type: 'integer', default: 2, 'x-tool': false }), { type: 'integer', default: 2 });
-  assert.throws(() => assertActionSchema({ type: 'integer', 'x-tool': false }, 'p'), /x-tool is false on a parameter with a default/);
-  assert.throws(() => assertActionSchema({ type: 'integer', default: 2, 'x-tool': true }, 'p'), /x-tool is false on a parameter with a default/);
-  assert.throws(() => assertActionSchema({ type: 'boolean', description: 'a', 'x-doc': 'b' }, 'p'), /x-doc is the words of a parameter that has no description/);
+  assert.throws(() => assertActionSchema({ type: 'integer', 'x-tool': false }, 'p'), { code: 'schema-x-tool' });
+  assert.throws(() => assertActionSchema({ type: 'integer', default: 2, 'x-tool': true }, 'p'), { code: 'schema-x-tool' });
+  assert.throws(() => assertActionSchema({ type: 'boolean', description: 'a', 'x-doc': 'b' }, 'p'), { code: 'schema-x-doc' });
   // A definition whose schema the catalog checks may carry it (a string alone).
   assert.doesNotThrow(() => defineAction({
     type: 'example.named', title: 'An example', summary: 'x', group: 'Example', reads: [], effect: 'view', touches: ['settings'],
@@ -1145,8 +1189,8 @@ test('generic code reads a method\'s declaration, never its name: the cells\' to
   assert.deepEqual(layoutOfferOf(METHODS), { row: 'neighbors', method: 'umap' });
   // A total is one obs column, at most one of a method.
   const refused = (outputs, words) => assert.throws(() => defineMethod({ ...EXAMPLE_SPEC, outputs, name: { form: 'set', keys: { ...EXAMPLE_SPEC.name.keys, sums: 's', more: 'm' } } }), words);
-  refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'var.numbers', final: true, cellTotals: true }], /says it is each cell's total of the matrix read as cellTotals: true, on one obs column/);
-  refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'obs.numbers', final: true, cellTotals: true }, { role: 'more', structure: 'obs.numbers', final: true, cellTotals: true }], /one output at most is each cell's total/);
+  refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'var.numbers', final: true, cellTotals: true }], { code: 'output-cell-totals' });
+  refused([...EXAMPLE_SPEC.outputs, { role: 'sums', structure: 'obs.numbers', final: true, cellTotals: true }, { role: 'more', structure: 'obs.numbers', final: true, cellTotals: true }], { code: 'outputs-cell-totals-one' });
 });
 
 test('what a method needs first is said once a maker, however many of its inputs one run of the maker fills', () => {

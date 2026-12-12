@@ -48,6 +48,7 @@ import { fileURLToPath } from 'node:url';
 import { opfsOnDisk, createLocks } from './helpers/opfs-on-disk.mjs';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { AnnDataReader } from '../assets/js/data/anndata/reader.js';
+import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import {
   TRANSCODED_DIRECTORY,
   holdTranscodedStore,
@@ -592,6 +593,32 @@ test('nothing is kept of a source on this machine, a notebook kernel or a served
   assert.ok(kept.length > 0);
   await visit(disk, remoteFile(`size:${BYTES.length}`));
   assert.deepEqual(partsOf(disk).map(item => item.name).filter(name => kept.includes(name)).sort(), kept.sort());
+});
+
+test('a pass over the matrix is priced to read again what this browser keeps of it, and to fetch again what it keeps nothing of: a server on this machine, whatever version its file names', async t => {
+  const disk = opfsOnDisk();
+  t.after(() => disk.cleanup());
+  host(t);
+  for (const [what, file] of [
+    ['a web host', remoteFile('census:1')],
+    ['a server on this machine', remoteFile('census:1', { url: 'http://127.0.0.1:8765/datasets/lung.h5ad' })],
+    ['a served store', { ...remoteFile('census:1'), keptParts: false }],
+    ['a host that names no version', remoteFile(`size:${BYTES.length}`)],
+  ]) {
+    newVisit(disk);
+    const handle = createAnnDataReaderHandler({ post: () => {} });
+    const asked = async (method, ...args) => {
+      const { reply } = await handle({ id: 1, method, args });
+      assert.equal(reply.error, undefined, `${what}, ${method}: ${JSON.stringify(reply.error)}`);
+      return reply.result;
+    };
+    await asked('open', { source: { file } });
+    const { cost } = await asked('matrixPassFacts', 'X', {});
+    await asked('close');
+    const keeps = keptPartsOf(file, { environment: disk.environment }) !== null;
+    assert.equal(keeps, what === 'a web host');
+    assert.equal(cost.repeats, keeps ? 'local' : 'fetch', what);
+  }
 });
 
 test('a file whose earlier visits kept a hundred thousand ranges opens again in a moment, every range found and exact', async t => {

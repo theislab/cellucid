@@ -69,6 +69,7 @@ export function analysisRows({ families, computedTip } = {}) {
     }
     if (!isText(mode.tip)) throw new Error(`The analysis "${mode.id}" (${mode.title}) names no tip for its (i)`);
   }
+  /** @type {AnalysisRowSection[]} */
   const sections = ANALYSIS_SECTIONS.map(section => ({
     ...section,
     rows: ANALYSIS_MODES.filter(mode => mode.section === section.id)
@@ -82,7 +83,7 @@ export function analysisRows({ families, computedTip } = {}) {
     sections.push({
       ...COMPUTE_SECTION,
       rows: [
-        ...families.map((family, index) => {
+        ...families.map(/** @returns {AnalysisRow} */ (family, index) => {
           for (const key of ['id', 'title', 'tip']) {
             if (!isText(family?.[key])) throw new TypeError(`Method family ${isText(family?.id) ? `"${family.id}"` : index + 1} needs a ${key}`);
           }

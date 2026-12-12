@@ -84,7 +84,7 @@ export const PCA = defineMethod({
     },
     {
       key: 'clip', kind: 'number', min: 0, nullable: true, label: 'Clip residuals at', default: null, advanced: true, scanpy: 'clip', when: pearson,
-      defaultText: 'The square root of the cells',
+      defaultText: 'Square root of the cells',
       help: 'The largest magnitude a Pearson residual keeps. Left blank, the square root of the number of cells, as scanpy clips them.',
     },
     MATRIX_OPTION,

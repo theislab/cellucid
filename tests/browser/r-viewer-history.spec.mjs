@@ -20,7 +20,7 @@
  * job that runs this spec) makes that a failure.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -129,5 +129,6 @@ test('an R turn, history changes and a pushed session travel the channel', async
       child.kill('SIGTERM');
       await exited;
     }
+    rmSync(control, { recursive: true, force: true });
   }
 });

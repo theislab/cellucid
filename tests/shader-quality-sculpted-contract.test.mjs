@@ -33,16 +33,20 @@ import {
 } from '../assets/js/rendering/shaders/high-perf-shaders.js';
 
 test('one list names every quality, the default first and unchanged', () => {
-  assert.deepEqual(SHADER_QUALITIES, ['full', 'sculpted', 'light', 'ultralight']);
+  assert.deepEqual(SHADER_QUALITIES, ['full', 'sculpted', 'light', 'ultralight', 'ink']);
   assert.equal(DEFAULT_SHADER_QUALITY, 'full');
   assert.equal(SHADER_QUALITIES[0], DEFAULT_SHADER_QUALITY);
   assert.ok(isShaderQuality('sculpted'));
   assert.ok(!isShaderQuality('studio'));
   assert.equal(
     describeShaderQualities(),
-    '"full", "sculpted", "light", or "ultralight"'
+    '"full", "sculpted", "light", "ultralight", or "ink"'
   );
   assert.deepEqual(Object.keys(SHADER_QUALITY_TRAITS).sort(), [...SHADER_QUALITIES].sort());
+  // The density ink is the one look summed rather than drawn point over
+  // point; it draws no sphere (the orbit anchor is flat).
+  assert.deepEqual(SHADER_QUALITIES.filter(quality => SHADER_QUALITY_TRAITS[quality].ink), ['ink']);
+  assert.equal(SHADER_QUALITY_TRAITS.ink.sphere, false);
   assert.deepEqual(Object.keys(HIGHLIGHT_STYLES_BY_QUALITY).sort(), [...SHADER_QUALITIES].sort());
 });
 
@@ -150,6 +154,7 @@ test('only an animated highlight style keeps the viewer drawing', () => {
     sculpted: false,
     light: false,
     ultralight: false,
+    ink: false,
   });
   assert.equal(
     HIGHLIGHT_STYLES_BY_QUALITY.sculpted.ringStyle,

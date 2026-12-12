@@ -14,6 +14,8 @@
 // splatting it with eight float4 corners would cost eight times the blending
 // bandwidth of density for no visible difference.
 
+import { CELL_LAYER_GLSL, LAYER_COLOR_GLSL } from '../density/layer-glsl.js';
+
 // Shared by both splat passes: the soft slab of flat clouds and the atlas
 // address of a voxel.
 const SPLAT_COMMON = `
@@ -155,12 +157,8 @@ layout(location = 0) in vec3 a_position;
 // Per-cell display color (normalized RGBA8; its alpha byte names the cell's
 // layer, rendering/alpha-visibility.js).
 layout(location = 1) in vec4 a_color;
-// The colors of the lower layers, made from the view's background
-// (rendering/read-cell-layer.js, cellLayerColors): the grey of the cells with
-// no value (254) and the fade of the cells not read (253). Their own RGB bytes
-// are not drawn.
-uniform vec3 u_zeroColor;
-uniform vec3 u_unreadColor;
+${CELL_LAYER_GLSL}
+${LAYER_COLOR_GLSL}
 ${SPLAT_COMMON}
 out vec4 v_color;
 
@@ -174,8 +172,7 @@ void main() {
   }
   vec3 fp = (position + 1.0) * 0.5 * (gridSize - 1.0);
   ivec3 iv = clamp(ivec3(floor(fp + 0.5)), ivec3(0), ivec3(int(gridSize) - 1));
-  int layer = int(a_color.a * 255.0 + 0.5);
-  v_color = vec4(layer == 254 ? u_zeroColor : (layer == 253 ? u_unreadColor : a_color.rgb), 1.0);
+  v_color = vec4(layerColorOf(cellLayerOf(a_color), a_color.rgb), 1.0);
   gl_Position = atlasClipPosition(iv, gridSize);
   gl_PointSize = 1.0;
 }
@@ -192,39 +189,15 @@ void main() {
 }
 `;
 
-// Shader for normalizing and applying gamma to the atlas
+// The vertex stage of the build's per-texel passes, drawn with the full-pane
+// triangle (rendering/density/full-pane.js): normalization, the lighting and
+// occupancy layers.
 export const NORMALIZE_VS = `#version 300 es
 layout(location = 0) in vec2 a_position;
 out vec2 v_uv;
 void main() {
   v_uv = a_position * 0.5 + 0.5;
   gl_Position = vec4(a_position, 0.0, 1.0);
-}
-`;
-
-// Reduces one R32F atlas level to the maximum of each 2x2 texel block.
-// Repeating this pass down to 1x1 preserves the exact global maximum without
-// synchronizing the GPU back to JavaScript.
-export const REDUCE_MAX_FS = `#version 300 es
-precision highp float;
-
-uniform sampler2D u_input;
-uniform ivec2 u_inputSize;
-
-out vec4 fragColor;
-
-void main() {
-  ivec2 base = ivec2(gl_FragCoord.xy) * 2;
-  float maximum = 0.0;
-  for (int y = 0; y < 2; y++) {
-    for (int x = 0; x < 2; x++) {
-      ivec2 coord = base + ivec2(x, y);
-      if (all(lessThan(coord, u_inputSize))) {
-        maximum = max(maximum, texelFetch(u_input, coord, 0).r);
-      }
-    }
-  }
-  fragColor = vec4(maximum, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -251,6 +224,8 @@ void main() {
   // texelFetch: the atlases are float32, which only OES_texture_float_linear
   // makes filterable; one texel per fragment needs no filtering at all.
   float density = texelFetch(u_atlas, ivec2(gl_FragCoord.xy), 0).r;
+  // The atlas's largest density, folded to one texel on the GPU
+  // (rendering/density/reduce.js).
   float maximum = texelFetch(u_maxAtlas, ivec2(0), 0).r;
   float normalized = density / max(maximum, 0.0001);
   float result = pow(clamp(normalized, 0.0, 1.0), u_gamma);

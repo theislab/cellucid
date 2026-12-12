@@ -8,7 +8,7 @@
  * (`Lib.distinctVals`, for its automatic bin size), takes their spread and
  * assigns every point to a bin on the page's thread, in the draw and again in
  * an image's copy of the plot, far past a frame on a large page (developer
- * doc 40). This module does the same arithmetic, operation for
+ * doc 40, a plot's picture). This module does the same arithmetic, operation for
  * operation, on an analysis worker or in slices (`Steps`), and a `contour`
  * of its grid draws what the `histogram2dcontour` drew, since Plotly makes
  * the one of the other: the contour's levels and colours come from the grid.

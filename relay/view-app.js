@@ -9,7 +9,8 @@
  * host passes to the relay, as the model's are). It is headed by what the
  * picture is (a plot's title, a view's name, else the dataset's) and says
  * which step of the person's history the picture is after
- * (`_meta['cellucid/view'].step`). Refresh asks the tool that drew it again,
+ * (`_meta['cellucid/view'].step`: its name as the tab names it to a person,
+ * "step 12" or "the opening", and its label). Refresh asks the tool that drew it again,
  * with the arguments it was called with (`ui/notifications/tool-input`), at
  * the card's width: the plot or the view as it is now. Which tool that is,
  * the host says in its context (`toolInfo`); from a host that does not, the
@@ -187,7 +188,7 @@ function script() {
     if (!meta || typeof meta !== 'object') return;
     dataset = typeof meta.dataset === 'string' && meta.dataset ? meta.dataset : null;
     link = typeof meta.link === 'string' && /^https:\\/\\//.test(meta.link) ? meta.link : null;
-    step = meta.step && typeof meta.step.label === 'string' && typeof meta.step.id === 'string' ? meta.step : null;
+    step = meta.step && typeof meta.step.label === 'string' && typeof meta.step.name === 'string' ? meta.step : null;
     showTitle();
     openButton.textContent = link ? 'Open in Cellucid' : 'Open Cellucid';
   }
@@ -204,7 +205,7 @@ function script() {
     canvas.hidden = false;
     canvas.setAttribute('aria-label', (isPlot() ? heading || 'A Cellucid plot' : 'The Cellucid view') + (dataset ? ' of ' + dataset : ''));
     const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    say('The ' + noun() + ' at ' + time + (step ? ', after step ' + step.id + ': ' + step.label : '') + '. Refresh draws it as it is now.');
+    say('The ' + noun() + ' at ' + time + (step ? ', after ' + step.name + ': ' + step.label : '') + '. Refresh draws it as it is now.');
   }
 
   // The first of the card's tools whose parameters take these arguments: a plot's picture names its

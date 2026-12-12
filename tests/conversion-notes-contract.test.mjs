@@ -51,7 +51,7 @@ const open = (source, transcoding = {}) => openDatasetStore({ source }, { decode
 /** What SeuratObject's pbmc_small carries that Cellucid passes over. */
 const PBMC_SMALL_NOT_READ = Object.freeze([
   'assays$RNA@scale.data (15 KB): Cellucid does not use it.',
-  'reductions$pca@feature.loadings (3.5 KB): Cellucid does not use it.',
+  'reductions$pca@feature.loadings (3.0 KB): Cellucid does not use it.',
   'reductions$pca@feature.loadings.projected (3.5 KB): Cellucid does not use it.',
   'reductions$pca@jackstraw (4.8 KB): Cellucid does not use it.',
   'commands (7.4 KB): Cellucid does not use it.',
@@ -72,7 +72,8 @@ test('a dropped part of an R object keeps the bytes it spanned and whether it he
   const scaled = pbmc.attributes.assays.items[0].attributes['scale.data'];
   assert.equal(scaled.empty, false);
   assert.equal(scaled.bytes, 14_925);
-  assert.deepEqual(passedOverNotes(pbmc), PBMC_SMALL_NOT_READ);
+  // The reduction's loadings are read (a record may name them as a gene table): the model lists them, not the pass.
+  assert.deepEqual(passedOverNotes(pbmc), PBMC_SMALL_NOT_READ.filter(note => !note.startsWith('reductions$pca@feature.loadings ')));
 });
 
 test('an object read into memory says so, and names every part it did not read', async () => {

@@ -44,9 +44,9 @@ jobs:
     # a failure (`CELLUCID_REQUIRE_SIBLINGS`). Each list holds every file a
     # contract reads of that sibling: `tests/ci-sibling-checkouts-contract.test.mjs`
     # compares them with the list of shared files (`scripts/shared-files.mjs`)
-    # and with what the other contracts read. Only `anndata-copy-cross-language`
-    # reads more (a whole package, with a Python of its dependencies): it runs
-    # in the `viewers` job, never here. The siblings are checked out at their
+    # and with what the other contracts read. Only `anndata-round-trip-cross-language`
+    # reads more (both packages, with a Python and an R of their dependencies):
+    # it runs in the `viewers` job, and here only its web legs do. The siblings are checked out at their
     # default branch when the job starts: a cross-repository change that lands
     # here before its sibling's change does fails these contracts until the
     # next run. The widget contract names each checkout's commit and runs the
@@ -95,6 +95,7 @@ jobs:
             src/cellucid/mcp_tools.json
             src/cellucid/rank_genes_groups_names.json
             tests/fixtures/analysis_codec.json
+            tests/fixtures/anndata_round_trip.json
             tests/fixtures/category_default_colors.json
             tests/fixtures/computed_cell_refs.json
             tests/fixtures/computed_folded_row.json
@@ -102,6 +103,8 @@ jobs:
             tests/fixtures/gene_sets.gmt
             tests/fixtures/history_golden/history_golden.cellucid-session
             tests/fixtures/history_golden/history_golden.expected.json
+            tests/fixtures/history_golden/history_golden_categoricals.cellucid-session
+            tests/fixtures/history_golden/history_golden_categoricals.expected.json
             tests/fixtures/history_golden/history_golden_mudata.cellucid-session
             tests/fixtures/history_golden/history_golden_mudata.expected.json
             tests/fixtures/history_golden/history_golden_state.cellucid-session
@@ -139,6 +142,7 @@ jobs:
             inst/reduced_dim_names.json
             inst/widget/widget.js
             tests/testthat/fixtures/analysis_codec.json
+            tests/testthat/fixtures/anndata_round_trip.json
             tests/testthat/fixtures/category_default_colors.json
             tests/testthat/fixtures/computed_cell_refs.json
             tests/testthat/fixtures/computed_folded_row.json
@@ -146,6 +150,8 @@ jobs:
             tests/testthat/fixtures/gene_sets.gmt
             tests/testthat/fixtures/history_golden/history_golden.cellucid-session
             tests/testthat/fixtures/history_golden/history_golden.expected.json
+            tests/testthat/fixtures/history_golden/history_golden_categoricals.cellucid-session
+            tests/testthat/fixtures/history_golden/history_golden_categoricals.expected.json
             tests/testthat/fixtures/history_golden/history_golden_mudata.cellucid-session
             tests/testthat/fixtures/history_golden/history_golden_mudata.expected.json
             tests/testthat/fixtures/history_golden/history_golden_state.cellucid-session
@@ -207,50 +213,47 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
         browser: [chromium, firefox, webkit]
-        shard: ["1/13", "2/13", "3/13", "4/13", "5/13", "6/13", "7/13", "8/13", "9/13", "10/13", "11/13", "12/13", "13/13"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
         exclude:
           - os: windows-latest
             browser: webkit
         include:
           - os: macos-latest
             browser: webkit
-            shard: "1/13"
+            shard: "1/12"
           - os: macos-latest
             browser: webkit
-            shard: "2/13"
+            shard: "2/12"
           - os: macos-latest
             browser: webkit
-            shard: "3/13"
+            shard: "3/12"
           - os: macos-latest
             browser: webkit
-            shard: "4/13"
+            shard: "4/12"
           - os: macos-latest
             browser: webkit
-            shard: "5/13"
+            shard: "5/12"
           - os: macos-latest
             browser: webkit
-            shard: "6/13"
+            shard: "6/12"
           - os: macos-latest
             browser: webkit
-            shard: "7/13"
+            shard: "7/12"
           - os: macos-latest
             browser: webkit
-            shard: "8/13"
+            shard: "8/12"
           - os: macos-latest
             browser: webkit
-            shard: "9/13"
+            shard: "9/12"
           - os: macos-latest
             browser: webkit
-            shard: "10/13"
+            shard: "10/12"
           - os: macos-latest
             browser: webkit
-            shard: "11/13"
+            shard: "11/12"
           - os: macos-latest
             browser: webkit
-            shard: "12/13"
-          - os: macos-latest
-            browser: webkit
-            shard: "13/13"
+            shard: "12/12"
 
     # The control walk runs in the `control-walk` job below, not in these
     # shards (`playwright.config.mjs`, `CELLUCID_CONTROL_WALK`).
@@ -339,7 +342,7 @@ jobs:
       # about one of those choices sets its own. See the web developer docs,
       # "Testing, CI and release process".
       - name: Record the WebGL2 runtime through the Linux display server
-        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/13'
+        if: matrix.browser == 'firefox' && runner.os == 'Linux' && matrix.shard == '1/12'
         run: >-
           xvfb-run --auto-servernum --
           npm run test:browser --
@@ -348,7 +351,7 @@ jobs:
           tests/browser/webgl2-runtime.spec.mjs
 
       - name: Record the WebGL2 runtime
-        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/13'
+        if: (matrix.browser != 'firefox' || runner.os != 'Linux') && matrix.shard == '1/12'
         run: >-
           npm run test:browser --
           --project=${{ matrix.browser }}
@@ -570,18 +573,20 @@ jobs:
   # both packages from their checkouts and names the interpreters;
   # `CELLUCID_REQUIRE_VIEWERS=1` makes an interpreter that is missing a
   # failure, not a skip. Chromium on Linux: the Python and R sides, not the
-  # engines, are what these specs add. The contract test of the web app's
-  # copies read by Python (`anndata-copy-cross-language`) needs the same Python
-  # and runs here too. The siblings are checked out inside the workspace of
+  # engines, are what these specs add. The round-trip matrix's cases that
+  # cross into Python and R (`anndata-round-trip-cross-language`: each
+  # package's apply and prepare, read by anndata, zarr-python, scanpy, mudata
+  # and anndataR) need the same Python and R and run here too, every tier. The siblings are checked out inside the workspace of
   # this repository, and named by their roots.
   #
   # The job runs in two parts, each with the same setup and its own budget.
-  # A spec that opens Suo at full size (`helpers/suo-sample.mjs`: 561,947
+  # A test that opens Suo at full size (`helpers/suo-sample.mjs`: 561,947
   # cells, a walk of its gestures, doublets of every sample and a save of the
-  # whole) computes for many minutes on a runner's few cores; those specs run
-  # in the part `suo`, and every other in `packages`
-  # (`browser-workflow-sharding-contract` holds the rule: each spec in the
-  # part the helper it imports says, every one once).
+  # whole) computes for many minutes on a runner's few cores; those tests carry
+  # the tag `@suo` (`scripts/test-suites.mjs` `SUO_TAG`; Suo's opener fails a
+  # test without it) and run in the part `suo`, every other in `packages`:
+  # both parts run the same spec files, one with `--grep @suo`, the other
+  # with `--grep-invert @suo`.
   viewers:
     name: ${{ matrix.os }} / ${{ matrix.browser }} / viewer against the Python and R packages (${{ matrix.part }})
     runs-on: ${{ matrix.os }}
@@ -608,8 +613,10 @@ jobs:
       - *install-engine
 
       # What `pip install -e` builds from, the sources the specs run
-      # (`PYTHONPATH` names `src`) and the golden history `viewer-channel` loads:
-      # the package's own files, not its documentation.
+      # (`PYTHONPATH` names `src`), the golden history `viewer-channel` loads,
+      # and the reader of a written file the round-trip matrix's cross-language
+      # driver calls (`round_trip_dump.py`, which imports nothing else under
+      # `tests/`): the package's own files, not its documentation.
       - name: Check out cellucid-python
         timeout-minutes: 5
         uses: actions/checkout@v7
@@ -624,6 +631,7 @@ jobs:
             /MANIFEST.in
             /src/
             /tests/fixtures/history_golden/history_golden.cellucid-session
+            /tests/round_trip_dump.py
           sparse-checkout-cone-mode: false
 
       - name: Check out cellucid-r
@@ -663,12 +671,14 @@ jobs:
 
       # The package with the extras the specs need (the MCP server, MuData),
       # JupyterLab with its kernel for the notebook widget spec, and scanpy,
-      # which reads the workflow spec's copy and the 10x file it applies to.
+      # which reads the workflow spec's copy and the 10x file it applies to,
+      # and runs each scanpy call the round-trip matrix reads an element with
+      # (with its `paga` extra, igraph, for `pl.paga`).
       - name: Install cellucid-python, JupyterLab and scanpy
         timeout-minutes: 15
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "${CELLUCID_PYTHON_ROOT}[mcp,mudata]" "jupyterlab>=4,<5" ipykernel scanpy
+          python -m pip install -e "${CELLUCID_PYTHON_ROOT}[mcp,mudata]" "jupyterlab>=4,<5" ipykernel "scanpy[paga]"
 
       - name: Install R
         timeout-minutes: 10
@@ -678,7 +688,8 @@ jobs:
           use-public-rspm: true
 
       # cellucid-r's hard dependencies, and SingleCellExperiment (Bioconductor)
-      # and SeuratObject, which the specs' R objects are; IRkernel (with IRdisplay) is the R
+      # and SeuratObject, which the specs' R objects are; anndataR, which reads
+      # the round-trip matrix's files into R, and Seurat, which runs on them; IRkernel (with IRdisplay) is the R
       # kernel of the notebook widget spec, which registers it for its own
       # JupyterLab, and pkgload loads the checkout in that kernel.
       - name: Install cellucid-r's dependencies
@@ -687,7 +698,7 @@ jobs:
         with:
           working-directory: siblings/cellucid-r
           dependencies: '"hard"'
-          extra-packages: any::SingleCellExperiment any::SeuratObject any::IRkernel any::pkgload
+          extra-packages: any::SingleCellExperiment any::SeuratObject any::Seurat any::anndataR any::IRkernel any::pkgload
 
       # The specs `library(cellucid)`: the package as installed, built from
       # the checkout.
@@ -701,12 +712,12 @@ jobs:
           echo "CELLUCID_RSCRIPT=$(which Rscript)" >> "$GITHUB_ENV"
           echo "CELLUCID_R=$(which R)" >> "$GITHUB_ENV"
 
-      - name: Run the viewer specs against the real packages
-        if: matrix.part == 'packages'
+      - name: Run the viewer specs against the real packages, the part's own tests
         timeout-minutes: 60
         run: >-
           npm run test:browser --
           --project=${{ matrix.browser }}
+          ${{ matrix.part == 'suo' && '--grep' || '--grep-invert' }} @suo
           tests/browser/viewer-channel.spec.mjs
           tests/browser/viewer-history.spec.mjs
           tests/browser/viewer-round-trip.spec.mjs
@@ -735,13 +746,6 @@ jobs:
           tests/browser/analysis-signature-run.spec.mjs
           tests/browser/compute-quality.spec.mjs
           tests/browser/agent-workflow4.spec.mjs
-
-      - name: Run the viewer specs that open Suo at full size against the real packages
-        if: matrix.part == 'suo'
-        timeout-minutes: 60
-        run: >-
-          npm run test:browser --
-          --project=${{ matrix.browser }}
           tests/browser/compute-scale.spec.mjs
           tests/browser/analysis-picture.spec.mjs
           tests/browser/compute-never-blocking.spec.mjs
@@ -755,17 +759,28 @@ jobs:
         timeout-minutes: 10
         run: >-
           node --test
-          tests/anndata-copy-cross-language.test.mjs
           tests/anndata-copy-contract.test.mjs
           tests/computed-copy-contract.test.mjs
           tests/nullable-text-contract.test.mjs
           tests/round-trip-contract.test.mjs
-          tests/written-columns-shown-cross-language.test.mjs
 
-      - name: Run the contract test of Python and R reading the folders a save into them wrote
+      # Every case of the round-trip matrix that crosses into Python or R, the
+      # core and the full tier, and what a save into a folder leaves read by both.
+      - name: Run the round-trip matrix's cases across the web app, Python and R
         if: matrix.part == 'packages'
-        timeout-minutes: 20
-        run: node --test tests/anndata-in-place-cross-language.test.mjs
+        timeout-minutes: 45
+        env:
+          CELLUCID_ROUND_TRIP_TIER: full
+        run: node --test tests/anndata-round-trip-cross-language.test.mjs
+
+      # The heavy cases: Suo's store copied and saved into, read by the web app
+      # and by Python.
+      - name: Run the round-trip matrix's cases on Suo
+        if: matrix.part == 'suo'
+        timeout-minutes: 45
+        env:
+          CELLUCID_ROUND_TRIP_TIER: heavy
+        run: node --test tests/anndata-round-trip-heavy.test.mjs
 
       - *record-linux-host
       - *upload-failure-evidence

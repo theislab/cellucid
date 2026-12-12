@@ -3,22 +3,18 @@
  * perspective size and the cap (`POINT_SPRITE_MAX_PX`, 160, within the GPU's
  * own largest point), and nothing else that depends on the camera's distance.
  *
- * - Every vertex shader that sizes a sprite of a cell (the Full, Sculpted,
- *   Light and Ultra-light point passes, the highlight ring's dot, the
- *   centroid markers) calls the one GLSL function; no shader keeps a cap or a
- *   formula of its own (a quality selects shading, never geometry: a higher
- *   ceiling in one quality would make a faster quality draw larger, slower
- *   points, and a ring sized by its own copy of the clamp would sit inside
- *   its dot).
+ * - Every vertex shader that sizes a sprite of a cell draws it at this size,
+ *   with no cap of its own: drawn and measured on the GPU in
+ *   tests/browser/point-sprite-pixels.spec.mjs.
  * - The GLSL and the JavaScript that picking, the read-cell layer and the
  *   figure export size with are the same function: the GLSL is evaluated
  *   here, transliterated, against the JavaScript.
  * - The cap never exceeds the GPU's `ALIASED_POINT_SIZE_RANGE` (asking for
  *   more is undefined, not clamped), and a figure export raises it by its
  *   raster scale.
- * - No near fade: no shader hides, thins or dithers a cell by its eye depth,
- *   and the module offers no fade to call. `tests/browser/point-near-camera-
- *   solid.spec.mjs` checks the same on the GPU.
+ * - No near fade: the module offers no fade to call, and
+ *   `tests/browser/point-near-camera-solid.spec.mjs` shows on the GPU that no
+ *   shader hides, thins or dithers a cell by its eye depth.
  */
 
 import assert from 'node:assert/strict';
@@ -34,8 +30,6 @@ import {
   pointSpriteCap,
   pointSpriteSize,
 } from '../assets/js/rendering/point-sprite.js';
-import * as highPerfShaders from '../assets/js/rendering/shaders/high-perf-shaders.js';
-import * as centroidShaders from '../assets/js/rendering/shaders/centroid-shaders.js';
 import { drawnPointRadiusCss } from '../assets/js/rendering/picking.js';
 import { createViewportPointDiameter } from '../assets/js/app/ui/modules/figure-export/utils/point-size.js';
 import { rasterizePointsWebgl } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
@@ -43,30 +37,8 @@ import { drawUniforms } from './helpers/fake-webgl2.mjs';
 import { glslFloatFunction } from './helpers/glsl-scalar.mjs';
 import { rasterContexts } from './helpers/raster-in-node.mjs';
 
-const { HP_VS_FULL, HP_VS_HIGHLIGHT, HP_VS_LIGHT } = highPerfShaders;
-const { CENTROID_VS } = centroidShaders;
-
-const SPRITE_SHADERS = Object.freeze({ HP_VS_FULL, HP_VS_LIGHT, HP_VS_HIGHLIGHT, CENTROID_VS });
-
 /** `pointSpriteSize` of POINT_SPRITE_GLSL, run on eyeDepth and the uniforms. */
 const glslSpriteSize = glslFloatFunction(POINT_SPRITE_GLSL, 'pointSpriteSize', ['u_pointSize', 'u_pointScale', 'u_sizeAttenuation', 'u_pointSizeMax']);
-
-test('every point vertex shader sizes its sprite with the one shared function', () => {
-  for (const [name, source] of Object.entries(SPRITE_SHADERS)) {
-    assert.ok(source.includes(POINT_SPRITE_GLSL), `${name} splices POINT_SPRITE_GLSL`);
-    // The shader's own code, its comments left out.
-    const own = source.replace(POINT_SPRITE_GLSL, '').replaceAll(/\/\/.*$/gm, '');
-    assert.match(own, /pointSpriteSize\(eyeDepth\)/, `${name} calls pointSpriteSize`);
-    // No cap, minimum or perspective formula of its own.
-    assert.doesNotMatch(own, /uniform float u_pointSizeMax|uniform float u_pointSize;|u_pointSize \* u_pointScale/, name);
-    assert.doesNotMatch(own, /\b128(\.0)?\b|\b192(\.0)?\b|\b256(\.0)?\b/, `${name} holds no literal sprite cap`);
-  }
-  // The point passes clamp nothing else; the ring alone is bounded, by the GPU.
-  for (const name of ['HP_VS_FULL', 'HP_VS_LIGHT', 'CENTROID_VS']) {
-    assert.doesNotMatch(SPRITE_SHADERS[name].replace(POINT_SPRITE_GLSL, ''), /clamp\(gl_PointSize/, name);
-  }
-  assert.match(HP_VS_HIGHLIGHT, /gl_PointSize = clamp\(dotSize \* u_highlightScale, 1\.0, u_gpuPointSizeMax\);/);
-});
 
 test('the shaders and the CPU readers size a sprite exactly alike', () => {
   const glsl = glslSpriteSize;
@@ -126,35 +98,15 @@ test('the cap is 160 px within the GPU\'s largest point, never above it', () => 
   assert.equal(tiny, POINT_SPRITE_MIN_PX);
 });
 
-test('no near fade: nothing hides, thins or dithers a cell by its distance from the camera', () => {
+test('no near fade: the sprite module offers nothing that fades a cell by its distance', () => {
   // The module sizes sprites and nothing else: it exports no near-fade
-  // constant, shader function, uniform or fade to call.
+  // constant, shader function, uniform or fade to call. That no shader fades a
+  // cell near the camera is drawn on the GPU in
+  // tests/browser/point-near-camera-solid.spec.mjs.
   assert.deepEqual(Object.keys(pointSpriteModule).sort(), [
-    'POINT_SPRITE_GLSL', 'POINT_SPRITE_MAX_PX', 'POINT_SPRITE_MIN_PX',
+    'POINT_RIM_GLSL', 'POINT_SPRITE_GLSL', 'POINT_SPRITE_MAX_PX', 'POINT_SPRITE_MIN_PX',
     'gpuPointSizeMax', 'pointScaleFor', 'pointSpriteCap', 'pointSpriteSize',
   ]);
-  assert.deepEqual(
-    [...POINT_SPRITE_GLSL.matchAll(/uniform (\w+) (\w+);/g)].map(match => match[2]),
-    ['u_pointSize', 'u_pointSizeMax', 'u_sizeAttenuation', 'u_pointScale'],
-  );
-  assert.deepEqual([...POINT_SPRITE_GLSL.matchAll(/^float (\w+)\(/gm)].map(match => match[1]), ['pointSpriteSize']);
-  const shaders = Object.entries({ ...highPerfShaders, ...centroidShaders })
-    .filter(([, value]) => typeof value === 'string' && value.startsWith('#version'));
-  assert.ok(shaders.length >= 13, `${shaders.length} shaders checked`);
-  for (const [name, source] of shaders) {
-    const code = source.replaceAll(/\/\/.*$/gm, '');
-    assert.doesNotMatch(code, /[Ff]ade\b|u_nearFade|v_fade|nearFade/, `${name} has no near fade`);
-    // A dither keyed to the pixel is how a fade was drawn in depth.
-    assert.doesNotMatch(code, /gl_FragCoord/, `${name} reads no pixel position`);
-    // A cell's opacity is its own alpha, whatever its depth.
-    for (const [assignment] of code.matchAll(/v_alpha = [^;]*;/g)) {
-      assert.match(assignment, /^v_alpha = (alpha|a_color\.a);$/, `${name}: ${assignment}`);
-    }
-    // The hidden-cell rejection asks about the cell, never its depth.
-    for (const [condition] of code.matchAll(/if \(([^{]*)\) \{\s*gl_PointSize = 0\.0;/g)) {
-      assert.doesNotMatch(condition, /eyeDepth|eyePos/, `${name}: ${condition}`);
-    }
-  }
 });
 
 test('the figure export raises the cap by its raster scale, and every pass that sizes a point sets it', () => {
@@ -162,7 +114,7 @@ test('the figure export raises the cap by its raster scale, and every pass that 
   const renderState = {
     antialias: false, cameraPosition: [0, 0, 3], fogColor: [0, 0, 0], fogDensity: 0, fogFar: 3.5, fogNear: 2.5,
     fov: 1, lightDir: [0, 0, 1], lightingStrength: 0, modelMatrix: identity, mvpMatrix: identity, pointSize: 4,
-    pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', sizeAttenuation: 1,
+    pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', ink: null, sizeAttenuation: 1,
     viewMatrix: identity, viewportHeight: 100, viewportWidth: 100,
   };
   const cells = 6;

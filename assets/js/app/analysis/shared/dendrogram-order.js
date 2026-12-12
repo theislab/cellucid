@@ -33,13 +33,15 @@
 
 import { categoryLabel } from '../../actions/targets/names.js';
 import { ownRef } from '../../../data/anndata/element-slots.js';
-import { dendrogramKeyOf, readDendrogram } from '../../../data/anndata/dendrogram-record.js';
+import { DENDROGRAM_DEFECTS, dendrogramKeyOf, readDendrogram } from '../../../data/anndata/dendrogram-record.js';
 import { COMPUTE_AGAIN, pagaAligned } from '../../../data/anndata/paga-record.js';
 import { modalityNames } from '../../../data/data-mapping-candidates.js';
 import { dendrogramLeafOrder } from '../../../numerics/hierarchy.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { joinFailure, sayFailure } from '../../../utils/errors.js';
 import { allocateTypedArray } from '../../../utils/large-arrays.js';
+
+/** @typedef {import('../../../data/anndata/dendrogram-record.js').UnsReader} UnsReader */
 
 /** The structure of a computed dendrogram's element (`app/compute/structures.js`). */
 const HIERARCHY_STRUCTURE = 'uns.hierarchy';
@@ -62,13 +64,16 @@ const HIERARCHY_STRUCTURE = 'uns.hierarchy';
  * `dendrogramNodes` takes it); or, where its leaves are not the field's
  * categories, `problem`, why it does not order them, in words, and as a key
  * (`reason`, `DENDROGRAM_MISSES`): its record cannot be read or drawn
- * (`unreadable`), it is of another column (`other-column`), it was
+ * (`unreadable`, with what is wrong with it as a key, `defect`: one of
+ * `data/anndata/dendrogram-record.js` `DENDROGRAM_DEFECTS`, or `unread`
+ * where its store could not be read), it is of another column (`other-column`), it was
  * computed by other categories than the column has now (`stale`, with how
  * many it `recorded` and how many it has `now`), or a plot column is
  * several categories together (`pooled`).
  *
  * @typedef {{key: string, problem: null, order: Int32Array, left: Int32Array, right: Int32Array, height: Float64Array}
- *   | {key: string, problem: string, reason: 'unreadable'|'other-column'|'pooled'}
+ *   | {key: string, problem: string, reason: 'unreadable', defect: string}
+ *   | {key: string, problem: string, reason: 'other-column'|'pooled'}
  *   | {key: string, problem: string, reason: 'stale', recorded: number, now: number}} DendrogramOrder
  */
 
@@ -137,7 +142,7 @@ function keysOf(column, computed) {
  * null when there is none. A record that cannot be read is found with why.
  *
  * @param {Grouping} grouping
- * @param {{readUns: Function, computed: Object|null, signal?: AbortSignal|null}} source - The reader of the dataset
+ * @param {{readUns: UnsReader, computed: Object|null, signal?: AbortSignal|null}} source - The reader of the dataset
  *   shown (`readUns`) and the computed value it presents (`app/compute/computed-value.js`)
  * @returns {Promise<{column: {key: string, modality: string|null}, record: Object}|null>}
  */
@@ -149,7 +154,7 @@ async function findDendrogram(grouping, { readUns, computed, signal = null }) {
         record = await readDendrogram({ readUns }, key, { modality: column.modality, signal });
       } catch (error) {
         if (isCancellation(error) || signal?.aborted) throw error;
-        record = { key, groupby: column.key, problem: joinFailure(`uns['${key}'] could not be read`, sayFailure(error)) };
+        record = { key, groupby: column.key, problem: joinFailure(`uns['${key}'] could not be read`, sayFailure(error)), defect: 'unread' };
       }
       if (record !== null) return { column, record };
     }
@@ -169,7 +174,7 @@ async function findDendrogram(grouping, { readUns, computed, signal = null }) {
  */
 function orderOfDendrogram({ column, record }, grouping, shown) {
   const { key } = record;
-  if (record.problem !== undefined) return { key, problem: record.problem, reason: 'unreadable' };
+  if (record.problem !== undefined) return { key, problem: record.problem, reason: 'unreadable', defect: record.defect };
   if (record.groupby !== column.key) {
     return { key, problem: `uns['${key}'] is the dendrogram of obs['${record.groupby}'], not of obs['${column.key}'].`, reason: 'other-column' };
   }
@@ -214,7 +219,7 @@ function orderOfDendrogram({ column, record }, grouping, shown) {
  *
  * @param {Grouping} grouping
  * @param {ArrayLike<number>} shown - Each shown group's category (`orderOfDendrogram`)
- * @param {{readUns: Function, computed: Object|null, signal?: AbortSignal|null}} source
+ * @param {{readUns: UnsReader, computed: Object|null, signal?: AbortSignal|null}} source
  * @returns {Promise<DendrogramOrder|null>}
  */
 export async function dendrogramOrderOf(grouping, shown, source) {
@@ -256,6 +261,7 @@ export function isDendrogramOrder(decided, count) {
   if (value === null || typeof value !== 'object' || typeof value.key !== 'string') return false;
   if (typeof value.problem === 'string') {
     if (!DENDROGRAM_MISSES.includes(value.reason)) return false;
+    if (value.reason === 'unreadable') return value.defect === 'unread' || DENDROGRAM_DEFECTS.includes(value.defect);
     return value.reason !== 'stale' || (Number.isSafeInteger(value.recorded) && Number.isSafeInteger(value.now));
   }
   const merges = Math.max(0, count - 1);

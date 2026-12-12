@@ -18,8 +18,10 @@
  * file a person picked, which then holds the values the copy holds, and
  * cellucid-r, where `CELLUCID_RSCRIPT` names an Rscript whose library has
  * it, applies it to the same cells as a SingleCellExperiment and as a Seurat
- * object, which hold the values Python wrote. The copy and each object
- * written open in the app again, each element a stored one.
+ * object, which hold the values Python wrote. The copy and the AnnData
+ * cellucid-python wrote open in the app again, each element a stored one;
+ * an R object opened in the app is a case of the round-trip matrix
+ * (`tests/anndata-round-trip-cross-language.test.mjs`).
  */
 import { writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -454,14 +456,14 @@ export const WALKS = {
     return { refused: colored.refused ?? null, counted: Number.isInteger(listed?.categories) && listed.categories === categories.length };
   },
   async markers(page, { key }, row) {
+    const head = await headStep(page);
     await act(page, 'analysis.open', { analysis: 'markers' });
     const set = await act(page, 'analysis.markers.set', { options: { groupBy: key } });
     const ran = await act(page, 'analysis.run', { analysis: 'markers' });
     const result = await act(page, 'analysis.result', { analysis: 'markers', top: 1 });
     const { categories } = await act(page, 'field.categories', { field: field(key) });
     // The run is a step that reads the column it ran on: up to date as it lands, on the stored twin and the computed one.
-    const headStep = () => page.evaluate(() => window._cellucidHistories.current().active.headId);
-    const run = await headStep();
+    const run = await headStep(page);
     const outOfDate = async step => (await act(page, 'history.stale')).stale.some(entry => entry.step === step);
     const flagged = await outOfDate(run);
     // Asked of the computed twin alone (no computation replaces a column of the file): another result landing (the
@@ -473,11 +475,7 @@ export const WALKS = {
       expect((await act(page, other.type, { ...other.params, key_added: 'X_beside' })).refused, 'another result lands').toBeUndefined();
       expect(await outOfDate(run), `Marker genes on ${key} stay up to date when another result lands`).toBe(false);
       await act(page, 'history.undo');
-      const made = runs.find(each => each.type === row.run);
-      // A method that writes its keys from one name is given the key's; one of fixed keys (a set) writes them there again.
-      const named = METHODS.find(method => method.action === made.type).name.form === 'named' ? { key_added: key } : {};
-      const again = await act(page, made.type, { ...made.params, ...named, ...(row.again ?? { resolution: 2 }) });
-      expect(again.refused, 'other clusters are computed under the key').toBeUndefined();
+      await otherLabelsUnder(page, row, key);
       expect(await outOfDate(run), `Marker genes on ${key} are out of date once other clusters are under the key`).toBe(true);
       // Its result drawn another way and another analysis set since: it is still the result the run made, and
       // the run is still out of date.
@@ -486,13 +484,54 @@ export const WALKS = {
       expect(await outOfDate(run), `the run on ${key} is still compared after another analysis changed`).toBe(true);
       expect((await act(page, 'analysis.run', { analysis: 'markers' })).refused, 'run again on the clusters there now').toBeUndefined();
       expect(await outOfDate(run), 'the earlier run made a result that is shown no more').toBe(false);
-      expect(await outOfDate(await headStep()), 'the run on the clusters there now is up to date').toBe(false);
+      expect(await outOfDate(await headStep(page)), 'the run on the clusters there now is up to date').toBe(false);
     }
     await act(page, 'analysis.close');
+    // The next walk starts from the labels the computation made.
+    await undoTo(page, head);
     return {
       refused: set.refused ?? ran.refused ?? result.refused ?? null, columns: result.columns,
       everyGroup: new Set(result.rows.map(row => row[0])).size === categories.length, stale: result.stale, flagged,
     };
+  },
+  // Differential expression between the two largest sub-clusters a refinement made of its category (`<category>,<n>`,
+  // scanpy's names): each side the cells of its sub-cluster, every gene of the dataset tested, genes ranked, the run up
+  // to date as it lands. Asked of the computed twin alone, other sub-clusters computed under its key put the run out
+  // of date, and Undo of that brings it up to date again.
+  async differential(page, { key }, row) {
+    const head = await headStep(page);
+    const refined = FIRST_CLASS_FIXTURES[row.fixture].runs.find(each => each.type === row.run && each.params.restrict_to).params.restrict_to.categories[0];
+    const [a, b] = (await act(page, 'field.categories', { field: field(key) })).categories
+      .filter(category => category.label.startsWith(`${refined},`)).sort((one, other) => other.cells - one.cells);
+    if (b === undefined) return { refused: null, subClusters: false };
+    try {
+      await act(page, 'analysis.open', { analysis: 'differential' });
+      const set = await act(page, 'analysis.differential.set', {
+        options: { compare: 'categories', field: key, categoriesA: { mode: 'subset', ids: [a.label] }, categoriesB: { mode: 'subset', ids: [b.label] } },
+      });
+      const ran = await act(page, 'analysis.run', { analysis: 'differential' });
+      await whenActionsDone(page);
+      const run = await headStep(page);
+      const result = await act(page, 'analysis.result', { analysis: 'differential', top: 3 });
+      const genes = await page.evaluate(() => window._cellucidState.varData.fields.length);
+      const outOfDate = async () => (await act(page, 'history.stale')).stale.some(entry => entry.step === run);
+      const flagged = await outOfDate();
+      if (await computedHere(page, `obs/${key}`)) {
+        await otherLabelsUnder(page, row, key);
+        expect(await outOfDate(), `Differential expression between sub-clusters of ${key} is out of date once other sub-clusters are under the key`).toBe(true);
+        await act(page, 'history.undo');
+        expect(await outOfDate(), `Differential expression between sub-clusters of ${key} is up to date once that is undone`).toBe(false);
+      }
+      const { about } = result;
+      return {
+        refused: set.refused ?? ran.refused ?? result.refused ?? null, subClusters: true,
+        sides: about?.group_a === a.label && about?.group_b === b.label && about?.cells_a === a.cells && about?.cells_b === b.cells,
+        everyGene: about?.genes_tested === genes, columns: result.columns, ranked: (result.rows?.length ?? 0) > 0, stale: result.stale, flagged,
+      };
+    } finally {
+      await act(page, 'analysis.close');
+      await undoTo(page, head);
+    }
   },
   'markers-kept': (page, element) => resultKept(page, element, { analysis: 'markers', run: { groupBy: element.key }, change: { topN: 7 }, top: 1 }),
   'composition-kept': (page, element) => resultKept(page, element, { analysis: 'composition', run: { cellTypes: element.key }, change: { order: 'abundance' } }),
@@ -868,6 +907,21 @@ export const WALKS = {
 };
 
 /**
+ * Other labels computed under a computed twin's key: the row's own computation again, a method that writes its keys
+ * from one name given the key's (one of fixed keys, a set, writes them there again), with the row's `again` params
+ * (Leiden's resolution 2 when not said).
+ */
+async function otherLabelsUnder(page, row, key) {
+  const made = FIRST_CLASS_FIXTURES[row.fixture].runs.find(each => each.type === row.run);
+  const named = METHODS.find(method => method.action === made.type).name.form === 'named' ? { key_added: key } : {};
+  const before = await headStep(page);
+  const again = await act(page, made.type, { ...made.params, ...named, ...(row.again ?? { resolution: 2 }) });
+  expect(again.refused, `other labels are computed under ${key}`).toBeUndefined();
+  // The same recipe again computes nothing and records nothing: a step is what puts other labels there.
+  expect(await headStep(page), `other labels under ${key} are a step`).not.toBe(before);
+}
+
+/**
  * An analysis run on a column keeps the result it has: the groups it ran on,
  * whatever the column under its key holds since. Asked of the computed twin
  * alone (no computation replaces or removes a column of the file), after
@@ -1113,7 +1167,7 @@ print(json.dumps({
 
 /**
  * The picked file's cells as a SingleCellExperiment and as a Seurat object, the session applied to each, its computed
- * elements answered in the form Python answers them, and each object saved for the app to open.
+ * elements answered in the form Python answers them.
  */
 const APPLIED_IN_R = String.raw`
 args <- commandArgs(trailingOnly = TRUE)
@@ -1192,10 +1246,8 @@ for (kind in c("sce", "seurat")) {
     )
     values[[paste0(named$slot, "/", key)]] <- if (is.list(value) && identical(names(value), c("columns", "values"))) list(columns = as.list(value$columns), values = plain(value$values)) else plain(value)
   }
-  saved <- file.path(case$out, paste0(kind, ".rds"))
-  saveRDS(object, saved)
   answers[[kind]] <- list(statuses = as.list(sort(unique(table$status[table$kind == "computed"]))),
-                          notApplied = as.list(table$name[table$kind == "computed" & table$status != "write"]), values = values, saved = saved)
+                          notApplied = as.list(table$name[table$kind == "computed" & table$status != "write"]), values = values)
 }
 cat(jsonlite::toJSON(answers, auto_unbox = TRUE, null = "null"), "\n")
 `;
@@ -1507,15 +1559,11 @@ export function firstClassTests(test, files) {
           await writeFile(inRSession, await shared(page, WITH_VALUES));
         }
         const copiesInR = copies.filter(name => !notInR.includes(name));
-        const r = appliedInR({ session: inRSession, file: testInfo.outputPath('r-file.json'), computed: pairs.map(pair => pythonElement(pair[1])), obs: copiesInR, out: testInfo.outputDir }, testInfo);
+        const r = appliedInR({ session: inRSession, file: testInfo.outputPath('r-file.json'), computed: pairs.map(pair => pythonElement(pair[1])), obs: copiesInR }, testInfo);
         const comparedInR = Object.entries(read.values).filter(([name]) => !notInR.some(copy => name === `obs/${copy}`));
         for (const [kind, object] of Object.entries(r)) {
           expect.soft(object.notApplied, `cellucid-r writes every computed element onto a ${kind}`).toEqual([]);
           for (const [name, value] of comparedInR) expect.soft(object.values[name], `${name} of a ${kind}, as cellucid-python writes it`).toEqual(value);
-          // The R object holds the file's columns of the cells and its embeddings (one named without X_ is X_<name>
-          // in an R object, as no apply recorded it): the rows whose stored twin it holds are compared there.
-          const heldInR = asked.filter(row => row.stored.slot === 'obs' || (row.stored.slot === 'obsm' && row.stored.key.startsWith('X_')));
-          await openAgain(await anotherPage(browser, contexts), file, object.saved, heldInR, `the ${kind} cellucid-r wrote, opened again`);
         }
       } finally {
         for (const context of contexts) await closeContextWithApplicationRetirement(context);

@@ -4,12 +4,20 @@
  * code-load failure screen and the <noscript> screen are the brand card
  * (components/_welcome.css) placed by layouts/_page.css, styled only through
  * the shared stylesheets, in the theme the visitor chose in the app.
+ *
+ * Here: each standalone page as it is served, parsed as a browser starts it
+ * (`helpers/parsed-page.mjs`). What a browser makes of them — the card in both
+ * themes and on a phone, the stylesheets a page loads being the app's own,
+ * and the screens the app shows when it cannot run being the same card — is
+ * walked in `site-pages.spec.mjs`.
  */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = name => readFile(path.join(ROOT, name), 'utf8');
@@ -23,26 +31,51 @@ const RUNS_GOOGLE_SCRIPTS = 'assets/auth/google.html';
 // footer and from each other.
 const READING_PAGES = ['privacy.html', 'terms.html', 'accessibility.html'];
 
+/** A URL's path, its query (`?v=`, the bytes it names) left off. */
+const pathOf = url => url.split('?')[0];
+
+/** The directives of a Content-Security-Policy, by name. */
+function directives(policy) {
+  return Object.fromEntries(policy.split(';').map(part => part.trim().split(/\s+/)).filter(([name]) => name)
+    .map(([name, ...sources]) => [name, sources]));
+}
+
 test('the standalone pages are the brand card on the shared page stylesheet', async () => {
   for (const name of PAGES) {
-    const html = await read(name);
-    assert.match(html, /<html lang="en" class="page" data-theme="light" data-viewer-background="studio">/, name);
-    assert.match(html, /<script src="\/assets\/js\/app\/ui\/core\/theme-init\.js\?v=[0-9a-f]{12}"><\/script>/, name);
-    // At the URL naming its bytes (CELLUCID_MODULE_VERSIONS in index.html).
+    const page = parsePage(await read(name));
+    const html = page.querySelector('html');
     assert.deepEqual(
-      [...html.matchAll(/<link rel="stylesheet" href="([^"?]+)\?v=[0-9a-f]{12}"/g)].map(match => match[1]),
-      ['/assets/css/page.css'],
-      `${name} loads only the page stylesheet`
+      [html.getAttribute('lang'), html.classNames, html.dataset.theme, html.dataset.viewerBackground],
+      ['en', ['page'], 'light', 'studio'],
+      name,
     );
-    assert.match(html, /<main class="page-screen" aria-labelledby="([^"]+)">/, name);
-    assert.match(html, /class="welcome-content(?: welcome-content-wide)?"/, name);
-    assert.match(html, /<img src="\/assets\/img\/cellucid-logo\.svg" alt="Cellucid" class="welcome-logo"/, name);
-    assert.equal([...html.matchAll(/<h1\b[^>]*class="welcome-title"/g)].length, 1, `${name} has one calm heading`);
-    assert.doesNotMatch(html, /\sstyle=|<style\b/, `${name} has no inline style`);
-    const policy = /<meta http-equiv="Content-Security-Policy" content="([^"]+)" \/>/.exec(html)?.[1];
-    assert.ok(policy, `${name} declares a Content-Security-Policy`);
-    assert.match(policy, /style-src 'self'/, name);
-    assert.doesNotMatch(policy, name === RUNS_GOOGLE_SCRIPTS ? /unsafe-eval/ : /unsafe-inline|unsafe-eval/, name);
+    assert.deepEqual(
+      page.querySelectorAll('script[src]').map(script => pathOf(script.getAttribute('src'))).filter(src => src.endsWith('theme-init.js')),
+      ['/assets/js/app/ui/core/theme-init.js'],
+      `${name} runs the app's theme bootstrap`,
+    );
+    assert.deepEqual(
+      page.querySelectorAll('link[rel="stylesheet"]').map(link => pathOf(link.getAttribute('href'))),
+      ['/assets/css/page.css'],
+      `${name} loads only the page stylesheet`,
+    );
+    const screen = page.querySelector('main.page-screen');
+    assert.notEqual(screen, null, `${name} is a page screen`);
+    const headings = screen.querySelectorAll('h1.welcome-title');
+    assert.equal(headings.length, 1, `${name} has one calm heading`);
+    assert.equal(screen.getAttribute('aria-labelledby'), headings[0].id, `${name} is named by its heading`);
+    assert.notEqual(screen.querySelector('.welcome-content'), null, name);
+    const logo = screen.querySelector('img.welcome-logo');
+    assert.deepEqual([logo?.getAttribute('src'), logo?.getAttribute('alt')], ['/assets/img/cellucid-logo.svg', 'Cellucid'], name);
+    assert.deepEqual(page.querySelectorAll('[style], style').map(element => element.tagName), [], `${name} has no inline style`);
+    const policies = page.querySelectorAll('meta[http-equiv="Content-Security-Policy"]');
+    assert.equal(policies.length, 1, `${name} declares one Content-Security-Policy`);
+    const policy = directives(policies[0].getAttribute('content'));
+    assert.deepEqual(policy['style-src'].filter(source => source === "'self'"), ["'self'"], name);
+    const refused = name === RUNS_GOOGLE_SCRIPTS ? ["'unsafe-eval'"] : ["'unsafe-inline'", "'unsafe-eval'"];
+    for (const [directive, sources] of Object.entries(policy)) {
+      assert.deepEqual(sources.filter(source => refused.includes(source)), [], `${name} ${directive}`);
+    }
   }
 });
 
@@ -51,46 +84,31 @@ test('the reading pages are one set: dated, one contact, linked to each other', 
   const contact = /`([^`@\s]+@[^`\s]+)`/.exec(await read('SECURITY.md'))?.[1];
   assert.ok(contact, 'SECURITY.md names a contact address');
   for (const name of READING_PAGES) {
-    const html = await read(name);
-    assert.match(html, /class="welcome-content welcome-content-wide"/, `${name} is a reading page`);
-    assert.match(html, /<div class="welcome-body page-prose">/, name);
-    assert.match(html, /<p class="page-meta">Last updated \d{1,2} [A-Z][a-z]+ \d{4}<\/p>/, `${name} says when it last changed`);
-    assert.match(html, new RegExp(`<link rel="canonical" href="https://www\\.cellucid\\.com/${name.replace('.', '\\.')}" />`), name);
-    assert.ok(html.includes(`<a href="mailto:${contact}">${contact}</a>`), `${name} names the contact ${contact}`);
-    const footLinks = /<ul class="welcome-links"[^>]*>([\s\S]*?)<\/ul>/.exec(html)?.[1] ?? '';
+    const page = parsePage(await read(name));
+    assert.notEqual(page.querySelector('.welcome-content.welcome-content-wide .welcome-body.page-prose'), null, `${name} is a reading page`);
+    // It says when it last changed: a date a reader can read, not in the future.
+    const [, date] = /^Last updated (.+)$/.exec(page.querySelector('.page-meta')?.spokenText ?? '') ?? [];
+    const updated = Date.parse(`${date} UTC`);
+    assert.ok(Number.isFinite(updated) && updated <= Date.now(), `${name} says when it last changed: ${date}`);
+    assert.deepEqual(
+      page.querySelectorAll('link[rel="canonical"]').map(link => link.getAttribute('href')),
+      [`https://www.cellucid.com/${name}`],
+      name,
+    );
+    assert.ok(
+      page.querySelectorAll(`a[href="mailto:${contact}"]`).some(link => link.spokenText === contact),
+      `${name} names the contact ${contact}`,
+    );
+    const foot = page.querySelector('ul.welcome-links');
+    const footLinks = foot === null ? [] : foot.querySelectorAll('a').map(link => [link.getAttribute('href'), link.spokenText]);
     for (const sibling of READING_PAGES.filter(other => other !== name)) {
-      assert.ok(footLinks.includes(`<a href="/${sibling}">`), `${name} links ${sibling} at its foot`);
+      assert.ok(footLinks.some(([href]) => href === `/${sibling}`), `${name} links ${sibling} at its foot`);
     }
-    assert.ok(footLinks.includes('<a href="/">Open Cellucid</a>'), `${name} links back to the app`);
+    assert.ok(footLinks.some(([href, text]) => href === '/' && text === 'Open Cellucid'), `${name} links back to the app`);
   }
 });
 
-test('the page stylesheet is a subset of the app stylesheet, never a second copy', async () => {
-  const page = await read('assets/css/page.css');
-  // Each import names its file's bytes (`?v=`, written by the generator).
-  const imports = [...page.matchAll(/@import '([^'?]+)\?v=[0-9a-f]{12}'/g)].map(match => match[1]);
-  assert.deepEqual(imports, [
-    'tokens/_index.css',
-    'themes/_index.css',
-    'base/_index.css',
-    'components/_welcome.css',
-    'layouts/_page.css',
-    'layouts/_responsive.css',
-  ]);
-  const main = await read('assets/css/main.css');
-  const components = await read('assets/css/components/_index.css');
-  const layouts = await read('assets/css/layouts/_index.css');
-  assert.equal(
-    main.match(/^@layer [^;]+;/m)?.[0],
-    page.match(/^@layer [^;]+;/m)?.[0],
-    'both entry points declare the same layer order'
-  );
-  for (const shared of ['tokens/_index.css', 'themes/_index.css', 'base/_index.css']) {
-    assert.ok(main.includes(`@import '${shared}?v=`), `main.css imports ${shared}`);
-  }
-  assert.match(components, /@import '_welcome\.css\?v=[0-9a-f]{12}';/);
-  assert.match(layouts, /@import '_page\.css\?v=[0-9a-f]{12}';/);
-  assert.match(layouts, /@import '_responsive\.css\?v=[0-9a-f]{12}';/);
+test('the page stylesheet and its parts ship with the build', async () => {
   const inventory = JSON.parse(await read('cellucid-web-assets.json'));
   for (const asset of [
     'assets/css/page.css',
@@ -99,35 +117,5 @@ test('the page stylesheet is a subset of the app stylesheet, never a second copy
     ...PAGES,
   ]) {
     assert.ok(inventory.assets.some(entry => entry.path === asset), `${asset} ships with the build`);
-  }
-});
-
-test('the screens shown when the app cannot run are the same card, with no inline style', async () => {
-  const failure = await read('assets/js/app/startup-failure.js');
-  const codeLoad = await read('assets/js/app/ui/core/code-load-watch.js');
-  const index = await read('index.html');
-  const noscript = /<noscript>([\s\S]*?)<\/noscript>/.exec(index)?.[1] ?? '';
-  for (const [name, source] of [
-    ['startup-failure.js', failure],
-    ['code-load-watch.js', codeLoad],
-    ['index.html <noscript>', noscript],
-  ]) {
-    for (const part of [
-      'page-screen page-screen-fixed',
-      'welcome-content',
-      'welcome-header',
-      'welcome-logo',
-      'welcome-title',
-      'welcome-intro',
-      'welcome-links',
-    ]) {
-      assert.ok(source.includes(part), `${name} builds ${part}`);
-    }
-    assert.doesNotMatch(source, /\.style\.|\sstyle=/, `${name} writes no inline style`);
-  }
-  for (const [name, source] of [['startup-failure.js', failure], ['code-load-watch.js', codeLoad]]) {
-    assert.ok(source.includes("'welcome-details'"), `${name} folds the technical detail under Details`);
-    assert.ok(source.includes("'Try again'"), `${name} offers to try again`);
-    assert.ok(source.includes('sibling.inert = true'), `${name} takes the app it replaces out of reach`);
   }
 });

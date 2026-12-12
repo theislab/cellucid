@@ -43,7 +43,7 @@
  * cells, and owns its cells' sums, which it adds to row by row in ascending
  * row of `D`, so a sum is the same however `D` is cut into blocks and
  * whichever worker runs the unit; the sums over cells are folded in unit
- * order. Developer doc 40 has why the iteration runs on every cell (the
+ * order. Developer doc 40, the trajectory's numerics, has why the iteration runs on every cell (the
  * paper's own stopping rule, Palantir's) rather than on the waypoints
  * alone.
  *
@@ -393,25 +393,31 @@ export const PALANTIR_ORDER = defineProgram({
   },
 
   // In entries of D and cells: the first traversal and each refinement's read every entry once, the folds over the
-  // cells one a cell. The refinements are priced at their most, `maxIterations − 1`.
-  work: (S, params) => [
-    { phase: 'scan', count: S.rows * S.n, calls: S.blocks },
-    { phase: 'moments', count: S.n, calls: 1 },
-    { phase: 'update', count: (params.maxIterations - 1) * S.rows * S.n, calls: Math.max(0, params.maxIterations - 1) * S.blocks },
-    { phase: 'step', count: (params.maxIterations - 1) * S.n, calls: Math.max(0, params.maxIterations - 1) },
-    { phase: 'correlate', count: (params.maxIterations - 1) * S.n, calls: Math.max(0, params.maxIterations - 1) },
-    { phase: 'range', count: S.n, calls: 1 },
-    { phase: 'finish', count: S.n, calls: 1 },
-
-  ],
+  // cells one a cell. The refinements stop where the pseudotime stops changing, so their work is the most
+  // (`maxIterations − 1`, `atMost`); handed a run's summary (`done`), the work of the refinements it made.
+  work(S, params, done) {
+    const refinements = done === undefined ? Math.max(0, params.maxIterations - 1) : done.iterations;
+    const decided = done === undefined ? { atMost: true } : {};
+    return [
+      { phase: 'scan', count: S.rows * S.n, calls: S.blocks },
+      { phase: 'moments', count: S.n, calls: 1 },
+      { phase: 'update', count: refinements * S.rows * S.n, calls: refinements * S.blocks, ...decided },
+      { phase: 'step', count: refinements * S.n, calls: refinements, ...decided },
+      { phase: 'correlate', count: refinements * S.n, calls: refinements, ...decided },
+      { phase: 'range', count: S.n, calls: 1 },
+      { phase: 'finish', count: S.n, calls: 1 },
+    ];
+  },
 
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of the pool, for a price before this
-  // machine has run the program: what 120,000 cells and 1,198 waypoints measured through the page's pool; the scan's
-  // and the update's, what a sample of 3,696 cells and one of 561,947 measured (developer doc 40). Handed over, every
-  // member is delivered each block of D whole. The first run's own rates take their place.
+  // machine has run the program: what 120,000 cells and 1,198 waypoints measured through the page's pool; the scan's,
+  // what a sample of 3,696 cells and one of 561,947 measured; the refinements', the update's from both and the step's
+  // and the correlation's from the larger, each at the refinements its run made, handed over in the same proportion
+  // to the shared ones as before (developer doc 40, the trajectory's numerics). Handed over, every member is delivered each block of D whole.
+  // The first run's own rates take their place.
   rates: {
-    shared: { scan: 7, moments: 27.8, update: 0.54, step: 8.2, correlate: 7.2, range: 2.7, finish: 11.8 },
-    handed: { scan: 7.9, moments: 42.5, update: 1.22, step: 10, correlate: 15.9, range: 17.1, finish: 20.7 },
+    shared: { scan: 7, moments: 27.8, update: 13.3, step: 27.7, correlate: 54.6, range: 2.7, finish: 11.8 },
+    handed: { scan: 7.9, moments: 42.5, update: 30, step: 34, correlate: 121, range: 17.1, finish: 20.7 },
   },
 
   examples: [

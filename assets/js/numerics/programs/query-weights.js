@@ -56,7 +56,7 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
 import { UMAP_SIGMA_FOUND, UMAP_SIGMA_FOUND_LENGTH, UMAP_SIGMA_MEAN_SHARE, UMAP_SIGMA_STEPS, umapMembership, umapSigma, umapTarget } from '../umap-strength.js';
 import { exampleLatent } from './neighbor-exact.js';
-import { ROW_RANGES, boundsOf, countsThenSums, rangeFirst } from './neighbor-weights.js';
+import { ROW_RANGES, boundsOf, countsThenSums, listedOf, rangeFirst } from './neighbor-weights.js';
 
 /** The largest row pointer: a graph's pointers are 32-bit integers. */
 const POINTER_MOST = 2 ** 31 - 1;
@@ -64,13 +64,6 @@ const POINTER_MOST = 2 ** 31 - 1;
 /** @returns {never} */
 function refuse(words) {
   throw new RangeError(`Program 'query-weights': ${words}`);
-}
-
-/** The entries a row of `k` lists holds: up to its first `−1`. */
-function listedOf(knnIndices, row, k) {
-  let count = 0;
-  while (count < k && knnIndices[row + count] >= 0) count++;
-  return count;
 }
 
 export const QUERY_WEIGHTS = defineProgram({

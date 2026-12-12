@@ -90,7 +90,7 @@ export function dimnamesOf(node) {
  * holds them (memory, a compact sequence, a region).
  *
  * @param {Object} node
- * @param {{readRegion: (region: Object) => Promise<Uint8Array>}} context
+ * @param {{readRegion: import('./space.js').RegionReader}} context
  * @returns {Promise<Int32Array|Float64Array|Uint8Array|null>}
  */
 export async function vectorValues(node, { readRegion }) {
@@ -122,7 +122,7 @@ function elementWidth(kind) {
  * @param {Object} node
  * @param {number} start
  * @param {number} count
- * @param {{readRegion: (region: Object) => Promise<Uint8Array>}} context
+ * @param {{readRegion: import('./space.js').RegionReader}} context
  * @returns {Promise<Int32Array|Float64Array|Uint8Array>}
  */
 export async function vectorSlice(node, start, count, { readRegion }) {
@@ -357,23 +357,24 @@ export async function dataFrameOf(node, context) {
 }
 
 /**
- * An R list (or atomic scalar) as a JSON-like value: what `uns` holds of it.
- * Unsupported parts are left out.
+ * An R list (or atomic scalar) as a JSON value: a named list an object, an
+ * unnamed one an array, a vector of one its value, a longer one an array,
+ * `NULL` and NA null. Every member is kept, a `NULL` one as null: the
+ * records an R package keeps as lists (`sce.js` `annDataCellucidRecord`)
+ * hold nullable fields. A part JSON cannot hold (an S4 object, a function)
+ * is null.
  */
-export async function plainValue(node, context, depth = 0) {
-  if (isNull(node) || depth > 32) return null;
+export async function plainValue(node, context) {
+  if (isNull(node)) return null;
   if (node.kind === 'list') {
     const entries = namedItems(node);
     if (entries.length > 0 && entries.every(entry => entry.name !== null && entry.name !== '')) {
       const out = {};
-      for (const { name, value } of entries) {
-        const plain = await plainValue(value, context, depth + 1);
-        if (plain !== null) out[name] = plain;
-      }
+      for (const { name, value } of entries) out[name] = await plainValue(value, context);
       return out;
     }
     const out = [];
-    for (const { value } of entries) out.push(await plainValue(value, context, depth + 1));
+    for (const { value } of entries) out.push(await plainValue(value, context));
     return out;
   }
   if (node.kind === 'string') {

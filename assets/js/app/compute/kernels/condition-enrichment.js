@@ -46,6 +46,7 @@
  * @module app/compute/kernels/condition-enrichment
  */
 
+import { designRank, designRankLength, designRankMatrixAt } from '../../../numerics/linear-models/limma.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { shapeOf } from '../../../numerics/program.js';
 import { ABUNDANCE_TEST } from '../../../numerics/programs/abundance-test.js';
@@ -75,37 +76,22 @@ const SIZING_CELLS = 1 << 18;
  */
 const GROUPS_UNSIZED = 2;
 
-/** A pivot of the design's rank test under this share of its column's length: the column is of the ones before it. */
-const RANK_TOLERANCE = 1e-9;
-
 /** Whether a recipe tests across samples (a sample field named), or gives the log-ratio of the two conditions (none). */
 export const testsSamples = params => typeof params.sample_key === 'string';
 
 /**
- * The design's columns are linearly independent: modified Gram–Schmidt on
- * the `rows × columns` design (row-major), each column's remainder against
- * its own length.
+ * The design's columns are linearly independent on the samples it holds
+ * (`rows × columns`, row-major), by the one rule a design's rank is told
+ * by (`limma.js` `designRank`: R's `qr`, which edgeR's and limma's fits
+ * take), so a design is judged before the run as the fit judges it.
  */
 function fullRank(design, rows, columns) {
-  const basis = [];
-  for (let c = 0; c < columns; c++) {
-    const v = new Float64Array(rows);
-    for (let r = 0; r < rows; r++) v[r] = design[r * columns + c];
-    let length = 0;
-    for (let r = 0; r < rows; r++) length += v[r] * v[r];
-    for (const u of basis) {
-      let dot = 0;
-      for (let r = 0; r < rows; r++) dot += u[r] * v[r];
-      for (let r = 0; r < rows; r++) v[r] -= dot * u[r];
-    }
-    let rest = 0;
-    for (let r = 0; r < rows; r++) rest += v[r] * v[r];
-    if (!(rest > RANK_TOLERANCE * RANK_TOLERANCE * length)) return false;
-    const norm = Math.sqrt(rest);
-    for (let r = 0; r < rows; r++) v[r] /= norm;
-    basis.push(v);
+  const work = new Float64Array(designRankLength(rows, columns));
+  const matrix = designRankMatrixAt(0, columns);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < columns; c++) work[matrix + c * rows + r] = design[r * columns + c];
   }
-  return true;
+  return designRank(work, 0, rows, columns) === columns;
 }
 
 /**

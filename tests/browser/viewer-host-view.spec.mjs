@@ -85,10 +85,14 @@ test('a host viewer sends hover and click as the host\'s cells, and a stop leave
   });
 
   await test.step('the host stopping the viewer leaves its last view, said on it', async () => {
+    const drawnWidth = await page.locator('#glcanvas').evaluate(canvas => canvas.width);
     host.send({ type: 'freeze' });
     const overlay = page.locator('#cellucid-viewer-host-freeze-overlay');
     await expect(overlay).toBeVisible();
-    await expect(overlay.locator('img[alt="The last view of the stopped viewer"]')).toHaveCount(1);
+    const still = overlay.locator('img[alt="The last view of the stopped viewer"]');
+    await expect(still).toHaveCount(1);
+    // The picture is the canvas's last frame, at its size.
+    await expect.poll(() => still.evaluate(image => (image.complete ? image.naturalWidth : 0))).toBe(drawnWidth);
     await expect(page.locator('#cellucid-viewer-host-freeze-caption strong')).toHaveText('Viewer stopped');
     await expect(page.locator('#notification-center .notification-error')).toContainText('Viewer stopped');
     // The application lets go of its renderer: one picture is all it holds.

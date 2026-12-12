@@ -20,9 +20,13 @@
  *   tab); the steps replayed on another dataset map it too; a session of
  *   recipes opened where the reference can no longer be reached lists the
  *   mapping as not made and says why.
+ * - Pancreas mapped onto its own sample, two labelings carried by Several…
+ *   in the form: each written with its confidence, each the labels a run
+ *   carrying it alone gives.
  * - He mapped onto the Garcia sample by its name: PCA computed on the
- *   reference first (no sample stores loadings), and kept for it, so a
- *   second mapping onto it computes nothing first.
+ *   reference first (no sample stores loadings), and kept for it under the
+ *   version the catalog names, so a second mapping onto it computes nothing
+ *   first, in this visit or a later one.
  * - A reference written by anndata 0.12 as Zarr v3 (the corpus's scanpy-like
  *   store, its record arrays with no endian): read, and a dataset mapped onto
  *   itself is placed on its own reference cells, each its own nearest.
@@ -39,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
-import { act } from './helpers/compute-rows.mjs';
+import { act, look } from './helpers/compute-rows.mjs';
 import { anotherPage, openSession, settled } from './helpers/compute-first-class-walks.mjs';
 import { RECIPES, shared } from './helpers/history-share.mjs';
 import { HALVES_SKIP, PANCREAS_INGEST, labelAccuracy, writeHalves } from './helpers/dataset-halves.mjs';
@@ -59,7 +63,7 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /** What the mapping is asked to carry and where to place the cells: the reference's cell types and its UMAP. */
-const CARRY = Object.freeze({ labels: 'cell_type', embedding: 'X_umap' });
+const CARRY = Object.freeze({ labels: ['cell_type'], embedding: 'X_umap' });
 
 /** Dispatch an action as the page's person (`meta` empty) or an agent in a turn: `{outcome}`, or `{refused: {code, message}}`. */
 const dispatch = (page, type, params, meta = {}) => page.evaluate(async ([actionType, actionParams, actionMeta]) => {
@@ -128,7 +132,7 @@ async function referenceHost(file) {
 
 /** The mapping's results as the Computed list has them, by the key of the labels each carried. */
 const mappings = page => page.evaluate(() => window._cellucidComputed.value().results.filter(result => result.method === 'ingest')
-  .map(result => ({ id: result.id, labels: result.recipe.keys.labels, digests: Object.fromEntries(result.elements.map(element => [`${element.slot}/${element.key}`, element.digest])) })));
+  .map(result => ({ id: result.id, labels: result.recipe.keys['labels.0'], digests: Object.fromEntries(result.elements.map(element => [`${element.slot}/${element.key}`, element.digest])) })));
 
 /** The key of the labels a mapping's outcome wrote. */
 const labelsOf = outcome => outcome.arrays.find(array => array.slot === 'obs' && !array.key.endsWith('_confidence')).key;
@@ -349,22 +353,74 @@ test.describe('a reference that can no longer be reached', () => {
   });
 });
 
+test.describe('Pancreas mapped onto its sample, two labelings carried', () => {
+  skipWithoutSample(test, 'pancreas');
+
+  test('a person carries two labelings by Several… in one run: each written under its key with its confidence, each the labels a run carrying it alone gives', async ({ page }, testInfo) => {
+    test.setTimeout(300_000);
+    const server = await serveDatasets({ held: [SAMPLES.pancreas] });
+    try {
+      await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=pancreas`, { waitUntil: 'domcontentloaded' });
+      await dismissWelcome(page);
+      await waitForDatasetReady(page, 3_696, { timeout: 120_000 });
+      await whenActionsDone(page);
+      const row = await openRow(page, 'reference');
+      const name = row.getByRole('textbox', { name: 'Reference' });
+      await name.fill('pancreas');
+      await name.press('Tab');
+      // A sample opens as soon as it is named, and Labels carried lists its labelings.
+      await expect(row.locator('.reference-field .status-line')).toHaveText(/3,696 cells/, { timeout: 60_000 });
+      const carried = row.getByRole('combobox', { name: 'Labels carried', exact: true });
+      await expect(carried.locator('option', { hasText: 'clusters_coarse' })).toHaveCount(1);
+      await carried.selectOption({ label: 'Several…' });
+      const toggles = row.getByRole('group', { name: 'Labels carried' });
+      // The field Automatic reads (the reference's clusters) is the first on; its coarse level is pressed beside it.
+      await expect(toggles.getByRole('button', { name: 'clusters', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await toggles.getByRole('button', { name: 'clusters_coarse', exact: true }).click();
+      await expect(toggles.getByRole('button', { name: 'clusters_coarse', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await look(page, testInfo, 'ingest-two-labelings', 'reference');
+      await row.locator('.compute-run').click();
+      await expect.poll(async () => (await mappings(page)).length, { timeout: 180_000 }).toBe(1);
+      await settled(page);
+      const [both] = await page.evaluate(() => window._cellucidComputed.value().results.filter(result => result.method === 'ingest')
+        .map(result => ({ keys: result.recipe.keys, labels: result.recipe.params.labels })));
+      expect(both.labels, 'the recipe names both, in the order turned on').toEqual(['clusters', 'clusters_coarse']);
+      for (const at of ['0', '1']) expect(both.keys[`confidence.${at}`], 'each confidence beside its labels').toBe(`${both.keys[`labels.${at}`]}_confidence`);
+      // Each labeling as a run carrying it alone labels the cells: one search, a vote each.
+      for (const [at, labeling] of [['0', 'clusters'], ['1', 'clusters_coarse']]) {
+        const { outcome: alone, refused } = await dispatch(page, 'compute.ingest', { reference: 'pancreas', labels: [labeling], if_exists: 'keep' });
+        expect(refused).toBeUndefined();
+        const [several, own] = [await categoriesOf(page, both.keys[`labels.${at}`]), await categoriesOf(page, labelsOf(alone))];
+        expect(several.categories, `${labeling}: its categories`).toEqual(own.categories);
+        expect(several.codes, `${labeling}: each cell's label`).toEqual(own.codes);
+        await settled(page);
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  });
+});
+
 test.describe('He mapped onto the Garcia sample by its name', () => {
   skipWithoutSample(test, 'he');
   skipWithoutSample(test, 'garcia');
+  // The later visit finds the PCA where a browser keeps it: WebKit's ephemeral test contexts keep nothing (`helpers/test.mjs` `persistentStorage`).
+  test.use({ persistentStorage: true });
 
-  test('PCA is computed on the reference first and kept for it: a second mapping onto it computes nothing first', async ({ page }) => {
+  test('PCA is computed on the reference first and kept for it: a second mapping onto it computes nothing first, in a later visit too', async ({ page }) => {
     test.setTimeout(600_000);
     const server = await serveDatasets({ held: [SAMPLES.he, SAMPLES.garcia] });
     try {
-      await page.goto(`/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he`, { waitUntil: 'domcontentloaded' });
+      const he = `/?sampleCatalog=${encodeURIComponent(`http://127.0.0.1:${server.address().port}/`)}&dataset=he`;
+      await page.goto(he, { waitUntil: 'domcontentloaded' });
       await dismissWelcome(page);
       await waitForDatasetReady(page, 71_650, { timeout: 240_000 });
       await whenActionsDone(page);
       const { outcome: first, refused } = await dispatch(page, 'compute.ingest', { reference: 'garcia' });
       expect(refused).toBeUndefined();
       expect(first).toMatchObject({ cells: 71_650, references: 219_731 });
-      expect(first.resolved).toMatchObject({ origin: 'computed', labels: 'cell_type' });
+      expect(first.resolved).toMatchObject({ origin: 'computed', labels: ['cell_type'] });
       expect(await pcasMade(page), 'PCA computed on the reference first').toBe(1);
       await settled(page);
       // A second mapping onto it, in another opening of it: the PCA kept by its recipe under the sample's identity.
@@ -372,6 +428,16 @@ test.describe('He mapped onto the Garcia sample by its name', () => {
       expect(second).toMatchObject({ cells: 71_650, references: 219_731 });
       expect(second.resolved.basis, 'the PCA the first mapping made on it').toBe(first.resolved.basis);
       expect(await pcasMade(page), 'nothing computed first').toBe(1);
+      await settled(page);
+      // A later visit holds no reference: the sample is known by the version its catalog names, under which the PCA
+      // made on it was kept.
+      await page.goto(he, { waitUntil: 'domcontentloaded' });
+      await waitForDatasetReady(page, 71_650, { timeout: 240_000 });
+      await whenActionsDone(page);
+      const { outcome: third } = await dispatch(page, 'compute.ingest', { reference: 'garcia', weigh: 'membership', if_exists: 'keep' });
+      expect(third).toMatchObject({ cells: 71_650, references: 219_731 });
+      expect(third.resolved.basis, 'the PCA made on it in the visit before').toBe(first.resolved.basis);
+      expect(await pcasMade(page), 'nothing computed first in a later visit').toBe(1);
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));

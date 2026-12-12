@@ -8,7 +8,9 @@
  * session, reading the scanpy names below as the shared
  * `rank-genes-groups-names.json` (`scanpyNamesJson`).
  *
- * - `params`: `groupby`, `reference` (`rest`, or the reference group's
+ * - `params`: `groupby` (the obs column its groups are the categories of,
+ *   as the object written names it: a column the same apply renames, or an
+ *   earlier one did, by its name there), `reference` (`rest`, or the reference group's
  *   name), `method` and `corr_method` in scanpy's words (`SCANPY_METHODS`,
  *   `SCANPY_CORRECTIONS`), `use_raw` (the result read `raw.X`) and `layer`
  *   (the layer it read; absent when none).
@@ -121,12 +123,13 @@ const fractions = percents => Float64Array.from(percents, value => value / 100);
  * `CopyChanges.uns` takes it.
  *
  * @param {{stats: import('../genes-panel/constants.js').MarkerStatistics, metadata: Object}} result
- * @param {{matrix: string, idOf?: (name: string) => string}} read - `matrix`: the matrix the result read
- *   (`X`, `raw` or `layer:<name>`; the mapped one resolved); `idOf`: a gene's var index name from the name
- *   the result holds (`gene-sets.js` `geneIdentities`)
+ * @param {{matrix: string, idOf?: (name: string) => string, groupby?: string}} read - `matrix`: the matrix the
+ *   result read (`X`, `raw` or `layer:<name>`; the mapped one resolved); `idOf`: a gene's var index name from the
+ *   name the result holds (`gene-sets.js` `geneIdentities`); `groupby`: the column it grouped by as the object
+ *   written names it (`anndata-copy.js` `columnNamesAfter`), the result's own `groupBy` by default
  * @returns {Record<string, unknown>}
  */
-export function rankGenesGroupsOf({ stats, metadata }, { matrix, idOf = name => name }) {
+export function rankGenesGroupsOf({ stats, metadata }, { matrix, idOf = name => name, groupby = metadata.groupBy }) {
   const method = scanpyName(SCANPY_METHODS, metadata.method);
   if (method === null) throw new RangeError(`A Marker genes result tested with '${String(metadata.method)}' has no scanpy name.`);
   const corr = scanpyName(SCANPY_CORRECTIONS, metadata.correction);
@@ -134,7 +137,7 @@ export function rankGenesGroupsOf({ stats, metadata }, { matrix, idOf = name => 
   const read = matrixRef(matrix);
   const reference = stats.groups.find(group => group.reference === true) ?? null;
   const params = {
-    groupby: metadata.groupBy,
+    groupby,
     reference: reference === null ? 'rest' : String(reference.groupName),
     method,
     use_raw: read.slot === 'raw',

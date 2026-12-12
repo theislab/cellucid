@@ -34,6 +34,7 @@ import { createFogEvaluator } from '../assets/js/app/ui/modules/figure-export/ut
 import { fogOpacityAt } from '../assets/js/rendering/shaders/fog-shaders.js';
 import { rasterizePointsWebgl } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
 import { drawUniforms } from './helpers/fake-webgl2.mjs';
+import { glslFloatDeclaration } from './helpers/glsl-scalar.mjs';
 import { rasterContexts } from './helpers/raster-in-node.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
@@ -103,21 +104,12 @@ test('the ring follows the dot: black around a light dot, white around a dark on
   }
 });
 
-test('every shader quality draws its ring in the ring color, the dot in the highlight color', () => {
-  assert.match(HP_FS_HIGHLIGHT, /uniform vec3 u_highlightRingColor;/);
-  const torusRing = HP_FS_HIGHLIGHT.slice(
-    HP_FS_HIGHLIGHT.indexOf('=== RENDER THE RING ==='),
-    HP_FS_HIGHLIGHT.indexOf('if (finalAlpha < 0.01) discard;')
-  );
-  assert.ok(torusRing.length > 0);
-  assert.doesNotMatch(torusRing, /u_highlightColor/, 'the torus ring (full, sculpted) is lit in the ring color');
-  assert.match(torusRing, /vec3 litColor = u_highlightRingColor \* \(ambient \+ diffuse\)/);
-  const flat = HP_FS_HIGHLIGHT.slice(HP_FS_HIGHLIGHT.indexOf('FLAT RING + DOT VARIANTS'));
-  assert.match(flat, /\/\/ RING AREA[^\n]*\n\s*if \(baseR <= outerRadius\) \{\n\s*fragColor = vec4\(u_highlightRingColor, v_alpha \* 0\.95\);/);
-  assert.match(flat, /\/\/ DOT AREA[^\n]*\n\s*if \(baseR < innerRadius\) \{\n\s*fragColor = vec4\(u_highlightColor, v_alpha\);/);
+test('every shader quality draws one ring geometry, the vector figure\'s, inside its sprite', () => {
+  // The colors each quality's style draws its dot and ring in are read back
+  // from the GPU in tests/browser/point-sprite-pixels.spec.mjs.
   // One ring geometry: the shader's constants are the vector figure's.
-  assert.match(HP_FS_HIGHLIGHT, new RegExp(`const float INNER_GAP = ${HIGHLIGHT_RING_INNER_GAP.toFixed(2)};`));
-  assert.match(HP_FS_HIGHLIGHT, new RegExp(`const float RING_RATIO = ${HIGHLIGHT_RING_RATIO.toFixed(2)};`));
+  assert.equal(glslFloatDeclaration(HP_FS_HIGHLIGHT, 'INNER_GAP', {}), HIGHLIGHT_RING_INNER_GAP);
+  assert.equal(glslFloatDeclaration(HP_FS_HIGHLIGHT, 'RING_RATIO', {}), HIGHLIGHT_RING_RATIO);
   for (const [quality, style] of Object.entries(HIGHLIGHT_STYLES_BY_QUALITY)) {
     const { inner, outer } = highlightRingRadii(style);
     assert.ok(inner > 1 && outer > inner, quality);
@@ -148,7 +140,7 @@ test('the screen and the figure raster draw the same dot and ring colors', async
     renderState: {
       antialias: false, cameraPosition: [0, 0, 3], fogColor: [0, 0, 0], fogDensity: 0, fogFar: 3.5, fogNear: 2.5,
       fov: 1, lightDir: [0, 0, 1], lightingStrength: 0, modelMatrix: identity, mvpMatrix: identity, pointSize: 4,
-      pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', sizeAttenuation: 1,
+      pointSizeMax: POINT_SPRITE_MAX_PX, projectionMatrix: identity, shaderQuality: 'full', ink: null, sizeAttenuation: 1,
       viewMatrix: identity, viewportHeight: 64, viewportWidth: 64,
     },
     outputWidthPx: 64,

@@ -21,7 +21,7 @@
  *   subset is its rows ascending, each at its rank (a matrix pass's rows,
  *   held for many reads: `retainPassRows`). One lookup an entry whatever
  *   the subset, at a quarter of a byte a row, where a table of each row's
- *   position takes 4 bytes a row as fast (measured: doc 40);
+ *   position takes 4 bytes a row as fast (measured: developer doc 40, the matrix pass);
  * - **rows below** (`{below}`): rows `[0, below)` at their own position:
  *   every row of a matrix, or its first `below` (a pass of every cell, or
  *   of a priority-ordered file's first cells), no lookup at all.

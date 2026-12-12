@@ -168,18 +168,19 @@ export function folderKey(name) {
  * @param {string} key
  * @param {{frameIndex?: string}} [frame] - The name of the frame's index, in a frame's slot (`obs`, `var`,
  *   `raw.var`); anndata's `_index` when the frame has none of its own
- * @returns {string|null} One sentence that ends by asking for another name
+ * @returns {{code: 'frame-index'|'reserved'|'reserved-prefix', words: string}|null} Which rule refuses it, and one
+ *   sentence that ends by asking for another name
  */
 export function computedKeyRefusal(slot, key, { frameIndex = DEFAULT_FRAME_INDEX } = {}) {
   const frame = slotOf(slot).form === 'column';
   const folded = folderKey(key);
   const where = `${slot}['${key}']`;
-  if (frame && folded === folderKey(frameIndex)) return `${where} is the name of the ${slot} frame's index: give another name.`;
+  if (frame && folded === folderKey(frameIndex)) return { code: 'frame-index', words: `${where} is the name of the ${slot} frame's index: give another name.` };
   const { exact, prefixes } = RESERVED_ELEMENT_NAMES[slot];
   const name = exact.find(reserved => folderKey(reserved) === folded);
-  if (name !== undefined) return `${where} is reserved: ${slot}['${name}'] is one Cellucid or anndata writes for itself, so give another name.`;
+  if (name !== undefined) return { code: 'reserved', words: `${where} is reserved: ${slot}['${name}'] is one Cellucid or anndata writes for itself, so give another name.` };
   const prefix = prefixes.find(start => folded.startsWith(folderKey(start)));
-  if (prefix !== undefined) return `${where} starts with ${prefix}, which begins the ${slot} names Cellucid writes for itself: give another name.`;
+  if (prefix !== undefined) return { code: 'reserved-prefix', words: `${where} starts with ${prefix}, which begins the ${slot} names Cellucid writes for itself: give another name.` };
   return null;
 }
 

@@ -172,11 +172,11 @@ function createSplitter(className, orientation, label) {
  * - Summary statistics and statistical annotations
  * @param {Object} options
  * @param {Function} [options.beforeClose] - Awaited teardown before Plotly/DOM cleanup
- * @param {Function} options.onClose - Callback when modal is closed
+ * @param {Function} [options.onClose] - Callback when modal is closed
  * @param {Function} [options.onCloseError] - Observer for event-triggered close failures
- * @param {Function} options.onExportPNG - Export PNG callback
- * @param {Function} options.onExportSVG - Export SVG callback
- * @param {Function} options.onExportCSV - Export CSV callback
+ * @param {Function} [options.onExportPNG] - Export PNG callback; without it the toolbar has no PNG button
+ * @param {Function} [options.onExportSVG] - Export SVG callback; without it the toolbar has no SVG button
+ * @param {Function} [options.onExportCSV] - Export CSV callback; without it the toolbar has no CSV button
  * @returns {HTMLElement}
  */
 export function createAnalysisModal(options = {}) {
@@ -1348,13 +1348,23 @@ function applyRememberedSizes(modal, content, size) {
 // =============================================================================
 
 /**
- * Open the analysis modal.
+ * Open the analysis modal from the control that opens it.
+ *
+ * The opener is named by the caller, never read from the focus: a click
+ * leaves a button unfocused in WebKit, so the focus would name another
+ * control there, or none. The opener gets the focus back on close, and the
+ * analysis it sits in (a docked analysis's region or a window's panel
+ * carries its id) gives the view its last size and splits.
+ *
  * @param {HTMLElement} modal - Modal element to open
+ * @param {{opener: HTMLElement|null}} options - `opener`: the control that
+ *   opens it; null when no control does (nothing gets the focus back, and
+ *   the view opens at its own size)
  * @returns {boolean} Whether it is open: false when it closed while it
  *   opened (its close has begun, and `beforeClose` may have run), so the
  *   caller draws nothing into it.
  */
-export function openModal(modal) {
+export function openModal(modal, { opener }) {
   if (!modal || typeof modal !== 'object') {
     throw new TypeError('openModal requires a modal element');
   }
@@ -1364,17 +1374,12 @@ export function openModal(modal) {
   if (modal.isConnected === true || modal.classList?.contains?.('open')) {
     throw new Error('Analysis modal is already open');
   }
-  const previousFocus = document.activeElement;
-  modal._previouslyFocusedElement =
-    previousFocus &&
-    previousFocus !== document.body &&
-    typeof previousFocus.focus === 'function'
-      ? previousFocus
-      : null;
+  if (opener !== null && typeof opener?.focus !== 'function') {
+    throw new TypeError('openModal names the control that opens it, or null');
+  }
+  modal._previouslyFocusedElement = opener;
 
-  // The analysis this view belongs to, read off the control that opened it:
-  // a docked analysis's region or a window's panel carries its id. Its last
-  // size and splits are this view's starting size.
+  // The analysis this view belongs to, read off the control that opened it.
   const scope = modal._previouslyFocusedElement?.closest?.(
     '[data-analysis-mode], .analysis-mode-content[data-mode]'
   ) ?? null;

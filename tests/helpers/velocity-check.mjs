@@ -11,7 +11,7 @@ const INDEX = JSON.parse(readFileSync(new URL('../fixtures/compute/trajectory-re
 
 /**
  * The shares of cells whose velocity points up a pseudotime's gradient that a pseudotime from the earliest Ductal
- * cell must reach (developer doc 40, the trajectory's validation): DPT's against scanpy's from the same root, the
+ * cell must reach (developer doc 40, the trajectory's numerics: its validation): DPT's against scanpy's from the same root, the
  * Palantir-style pseudotime's against Palantir's own.
  */
 export const VELOCITY_BARS = Object.freeze({ dpt: 0.61, palantir: 0.66 });

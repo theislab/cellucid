@@ -20,7 +20,7 @@ import { CELL_GRAIN, grainsOf, rowUnitOf } from './grain.js';
 /**
  * The entries a slot holds unless the cut says otherwise: 2^21, 16 MiB of
  * minor indices and values: larger slots read no faster and hold more, smaller
- * ones make more calls (measured: 40_decisions_compute.md).
+ * ones make more calls (measured: developer doc 40, the matrix pass).
  */
 export const SLOT_ENTRIES = 2 ** 21;
 

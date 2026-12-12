@@ -15,7 +15,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, eBayes, limmaRowAt, limmaValueAt, limmaWorkLength, lmFit } from '../assets/js/numerics/linear-models/limma.js';
+import {
+  LIMMA_REFUSALS, LIMMA_ROW, LIMMA_VALUE, designRank, designRankLength, designRankMatrixAt, eBayes, limmaRowAt, limmaValueAt, limmaWorkLength, lmFit,
+} from '../assets/js/numerics/linear-models/limma.js';
+import { nbDesignInto, nbDesignLength, nbResidualDfZeros, nbScratchLength } from '../assets/js/numerics/linear-models/nb-glm.js';
 import { TMM_REFUSALS, logCpm, logCpmWorkLength, tmmNormFactors, tmmWorkLength } from '../assets/js/numerics/linear-models/edger.js';
 import { limmaTrend, limmaTrendWorkLength, tmmLogCpm } from '../assets/js/numerics/linear-models/limma-trend.js';
 import { ascendingOrder, ascendingOrderInto, ascendingOrderScratch, ranksWithTies } from '../assets/js/numerics/numeric-order.js';
@@ -188,6 +191,39 @@ test('lmFit: a gene missing samples has the bits of a fit made for it alone, whi
     if (Number.isNaN(own.coefficient[0]) && own.dfResidual[0] > 0) aliased += 1;
   }
   assert.ok(partial > 0 && aliased > 0, 'genes missing samples, and a coefficient aliased by them, are exercised');
+});
+
+test('a design\'s rank is one rule, R\'s qr: what lmFit aliases, and what edgeR\'s residual df takes of the rows left once its fitted zeros are out', () => {
+  /** The rank of a row-major design by `designRank`, from an offset in a work holding leftovers. */
+  const rankOf = (design, rows, columns) => {
+    const q = 7;
+    const work = new Float64Array(q + designRankLength(rows, columns)).fill(3.5);
+    const matrix = designRankMatrixAt(q, columns);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < columns; c++) work[matrix + c * rows + r] = design[r * columns + c];
+    return designRank(work, q, rows, columns);
+  };
+  // An intercept and a group; a third column the sum of the others' difference; a column of zeros; more columns than rows.
+  assert.equal(rankOf([1, 0, 1, 0, 1, 1, 1, 1], 4, 2), 2);
+  assert.equal(rankOf([1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 0], 4, 3), 2);
+  assert.equal(rankOf([1, 0, 1, 0, 1, 0, 1, 0], 4, 2), 1);
+  assert.equal(rankOf([1, 0, 1, 0, 1, 1], 2, 3), 2);
+  // A column whose remainder is 4e-9 of its length is aliased (R's 1e-7), as lmFit finds its coefficient not estimable.
+  const near = [1, 1, 1, 1, 1, 1, 1, 1 + 1e-8];
+  assert.equal(rankOf(near, 4, 2), 1);
+  const work = new Float64Array(limmaWorkLength(1, 4, 2));
+  lmFit(Float64Array.of(1, 2, 3, 4), 1, 4, near, 2, 1, work);
+  assert.ok(Number.isNaN(work[limmaRowAt(LIMMA_ROW.coefficient, 1)]), 'lmFit aliases the column designRank does not count');
+  assert.equal(rankOf([1, 1, 1, 1, 1, 1, 1, 1 + 1e-5], 4, 2), 2);
+  // edgeR's residual df: the samples a fitted zero leaves, less the rank of their rows of the design.
+  const samples = 4;
+  const columns = 2;
+  const dw = new Float64Array(nbDesignLength(samples, columns));
+  const sw = new Float64Array(nbScratchLength(samples, columns));
+  nbDesignInto(Float64Array.of(1, 0, 1, 0, 1, 1, 1, 1), 0, samples, columns, 1, dw, 0, sw, 0);
+  const dfOf = (y, mu) => nbResidualDfZeros(Float64Array.from(y), 0, Float64Array.from(mu), 0, dw, 0, sw, 0);
+  assert.equal(dfOf([3, 4, 5, 6], [3, 4, 5, 6]), 2, 'no fitted zero: the samples less the columns');
+  assert.equal(dfOf([3, 4, 0, 0], [3, 4, 0, 0]), 1, 'the group of zeros out: two rows of one group, rank 1');
+  assert.equal(dfOf([3, 0, 5, 0], [3, 0, 5, 0]), 0, 'one row of each group: rank 2');
 });
 
 test('edgeR: TMM and log-CPM in a work holding another run\'s leftovers give the same bits and make nothing; a refusal names its input', () => {

@@ -1,3 +1,4 @@
+import { PLACES } from '../../assets/js/words/place-names.js';
 import { goOffline } from './helpers/offline.mjs';
 import { expect, test } from './helpers/test.mjs';
 
@@ -729,6 +730,9 @@ async function startGitHubPublication(page) {
   }).click();
   const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
   await expect(modal).toBeVisible();
+  // An app dialog: a modal <dialog> named by its own title, opened with focus on its Close button.
+  expect(await modal.evaluate(dialog => [dialog.localName, dialog.open && dialog.matches(':modal'), document.getElementById(dialog.getAttribute('aria-labelledby'))?.closest('dialog') === dialog])).toEqual(['dialog', true, true]);
+  await expect(modal.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
   const publish = modal.getByRole('button', {
     name: 'Publish',
     exact: true,
@@ -2951,7 +2955,7 @@ test(
     }
     const manageHeader = section.locator(
       '.disclosure-header',
-      { hasText: 'Annotated columns' },
+      { hasText: PLACES.annotatedColumns.name },
     );
     if ((await manageHeader.getAttribute('aria-expanded')) !== 'true') {
       await manageHeader.click();
@@ -3098,7 +3102,7 @@ test(
     }
     const manageHeader = section.locator(
       '.disclosure-header',
-      { hasText: 'Annotated columns' },
+      { hasText: PLACES.annotatedColumns.name },
     );
     if ((await manageHeader.getAttribute('aria-expanded')) !== 'true') {
       await manageHeader.click();

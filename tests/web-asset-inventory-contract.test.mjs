@@ -33,6 +33,7 @@ import {
   stampPage,
 } from '../scripts/generate-web-asset-inventory.mjs';
 import { buildPageBundle } from '../scripts/build-page-bundle.mjs';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 // Every temporary folder a test makes, removed once the file's tests are done.
 const madeFolders = [];
@@ -201,18 +202,11 @@ test('deploy-only social metadata retains its exact public image URL', async () 
   const imageUrl =
     'https://www.cellucid.com/assets/img/og-preview.jpg';
 
-  assert.ok(
-    indexHtml.includes(
-      `<meta property="og:image" content="${imageUrl}" />`
-    )
-  );
-  assert.ok(
-    indexHtml.includes(
-      `<meta name="twitter:image" content="${imageUrl}" />`
-    )
-  );
-  assert.ok(indexHtml.includes(`"image": "${imageUrl}"`));
-  assert.equal(indexHtml.split(imageUrl).length - 1, 3);
+  const page = parsePage(indexHtml);
+  assert.equal(page.querySelector('meta[property="og:image"]').getAttribute('content'), imageUrl);
+  assert.equal(page.querySelector('meta[name="twitter:image"]').getAttribute('content'), imageUrl);
+  const structured = page.querySelectorAll('script[type="application/ld+json"]').map(script => JSON.parse(script.rawText));
+  assert.deepEqual(structured.flatMap(data => data['@graph'] ?? [data]).filter(node => 'image' in node).map(node => node.image), [imageUrl]);
 });
 
 test('web inventory binds exact bytes to the single index build id', async () => {
@@ -594,6 +588,7 @@ test('a page with a boot script starts its sources on this machine and its bundl
     let startedAtUnregister = null;
     const listeners = new Map();
     const windowListeners = new Map();
+    const observers = [];
     const worker = registeredBefore === null ? null : { scriptURL: `https://${hostname}/${registeredBefore}` };
     const scope = {
       location: { hostname, reload: () => { reloads += 1; } },
@@ -639,7 +634,19 @@ test('a page with a boot script starts its sources on this machine and its bundl
           };
         },
       },
-      performance: { getEntriesByType: () => [{ name: `https://${hostname}/assets/css/main.css?v=0123456789ab` }, { name: `https://${hostname}/assets/page/chunk.IJKLMNOP.js` }] },
+      // The page's resource timing: what it holds when observed (the stylesheet, a startup file, a file not of
+      // assets/), then a worker's script whose loading ends later.
+      PerformanceObserver: class {
+        constructor(callback) {
+          this.callback = callback;
+        }
+        observe({ type, buffered }) {
+          assert.deepEqual({ type, buffered }, { type: 'resource', buffered: true });
+          observers.push(this);
+          const held = [`assets/css/main.css?v=0123456789ab`, 'assets/page/chunk.IJKLMNOP.js', 'favicon.ico'];
+          queueMicrotask(() => this.callback({ getEntries: () => held.map(path => ({ name: `https://${hostname}/${path}` })) }));
+        }
+      },
       URL,
       CustomEvent: class {
         constructor(type, { detail }) {
@@ -668,6 +675,11 @@ test('a page with a boot script starts its sources on this machine and its bundl
     const withOneIn = posted.length;
     appended[1]?.fire('error');
     await settle();
+    // A file that finishes loading after the code cache was told the rest: the reader worker's script, still
+    // arriving then; the stylesheet again, which is named once.
+    for (const observer of observers) {
+      observer.callback({ getEntries: () => [`https://${hostname}/assets/workers/anndata-reader-worker.0123456789ab.js`, `https://${hostname}/assets/css/main.css?v=0123456789ab`].map(name => ({ name })) });
+    }
     return {
       preloaded: appended.map(link => `${link.rel} ${link.href}`),
       imported,
@@ -697,12 +709,13 @@ test('a page with a boot script starts its sources on this machine and its bundl
     // At an address naming this page's build and the worker's own bytes.
     registered: [CODE_CACHE],
     postedBefore: [0, 0],
-    // Every startup file, whether or not the page's resource timing has it, then the rest it loaded, once each.
-    kept: [[
-      'https://www.cellucid.com/assets/page/main.ABCDEFGH.js',
-      'https://www.cellucid.com/assets/page/chunk.IJKLMNOP.js',
-      'https://www.cellucid.com/assets/css/main.css?v=0123456789ab',
-    ]],
+    // Every startup file, whether or not the page's resource timing has it; then each other file of assets/ it
+    // loads, as it finishes loading (one that finished before, at once), once each.
+    kept: [
+      ['https://www.cellucid.com/assets/page/main.ABCDEFGH.js', 'https://www.cellucid.com/assets/page/chunk.IJKLMNOP.js'],
+      ['https://www.cellucid.com/assets/css/main.css?v=0123456789ab'],
+      ['https://www.cellucid.com/assets/workers/anndata-reader-worker.0123456789ab.js'],
+    ],
     failures: [],
     ...untouched,
   };

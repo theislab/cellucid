@@ -62,6 +62,7 @@ import { byteRangeCachePort } from './byte-range-cache.js';
 import { connectMemoryWorker } from './memory-budget.js';
 import { hostLinkSeed, hostOf, keepHostPace, rememberHostLink } from './host-link-memory.js';
 import { realmHosts } from '../formats/io/hosts.js';
+import { deepFreeze } from '../formats/zarr/json.js';
 import { PieceReceiver, copyTypedArray } from '../utils/large-arrays.js';
 import { columnFormOf, noteColumnForm } from './column-forms.js';
 import { fromWire } from '../utils/error-wire.js';
@@ -71,6 +72,7 @@ import { senderOf } from '../numerics/engine/handoff.js';
 import { isHandoff } from './kept/computed-format.js';
 import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
 import { notMadeOf } from './kept/not-made.js';
+import { createPersonWaitClaims } from '../utils/person-wait.js';
 import { folderFilesAfter } from '../formats/zarr/stores/directory.js';
 
 /**
@@ -306,16 +308,6 @@ export function setAnnDataReaderWorkerFactory(factory) {
   workerFactory = factory ?? createDefaultWorker;
 }
 
-/** A gene column's array of its own for one more caller of the gene. */
-/** `value` with every object and array in it frozen. */
-function deepFrozen(value) {
-  if (value !== null && typeof value === 'object' && !ArrayBuffer.isView(value)) {
-    for (const item of Object.values(value)) deepFrozen(item);
-    Object.freeze(value);
-  }
-  return value;
-}
-
 /** The listing of obsm column fields before a dataset is open: none. */
 const NO_OBSM_FIELDS = Object.freeze({ fields: Object.freeze([]), unlisted: Object.freeze([]) });
 
@@ -457,6 +449,11 @@ export class AnnDataReaderClient {
     this._unfinishedStores = new Set();
     /** Asks the person to pick one of a file's objects (`open()`'s `choose`). */
     this._choose = null;
+    /**
+     * The actions reading through this reader now, each claiming the waits
+     * on the person its reads meet (`claimWaitsOnPerson`).
+     */
+    this._personWaits = createPersonWaitClaims();
     /** Whether this client was opened as a reference (`open()`'s `reference`): the page's in nothing. */
     this._reference = false;
     /** Requests the open source answers at once, as its worker last reported (`requestConcurrency`). */
@@ -497,6 +494,19 @@ export class AnnDataReaderClient {
    * and the page's download scheduler follows it unless this is a reference.
    * @private
    */
+  /**
+   * Claim the waits on the person this reader's reads meet (a sign-in a
+   * file's access asks again) while `claim` answers its wait for one: the
+   * action reading through it, by its `ctx.waitOnPerson`. Asked before the
+   * page's claims (`utils/person-wait.js` `awaitPerson`). Returns the remover.
+   *
+   * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
+   * @returns {() => void}
+   */
+  claimWaitsOnPerson(claim) {
+    return this._personWaits.claim(claim);
+  }
+
   _noteRequestConcurrency(value) {
     if (value === undefined) return;
     this._requestConcurrency = value;
@@ -658,9 +668,10 @@ export class AnnDataReaderClient {
     }
     if (message?.event === 'source-access') {
       // The worker asks for the URL and headers of a file behind a sign-in
-      // or an expiring link; the answer crosses in memory only.
+      // or an expiring link; the answer crosses in memory only. A sign-in it
+      // asks for is the wait of the actions reading through this reader.
       const worker = this._worker;
-      resolveSourceAccess(message.ref, { refresh: message.refresh === true }).then(
+      resolveSourceAccess(message.ref, { refresh: message.refresh === true, claims: this._personWaits.list() }).then(
         target => worker?.postMessage({ sourceAccess: message.request, target }),
         error => worker?.postMessage({
           sourceAccess: message.request,
@@ -863,10 +874,14 @@ export class AnnDataReaderClient {
 
   /**
    * `_call`, handing the worker the buffers in `transfer`; `signal` cancels
-   * the call (here at once, and in the worker by a cancel message).
+   * the call (here at once, and in the worker by a cancel message). With
+   * `cancelAnswered`, a cancel is only asked of the worker, and the call
+   * settles as the worker answers: for work that may be past the point a
+   * cancel stops it (a save into the folder after its commit), whose
+   * outcome the page must take.
    */
-  _callWith({ transfer = [], signal = null, onPartial = null }, method, ...args) {
-    const sent = this._send({ transfer, signal, onPartial }, method, args);
+  _callWith({ transfer = [], signal = null, onPartial = null, cancelAnswered = false }, method, ...args) {
+    const sent = this._send({ transfer, signal, onPartial, cancelAnswered }, method, args);
     // A read of a computed element whose values are not in this browser now
     // (`kept/not-made.js`): whoever was named has the result made, and the
     // call is sent once more. A call that handed something over (a buffer,
@@ -879,12 +894,12 @@ export class AnnDataReaderClient {
       const make = this._notMadeHandler;
       if (missing === null || make === null) throw error;
       await make(missing, { signal });
-      return this._send({ transfer, signal, onPartial }, method, args);
+      return this._send({ transfer, signal, onPartial, cancelAnswered }, method, args);
     });
   }
 
   /** One request to the worker, which is started (and the dataset opened in it again) when it was ended. @private */
-  _send({ transfer, signal, onPartial }, method, args) {
+  _send({ transfer, signal, onPartial, cancelAnswered = false }, method, args) {
     if (this._worker === null && method !== 'open' && this._source !== null && !this._closed) {
       // The reader was ended (the dataset no longer shown, the page back from
       // the back/forward cache): open the file again, asking its source for
@@ -906,12 +921,12 @@ export class AnnDataReaderClient {
           this._endWorker(error);
         });
       }
-      return this._reopening.then(() => this._post(transfer, signal, method, args, onPartial));
+      return this._reopening.then(() => this._post(transfer, signal, method, args, onPartial, cancelAnswered));
     }
-    return this._post(transfer, signal, method, args, onPartial);
+    return this._post(transfer, signal, method, args, onPartial, cancelAnswered);
   }
 
-  _post(transfer, signal, method, args, onPartial = null) {
+  _post(transfer, signal, method, args, onPartial = null, cancelAnswered = false) {
     if (signal?.aborted) return Promise.reject(abortReason(signal));
     const worker = this._ensureWorker();
     const id = this._nextId++;
@@ -930,6 +945,11 @@ export class AnnDataReaderClient {
       });
       detach = onAbort(signal, () => {
         if (!this._pending.has(id)) return;
+        // Asked of the worker, whose answer settles the call.
+        if (cancelAnswered) {
+          if (this._worker === worker) worker.postMessage({ cancel: id });
+          return;
+        }
         this._pending.delete(id);
         reject(abortReason(signal));
         // The worker stops the request's reads; its reply, if any, is
@@ -1074,7 +1094,7 @@ export class AnnDataReaderClient {
       ...snapshot,
       obsKeys: Object.freeze([...snapshot.obsKeys]),
       obsmFields: frozenListing(snapshot.obsmFields),
-      identity: snapshot.identity == null ? null : deepFrozen(snapshot.identity),
+      identity: snapshot.identity == null ? null : deepFreeze(snapshot.identity),
     });
   }
 
@@ -1829,7 +1849,8 @@ export class AnnDataReaderClient {
    * from this computer, a folder changed since it was read, one another tab
    * is saving into, and an element the folder owns. A save that fails or is
    * cancelled is undone where it can be; one cut short (the page gone) is
-   * finished by the next save into the folder. How far it is shows as its read
+   * finished by the next save into the folder. A cancel after the save
+   * recorded its commit is not taken: it resolves whole, as if not cancelled. How far it is shows as its read
    * activity (kind `cells`, of the job `owner`). `without`: the mounted
    * elements the save does not write, as a copy's.
    *
@@ -1853,7 +1874,9 @@ export class AnnDataReaderClient {
     if (folder === null || typeof folder !== 'object' || folder.kind !== 'directory') {
       throw new TypeError('A save into a folder is written through the folder\'s directory handle.');
     }
-    const result = await this._callWith({ signal }, 'writeInPlace', folder, save, owner, without);
+    // A cancel is the worker's to answer: past the save's commit the folder holds it whole, and the reader here
+    // follows it as it does any save.
+    const result = await this._callWith({ signal, cancelAnswered: true }, 'writeInPlace', folder, save, owner, without);
     const source = this._source?.source ?? null;
     if (source?.files instanceof Map) {
       this._source = { ...this._source, source: { ...source, files: folderFilesAfter(source.files, { files: result.files, removed: result.gone }) } };
@@ -1866,6 +1889,30 @@ export class AnnDataReaderClient {
       .filter(request => request.elements.length > 0);
     this._adoptMount(result.mount);
     return result;
+  }
+
+  /**
+   * Remove the record of an interrupted save from the open folder
+   * (`removeInterruptedRecord` in `anndata/write/in-place.js`): the person's
+   * word once that save cannot be finished, so the next save writes into the
+   * folder as it is now. The folder no longer says a save into it was
+   * interrupted.
+   *
+   * @param {FileSystemDirectoryHandle} folder - The open folder, granted read and write
+   * @returns {Promise<boolean>} Whether it held one
+   */
+  async removeInterruptedRecord(folder) {
+    this._requireOpen();
+    if (folder === null || typeof folder !== 'object' || folder.kind !== 'directory') {
+      throw new TypeError('The record is removed through the folder\'s directory handle.');
+    }
+    const { held, gone } = await this._call('removeInterruptedRecord', folder);
+    const source = this._source?.source ?? null;
+    if (source?.files instanceof Map) {
+      this._source = { ...this._source, source: { ...source, files: folderFilesAfter(source.files, { files: new Map(), removed: gone }) } };
+    }
+    if (this._snapshot !== null) this._snapshot = Object.freeze({ ...this._snapshot, interruptedSave: false });
+    return held;
   }
 
   /**
@@ -2510,11 +2557,12 @@ export class AnnDataReaderClient {
 
   /**
    * What a computation's reads of the file's elements fetch from its store,
-   * in bytes (`compute-reads.js` `storedReadBytes`).
+   * in bytes, and what a share's read of each reads (`compute-reads.js`
+   * `storedReadBytes`).
    *
    * @param {ReadonlyArray<{slot: string, key: string}>} refs
-   * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
-   * @returns {Promise<{bytes: number, cells: number}>}
+   * @param {{scope?: string|null, cells?: Uint32Array|null, signal?: AbortSignal|null}} [options]
+   * @returns {Promise<{bytes: number, cells: number, keptReads: import('./anndata/reader/fill-held.js').KeptRead[]}>}
    */
   storedReadBytes(refs, { signal = null, ...options } = {}) {
     this._requireOpen();

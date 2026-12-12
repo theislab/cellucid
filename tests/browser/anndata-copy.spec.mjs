@@ -11,8 +11,11 @@
  * - opened in the app itself: the same cells and genes, the column the copy
  *   added among the fields, its values where the cells are.
  *
- * Fixtures: `data-mapping-full` (300 cells; `raw.X` of 8 genes) as `.h5ad`
- * and as `.zarr.zip`.
+ * The inputs are the round-trip matrix's (`tests/fixtures/anndata-round-trip.json`):
+ * one of each AnnData file a person picks (a format and a layout) that a
+ * copy case of the table opens. What the copy holds of each case's session
+ * is the matrix's (`tests/anndata-round-trip.test.mjs`); this spec walks the
+ * save through an engine's own file stream, and the copy opened in the app.
  */
 import path from 'node:path';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -24,9 +27,24 @@ import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { SKIP as PYTHON_SKIP, compareInPython } from '../helpers/anndata-copy-python.mjs';
 
-const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
+const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const START_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=data-mapping-groups-ci`;
-const CELLS = 300;
+const TABLE = JSON.parse(readFileSync(path.join(FIXTURES, 'anndata-round-trip.json'), 'utf8'));
+
+/** The AnnData files a copy case opens, one of each format and layout a person picks as one file: `{ id, file, cells }`. */
+const INPUTS = (() => {
+  const kinds = new Map();
+  for (const kase of TABLE.cases) {
+    const input = TABLE.inputs[kase.input];
+    const picked = input.source === 'file' && ['h5ad', 'zarr'].includes(input.format) && ['file', 'zip'].includes(input.layout);
+    const kind = `${input.format}/${input.layout}`;
+    if (kase.steps[0].writer !== 'copy' || !picked || kinds.has(kind)) continue;
+    const { expected } = TABLE.sessions[input.dataset];
+    const cells = JSON.parse(readFileSync(path.join(FIXTURES, expected), 'utf8')).dataset.obs_names.length;
+    kinds.set(kind, { id: kase.input, file: path.join(FIXTURES, input.fixture), cells });
+  }
+  return [...kinds.values()];
+})();
 
 function collectBrowserErrors(page) {
   const errors = [];
@@ -42,7 +60,7 @@ function collectBrowserErrors(page) {
  * original position) to a private-storage file, compare it with the
  * source (`sourceBase64`) through the app's opener, and hand its bytes back.
  */
-async function writeAndCompare(page, name, sourceBase64) {
+async function writeAndCompare(page, name, sourceBase64, cells) {
   return page.evaluate(async ({ name, sourceBase64, cells }) => {
     const { getDataSourceManager } = await import('/assets/js/data/data-source-manager.js');
     const { openDatasetStore } = await import('/assets/js/data/anndata/open.js');
@@ -160,26 +178,27 @@ async function writeAndCompare(page, name, sourceBase64) {
       placed,
       copyBase64: btoa(text),
     };
-  }, { name, sourceBase64, cells: CELLS });
+  }, { name, sourceBase64, cells });
 }
 
-for (const name of ['data-mapping-full.h5ad', 'data-mapping-full.zarr.zip']) {
-  test(`${name}: a copy written in the browser holds every array of the source, and opens in Cellucid`, async ({ page, browserName }, testInfo) => {
+for (const { id, file: fixture, cells: CELLS } of INPUTS) {
+  const name = path.basename(fixture);
+  test(`${id}: a copy written in the browser holds every array of the source, and opens in Cellucid`, async ({ page, browserName }, testInfo) => {
     const errors = collectBrowserErrors(page);
     await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
     await dismissWelcome(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await openCollapsedPanels(page);
-    const fixture = path.join(FIXTURES, name);
     await chooseFiles(page.locator('#user-data-file-input'), fixture);
-    await expect(page.locator('#dataset-name')).toHaveText('data-mapping-full');
+    await expect(page.locator('#dataset-name')).not.toHaveText('Current UI fixture');
+    await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount)).toBe(CELLS);
     const genes = await page.evaluate(async () => {
       const state = window._cellucidState;
       await state.whenGenesListed();
       return state.getVarAxisGeneCount();
     });
 
-    const outcome = await writeAndCompare(page, name, readFileSync(fixture).toString('base64'));
+    const outcome = await writeAndCompare(page, name, readFileSync(fixture).toString('base64'), CELLS);
     // Chromium and Firefox give a page a private file's writable stream (WebKit, here, none).
     if (browserName !== 'webkit') expect(outcome.streamed, 'written through a file\'s writable stream').toBe(true);
     expect(outcome.size).toBe(outcome.result.bytes);

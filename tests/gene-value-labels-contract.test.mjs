@@ -179,9 +179,9 @@ const DOT_DISPLAY = { plot: 'dot', swapAxes: false, scale: 'none', meanOnlyExpre
 
 test('Dot plot: the color bar and the CSV\'s means name the values the run read', () => {
   const record = valuesRecord(NORM_LOG, { source: "obs['total_counts']" });
-  assert.equal(dotplotPlotData(dotSummary(record), DOT_DISPLAY, 20).colorLabel, 'Mean expression · log1p(norm.)');
-  assert.equal(dotplotPlotData(dotSummary(record), { ...DOT_DISPLAY, scale: 'z' }, 20).colorLabel, 'Mean, z per gene · log1p(norm.)');
-  assert.equal(dotplotPlotData(dotSummary(null), DOT_DISPLAY, 20).colorLabel, 'Mean expression');
+  assert.equal(dotplotPlotData(dotSummary(record), DOT_DISPLAY, 20, [0, 1]).colorLabel, 'Mean expression · log1p(norm.)');
+  assert.equal(dotplotPlotData(dotSummary(record), { ...DOT_DISPLAY, scale: 'z' }, 20, [0, 1]).colorLabel, 'Mean, z per gene · log1p(norm.)');
+  assert.equal(dotplotPlotData(dotSummary(null), DOT_DISPLAY, 20, [0, 1]).colorLabel, 'Mean expression');
   const ui = Object.create(DotplotUI.prototype);
   ui._lastResult = { summary: dotSummary(record) };
   ui._requireOptions = () => DOT_DISPLAY;

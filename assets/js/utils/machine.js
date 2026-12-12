@@ -47,6 +47,7 @@
  * | `shownCellMs` | milliseconds showing a cell adds to an opening, or null: not measured | `data/opening-cost.js` `shownMsPerCell` |
  * | `gangWorkers` | the most workers a kernel program runs on, as the page's frames taught, or null: not lowered | `app/worker-pool/frame-watch.js` `taughtGangWorkers`, read by `app/worker-pool/kernel-run.js` |
  * | `kernelRuns` | `{'<program>.<phase>@<workers>': [[calls, count, ms], …]}`: runs of a kernel program's phase on that many workers, each the calls and the count its work states and the milliseconds it took (an exchange of owned state: the times it was made, the bytes it moved), or null: none measured | `app/worker-pool/kernel-run.js` `measuredKernelRuns`, from each run's phase times |
+ * | `workerStartMs` | milliseconds starting a worker of the pool takes, or null: none measured (a price takes the stated one) | `app/worker-pool/worker-pool.js` `workerStartMs`, from each start of the pool's workers |
  * | `passEntryNs` | the nanoseconds the thread that fills a pass's stream spends on an entry (its filter, its canonical form, its copy into a block), held for passes by cells and by genes alike, or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passEntryNs`, from what each stream's fill read and how long its reader took, by how the pass reads |
  * | `passIntakeNs` | the nanoseconds the thread that fills a pass's stream spends on a decoded byte it takes in (handing chunks to decoders and taking them back, placing and converting them, posting the blocks), or null: none measured (a price takes the stated one) | `app/worker-pool/kernel-run.js` `passIntakeNs`, from what each stream's fill took in and the time its reader counted on it (`formats/io/activity.js` `spent`) |
  * | `cores` | the cores a pool is sized by | `navigator.hardwareConcurrency`, read by `formats/io/decode-pool.js`, `formats/zarr/open.js`, `data/anndata/write/pool-encoder.js`, `formats/io/decoder-memory.js`, `app/analysis/shared/performance-config.js` |
@@ -96,6 +97,7 @@ const MEASURES = Object.freeze({
       && runs.every(run => Array.isArray(run) && run.length === 3 && run.every(notNegative) && run[0] + run[1] > 0))),
     is: 'null, or by program, phase and workers a list of runs [calls, count, ms], each 0 or more, calls and count not both 0',
   }),
+  workerStartMs: Object.freeze({ holds: value => value === null || positive(value), is: 'milliseconds a worker above 0, or null' }),
   passEntryNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds an entry above 0, or null' }),
   passIntakeNs: Object.freeze({ holds: value => value === null || positive(value), is: 'nanoseconds a decoded byte above 0, or null' }),
   cores: Object.freeze({ holds: value => Number.isInteger(value) && value >= 1, is: 'a whole number of cores, 1 or more' }),

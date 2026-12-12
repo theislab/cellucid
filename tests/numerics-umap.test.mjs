@@ -7,7 +7,11 @@
  *
  * - The curve parameters are umap-learn's `find_ab_params`.
  * - The principal-component start is the latent's first principal
- *   components, and every start is stretched as umap-learn stretches one.
+ *   components, of its covariance about its mean (a latent far from its
+ *   origin keeps its small variances), and every start is stretched as
+ *   umap-learn stretches one. Its rank is the components above float32's
+ *   rounding of the rows: a start of the components alone is refused past
+ *   it; a start that places the other axes writes 0 there.
  * - An epoch is the forces of the paper: a graph of two vertices worked out
  *   here with `det-math.js`'s power, and the number of firings a schedule
  *   has. The learning rate starts at `alpha`: a firing moves its cell by
@@ -38,6 +42,7 @@ import test from 'node:test';
 
 import { forceLayoutIterate, forceLayoutStart } from '../assets/js/numerics/force-layout.js';
 import { tablePow } from '../assets/js/numerics/det-math.js';
+import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../assets/js/numerics/linalg/sym-eigen.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { GRAPH_EIGEN } from '../assets/js/numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER, patternOfEdges } from '../assets/js/numerics/programs/graph-order.js';
@@ -76,7 +81,7 @@ function ownGraph() {
 }
 
 /** The principal-component start of a latent of `d` columns in `dim` dimensions. */
-const startOf = (latent, d, dim) => runInline(LATENT_START, { params: { d, dim }, inputs: { latent } }).outputs.start;
+const startOf = (latent, d, dim) => runInline(LATENT_START, { params: { d, dim, least: dim }, inputs: { latent } }).outputs.start;
 
 /** The layout of the reference latent's graph from its principal-component start. */
 const layoutOf = (params, graph) => runInline(UMAP_LAYOUT, {
@@ -224,8 +229,8 @@ test('a share of the cells never costs more than a larger share, whichever the s
   assertCostsRise(shares.map(n => costOf(UMAP_LAYOUT, { mode: 'transform', fixed, dim: 2, epochs: 100, a, b, alpha: TRANSFORM_ALPHA, gamma: 1, negatives: 5, seed: 0 }, {
     start: fixed * 2, indptr: fixed + n + 1, indices: n * 15, data: n * 15,
   })), 'umap-layout, a transform');
-  assertCostsRise(shares.map(n => costOf(LATENT_START, { d: 24, dim: 3 }, { latent: n * 24 })), 'latent-start');
-  assertCostsRise(shares.map(n => costOf(SPECTRAL_START, { dim: 2, components: 2 }, { vectors: n * 3, label: n, segStart: n + 1, start: n * 2 })), 'spectral-start');
+  assertCostsRise(shares.map(n => costOf(LATENT_START, { d: 24, dim: 3, least: 3 }, { latent: n * 24 })), 'latent-start');
+  assertCostsRise(shares.map(n => costOf(SPECTRAL_START, { dim: 2, components: 2 }, { vectors: n * 3, label: n, segStart: n + 1, start: n * 2, rank: 1 })), 'spectral-start');
   assertCostsRise(shares.map(n => costOf(GRAPH_EIGEN, {
     normalise: 'symmetric', answer: 'segments', k: 3, block: 8, degree: 20, rounds: 10, smallSegment: 160, seed: 0,
   }, { indptr: n + 1, indices: n * 28, data: n * 28, selfWeight: n, perm: n, inv: n, label: n, segStart: n + 1 })), 'graph-eigen, a spectral start\'s');
@@ -238,7 +243,7 @@ test('the principal-component start leaves a row that is not finite out of the c
   const latent = LATENT.slice();
   latent[5 * D + 3] = NaN;
   latent[17 * D] = -Infinity;
-  const { outputs, summary } = runInline(LATENT_START, { params: { d: D, dim: 3 }, inputs: { latent } });
+  const { outputs, summary } = runInline(LATENT_START, { params: { d: D, dim: 3, least: 3 }, inputs: { latent } });
   assert.equal(summary.placed, CELLS - 2);
   for (const cell of [5, 17]) for (let axis = 0; axis < 3; axis++) assert.ok(Number.isNaN(outputs.start[cell * 3 + axis]));
   // The other rows' components are those of the finite rows alone: the same as the latent without the two rows.
@@ -265,7 +270,82 @@ test('the principal-component start leaves a row that is not finite out of the c
   const one = startOf(column, 1, 1);
   const sign = Math.sign(one[0] * (column[0] - mean));
   for (let cell = 0; cell < CELLS; cell++) assert.ok(Math.abs(one[cell] - sign * (column[cell] - mean)) <= 1e-5 * (1 + Math.abs(column[cell])), `cell ${cell}`);
-  assert.equal(runInline(LATENT_START, { params: { d: 3, dim: 2 }, inputs: { latent: new Float32Array(0) } }).summary.placed, 0);
+  assert.equal(runInline(LATENT_START, { params: { d: 3, dim: 2, least: 2 }, inputs: { latent: new Float32Array(0) } }).summary.placed, 0);
+});
+
+/** The span of a start of `dim` columns along `axis`. */
+function spanOf(values, dim, axis) {
+  let least = Infinity;
+  let most = -Infinity;
+  for (let at = axis; at < values.length; at += dim) {
+    least = Math.min(least, values[at]);
+    most = Math.max(most, values[at]);
+  }
+  return most - least;
+}
+
+/**
+ * The variances along a latent's principal axes, falling, worked out here
+ * in float64: its covariance about the mean taken first, each product of
+ * two values less their means, solved by `sym-eigen.js`.
+ */
+function eigenvaluesOf(latent, d) {
+  const n = latent.length / d;
+  const mean = new Float64Array(d);
+  for (let i = 0; i < n; i++) for (let t = 0; t < d; t++) mean[t] += latent[i * d + t] / n;
+  const work = new Float64Array(symmetricEigenWorkLength(d));
+  for (let i = 0; i < n; i++) {
+    for (let t = 0; t < d; t++) for (let o = 0; o < d; o++) work[t * d + o] += ((latent[i * d + t] - mean[t]) * (latent[i * d + o] - mean[o])) / (n - 1);
+  }
+  symmetricEigen(work, d, work);
+  return Array.from(work.subarray(symmetricEigenValuesAt(d), symmetricEigenValuesAt(d) + d));
+}
+
+test('the principal-component start\'s rank is the directions the cells spread along: a latent stored as (x, y, 0), far from its origin or not, has rank 2, a start of its components alone in 3 dimensions is refused with it, and a start that places the third axis otherwise has 0 there', () => {
+  const rng = makeStream(21);
+  const gauss = () => {
+    const u = Math.max(rng.unit(), 2 ** -53);
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rng.unit());
+  };
+  const n = 600;
+  for (const offset of [0, 1000, 1e6]) {
+    // Spatial coordinates stored as (x, y, 0), and a fourth column of 0: four columns, two directions.
+    const planted = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) planted.set([offset + 300 * gauss(), 0, offset + 200 * gauss(), 0], i * 4);
+    const what = `(x, 0, y, 0) at ${offset}`;
+    const placed = runInline(LATENT_START, { params: { d: 4, dim: 3, least: 0 }, inputs: { latent: planted } });
+    assert.deepEqual([placed.summary.rank, placed.outputs.rank[0]], [2, 2], `${what}: its rank`);
+    for (let i = 0; i < n; i++) assert.equal(placed.outputs.start[i * 3 + 2], 0, `${what}: the third axis, past the rank, at the centre`);
+    assert.ok(spanOf(placed.outputs.start, 3, 1) > 0.5 * spanOf(placed.outputs.start, 3, 0), `${what}: the second axis is the y the cells spread along`);
+    assert.throws(
+      () => runInline(LATENT_START, { params: { d: 4, dim: 3, least: 3 }, inputs: { latent: planted } }),
+      error => error instanceof KernelRefusal && error.code === 'latent-rank' && error.facts.columns === 4 && error.facts.rank === 2 && error.facts.dimensions === 3,
+      `${what}: a PCA start in 3 dimensions`,
+    );
+    assert.equal(runInline(LATENT_START, { params: { d: 4, dim: 2, least: 2 }, inputs: { latent: planted } }).summary.rank, 2, `${what}: in 2 dimensions it is started`);
+    // A third direction a thousandth of the others, far from the origin: a component, of the variance the covariance
+    // about the mean gives it. Sums of the rows' own products lose it to cancellation there (the decision record). At
+    // a million, float32 holds a value to 0.0625, under that spread: the case is of the two nearer offsets.
+    if (offset === 1e6) continue;
+    const thin = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) thin.set([offset + gauss(), offset + gauss(), offset + 1e-3 * gauss()], i * 3);
+    const run = runInline(LATENT_START, { params: { d: 3, dim: 3, least: 3 }, inputs: { latent: thin } });
+    assert.equal(run.summary.rank, 3, `(x, y, z/1000) at ${offset}: its rank`);
+    const variances = eigenvaluesOf(thin, 3);
+    for (let axis = 0; axis < 3; axis++) {
+      let variance = 0;
+      for (let i = 0; i < n; i++) variance += run.outputs.start[i * 3 + axis] ** 2 / (n - 1);
+      assert.ok(Math.abs(variance - variances[axis]) <= 1e-5 * variances[axis], `(x, y, z/1000) at ${offset}: axis ${axis}'s variance ${variance} is not ${variances[axis]}`);
+    }
+  }
+  // Every cell at one place spreads along no direction: a start of its components alone is refused, one that places
+  // the axes otherwise is at the centre; a cell alone, or none, can spread along none and is started.
+  const one = new Float32Array(12 * 3).fill(2.5);
+  assert.throws(() => runInline(LATENT_START, { params: { d: 3, dim: 2, least: 2 }, inputs: { latent: one } }), error => error.code === 'latent-rank' && error.facts.rank === 0);
+  assert.deepEqual([...runInline(LATENT_START, { params: { d: 3, dim: 2, least: 0 }, inputs: { latent: one } }).outputs.start], new Array(24).fill(0));
+  assert.equal(runInline(LATENT_START, { params: { d: 3, dim: 2, least: 2 }, inputs: { latent: Float32Array.of(1, 2, 3) } }).summary.rank, 0);
+  // Three cells spread along at most two directions: in three dimensions they are started, whatever the start.
+  assert.equal(runInline(LATENT_START, { params: { d: 3, dim: 3, least: 3 }, inputs: { latent: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0) } }).summary.rank, 2);
 });
 
 /**
@@ -367,9 +447,14 @@ test('graph-eigen answers each connected part its own eigenpairs, each an eigenv
   assert.throws(() => partsOf(one, new Float32Array(0), { ...params, answer: 'all' }), /answer is 'all'/);
 });
 
-test('a spectral start maps each part\'s eigenvectors onto the box its principal-component starts span, about the latent\'s centre as deep as its widest box along an axis the latent lacks, and leaves every other cell at that start', () => {
+test('a spectral start maps each part\'s eigenvectors onto the box its principal-component starts span, about the latent\'s centre as deep as its widest box along an axis the latent lacks (by its columns or by its rank), and leaves every other cell at that start', () => {
   const rng = makeStream(12);
-  for (const dim of [2, 3]) for (let components = 1; components <= dim; components++) {
+  // Each latent of `components` columns taken, of a rank under them, as many, or more (a latent wider than the start).
+  const cases = [2, 3].flatMap(dim => Array.from({ length: dim }, (_, at) => at + 1).flatMap(components => (
+    Array.from({ length: components + 1 }, (_, at) => ({ dim, components, rank: at + 1 })))));
+  for (const { dim, components, rank } of cases) {
+    // The axes of the start: past them, `latent-start.js` writes the latent's centre, 0.
+    const axes = Math.min(rank, components);
     const least = spectralLeast(dim);
     // Parts of 90, 30, `least` and `least - 1` vertices, one vertex with no edge.
     const sizes = [90, 30, least, least - 1];
@@ -384,14 +469,15 @@ test('a spectral start maps each part\'s eigenvectors onto the box its principal
     });
     const vectors = Float32Array.from({ length: n * (dim + 1) }, () => rng.unit() * 2 - 1);
     // The start of `components` columns: one principal component a column, as many as the latent has up to `dim`.
-    const start = Float32Array.from({ length: n * components }, () => rng.unit() * 20 - 5);
+    const start = Float32Array.from({ length: n * components }, (_, at) => (at % components < axes ? rng.unit() * 20 - 5 : 0));
     // The second part's last axis holds one value; a cell of it has no finite start.
     for (let v = 0; v < n; v++) if (label[v] === 1) vectors[v * (dim + 1) + dim] = 0.25;
     const unstarted = label.indexOf(1);
     start[unstarted * components] = NaN;
-    const { outputs, summary } = runInline(SPECTRAL_START, { params: { dim, components }, inputs: { vectors, label, segStart, start } });
+    const inputs = { vectors, label, segStart, start, rank: Int32Array.of(rank) };
+    const { outputs, summary } = runInline(SPECTRAL_START, { params: { dim, components }, inputs });
     const { placed } = outputs;
-    const what = `${dim} dimensions from ${components} components`;
+    const what = `${dim} dimensions from ${components} components of a latent of rank ${rank}`;
     assert.deepEqual(summary, { segments: 4, parts: 3, spectral: 90 + 30 + least, kept: least - 1 + 1 });
     const startAt = (v, axis) => (axis < components ? start[v * components + axis] : 0);
     for (let part = 0; part < 4; part++) {
@@ -399,13 +485,13 @@ test('a spectral start maps each part\'s eigenvectors onto the box its principal
       for (let v = 0; v < n; v++) if (label[v] === part) members.push(v);
       const finite = members.filter(v => [...start.subarray(v * components, (v + 1) * components)].every(Number.isFinite));
       const boxOf = axis => [Math.min(...finite.map(v => start[v * components + axis])), Math.max(...finite.map(v => start[v * components + axis]))];
-      const widest = Math.max(...Array.from({ length: components }, (_, axis) => boxOf(axis)[1] - boxOf(axis)[0]));
+      const widest = Math.max(...Array.from({ length: axes }, (_, axis) => boxOf(axis)[1] - boxOf(axis)[0]));
       for (let axis = 0; axis < dim; axis++) {
         if (part === 3) {
           for (const v of members) assert.equal(placed[v * dim + axis], startAt(v, axis), `${what}: a part too small keeps its start, at the centre along an axis the latent lacks`);
           continue;
         }
-        const [least2, most] = axis < components ? boxOf(axis) : [-widest / 2, widest / 2];
+        const [least2, most] = axis < axes ? boxOf(axis) : [-widest / 2, widest / 2];
         const values = members.map(v => vectors[v * (dim + 1) + axis + 1]);
         const low = Math.min(...values);
         const high = Math.max(...values);
@@ -428,12 +514,12 @@ test('a spectral start maps each part\'s eigenvectors onto the box its principal
     const blind = start.slice();
     for (let v = 0; v < n; v++) if (label[v] === 2) blind.fill(Infinity, v * components, (v + 1) * components);
     blind.fill(NaN, alone * components, (alone + 1) * components);
-    const none = runInline(SPECTRAL_START, { params: { dim, components }, inputs: { vectors, label, segStart, start: blind } }).outputs.placed;
+    const none = runInline(SPECTRAL_START, { params: { dim, components }, inputs: { ...inputs, start: blind } }).outputs.placed;
     for (let v = 0; v < n; v++) {
       if (label[v] === 2 || v === alone) for (let axis = 0; axis < dim; axis++) assert.ok(Number.isNaN(none[v * dim + axis]), `${what}: no place`);
     }
   }
-  assert.throws(() => runInline(SPECTRAL_START, { params: { dim: 2, components: 3 }, inputs: { vectors: new Float32Array(0), label: new Int32Array(0), segStart: Int32Array.of(0), start: new Float32Array(0) } }), /components is 3/);
+  assert.throws(() => runInline(SPECTRAL_START, { params: { dim: 2, components: 3 }, inputs: { vectors: new Float32Array(0), label: new Int32Array(0), segStart: Int32Array.of(0), start: new Float32Array(0), rank: Int32Array.of(2) } }), /components is 3/);
 });
 
 test('a PAGA start places each cell in the box half the way to its group\'s nearest group, from the record\'s places or from a layout of the groups', () => {

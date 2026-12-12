@@ -4,14 +4,9 @@
 // says so in plain words and stays in Points.
 //
 // Requirements, and where each is used:
-// - EXT_color_buffer_float: the density build renders into R32F and RGBA32F
-//   atlases and the lighting volume into RG16F; core WebGL2 cannot render to
-//   any float format.
-// - EXT_float_blend: the density build sums every cell's weight and color
-//   with additive blending into those float32 atlases. Core WebGL2 forbids
-//   blending into a float32 target, and iOS and many Android GPUs do not
-//   offer the extension. A half-float sum would silently lose small
-//   contributions in dense regions, so there is no lower-precision substitute.
+// - float32 accumulation (`density/float-accumulation.js`): the density build
+//   sums every cell's weight and color with additive blending into R32F and
+//   RGBA32F atlases, and renders the lighting volume into RG16F.
 // - MAX_3D_TEXTURE_SIZE >= 128 and MAX_TEXTURE_SIZE >= 1536 for the largest
 //   grid's volume and slice atlas. WebGL2 guarantees 256 and 2048, so these
 //   only fail on a non-conforming driver.
@@ -20,10 +15,18 @@
 // creates is NEAREST and read with texelFetch; the volumes it samples with
 // LINEAR are RGBA8 and RG16F, both filterable in core WebGL2.
 
+import { missingFloatAccumulation } from '../density/float-accumulation.js';
 import { MAX_SMOKE_GRID_SIZE } from './smoke-density-contract.js';
 
 const NOT_AVAILABLE = "Volumetric smoke isn't available on this device:";
 const POINTS_WORK = 'Points rendering works as usual.';
+/** What a device without float32 accumulation cannot do, for the person. */
+const FLOAT_ACCUMULATION_WORDS = Object.freeze({
+  'color-buffer-float': "its graphics driver can't draw into the high-precision "
+    + 'color buffers the smoke cloud is built in.',
+  'float-blend': "its graphics driver can't blend high-precision "
+    + 'color, which the smoke cloud needs to add up the cells.',
+});
 
 function largestAtlasEdge() {
   const slicesPerRow = Math.ceil(Math.sqrt(MAX_SMOKE_GRID_SIZE));
@@ -51,23 +54,12 @@ const SUPPORTED = Object.freeze({
  *   message: string|null, detail: string|null}>}
  */
 export function detectSmokeSupport(gl) {
-  if (!gl || typeof gl.getExtension !== 'function') {
-    throw new TypeError('Smoke support detection requires a WebGL2 context.');
-  }
-  if (gl.getExtension('EXT_color_buffer_float') === null) {
+  const missing = missingFloatAccumulation(gl);
+  if (missing !== null) {
     return unsupported(
-      'color-buffer-float',
-      `${NOT_AVAILABLE} its graphics driver can't draw into the high-precision `
-        + `color buffers the smoke cloud is built in. ${POINTS_WORK}`,
-      'WebGL2 extension EXT_color_buffer_float is unavailable.'
-    );
-  }
-  if (gl.getExtension('EXT_float_blend') === null) {
-    return unsupported(
-      'float-blend',
-      `${NOT_AVAILABLE} its graphics driver can't blend high-precision `
-        + `color, which the smoke cloud needs to add up the cells. ${POINTS_WORK}`,
-      'WebGL2 extension EXT_float_blend is unavailable.'
+      missing.reason,
+      `${NOT_AVAILABLE} ${FLOAT_ACCUMULATION_WORDS[missing.reason]} ${POINTS_WORK}`,
+      `WebGL2 extension ${missing.extension} is unavailable.`
     );
   }
   const max3D = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);

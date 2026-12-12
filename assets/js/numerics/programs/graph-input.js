@@ -73,6 +73,19 @@ export const graphBuffers = S => ({
 });
 
 /**
+ * The three input buffers of a graph a program reads by rows: its entries
+ * held by rows (`../program.js` `heldOf`), so on handed-over buffers each
+ * worker holds only its own rows' entries, and a unit indexes them at
+ * `e − c.from.indices` and `e − c.from.data`.
+ *
+ * @param {{n: number, entriesMost: number}} S
+ */
+export const graphByRows = S => {
+  const { indptr, indices, data } = graphBuffers(S);
+  return { indptr, indices: { ...indices, held: { entries: 'indptr' } }, data: { ...data, held: { entries: 'indptr' } } };
+};
+
+/**
  * A graph for an example: `groups` groups of vertices, each vertex joined
  * to about `degree` others, most of them of its own group, with float32
  * weights of (0, 1] (`weightMost` scales them). `alone` vertices have no

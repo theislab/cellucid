@@ -61,7 +61,7 @@ import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
 import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
-import { act, look } from './helpers/compute-rows.mjs';
+import { act, expectPriced, look } from './helpers/compute-rows.mjs';
 import { expectWithinPrice, idle, loadNow, openRow, resultsOf, runFromRow, saveSession, valuesByCell } from './helpers/compute-workflow.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
@@ -268,12 +268,12 @@ test.describe('workflow 2 on Pancreas', () => {
       const dpt = await runFromRow(page, testInfo, {
         ...STEP.dpt,
         fill: async region => {
-          await expect(region.locator('.compute-status')).toHaveText('Needs a root');
+          await expect(region.locator('.compute-status')).toHaveAttribute('data-needs', 'root');
           const root = region.locator('[data-option="root"]');
           await root.getByRole('combobox', { name: 'Root: field' }).selectOption(GROUPS);
           await root.getByRole('combobox', { name: 'Root: category' }).selectOption(ROOT_CATEGORY);
           await expect(root.locator('.options-cell-state')).toHaveText('Earliest cell');
-          await expect(region.locator('.compute-status')).toHaveText(/^Needs diffusion map · about /);
+          await expectPriced(region.locator('.compute-status'), { first: 'diffmap' });
         },
       });
       expect(Object.keys(await resultsOf(page))).toEqual(['obsm/X_diffmap', 'obs/dpt_pseudotime']);
@@ -338,7 +338,7 @@ test.describe('workflow 2 on Pancreas', () => {
           await states.locator('.group-picker-toggle').click();
           for (const end of ENDOCRINE) await page.getByRole('checkbox', { name: new RegExp(`^${end}\\b`) }).check();
           await page.keyboard.press('Escape');
-          await expect(region.locator('.compute-status')).toHaveText(/^Needs Palantir map · about /);
+          await expectPriced(region.locator('.compute-status'), { first: 'palantir-diffmap', time: 'ceiling' });
         },
       });
       const fates = await tableOf(page, 'obs/palantir_pseudotime', 'fates');
@@ -657,7 +657,7 @@ test.describe('workflow 2 on Pancreas', () => {
     // on them (the suite's device holds a hosted runner's four cores).
     test.use({ device: { hardwareConcurrency: os.cpus().length } });
 
-    test('each computed step of workflow 2 lands within twice its price, timed from Run', { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {
+    test('each computed step of workflow 2 lands within its price, timed from Run', { tag: BROWSER_ALONE_TAG }, async ({ page, browserName }, testInfo) => {
       test.setTimeout(20 * 60_000);
       const loadBefore = loadNow();
       const opened = await openPancreas(page, 'compute-workflow-trajectory', PANCREAS.cells);

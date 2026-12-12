@@ -29,7 +29,7 @@
 import { ActionRefused } from '../actions/dispatcher.js';
 import { onAbort } from '../../utils/abort.js';
 import { METHODS } from './methods/index.js';
-import { priceOfPlans } from './price.js';
+import { priceOfPlans, priceWithOffer } from './price.js';
 
 /** What a search's place in the queue says it does. */
 const SEARCH_TITLE = 'finding the resolution';
@@ -113,7 +113,7 @@ export function createComputeSearch({ queue, resolver, state, run }) {
 
   return Object.freeze({
     /**
-     * What a search would cost here (`price.js` `priceOfPlans`).
+     * What a search would cost here (`price.js` `priceWithOffer`).
      *
      * @param {string} type - The method's action (`compute.leiden`)
      * @param {Object} params - Its options that are not at their default, as the step it leads to takes them
@@ -121,7 +121,7 @@ export function createComputeSearch({ queue, resolver, state, run }) {
      * @param {{signal?: AbortSignal|null}} [options]
      */
     async price(type, params, asked, { signal = null } = {}) {
-      return priceOfPlans([await searchPlan(searchingMethod(type), params, asked, { signal, pricing: true })]);
+      return priceWithOffer([await searchPlan(searchingMethod(type), params, asked, { signal, pricing: true })], { signal });
     },
 
     /**
@@ -137,7 +137,7 @@ export function createComputeSearch({ queue, resolver, state, run }) {
      */
     async search(type, params, { signal = null, ...asked }) {
       const method = searchingMethod(type);
-      const price = priceOfPlans([await searchPlan(method, params, asked, { signal, pricing: true })]);
+      const price = await priceOfPlans([await searchPlan(method, params, asked, { signal, pricing: true })], { signal });
       const ticket = queue.join({
         key: null, kind: 'search', method: { id: method.id, title: SEARCH_TITLE, family: method.family }, origin: 'user', price,
         steps: [{ method: method.id, title: SEARCH_TITLE, why: 'asked', ms: price.ms, reuse: false }],

@@ -262,7 +262,7 @@ export function createPushes({ state, computed, getAdapter, getHistory, catalog 
   async function requireFreeKey(plan, signal) {
     const { slot } = plan.output;
     const reserved = computedKeyRefusal(slot, plan.key);
-    if (reserved !== null) throw refuse(reserved, 'name-taken');
+    if (reserved !== null) throw refuse(reserved.words, 'name-taken');
     const value = computed.value();
     const stored = await adapterNow().storedKeys(slot, { modality: null, signal });
     const taken = takenKeys({

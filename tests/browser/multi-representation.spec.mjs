@@ -396,7 +396,7 @@ test('a number key pressed while a switch is under way is not dropped, and the c
     await pcaRow.locator('.data-mapping-axes').selectOption('3');
     await expect(pcaRow.locator('.data-mapping-dim')).toHaveText('3D');
     await page.locator('#data-mapping-apply').click();
-    await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+    await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
     const pca = await layoutOf(page, 'PCA 1,2,3', 3);
     expect(pca).not.toBeNull();
     // Turning it on loaded nothing; showing it does.

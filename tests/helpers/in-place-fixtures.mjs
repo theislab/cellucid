@@ -7,7 +7,6 @@
  * the reader presents mounted computed elements (`views/mounted.js`
  * `mountedRoot`).
  */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { openZipArchive } from '../../assets/js/formats/zip/index.js';
@@ -21,6 +20,7 @@ import { mountedRoot } from '../../assets/js/data/anndata/views/mounted.js';
 import { groupWith } from '../../assets/js/data/anndata/views/view-nodes.js';
 import { storeRootPrefix } from '../../assets/js/formats/zarr/stores/common.js';
 import { folderFiles } from './folder-handle.mjs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from './volume.mjs';
 import { copyToMemory } from './anndata-copy.mjs';
 
 const FIXTURES = new URL('../fixtures/', import.meta.url);

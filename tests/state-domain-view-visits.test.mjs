@@ -4,16 +4,16 @@
  * apply awaits field reads, so a frame can come in between. While a visit is
  * under way the focused view is its cursor — possibly a live view the person
  * removed — and what draws the view list and the sidebar from the focused
- * view waits for its end (`visitingViews`; `ui-coordinator.js`,
+ * view waits for its end (`visitingViews`; `ui/core/focused-view-frame.js`,
  * `view-controls.js`). Reopening a saved analysis whose live view was removed
  * must not throw "A hidden live view cannot be the active view" from a frame
  * drawn mid-visit.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { inEachView, visitingViews } from '../assets/js/app/state/domains/view-list.js';
+import { createFocusedViewFrame } from '../assets/js/app/ui/core/focused-view-frame.js';
 
 function focusState(start) {
   let active = start;
@@ -53,9 +53,35 @@ test('a visit that fails ends too, with the focus put back; nested visits end wi
   assert.equal(visitingViews(), false);
 });
 
-test('the view list and the frame-drawn sidebar wait for a visit to end', () => {
-  const coordinator = readFileSync(new URL('../assets/js/app/ui/core/ui-coordinator.js', import.meta.url), 'utf8');
-  const controls = readFileSync(new URL('../assets/js/app/ui/modules/view-controls.js', import.meta.url), 'utf8');
-  assert.match(coordinator, /scheduleFrame\(function update\(\) \{[\s\S]{0,400}if \(visitingViews\(\)\) \{\s*visibilityUiFrame = scheduleFrame\(update\);\s*return;/);
-  assert.match(controls, /function renderSplitViewBadges\(\) \{\s*if \(destroyed\) return false;\s*if \(visitingViews\(\)\) \{\s*renderSplitViewBadgesAfterVisit\(\);\s*return false;/);
+test('the frame-drawn sidebar waits for a visit to end, drawn once for a burst; the view list too', async () => {
+  // The sidebar's focused-view frame: frames run when the test says.
+  const frames = [];
+  const drawn = [];
+  const state = focusState('snap_2');
+  const sidebar = createFocusedViewFrame({
+    requestFrame: run => frames.push(run),
+    cancelFrame: () => { frames.length = 0; },
+    draw: () => drawn.push(state.getActiveViewId()),
+  });
+  const runFrames = () => { for (const run of frames.splice(0)) run(); };
+  await inEachView(state, ['live', 'snap_1', 'snap_2'], [0, 1], async viewId => {
+    sidebar.schedule();
+    sidebar.schedule();
+    runFrames();
+    runFrames();
+    assert.deepEqual(drawn, [], `nothing drawn while ${viewId} is the visit's cursor`);
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  runFrames();
+  assert.deepEqual(drawn, ['snap_2'], 'drawn once, from the person\'s focus');
+  runFrames();
+  assert.deepEqual(drawn, ['snap_2'], 'one frame for the burst');
+  sidebar.schedule();
+  sidebar.end();
+  runFrames();
+  sidebar.schedule();
+  runFrames();
+  assert.deepEqual(drawn, ['snap_2'], 'ended: nothing more');
+  // The view list waits the same way: view-controls-owner-derivation-contract
+  // ('the view list waits for a restore visiting the views').
 });

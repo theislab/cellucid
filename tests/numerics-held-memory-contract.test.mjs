@@ -4,13 +4,16 @@
  * every part of the protocol, under every cut of its stream, on gangs of 1, 3 and 8 over both transports.
  *
  * Held, as the gang answers it (`gang.js` `runGang`, `held`) and as the thread that starts it passes pieces on:
- * - the arenas the members made (one on shared memory, one a member handed over);
+ * - the arenas the members made (one on shared memory; handed over, each member's own, which hold of a pair's partner
+ *   only that member's parts: `layout.js` `chainLayout`);
  * - the scratch each member made, a typed array once a unit of a phase that names it ran there;
  * - the most each member held at once of its streams' shares (handed over; on shared memory the slots lie in the arena);
  * - the most bytes of the pieces members made of their writes that were under way at once (`node-gang.mjs` `inFlight`);
  * - the arrays each member held for its calls (their partials and answers, its peers' partials, its unit runs, its
  *   streams' cut into shares);
- * - the largest piece of an input a member was fed, against what the plan counts of the pieces fed at once.
+ * - the largest piece of an input a member was fed, with the most bytes of the pieces of inputs under way between
+ *   members at once (`node-gang.mjs` `fedInFlight`), against what the plan counts of the pieces fed at once;
+ * - the most each member held by rows beside its arena (`held.js`: its windows, and member 0's whole of a fed input).
  *
  * Each part is held to its own count, so a part counted short fails by name though another counted long hides it.
  *
@@ -39,7 +42,7 @@ const APP_KERNELS = new WebAssembly.Module(readFileSync(fileURLToPath(new URL('.
 const GANGS = [1, 3, 8];
 
 /**
- * The most a gang may allocate for each unit it runs, from what it measured (developer doc 40): a promise and its
+ * The most a gang may allocate for each unit it runs, from what it measured (developer doc 40, the engine and the worker gang): a promise and its
  * continuation for each unit, and its writes gathered in arrays of their own, came to 276 to 1,674 bytes; now nothing
  * is made for a unit, and what is left is V8 boxing the numbers of code it has not optimized yet, 3 to 43 bytes.
  */
@@ -68,8 +71,9 @@ async function measured(program, params, inputs, slots, transport, workers) {
   const module = program === TOY_KERNELS ? new WebAssembly.Module(TOY_KERNELS_WASM) : program.wasm ? APP_KERNELS : null;
   const { held } = await runOnGang(gang, program, { params, inputs, members: step.members, transport, module, slots });
   const shared = transport === 'shared';
+  const paged = bytes => (plan.memory ? Math.ceil(bytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES : bytes);
   const counted = {
-    arena: (shared ? 1 : step.members) * (plan.memory ? Math.ceil(plan.arenaBytes / ARENA_PAGE_BYTES) * ARENA_PAGE_BYTES : plan.arenaBytes),
+    arena: shared ? paged(plan.arenaBytes) : step.layout.arenas.reduce((sum, bytes) => sum + paged(bytes), 0),
     scratch: step.scratchBytes,
     // Handed over, the shares of a stream it is filled, beside the arenas; an output stream lies in the arenas.
     streams: shared ? 0 : Object.entries(step.streamBytes).reduce((sum, [name, bytes]) => sum + (step.layout.streams[name].source === 'filled' ? bytes : 0), 0),
@@ -77,12 +81,13 @@ async function measured(program, params, inputs, slots, transport, workers) {
     calls: step.callBytes,
     feeds: step.feedBytes,
     spills: step.spillBytes,
+    rows: step.heldBytes,
   };
   // A chain of one step holds its arenas and that step's own: the plan's peak is their sum.
-  assert.equal(plan.heldBytes, counted.arena + counted.scratch + counted.streams + counted.pieces + counted.calls + counted.feeds + counted.spills, `${program.id}: the peak is the sum of its parts`);
+  assert.equal(plan.heldBytes, counted.arena + counted.scratch + counted.streams + counted.pieces + counted.calls + counted.feeds + counted.spills + counted.rows, `${program.id}: the peak is the sum of its parts`);
   return {
     counted,
-    held: { arena: held.arena, scratch: held.scratch, streams: held.streams, pieces: gang.inFlight().most, calls: held.calls, feeds: held.feeds },
+    held: { arena: held.arena, scratch: held.scratch, streams: held.streams, pieces: gang.inFlight().most, calls: held.calls, feeds: held.feeds + gang.fedInFlight().most, rows: held.rows },
     heldBytes: plan.heldBytes,
     kept: gang.takeArrays().filter(member => member.kept.length > 0).map(({ member, kept }) => ({ member, kept })),
   };
@@ -102,8 +107,9 @@ for (const program of [...PROGRAMS, ...COMPARED_TOYS, TOY_WIDTHS, TOY_TWO_CALLS]
             assert.ok(held.streams <= counted.streams, `${where}: the streams' shares held at once, ${held.streams} bytes, against ${counted.streams} counted`);
             assert.ok(held.pieces <= counted.pieces, `${where}: the pieces under way at once, ${held.pieces} bytes, against ${counted.pieces} counted`);
             assert.ok(held.calls <= counted.calls, `${where}: the arrays held for its calls, ${held.calls} bytes, against ${counted.calls} counted`);
-            assert.ok(held.feeds <= counted.feeds, `${where}: the largest piece of an input fed, ${held.feeds} bytes, against ${counted.feeds} counted of the pieces fed at once`);
-            const total = held.arena + held.scratch + held.streams + held.pieces + held.calls + held.feeds;
+            assert.ok(held.feeds <= counted.feeds, `${where}: the largest piece of an input fed and the pieces between members, ${held.feeds} bytes, against ${counted.feeds} counted of the pieces fed at once`);
+            assert.ok(held.rows <= counted.rows, `${where}: what its members held by rows, ${held.rows} bytes, against ${counted.rows} counted`);
+            const total = held.arena + held.scratch + held.streams + held.pieces + held.calls + held.feeds + held.rows;
             assert.ok(total <= heldBytes, `${where}: held ${total} bytes against ${heldBytes} counted`);
           }
         }
@@ -151,7 +157,7 @@ test('a member makes nothing for each unit it runs: what its heap allocates over
  * The most a member may allocate for each tile of fold calls that flow on one after another: less than Node's own cost
  * of one message a thread receives and passes on (about 1.1 KB), so a member that passed a message a tile fails it. It
  * measured 2.5 to 2.8 KB a tile so, and 16 to 409 bytes with a call's tiles passed in a few groups a hop: the tile
- * each call's `tile` answers, and a group's message spread over its tiles (developer doc 40).
+ * each call's `tile` answers, and a group's message spread over its tiles (developer doc 40, the engine and the worker gang).
  */
 const BYTES_A_TILE = 1024;
 

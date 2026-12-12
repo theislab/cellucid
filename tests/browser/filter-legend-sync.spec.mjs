@@ -1,3 +1,4 @@
+import { PLACES } from '../../assets/js/words/place-names.js';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
@@ -128,6 +129,8 @@ test('filters, the Active filters list and the legend agree', async ({ page }) =
 
     await page.locator('#continuous-field').selectOption({ label: 'score' });
     const block = page.locator('#legend .legend-filter');
+    // Headed with the name every message sends a person to it by.
+    await expect(block.locator('.section-title')).toHaveText(PLACES.visibleRange.name);
     const live = block.getByRole('switch', { name: 'Live filtering' });
     const filter = block.getByRole('button', { name: 'Filter', exact: true });
     const sliders = block.locator('.slider-row input[type="range"]');

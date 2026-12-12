@@ -13,7 +13,7 @@
  *
  * The variance is scanpy's formula, `(Σx² − n·mean²)/(n − 1)`, clamped at 0:
  * plain sums, whose cancellation is bounded for the values a pass reads
- * (40_decisions_compute.md). The moments the analyses keep
+ * (developer doc 40, the matrix pass). The moments the analyses keep
  * (`app/analysis`) are another cache with its own order of summation.
  *
  * @module numerics/pass/moments

@@ -73,7 +73,7 @@ const treeRangeFirst = (placed, u) => Math.min(placed, u * rangeWidth(placed));
 
 /**
  * Positions of a unit of a walk over the tree (`barnesHutSums`): a point's walk costs from a few nodes to hundreds, by
- * where it lies, so a walk is cut finer than the build, and the gang's last unit is short (measured: developer doc 40).
+ * where it lies, so a walk is cut finer than the build, and the gang's last unit is short (measured: developer doc 40, the numeric library).
  */
 const WALK_POINTS = 2048;
 
@@ -489,7 +489,7 @@ export const treeBoxWork = (S, builds) => [
  * One worker's nanoseconds for one count of each of the boxes' calls
  * (`treeBoxWork`), for a price before this machine has run them: the mean of
  * Suo's 2D and 3D layouts in one thread, and on handed-over buffers half as
- * much again, as a gang's search took there (developer doc 40, the space
+ * much again, as a gang's search took there (developer doc 40, layout quality: the space
  * tree's nearest).
  */
 export const TREE_BOX_RATES = Object.freeze({
@@ -527,7 +527,7 @@ export function treeWork(S, builds) {
  * on: the front is one unit's work, so its rate is that unit's time), for a
  * price before this machine has run them: the mean of ForceAtlas2's 2D and
  * 3D runs at Suo in the page, on gangs of 8, the engine's parts a run and a
- * call taken out (developer doc 40, the space tree).
+ * call taken out (developer doc 40, the numeric library: the space tree).
  */
 export const TREE_RATES = Object.freeze({
   shared: Object.freeze({ treeExtent: 8.9, treeCodes: 34, treeScatter: 8.4, treeSort: 38, treePlaces: 2.9, treeCount: 9.4, treeNodes: 41, treeTop: 13 }),

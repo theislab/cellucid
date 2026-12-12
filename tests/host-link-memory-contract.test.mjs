@@ -224,7 +224,7 @@ test('a revisit\'s passes are priced at the time a request of a pass the host to
   const { plannedHostLink } = await import('../assets/js/data/host-link-memory.js');
   t.after(() => holdMachine(null));
   // A revisit's opening on a server of this machine: its reads measured the link, one kept it full, and its passes are
-  // still to come (measured: 40_decisions_compute.md).
+  // still to come (measured: developer doc 40, the matrix pass).
   const opening = { measured: true, latencyMs: 1.7, warmLatencyMs: 1.7, loadedLatencyMs: 2.5, bytesPerMs: 166_000, bandwidthMeasured: true, deliveredBytes: 6e6, busyMs: 100, requestCostMs: 0, passRequestMs: null };
   for (const origin of ['http://127.0.0.1:8765', 'https://s3.test']) {
     const storage = memoryStorage();

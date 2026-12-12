@@ -467,6 +467,25 @@ function computeOrderStatistics(payload) {
 }
 
 /**
+ * The median of the finite values among `values`, which may hold any
+ * (numpy's `nanmedian` of values with no infinity among them): two order
+ * statistics averaged in that order for an even count, as
+ * `numerics/order-stats.js` `medianInPlace` takes it; NaN for none. The
+ * values are read here, on the worker, the finite ones picked out too.
+ *
+ * @param {{values: ArrayLike<number>}} payload
+ * @returns {{median: number}}
+ */
+function computeMedian(payload) {
+  const finite = finiteNumbers(requireTypedValues(payload.values, 'A median'));
+  const count = finite.length;
+  if (count === 0) return { median: NaN };
+  const middle = count >>> 1;
+  const selected = selectSorted(finite, count % 2 === 0 ? [middle - 1, middle] : [middle]);
+  return { median: count % 2 === 0 ? (selected[0] + selected[1]) / 2 : selected[0] };
+}
+
+/**
  * `histogramSamples` of a histogram's pages.
  *
  * @param {{pages: ArrayLike<number>[], nbins: number}} payload
@@ -599,6 +618,8 @@ export function executeOperation(operationType, payload) {
       return computeStatisticalTests(payload);
     case OperationType.COMPUTE_ORDER_STATISTICS:
       return computeOrderStatistics(payload);
+    case OperationType.COMPUTE_MEDIAN:
+      return computeMedian(payload);
     case OperationType.COMPUTE_HISTOGRAM_SAMPLES:
       return computeHistogramSamples(payload);
     case OperationType.COMPUTE_SCATTER_DENSITY:

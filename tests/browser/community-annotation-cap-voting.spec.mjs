@@ -259,7 +259,8 @@ test('CAP voting exposes every bounded item and applies current results atomical
   const primary = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)');
   // A modal <dialog>: the page behind it is inert (the browser's), and the
   // notification cards live inside it, where they are not.
-  expect(await primary.evaluate(dialog => dialog.open && dialog.matches(':modal'))).toBe(true);
+  // An app dialog: a modal <dialog> named by its own title.
+  expect(await primary.evaluate(dialog => [dialog.localName, dialog.open && dialog.matches(':modal'), document.getElementById(dialog.getAttribute('aria-labelledby'))?.closest('dialog') === dialog])).toEqual(['dialog', true, true]);
   await expect(primary.locator('#notification-center')).toHaveCount(1);
   await expect.poll(() => reachable(primary)).toBe(true);
   // A control added to the page while the dialog is open is out of reach too.

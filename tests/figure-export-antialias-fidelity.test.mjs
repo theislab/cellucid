@@ -20,6 +20,7 @@ import {
 import {
   rasterizePointsWebgl,
 } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 /**
  * Antialiasing is a viewer layer, not an export preference.
@@ -81,6 +82,7 @@ function renderState({ antialias = true } = {}) {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    ink: null,
     sizeAttenuation: 1,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 100,
@@ -305,10 +307,8 @@ function documentWith(elements) {
 const UNREADABLE_CONTROL = /could not be read/;
 
 test('every export blocker names a control the shipped page carries', async () => {
-  const indexHtml = await readFile(
-    new URL('../index.html', import.meta.url),
-    'utf8'
-  );
+  // What the shipped page says, as a reader of it reads it.
+  const pageText = parsePage(await readFile(new URL('../index.html', import.meta.url), 'utf8')).textContent;
 
   // One case per togglable cause, each in the state a user can really reach.
   const cases = [
@@ -336,7 +336,7 @@ test('every export blocker names a control the shipped page carries', async () =
     assert.equal(warnings.length, 1, `${cause} must raise exactly one blocker`);
     const [warning] = warnings;
     assert.ok(
-      indexHtml.includes(label),
+      pageText.includes(label),
       `the advice for ${cause} names "${label}", which the page does not carry`
     );
     assert.ok(

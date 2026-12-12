@@ -50,15 +50,22 @@ export const ANNOTATION_ACTIONS = Object.freeze({
 });
 
 /**
- * Controls counted on `change`, each answering what its new value counts as
- * (or null: not counted). A select's variant comes from its option value only
- * where those values are a fixed developer vocabulary; field selects carry
- * dataset field names and are never read. `smokeSupported` is what the
- * tracker probed when the viewer first ran (null before).
+ * What a control's new value counts as: a feature and its variant, or null
+ * (not counted). `smokeSupported` is what the tracker probed when the viewer
+ * first ran (null before).
  *
- * @type {Readonly<Record<string, (el: any, context: {smokeSupported: boolean|null}) => [string, string?]|null>>}
+ * @typedef {(el: any, context: {smokeSupported: boolean|null}) => [string, string?]|null} ChangeCount
  */
-export const CHANGE_CONTROLS = Object.freeze({
+
+/**
+ * Controls counted on `change`, each answering what its new value counts as.
+ * A select's variant comes from its option value only where those values are
+ * a fixed developer vocabulary; field selects carry dataset field names and
+ * are never read.
+ *
+ * @type {Readonly<Record<string, ChangeCount>>}
+ */
+export const CHANGE_CONTROLS = Object.freeze(/** @type {Record<string, ChangeCount>} */ ({
   'categorical-field': () => ['color_by_category'],
   'continuous-field': () => ['color_by_continuous'],
   'outlier-filter': () => ['filter', 'outlier'],
@@ -85,7 +92,7 @@ export const CHANGE_CONTROLS = Object.freeze({
     const dimension = el.selectedOptions?.[0]?.parentElement?.label?.[0];
     return FEATURES.dimension.includes(dimension) ? ['dimension', dimension] : null;
   },
-});
+}));
 
 /**
  * `data-analytics-id` values declared on generated selects, counted on

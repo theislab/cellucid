@@ -98,7 +98,7 @@ export const perplexityNeighbors = (perplexity, cells) => Math.min(cells, Math.f
  * The grid's room, a rule of the cells and the iterations after the
  * exaggerated ones: a layout's span at their end grows about as the cells
  * to the power 0.11 and as the root of those iterations, here with half as
- * much again; never under the grid's fewest boxes. Developer doc 40 has the
+ * much again; never under the grid's fewest boxes. Developer doc 40, t-SNE, has the
  * spans it is fitted to and how often a layout outgrows it.
  *
  * @param {number} cells

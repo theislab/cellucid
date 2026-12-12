@@ -278,15 +278,17 @@ class PlotPanel {
 
   /**
    * The Expand button: keyboard-reachable, opening the expanded view
-   * through `open` (the owner's way of opening it, `expand` by default).
+   * through `open` (the owner's way of opening it, `expand` by default),
+   * which it names as the view's opener.
    *
-   * @param {() => Promise<unknown>} [open]
+   * @param {(opener: HTMLButtonElement) => Promise<unknown>} [open]
    * @returns {HTMLButtonElement}
    */
-  expandButton(open = () => this.expand()) {
-    return createExpandButton(() => {
-      void this._track(open(), 'Expanded analysis view');
+  expandButton(open = opener => this.expand({ opener })) {
+    const button = createExpandButton(() => {
+      void this._track(open(button), 'Expanded analysis view');
     });
+    return button;
   }
 
   /**
@@ -295,10 +297,11 @@ class PlotPanel {
    * A view closed while it opens draws nothing. A failure closes the view
    * and rejects with it (and with the close's failure, if that fails too).
    *
-   * @param {{fill?: (modal: HTMLElement) => Promise<boolean>}} [request]
+   * @param {{fill?: (modal: HTMLElement) => Promise<boolean>, opener?: HTMLElement|null}} [request] -
+   *   `opener`: the control that opens it (`openModal`)
    * @returns {Promise<boolean>} False when nothing was drawn
    */
-  async expand({ fill = this._fill } = {}) {
+  async expand({ fill = this._fill, opener = null } = {}) {
     this._requireLive();
     if (this._modal !== null) await this.closeExpanded();
     /** @type {ExpandedView|null} */
@@ -324,7 +327,7 @@ class PlotPanel {
         if (!(modal[field] instanceof HTMLElement)) throw new TypeError(`Analysis modal must provide the ${field} element`);
       }
       // Closed while it opened: its close has begun and took its plot owner.
-      if (!openModal(modal)) return false;
+      if (!openModal(modal, { opener })) return false;
       return await this._fillView(modal, fill);
     } catch (error) {
       this._release(modal);

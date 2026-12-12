@@ -98,13 +98,15 @@ const cellsWhere = (pane, predicate) => pane.places.flatMap(([x, y], cell) => (p
 test('a cut across a cluster searches that cluster alone between the two sides of its band, and records the restricted run at the resolution found', async () => {
   const pane = plantedPane();
   const ctx = contextOf(pane, { found: 0.75, draft: { n_iterations: 3, random_state: 7 } });
-  // Down through cluster A at x = 105: its band holds A's columns at 90, 100 (one side) and 110, 120 (the other).
+  // Down through cluster A at x = 105: its band holds A's columns within CUT_BAND_PX of the line, those left of it
+  // on one side and those right of it on the other (its edge inclusive); B's cells lie outside it.
   const answer = await CUT.stroke(strokeOf(pane, 'line', [[105, 80], [105, 220]]), ctx);
   assert.equal(ctx.asked.searches.length, 1);
   const [search] = ctx.asked.searches;
   assert.deepEqual({ ladder: search.ladder, refine: search.refine, share: search.share }, { ladder: CUT_LADDER, refine: CUT_REFINE_RUNGS, share: CUT_CLEAN_SHARE });
-  const sideA = cellsWhere(pane, (x, y, code) => code === 0 && (x === 90 || x === 100));
-  const sideB = cellsWhere(pane, (x, y, code) => code === 0 && (x === 110 || x === 120));
+  const sideA = cellsWhere(pane, (x, y, code) => code === 0 && x < 105 && 105 - x <= CUT_BAND_PX);
+  const sideB = cellsWhere(pane, (x, y, code) => code === 0 && x > 105 && x - 105 <= CUT_BAND_PX);
+  assert.ok(sideA.length > 0 && sideB.length > 0 && sideA.length + sideB.length < 100, 'the band holds part of A on each side');
   assert.deepEqual([search.sides.left, search.sides.right].sort((a, b) => a[0] - b[0]), [sideA, sideB]);
   assert.deepEqual(search.params.restrict_to, { field: 'cell_type', categories: ['Alpha'] });
   assert.deepEqual(answer.step.type, 'compute.leiden');
@@ -151,7 +153,6 @@ test('the cluster of a band is the category most of its cells hold, the smaller 
   assert.equal(majorityCode(labeling, [0, 1, 2]), 2);
   assert.equal(majorityCode(labeling, [4, 5]), null);
   assert.equal(majorityCode(labeling, []), null);
-  assert.equal(CUT_BAND_PX, 24);
 });
 
 test('a join merges the cluster its line starts in into the one it ends in; both ends in one, or an end on no cell, records nothing', async () => {

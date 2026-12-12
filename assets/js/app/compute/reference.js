@@ -52,6 +52,7 @@ import { cellsToOpenRequestOf } from '../actions/targets/cells-to-open.js';
 import { recipeId } from './recipe.js';
 import { AnnDataReaderClient, referenceTransferKey } from '../../data/anndata-reader-client.js';
 import { BaseAnnDataAdapter } from '../../data/base-anndata-adapter.js';
+import { structureOf } from '../../data/anndata-file-source.js';
 import { modalityNames } from '../../data/data-mapping-candidates.js';
 import { defaultDatasetIdOf } from '../../data/input-formats.js';
 import { getTransferLog } from '../../data/transfer-log.js';
@@ -59,6 +60,7 @@ import { afterWholeFileOpened } from '../../data/whole-download.js';
 import { releaseSourceAccessesOf } from '../../data/sources/access.js';
 import { getProviderRegistry } from '../../data/sources/registry.js';
 import { fileIdentityOf, persistsAcrossVisits } from '../../formats/io/identity.js';
+import { deepFreeze } from '../../formats/zarr/json.js';
 import { awaitWithSignal, cancelled, isCancellation, throwIfAborted } from '../../utils/abort.js';
 import { claimWaitsOnPerson } from '../../utils/person-wait.js';
 import { createListenerSet } from '../../utils/listener-set.js';
@@ -94,14 +96,6 @@ function plain(value) {
   return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, plain(each)]));
 }
 
-/** `value` and everything in it, frozen. */
-function frozen(value) {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-    for (const each of Object.values(value)) frozen(each);
-    Object.freeze(value);
-  }
-  return value;
-}
 
 /**
  * What names a reference's bytes: the SHA-256 of its file's identity when
@@ -128,7 +122,7 @@ async function describe({ title, client, adapter, opened, notes, signal }) {
     uns[name] = plain(await client.readUns([name, 'params'], { signal, ...(modality === null ? {} : { modality }) }));
   }
   const subset = client.cellSubset;
-  return frozen({
+  return deepFreeze({
     title,
     format: opened.format,
     layout: opened.layout,
@@ -473,10 +467,4 @@ export function createReferences({
       .filter(reference => reference.open !== null && !reference.closed)
       .map(reference => Object.freeze({ key: reference.key, title: reference.open.title, holders: reference.holders })),
   });
-}
-
-/** A file's structure, which names a dataset that states no id (`defaultDatasetIdOf`). */
-async function structureOf(client) {
-  const { index } = await client.readVarNames('X', null);
-  return { nObs: client.cellSubset?.nObs ?? client.nObs, nVars: index.length, varNames: index };
 }

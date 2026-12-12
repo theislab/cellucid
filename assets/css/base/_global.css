@@ -22,7 +22,7 @@ html, body {
    a custom property inherits unless it is registered otherwise, so one
    written on the root or on <body> has every element of the document compute
    its style again at each write, which on a page of five thousand elements
-   is a late frame (measured: 40_decisions_compute.md). Registered as here
+   is a late frame (measured: developer doc 40, the page's frames). Registered as here
    and set on the element whose rule reads it, a write restyles that element
    and nothing under it. These three have several readers, so the script
    sets each on every one of them (app/ui/core/published-lengths.js). */

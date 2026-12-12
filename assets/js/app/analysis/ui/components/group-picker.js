@@ -268,10 +268,16 @@ export function createGroupPicker({
     }
   };
 
+  // Each opening starts on an empty search, every group listed from the top, the cursor in the search: in the task
+  // that opens the list, so what is typed at once lands in the search and stays (the popover's `toggle` event comes
+  // a task later in every browser).
   const open = () => {
     if (panel.matches(':popover-open')) return;
     place();
     panel.showPopover();
+    search.value = '';
+    applyFilter();
+    search.focus({ preventScroll: true });
   };
   const close = () => {
     if (panel.matches(':popover-open')) panel.hidePopover();
@@ -286,13 +292,7 @@ export function createGroupPicker({
     toggle.focus();
   }, { signal });
   panel.addEventListener('toggle', event => {
-    const opened = event.newState === 'open';
-    toggle.setAttribute('aria-expanded', String(opened));
-    if (opened) {
-      search.value = '';
-      applyFilter();
-      search.focus({ preventScroll: true });
-    }
+    toggle.setAttribute('aria-expanded', String(event.newState === 'open'));
   }, { signal });
   window.addEventListener('resize', () => {
     if (panel.matches(':popover-open')) place();

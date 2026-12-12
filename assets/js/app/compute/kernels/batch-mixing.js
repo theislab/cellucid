@@ -26,16 +26,17 @@
  * category each, which moves no time and a few bytes.
  *
  * The summary's medians are numpy's `nanmedian` over the cells (a cell
- * scib marks −1 counted, as scib counts it; a cell with no LISI left out),
- * and its scaled indices scib's: iLISI `(median − 1) / (B − 1)`, cLISI
- * `(C − median) / (C − 1)`, `B` and `C` the categories the cells hold.
+ * scib marks −1 counted, as scib counts it; a cell with no LISI left out; no
+ * cell's LISI is infinite), selected by the run off the page's thread
+ * (`medians`), and its scaled indices scib's: iLISI `(median − 1) /
+ * (B − 1)`, cLISI `(C − median) / (C − 1)`, `B` and `C` the categories the
+ * cells hold.
  *
  * @module app/compute/kernels/batch-mixing
  */
 
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { shapeOf } from '../../../numerics/program.js';
-import { medianInPlace } from '../../../numerics/order-stats.js';
 import { PERPLEXITY_SEARCHES } from '../../../numerics/perplexity.js';
 import { LISI } from '../../../numerics/programs/lisi.js';
 import { exampleGraph } from '../../../numerics/programs/neighbor-weights.js';
@@ -77,19 +78,6 @@ const classesOf = (shape, role) => shape.sized?.[role]?.classes ?? 1;
 
 /** Whether a recipe reads cell types beside its batch field. */
 export const readsLabels = params => typeof params.label_key === 'string';
-
-/**
- * numpy's `nanmedian` of a LISI column: over its cells with a value, −1
- * among them; NaN where none has one.
- *
- * @param {Float32Array} values
- */
-function medianOf(values) {
-  const held = new Float64Array(values.length);
-  let count = 0;
-  for (let cell = 0; cell < values.length; cell++) if (values[cell] === values[cell]) held[count++] = values[cell];
-  return count === 0 ? NaN : medianInPlace(held, count);
-}
 
 export const BATCH_MIXING_KERNEL = Object.freeze({
   programs: Object.freeze([LISI]),
@@ -179,14 +167,17 @@ export const BATCH_MIXING_KERNEL = Object.freeze({
     };
   },
 
+  /** The indices whose medians over the cells the summary takes. */
+  medians: Object.freeze(['ilisi', 'clisi']),
+
   /**
    * @param {{resolved: {params: Object}, shape: {sized: {batch: {present: number}, labels: {present: number}|null}},
-   *   read: {ilisi: Float32Array, clisi?: Float32Array}, summaries: Array<Record<string, number>>}} made
+   *   medians: {ilisi: number, clisi?: number}, summaries: Array<Record<string, number>>}} made
    */
-  summary({ resolved, shape, read, summaries }) {
+  summary({ resolved, shape, medians, summaries }) {
     const lisi = summaries[summaries.length - 1];
     const batches = shape.sized.batch.present;
-    const ilisi = medianOf(read.ilisi);
+    const ilisi = medians.ilisi;
     const out = {
       cells: lisi.cells,
       cells_lisi: lisi.batchValued,
@@ -199,7 +190,7 @@ export const BATCH_MIXING_KERNEL = Object.freeze({
     };
     if (!readsLabels(resolved.params)) return out;
     const labels = shape.sized.labels.present;
-    const clisi = medianOf(read.clisi);
+    const clisi = medians.clisi;
     return { ...out, labels, median_clisi: clisi, scaled_clisi: (labels - clisi) / (labels - 1) };
   },
 

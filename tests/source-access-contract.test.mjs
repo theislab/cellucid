@@ -13,6 +13,13 @@ import {
   revokeSourceAccess,
 } from '../assets/js/data/sources/access.js';
 
+import { SignInSteps } from '../assets/js/data/sources/auth/sign-in.js';
+import { awaitPerson, claimWaitsOnPerson, createPersonWaitClaims } from '../assets/js/utils/person-wait.js';
+import { analysisActions } from '../assets/js/app/actions/definitions/analysis.js';
+import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
+import { deferred, makePage } from './history-fake-page.mjs';
+
+import { until } from './helpers/until.mjs';
 import { virtualTime } from './helpers/virtual-time.mjs';
 import { undoLater } from './helpers/teardown.mjs';
 
@@ -469,6 +476,89 @@ test('a reader client answers the worker from the provider\'s check: an unanswer
     return true;
   });
   assert.equal(checks, 1);
+});
+
+test('a sign-in a reader\'s read meets is the wait of the actions reading through it, before any claim of the page', async t => {
+  await import('./helpers/anndata-reader-in-process.mjs');
+  const { AnnDataReaderClient } = await import('../assets/js/data/anndata-reader-client.js');
+  // A Drive file whose sign-in expired: its target asks the step again, as `providers/gdrive.js` does, then fails.
+  const steps = new SignInSteps();
+  const access = registerSourceAccess({
+    provider: 'gdrive',
+    target: async ({ claims }) => {
+      await steps.request({ account: 'google', kind: 'expired', text: 'Google sign-in expired.', action: 'Sign in again', act: async () => 'token', claims });
+      throw new Error('Signed out meanwhile.');
+    },
+  });
+  const waits = { reading: [], page: [] };
+  const waitOf = list => answer => {
+    list.push(answer);
+    return answer;
+  };
+  // Another action claims the page's waits meanwhile (an opening).
+  undoLater(t, claimWaitsOnPerson(() => waitOf(waits.page)));
+  const signInOf = async (client, opening) => {
+    await until(() => steps.list().length === 1, 'the sign-in step is asked');
+    steps.run(steps.list()[0].id);
+    await assert.rejects(opening, /Signed out meanwhile/);
+    client.close();
+  };
+  const read = new AnnDataReaderClient();
+  const unclaim = read.claimWaitsOnPerson(() => waitOf(waits.reading));
+  await signInOf(read, read.open({ file: { url: DISPLAY, size: SIZE, name: 'a.h5ad', access } }));
+  unclaim();
+  assert.deepEqual([waits.reading.length, waits.page.length], [1, 0], 'the action reading through the reader waits for it');
+  // A reader no action claims: its sign-in is the page's claim's, as any other question below an action.
+  const unclaimed = new AnnDataReaderClient();
+  await signInOf(unclaimed, unclaimed.open({ file: { url: DISPLAY, size: SIZE, name: 'a.h5ad', access } }));
+  assert.deepEqual([waits.reading.length, waits.page.length], [1, 1]);
+});
+
+test('an analysis run waits on the person for a sign-in its reads meet: its dispatch\'s wait, which idle passes', async t => {
+  // The shown dataset's reader, as the run's claim reaches it (`AnnDataReaderClient.claimWaitsOnPerson`; what the
+  // reader passes on is the test above's): its reads' sign-in asks with its claims.
+  const reader = createPersonWaitClaims();
+  const signIn = deferred();
+  const asked = deferred();
+  const ui = {
+    isShown: () => true,
+    getOptions: () => ({}),
+    describeResult: () => ({ total: 3 }),
+    runNow: async () => {
+      const answer = awaitPerson(signIn.promise, { claims: reader.list() });
+      asked.resolve();
+      await answer;
+    },
+  };
+  const page = [];
+  undoLater(t, claimWaitsOnPerson(() => answer => {
+    page.push(answer);
+    return answer;
+  }));
+  const { dispatcher } = await makePage({
+    extra: analysisActions,
+    provide: actions => installAnalysisActions({
+      actions,
+      comparisonModule: {
+        dataLayer: { getPages: () => [], getAvailableVariables: () => [] },
+        getPanelUI: () => ui, getOpenMode: () => 'genesPanel', openMode() {}, closeOpenMode() {}, listPanelUIs: () => [],
+        getAnalysisWindowManager: () => ({ listWindows: () => [] }), locateUI: () => null,
+        setChangeRecorder() {}, setRunRequester() {}, setComputedResults() {}, setOpenDatasetDescriber() {},
+      },
+      dockable: { place() {} },
+      section: null,
+      describeOpenDataset: () => null,
+      getAdapter: () => ({ claimWaitsOnPerson: claim => reader.claim(claim) }),
+    }),
+  });
+  const running = dispatcher.dispatch('analysis.run', { analysis: 'markers' }, { origin: 'agent', agent: 'Claude', turn: 'turn-1' });
+  await asked.promise;
+  assert.equal(page.length, 0, 'not the wait of the action claiming the page');
+  // Waiting on the person, the run holds no work: idle passes it.
+  await dispatcher.idle();
+  signIn.resolve('token');
+  assert.equal((await running).outcome.rows, 3);
+  assert.equal(reader.list().length, 0, 'its claim ends with the run');
 });
 
 test('a preflighted target with a lane: each request in flight its own stable URL under the HTTP cache, a lane freed when its request ends', async () => {

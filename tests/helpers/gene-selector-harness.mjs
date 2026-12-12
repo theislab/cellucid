@@ -112,6 +112,28 @@ class FakeNode {
     return null;
   }
 
+  /**
+   * Every descendant a class (`.name`), or a tag inside a class (`.name tag`),
+   * selects, in document order; any other selector throws.
+   */
+  querySelectorAll(selector) {
+    const match = /^\.([\w-]+)(?: ([a-z]+))?$/.exec(selector);
+    if (match === null) throw new Error(`The fake document answers no selector ${JSON.stringify(selector)}.`);
+    const [, className, tagName] = match;
+    const found = [];
+    const walk = (node, inside) => {
+      for (const child of node.children) {
+        const holds = inside || child.classList?.contains(className) === true;
+        if (tagName === undefined ? child.classList?.contains(className) === true : inside && child.tagName === tagName.toUpperCase()) {
+          found.push(child);
+        }
+        walk(child, tagName !== undefined && holds);
+      }
+    };
+    walk(this, false);
+    return found;
+  }
+
   /** Every text node reachable from this node, in document order. */
   collectText() {
     const own = this.textContent === '' ? [] : [this.textContent];

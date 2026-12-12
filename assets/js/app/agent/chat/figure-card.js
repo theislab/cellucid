@@ -53,7 +53,7 @@
  */
 
 import { drawFigure, figureBackground, figureStanding } from './figures.js';
-import { ROOT_STEP_ID, idNumber } from '../../history/model.js';
+import { stepName } from '../../history/model.js';
 import { domainName } from '../../actions/domains.js';
 import { sayFailure } from '../../../utils/errors.js';
 import { bindDisclosure, buttonClassName, renderFactList } from '../../ui/components/controls.js';
@@ -61,16 +61,8 @@ import { isCancellation } from '../../../utils/abort.js';
 import { openFigureModal } from './figure-modal.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { upperFirst } from '../../../utils/text-case.js';
+import { STATES, VALUES_REFUSALS } from '../../compute/results.js';
 
-/** The refusal code of a diagnostic read whose result's values are not in this browser (`analysis.picture`). */
-const NOT_MADE_CODE = 'not-made';
-/** The refusal code of `compute.make` for a result whose values are in this browser already. */
-const ALREADY_MADE_CODE = 'already-made';
-
-/** How a figure's step is named on its card, as the State panel names it ("step 12", the root "the opening"). */
-function stepWords(step) {
-  return step.id === ROOT_STEP_ID ? 'the opening' : `step ${idNumber(step.id)}`;
-}
 
 /**
  * The status line's words, its action and the line's tooltip for a card's
@@ -81,10 +73,10 @@ function stepWords(step) {
  */
 function figureStatusOf(standing, recipe) {
   const step = recipe.step;
-  const title = step === null ? '' : `${upperFirst(stepWords(step))}: ${step.label}`;
+  const title = step === null ? '' : `${upperFirst(stepName(step.id))}: ${step.label}`;
   switch (standing) {
-    case 'live': return { text: `After ${stepWords(step)}`, action: null, title };
-    case 'changed': return { text: `Of ${stepWords(step)} · changed since`, action: 'show', title };
+    case 'live': return { text: `After ${stepName(step.id)}`, action: null, title };
+    case 'changed': return { text: `Of ${stepName(step.id)} · changed since`, action: 'show', title };
     case 'gone': return { text: 'Of a step no longer in this history', action: null, title };
     case 'elsewhere': return { text: 'Of another dataset or tracker', action: null, title };
     case 'drawing': return { text: 'Drawing…', action: null, title };
@@ -142,7 +134,7 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
     card.action.hidden = status.action === null;
     card.action.dataset.action = status.action ?? '';
     if (status.action !== null) {
-      const words = status.action === 'show' ? `Show ${stepWords(recipe.step)}` : status.action === 'make' ? 'Make' : 'Try again';
+      const words = status.action === 'show' ? `Show ${stepName(recipe.step.id)}` : status.action === 'make' ? 'Make' : 'Try again';
       if (card.action.textContent !== words) card.action.textContent = words;
     }
     card.root.dataset.standing = standing;
@@ -155,7 +147,7 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
       { label: 'Of', value: recipe.title ?? recipe.of.kind },
     ];
     if (recipe.size !== null) rows.push({ label: 'Size', value: `${recipe.size.width} × ${recipe.size.height} px` });
-    if (recipe.step !== null) rows.push({ label: 'Step', value: `${stepWords(recipe.step)} · ${recipe.step.label}` });
+    if (recipe.step !== null) rows.push({ label: 'Step', value: `${stepName(recipe.step.id)} · ${recipe.step.label}` });
     rows.push({
       label: 'Compared by',
       value: recipe.state === null ? 'nothing: it was drawn while the state changed' : Object.keys(recipe.state).map(domainName).join(', '),
@@ -202,9 +194,9 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
       } catch (error) {
         if (isCancellation(error)) return;
         card.reason = sayFailure(error);
-        setStatus(card, error?.code === NOT_MADE_CODE ? 'not-made' : 'failed');
+        setStatus(card, error?.code === VALUES_REFUSALS.notMade ? 'not-made' : 'failed');
         // Values mounted while it drew were not looked at for it: it was drawing.
-        if (error?.code === NOT_MADE_CODE && mounts !== mountsBefore) valuesMounted();
+        if (error?.code === VALUES_REFUSALS.notMade && mounts !== mountsBefore) valuesMounted();
       }
     });
     drawing = run;
@@ -248,7 +240,7 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
         // needs them), and then the picture draws all the same. A recipe is a session's work, maybe written
         // elsewhere: asked what it fetches (`compute.make`, origin `session`).
         await actions.dispatch('compute.make', { result: recipe.params.result }, { origin: 'session' }).catch(error => {
-          if (error?.code !== ALREADY_MADE_CODE) throw error;
+          if (error?.code !== VALUES_REFUSALS.alreadyMade) throw error;
         });
         await redraw(card);
       } else if (action === 'retry') {
@@ -266,10 +258,9 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
     if (recipe === null) return;
     const image = store.get(card.conversation, card.id);
     if (image === null && card.standing !== 'live') return;
-    // The view gives the focus back to what had it as it opened: the card, which a click does not focus in every
-    // engine (WebKit leaves a clicked button unfocused).
-    card.openButton.focus({ preventScroll: true });
+    // The view gives the focus back to the card's Open, which opened it.
     openFigureModal({
+      opener: card.openButton,
       caption: card.caption,
       fileName: `cellucid-figure-${card.id}`,
       image,
@@ -382,7 +373,7 @@ export function createFigureCards({ log, actions, store, current, win = globalTh
       const waiting = shownCards().filter(each => each.standing === 'not-made');
       if (waiting.length === 0) return;
       const { outcome } = await actions.dispatch('compute.list', {});
-      const notMade = new Set(outcome.results.filter(row => row.state === 'not-made').map(row => row.result));
+      const notMade = new Set(outcome.results.filter(row => row.state === STATES.notMade).map(row => row.result));
       for (const each of waiting) {
         const recipe = recipeOf(each);
         if (recipe !== null && each.standing === 'not-made' && !notMade.has(recipe.params.result)) void place(each, { made: true });

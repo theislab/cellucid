@@ -93,7 +93,7 @@ function plotWords(ui, view) {
  *   describeOpenDataset: () => ({id: string|null, method: string|null, seed: number|null}|null),
  *   computed: {value: () => import('../compute/computed-value.js').ComputedValue, statusOf: (id: string) => ({made: boolean}|null),
  *     subscribe: (listener: () => void) => () => void},
- *   getAdapter: () => ({computedRead: Function, readUns: Function}|null),
+ *   getAdapter: () => ({computedRead: Function, readUns: Function, claimWaitsOnPerson: (claim: Function) => () => void}|null),
  *   pictures?: {draw: import('../reads/pictures.js').PictureEngine['draw']}|null,
  *   diagnosticTarget?: () => (((params: {result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>}, options: {meta: object|null, type?: string}) => Promise<import('../reads/pictures.js').PlotTarget>)|null),
  * }} owners - `computed`: the page's computed data (`compute/computed-data.js`); `getAdapter`: the reader of the
@@ -105,7 +105,7 @@ function plotWords(ui, view) {
  *   Removes the actions and the recording; `plotTarget`: an analysis's plot where a read names it, for its picture
  *   (`app/reads/pictures.js`)
  */
-export function installAnalysisActions({ actions, comparisonModule, dockable, section, describeOpenDataset, computed, getAdapter, pictures = null, diagnosticTarget = () => null }) {
+export function installAnalysisActions({ actions, comparisonModule, dockable, section, describeOpenDataset, computed, getAdapter = () => null, pictures = null, diagnosticTarget = () => null }) {
   const windows = comparisonModule.getAnalysisWindowManager();
   const dataLayer = comparisonModule.dataLayer;
 
@@ -541,17 +541,21 @@ export function installAnalysisActions({ actions, comparisonModule, dockable, se
       await ui.whenSettled({ signal });
       return changed ? { changed: Object.keys(view).join(', '), ...plotWords(ui, view) } : null;
     }),
-    actions.provide('analysis.run', async ({ analysis, in: where }, { signal }) => {
+    actions.provide('analysis.run', async ({ analysis, in: where }, { signal, waitOnPerson }) => {
       const { mode, ui } = analysisAt(analysis, where);
       // Run shows the analysis it runs, as a person opens it to press its Run.
       showToDraw('analysis.run', mode, ui, where);
       const followed = mappingRolesRead(ui.getOptions(), dataLayer.state);
+      // A sign-in its reads of the dataset meet is this dispatch's wait.
+      const unclaim = getAdapter()?.claimWaitsOnPerson(() => waitOnPerson) ?? (() => {});
       try {
         // A new result, or a throw: refused, failed, or stopped (said as such).
         await ui.runNow({ signal });
       } catch (error) {
         if (error instanceof RangeError) throw new ActionRefused(error.marked ?? error.message, { code: 'refused', type: 'analysis.run' });
         throw error;
+      } finally {
+        unclaim();
       }
       return { rows: ui.describeResult(1)?.total ?? 0, followed };
     }, {

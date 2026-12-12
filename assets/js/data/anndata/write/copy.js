@@ -55,7 +55,7 @@
  */
 
 import { isArrayNode, isGroup } from '../../../formats/store.js';
-import { attributeValue, encodingType, frameRows, textArrayOf } from '../elements.js';
+import { attributeValue, encodingType, frameRows, textArrayOf, valueKind } from '../elements.js';
 import { currentLayoutView, isOlderAnnDataLayout } from '../older-layouts.js';
 import { cellMapOf } from '../views/modalities.js';
 import { frameIndex } from '../views/view-nodes.js';
@@ -75,6 +75,7 @@ import { ELEMENT_SLOTS, elementPath, slotOnGeneAxis } from '../element-slots.js'
 import { requireCopyChanges, requireNormalisedDistinct } from './changes.js';
 import { folderKey, portableElementName } from './names.js';
 import { codePoints, packRecords } from './records.js';
+import { groupingName, groupingOf, movedGroupingKey } from '../structure-homes.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 
 /** Elements of an AnnData group in the order they are written; any other follows, by name. */
@@ -137,6 +138,11 @@ function textBytesOf(values) {
  * @property {Record<string, unknown>} [uns] - Root `uns` keys to write (`unsValue`); null removes one
  * @property {Record<string, Record<string, null>>} [modalityUns] - A MuData modality's `uns` keys to remove (each null)
  * @property {Record<string, unknown>} [cellucid] - `uns['cellucid']` keys to write; null removes one
+ * @property {Record<string, string>} [groupingNames] - Each name an obs column may be given by scanpy's records
+ *   that names another column in the copy, to that name (`anndata-copy.js` `columnNamesAfter`): every root `uns`
+ *   record of a kind of `structure-homes.js` `GROUPINGS` the copy writes from the source names its column so, and
+ *   one scanpy keys by its column moves to the key of the new name (`copyUns`); `uns` values given are written as
+ *   given
  */
 
 /**
@@ -220,7 +226,7 @@ export async function writeAnnDataCopy(source, sink, { changes = {}, dataset = n
       obsChanges,
       varChanges: checked.var,
       varAxis: checked.varAxis,
-      uns: { values: checked.uns, cellucid: checked.cellucid, renamed: renamesOf(checked.obs), record: sourceCellucid },
+      uns: { values: checked.uns, cellucid: checked.cellucid, renamed: renamesOf(checked.obs), record: sourceCellucid, groupings: checked.groupingNames },
       prefixCounts: context.levels,
     });
   } else {
@@ -247,6 +253,7 @@ export async function writeAnnDataCopy(source, sink, { changes = {}, dataset = n
  * @property {Map<string, Object>} given - What a change writes, by the path of its element
  * @property {Object|null} sourceCellucid - The source's `uns['cellucid']` as plain values
  * @property {Object|null} cellucid - The `uns['cellucid']` keys the changes write, as checked (the caller writes them)
+ * @property {Map<string, string>} groupingNames - The names scanpy's records give columns, as the folder names them
  * @property {number} nObs
  * @property {ReadonlyArray<Object>|null} modalities
  * @property {string[]} notes
@@ -317,13 +324,15 @@ export async function prepareAnnDataElements(source, { elements, changes = {}, d
   for (const path of paths) {
     if (!given.has(path) && (root.get(path) ?? null) === null) throw new TypeError(`${path} is not an element of the dataset to write.`);
   }
-  return { root, elements: named, paths, given, sourceCellucid, cellucid: checked.cellucid, nObs, modalities, notes: [...checked.notes] };
+  return { root, elements: named, paths, given, sourceCellucid, cellucid: checked.cellucid, groupingNames: checked.groupingNames, nObs, modalities, notes: [...checked.notes] };
 }
 
 /**
  * Write prepared elements (`prepareAnnDataElements`) through `writer`, each
  * at its path, as a copy writes it (`copyNode`; a change's column as
- * `copyFrame` writes one, its `uns` value as `copyUns` does). An `uns`
+ * `copyFrame` writes one, its `uns` value as `copyUns` does: a root record
+ * scanpy names a column by names it as the folder does, `groupingNames`,
+ * and keeps its key). An `uns`
  * element the reader cannot read is left out with a note, as a copy leaves
  * it out; anything else unreadable fails in the reader's words.
  *
@@ -371,7 +380,11 @@ export async function writeAnnDataElements(prepared, writer, { readOptions = {},
       const group = prefix === '' ? root : root.get(prefix);
       const nRows = prefix === '' ? nObs : modalities.find(modality => modality.name === element.modality)?.nCells ?? frameRows(group.get('obs'));
       const anndata = { group, prefix, nRows, isExpression: expressionMatrixOf(group, nRows), prefixCounts: null, countsWritten: false, frameChanges: new Map() };
-      if (!(await copyNode(root.get(path), path, prefix === '' ? path : path.slice(prefix.length + 1), context, anndata))) continue;
+      const relative = prefix === '' ? path : path.slice(prefix.length + 1);
+      const copied = element.slot === 'uns' && element.modality === null
+        ? await copyGrouping(root.get(path), path, relative, context, anndata, prepared.groupingNames)
+        : await copyNode(root.get(path), path, relative, context, anndata);
+      if (!copied) continue;
     }
     written.push(element);
   }
@@ -631,20 +644,36 @@ async function copyFrame(frame, path, context, { role, changes, relative, anndat
  * columns the copy renames (`renamed`, each old name to its new one) renamed
  * in the records of `uns['cellucid']` that name a column
  * (`copyCellucidRecord`; `record`: the source's `uns['cellucid']` as plain
- * values).
+ * values). scanpy's records that name a column (`GROUPINGS`) name each as
+ * the copy does (`groupings`, `copyGrouping`), and one keyed by its column
+ * moves to the key of the new name (`movedGroupingKey`), replacing what the
+ * source held there, as a renamed column's colors do; a value `values`
+ * gives under a key is written as given.
  */
-async function copyUns(node, path, context, { values, cellucid, renamed = NO_RENAMES, record = null }) {
+async function copyUns(node, path, context, { values, cellucid, renamed = NO_RENAMES, record = null, groupings = NO_RENAMES }) {
   const { writer } = context;
   const anndata = { isExpression: () => false, prefix: '' };
   writer.group(path, node === null ? encoding('dict', '0.1.0') : attributesOf(node, context));
   const source = node !== null && isGroup(node.get('cellucid')) ? node.get('cellucid') : null;
   const rewritten = cellucid !== null || (source !== null && renamed.size > 0);
   const keys = node === null ? [] : node.keys();
+  const valued = new Set(Object.keys(values).map(folderKey));
+  // Each record scanpy keys by a column the copy names anew, to the key it is written under.
+  const moved = new Map();
+  for (const key of keys) {
+    const to = key === 'cellucid' || Object.hasOwn(values, key) ? null : movedGroupingKey(key, groupings);
+    if (to !== null) moved.set(key, to);
+  }
+  const onto = new Set([...moved.values()].map(folderKey));
   for (const key of keys) {
     throwIfAborted(context.signal);
     if (Object.hasOwn(values, key)) continue;
     if (key === 'cellucid' && rewritten) continue;
-    await copyNode(node.get(key), `${path}/${key}`, `uns/${key}`, context, anndata);
+    // A key a record moves onto holds that record; a value given under the key it moves to is written instead.
+    if (!moved.has(key) && onto.has(folderKey(key))) continue;
+    const to = moved.get(key) ?? key;
+    if (to !== key && valued.has(folderKey(to))) continue;
+    await copyGrouping(node.get(key), `${path}/${to}`, `uns/${key}`, context, anndata, groupings);
   }
   for (const [key, value] of Object.entries(values)) {
     if (value !== null && value !== undefined) await writer.unsValue(`${path}/${key}`, value);
@@ -663,6 +692,59 @@ async function copyUns(node, path, context, { values, cellucid, renamed = NO_REN
 
 /** No obs column renamed. */
 const NO_RENAMES = new Map();
+
+/**
+ * A root `uns` record as stored, written at `path` with each member that
+ * names a column `names` renames (old name to new) naming the new one, in
+ * the form it was (a text, a list of one), when it is of a kind of
+ * `structure-homes.js` `GROUPINGS` (told by the members it holds); every
+ * other member, and every other record, copied as stored (`copyNode`).
+ *
+ * @param {Object} node - The record as stored
+ * @param {string} path - Where it is written
+ * @param {string} relative - Its path below the AnnData
+ * @param {Object} context
+ * @param {Object} anndata
+ * @param {ReadonlyMap<string, string>} names
+ * @returns {Promise<boolean>} Whether it was written (`copyNode`'s)
+ */
+async function copyGrouping(node, path, relative, context, anndata, names) {
+  if (names.size === 0 || !isGroup(node)) return copyNode(node, path, relative, context, anndata);
+  const memberOf = members => members.reduce((at, member) => (isGroup(at) && at.has(member) ? at.get(member) : null), node);
+  const row = groupingOf(members => memberOf(members) !== null);
+  if (row === null) return copyNode(node, path, relative, context, anndata);
+  // Each member that names a renamed column, by its path, to what it is written as.
+  const renamedAt = new Map();
+  for (const members of row.names) {
+    const leaf = memberOf(members);
+    if (!isArrayNode(leaf) || valueKind(leaf) !== 'string' || leaf.shape.length > 1) continue;
+    const value = await leaf.read(undefined, context.readOptions);
+    const list = leaf.shape.length === 1;
+    const name = groupingName(list ? Array.from(value) : (typeof value === 'string' ? value : value?.[0]));
+    const to = name === null ? undefined : names.get(name);
+    if (to !== undefined) renamedAt.set(members.join('/'), { to, list, leaf });
+  }
+  if (renamedAt.size === 0) return copyNode(node, path, relative, context, anndata);
+  const { writer } = context;
+  const write = async (group, at, rel, below) => {
+    writer.group(at, attributesOf(group, context));
+    for (const child of group.keys()) {
+      const here = [...below, child].join('/');
+      const renamed = renamedAt.get(here);
+      if (renamed !== undefined) {
+        if (renamed.list) await writer.stringArray(`${at}/${child}`, [renamed.to]);
+        else await writer.string(`${at}/${child}`, renamed.to);
+        context.progress(valuesBelow(renamed.leaf));
+      } else if (isGroup(group.get(child)) && [...renamedAt.keys()].some(key => key.startsWith(`${here}/`))) {
+        await write(group.get(child), `${at}/${child}`, `${rel}/${child}`, [...below, child]);
+      } else {
+        await copyNode(group.get(child), `${at}/${child}`, `${rel}/${child}`, context, anndata);
+      }
+    }
+  };
+  await write(node, path, relative, []);
+  return true;
+}
 
 /**
  * One record of `uns['cellucid']` as stored, with the obs columns the copy
@@ -923,7 +1005,7 @@ async function copyMuData(root, modalities, nObs, context, { obsChanges, changes
   const rootContext = { group: root, prefix: '', nRows: nObs, isExpression: () => false, prefixCounts: null };
   writer.group('', { ...encoding('MuData', '0.1.0'), axis: 0 });
 
-  await copyUns(root.get('uns'), 'uns', context, { values: changes.uns, cellucid: changes.cellucid, renamed: renamesOf(changes.obs), record });
+  await copyUns(root.get('uns'), 'uns', context, { values: changes.uns, cellucid: changes.cellucid, renamed: renamesOf(changes.obs), record, groupings: changes.groupingNames });
   await copyFrame(root.get('obs'), 'obs', context, { role: 'cell', changes: obsChanges, relative: 'obs', anndata: rootContext, skipColumn: placed });
   // What the view placed from the modalities (`<modality>:<key>`) is each modality's own, kept under `mod/`.
   const left = ['obs', 'obsm', 'obsp'].flatMap(element => {

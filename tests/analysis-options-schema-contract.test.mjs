@@ -569,7 +569,7 @@ test('a labeling\'s explicit none is false, a value of its own: chosen apart fro
   assert.throws(() => declare({ kind: 'labeling', required: true, automatic: 'sample' }), /automatic says what a labeling left to Automatic is .* a required one has none/);
   assert.throws(() => declare({ kind: 'labeling' }), /automatic says what a labeling left to Automatic is/);
   assert.throws(() => declare({ kind: 'labeling', automatic: 'none', explicitNone: none }), /explicitNone says no field, which its null left to Automatic reads already/);
-  assert.throws(() => declare({ kind: 'pseudotime', explicitNone: none }), /explicitNone is \{ label, means \} on a labeling or embedding/);
+  assert.throws(() => declare({ kind: 'pseudotime', explicitNone: none }), /explicitNone is \{ label, means \} on a labeling/);
   for (const odd of [{ label: 'one sample', means: 'the cells' }, { label: 'One sample' }, { label: 'One sample', means: '' }, { ...none, value: false }, 'One sample']) {
     assert.throws(() => declare({ kind: 'labeling', required: true, explicitNone: odd }), /explicitNone is \{ label, means \}/, JSON.stringify(odd));
   }

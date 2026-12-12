@@ -161,7 +161,7 @@ export const LABEL_PURITY = defineProgram({
 
   // One worker's nanoseconds for one cell or entry of the purity and one cell of the tally, for a price before this
   // machine has run the program: measured at Suo's 69 cell types in Node, on 10 workers sharing memory and 4 handed
-  // over (developer doc 40, label purity). The first run's own rates take their place.
+  // over (developer doc 40, label tools: label purity). The first run's own rates take their place.
   rates: {
     shared: { purity: 5.3, tally: 6.9 },
     handed: { purity: 6.7, tally: 10 },

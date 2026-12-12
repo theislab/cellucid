@@ -1,9 +1,10 @@
-"""Write the references of Compute's Prepare methods: QC metrics, QC flags and gene selection.
+"""Write the references of Compute's Prepare methods: QC metrics, QC flags, size factors and gene selection.
 
 ``tests/fixtures/compute/prepare-reference.json`` holds, for each case, the
 input and what the references give, and
 ``tests/compute-validation-qc-metrics.test.mjs`` and
-``tests/compute-validation-qc-flags.test.mjs`` and
+``tests/compute-validation-qc-flags.test.mjs``,
+``tests/compute-validation-normalize-total.test.mjs`` and
 ``tests/compute-validation-highly-variable-genes.test.mjs`` hold Cellucid to
 them.
 
@@ -51,6 +52,16 @@ them.
     ``deviance`` two algebras of Townes et al. 2019: the closed form summed
     over the counts and the cells with none, and twice the saturated less
     the null binomial log-likelihood.
+
+``sizeFactors``
+    Size factors on the same seeded matrix: scanpy's ``pp.normalize_total``
+    with ``inplace=False`` (the factors it keeps under ``key_added``, its
+    ``norm_factor``), at the fixed target and at a median target given as a
+    number, every gene and with the highly expressed genes left out at two
+    shares; each on the matrix sparse (CSR, float32) and dense. With the
+    genes left out, the genes a numpy transcription marks (a count over the
+    share of its cell's float64 total over every gene, in some cell): scanpy
+    says no list of them on a sparse matrix.
 
 ``synthetic``
     The committed synthetic Cell Ranger file
@@ -331,6 +342,32 @@ def qc_case() -> dict:
     }
 
 
+# Size factors: the median target a case gives scanpy as a number, and the shares that leave highly expressed genes out.
+MEDIAN_TARGET = 2471.5
+MAX_FRACTIONS = [0.05, 0.12]
+
+
+def highly_expressed64(counts: np.ndarray, max_fraction: float) -> np.ndarray:
+    """The genes with a count over `max_fraction` of its cell's float64 total over every gene, in some cell."""
+    totals = counts.astype(np.float64).sum(axis=1)
+    return np.flatnonzero((counts > max_fraction * totals[:, None]).any(axis=0))
+
+
+def size_factors_case(matrix: sparse.csr_matrix) -> dict:
+    dense = matrix.toarray()
+    cases = []
+    for target in [TARGET_SUM, MEDIAN_TARGET]:
+        for max_fraction in [None, *MAX_FRACTIONS]:
+            asked = {"target_sum": target} if max_fraction is None else {"target_sum": target, "exclude_highly_expressed": True, "max_fraction": max_fraction}
+            factors = {}
+            for form, values in (("sparse", matrix), ("dense", dense)):
+                made = sc.pp.normalize_total(ad.AnnData(values.copy()), inplace=False, **asked)["norm_factor"]
+                factors[form] = {"dtype": str(made.dtype), "values": plain(np.asarray(made, dtype=np.float64))}
+            excluded = [] if max_fraction is None else highly_expressed64(dense, max_fraction).tolist()
+            cases.append({"targetSum": target, "maxFraction": max_fraction, "excluded": excluded, **factors})
+    return {"cases": cases}
+
+
 def synthetic_case() -> dict:
     adata = sc.read_10x_h5(COUNTS)
     names = adata.var_names.tolist()
@@ -530,13 +567,14 @@ def reference() -> dict:
     packages = ["anndata", "numpy", "pandas", "scanpy", "scikit-misc", "scipy"]
     return {
         "about": (
-            "References of Compute's QC metrics, QC flags and gene selection (scripts/generate-prepare-fixtures.py): "
-            "scanpy's calculate_qc_metrics and Best Practices' outlier rule in float64; scanpy's highly_variable_genes "
+            "References of Compute's QC metrics, QC flags, size factors and gene selection (scripts/generate-prepare-fixtures.py): "
+            "scanpy's calculate_qc_metrics and Best Practices' outlier rule in float64; scanpy's normalize_total's factors; scanpy's highly_variable_genes "
             "in its flavours, transcriptions of them from the counts, dloess's direct fit and the binomial deviance in two "
             "algebras; on a seeded matrix and on tests/fixtures/compute/synthetic-counts.h5."
         ),
         "environment": {"python": sys.version.split()[0], "packages": {name: version(name) for name in packages}},
         "qc": (qc := qc_case()),
+        "sizeFactors": size_factors_case(seeded_counts(qc["seed"])[0]),
         "hvg": hvg_case(qc["seed"]),
         "synthetic": synthetic_case(),
     }

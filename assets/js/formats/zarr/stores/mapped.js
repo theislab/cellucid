@@ -37,7 +37,7 @@ const CONCURRENCY = 16;
  * and the page draws no frame meanwhile. Bounded so, a kept copy's chunks
  * are read two at a time and small ranges still many at once; a read longer
  * than the bound runs alone. A scheduling choice (measured:
- * 40_decisions_compute.md).
+ * developer doc 40, the page's frames).
  */
 const BYTES_IN_FLIGHT = 8 * 1024 * 1024;
 

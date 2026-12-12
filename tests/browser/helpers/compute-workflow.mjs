@@ -4,8 +4,9 @@
  * `compute-workflow-embeddings.spec.mjs`, the embeddings): a method
  * run from its family's row as a person runs it, priced and timed from Run
  * to its result landed; each open cell's values read by original position;
- * the session saved as the Share dialog saves it; and the rule a step's time
- * is held to against its price.
+ * the session saved as the Share dialog saves it; and each step's time held
+ * to its price by the scale spec's rule (`compute-run-measure.mjs`
+ * `timeHeldToPrice`).
  */
 import os from 'node:os';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -14,9 +15,7 @@ import { expect } from './test.mjs';
 import { whenActionsDone } from './dataset-ready.mjs';
 import { act, look } from './compute-rows.mjs';
 import { outsideChangeSteps } from './session-files.mjs';
-
-/** A step's time and its price are within this factor of each other (the gate's rule for a price). */
-export const PRICE_FACTOR = 2;
+import { timeHeldToPrice } from './compute-run-measure.mjs';
 
 /** The machine's load averages over 1, 5 and 15 minutes, said beside a time. */
 export const loadNow = () => os.loadavg().map(load => Number(load.toFixed(1)));
@@ -51,8 +50,9 @@ export async function openRow(page, family) {
  * Run a method from its family's row as a person does: the row opened, the method and the cells chosen, the rest
  * of the form filled by `fill` (the row's region handed to it), the price of that run taken (what its status line
  * says), Run, and the wait until `lands` is a ready result. `params` is the record the form makes, which the price
- * is asked of. It answers the price and the time from the press of Run to the landing, both read in the page (a
- * frame apart at most).
+ * is asked of. It answers the price, whether it is "up to" (`upTo`), and the time from the press of Run to the
+ * landing, both read in the page (a frame apart at most); for a price "up to", the landed result's summary too
+ * (`outcome`), which says whether the run did its most work (`compute-run-measure.mjs` `didMostWork`).
  *
  * @param {import('@playwright/test').Page} page
  * @param {import('@playwright/test').TestInfo} testInfo
@@ -66,7 +66,8 @@ export async function runFromRow(page, testInfo, { family, method = null, cells 
   if (fill !== null) await fill(region);
   const run = region.locator('.compute-run');
   await expect(run).toBeEnabled();
-  await expect(region.locator('.compute-status')).toHaveText(/(about|time)/);
+  // Priced, with a time to run (`priceKeys`): not refused, not needing an option, not computed already.
+  await expect(region.locator('.compute-status')).toHaveAttribute('data-time', /^(estimate|ceiling|unknown)$/);
   await look(page, testInfo, `${picture}-priced`, family);
   const price = await page.evaluate(([actionType, record]) => window._cellucidCompute.priceRun(actionType, record), [type, { cells, ...params }]);
   await run.evaluate((button, result) => {
@@ -86,27 +87,32 @@ export async function runFromRow(page, testInfo, { family, method = null, cells 
   const ms = await page.evaluate(() => window.__workflowRun.landed - window.__workflowRun.pressed);
   await idle(page);
   await whenActionsDone(page);
-  return { step: picture, priceMs: price.ms, ms: Math.round(ms) };
+  let outcome = null;
+  if (price.upTo) {
+    const read = await act(page, 'compute.result', { result: lands });
+    expect(read.refused, `${lands}: its summary is read`).toBeUndefined();
+    outcome = read.summary;
+  }
+  return { step: picture, priceMs: price.ms, upTo: price.upTo, outcome, ms: Math.round(ms) };
 }
 
 /**
- * Each step's time held to its price, both ways, each step on its own so one mispriced step does not hide another;
+ * Each step's time held to its price (`timeHeldToPrice`: an exact price within twice the time both ways, a price "up
+ * to" a ceiling unless the run did its most work), each step on its own so one mispriced step does not hide another;
  * the times said beside the machine's load.
  *
  * @param {import('@playwright/test').TestInfo} testInfo
  * @param {string} name - The spec's name, as its log line starts
- * @param {Array<{step: string, priceMs: number, ms: number}>} steps
+ * @param {Array<{step: string, priceMs: number, upTo: boolean, outcome: Object|null, ms: number}>} steps
  * @param {number[]} loadBefore
  */
 export function expectWithinPrice(testInfo, name, steps, loadBefore) {
-  const timed = `${steps.map(step => `${step.step} priced ${step.priceMs.toFixed(0)} ms, took ${step.ms} ms`).join('; ')}; `
+  const held = steps.map(step => ({ step: step.step, ...timeHeldToPrice(step) }));
+  const timed = `${held.map(step => `${step.step} ${step.words}`).join('; ')}; `
     + `load ${loadBefore.join(' ')} before, ${loadNow().join(' ')} after, on ${os.cpus().length} cores`;
   testInfo.annotations.push({ type: 'steps', description: timed });
   console.log(`[${name}] ${timed}`);
-  for (const step of steps) {
-    expect.soft(step.ms / step.priceMs, `${step.step}: took ${step.ms} ms, priced ${step.priceMs.toFixed(0)} ms`).toBeLessThanOrEqual(PRICE_FACTOR);
-    expect.soft(step.priceMs / step.ms, `${step.step}: priced ${step.priceMs.toFixed(0)} ms, took ${step.ms} ms`).toBeLessThanOrEqual(PRICE_FACTOR);
-  }
+  for (const step of held) expect.soft(step.holds, `${step.step}: ${step.words}`).toBe(true);
 }
 
 /**

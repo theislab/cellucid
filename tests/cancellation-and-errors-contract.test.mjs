@@ -241,6 +241,35 @@ test('a reopen that failed is not kept: the next call reopens again', async t =>
   assert.deepEqual(await second, ['a']);
 });
 
+test('a call whose cancel the worker answers (a save into a folder) settles on the worker\'s answer: what it did when past its commit, a cancellation when not', async t => {
+  const made = workers(t);
+  const client = new AnnDataReaderClient();
+  for (const answer of ['finished', 'stopped']) {
+    const stopper = new AbortController();
+    const call = client._callWith({ signal: stopper.signal, cancelAnswered: true }, 'writeInPlace');
+    let settled = false;
+    call.then(() => { settled = true; }, () => { settled = true; });
+    const id = made[0].requestOf('writeInPlace');
+    stopper.abort();
+    await turn();
+    assert.ok(made[0].posted.some(message => message?.cancel === id), 'the worker is asked to stop');
+    assert.equal(settled, false, 'the call waits on the worker');
+    if (answer === 'finished') {
+      made[0].answer(id, { saved: true });
+      assert.deepEqual(await call, { saved: true });
+    } else {
+      made[0].onmessage({ data: { id, error: toWire(cancelled('user', 'Saving was canceled.')) } });
+      await assert.rejects(call, error => cancellationKind(error) === 'user');
+    }
+  }
+  // Any other call is let go at once, its answer unread.
+  const stopper = new AbortController();
+  const read = client._callWith({ signal: stopper.signal }, 'getObsKeys');
+  stopper.abort();
+  await assert.rejects(read, error => cancellationKind(error) === 'user');
+  assert.ok(made[0].posted.some(message => message?.cancel === made[0].requestOf('getObsKeys')));
+});
+
 // --- no clock turns slowness into failure -------------------------------
 
 test('a server probe has no deadline: a busy server that answers late is a server', async t => {

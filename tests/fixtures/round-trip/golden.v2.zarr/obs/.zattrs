@@ -1,0 +1,11 @@
+{
+  "column-order": [
+    "cell_type",
+    "leiden",
+    "sample",
+    "condition"
+  ],
+  "_index": "_index",
+  "encoding-type": "dataframe",
+  "encoding-version": "0.2.0"
+}

@@ -21,7 +21,7 @@
  */
 
 import { AnnDataElementWriter, encodingAttributes as encoding } from '../write/element-writer.js';
-import { VLEN_UTF8, jsonBytes, itemSizeOf, v2ArrayDocument, vlenUtf8Chunk, zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
+import { VLEN_UTF8, defaultFillOf, jsonBytes, itemSizeOf, v2ArrayDocument, vlenUtf8Chunk, zarrV2Dtype } from '../../../formats/zarr/format-v2.js';
 
 /** Bytes of one chunk. */
 const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -98,7 +98,8 @@ export class AnnDataStoreWriter extends AnnDataElementWriter {
    * @param {string} path
    * @param {{values?: ArrayBufferView, region?: import('./space.js').Region, dtype?: string,
    *          shape?: number[], order?: 'C'|'F', attrs?: Object}} array
-   *   `values` (host order) or `region` (with its `dtype`, e.g. R's `>f8`);
+   *   `values` (host order) or `region` (with its `dtype`, e.g. R's `>f8`;
+   *   a record array's bytes with its fields' dtype, `element-writer.js` `records`);
    *   `shape` defaults to 1-D; `order: 'F'` for a column-major 2-D array.
    *   Chunked by its bytes (`chunkBytes`), whatever its role.
    */
@@ -108,7 +109,7 @@ export class AnnDataStoreWriter extends AnnDataElementWriter {
     const source = region ?? await this._source(values);
     const length = values !== null ? values.length : region.byteLength / itemSize;
     const dims = shape ?? [length];
-    const fill = type.endsWith('b1') ? false : 0;
+    const fill = defaultFillOf(type);
     if (dims.length === 0) {
       this._arrayMeta(path, { shape: [], chunks: [], dtype: type, fill }, attrs);
       this._chunk(path, '0', source, 0, itemSize, itemSize);

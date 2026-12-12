@@ -68,6 +68,18 @@ import { formatCount } from '../../utils/format-units.js';
  */
 
 /**
+ * The resolver of an analysis's plot: the analysis, and its place (`in`).
+ * @typedef {(params: {analysis: string, in?: 'panel'|number},
+ *   options: {size: {width: number, height: number}, meta: object|null}) => Promise<PlotTarget>} AnalysisTargetResolver
+ */
+
+/**
+ * The resolver of a computed result's diagnostic: the result, the diagnostic and what it picks.
+ * @typedef {(params: {result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>},
+ *   options: {meta: object|null, type?: string}) => Promise<PlotTarget>} DiagnosticTargetResolver
+ */
+
+/**
  * @typedef {{
  *   draw: (drawing: PlotDrawing,
  *     options: {width: number, height: number, format: 'png'|'svg', signal: AbortSignal|null}) => Promise<Blob>,
@@ -89,7 +101,7 @@ const RESULT_ONLY = Object.freeze(['diagnostic', 'pick']);
  * @returns {'analysis'|'result'}
  */
 export function plotTargetKind(params, type) {
-  const named = ['analysis', 'result'].filter(key => params[key] !== undefined);
+  const named = /** @type {const} */ (['analysis', 'result']).filter(key => params[key] !== undefined);
   if (named.length !== 1) {
     throw new ActionRefused(
       `${named.length === 0 ? 'Name the plot' : 'Name one plot'}: analysis (and in) for an analysis's plot, or result (and diagnostic, pick) for a computed result's diagnostic.`,
@@ -112,15 +124,29 @@ export function plotTargetKind(params, type) {
 /**
  * @param {{
  *   definition: {type: string, title: string},
- *   analysisTarget: () => ((params: {analysis: string, in?: 'panel'|number}, options: {size: {width: number, height: number}, meta: object|null}) => Promise<PlotTarget>)|null,
- *   diagnosticTarget: () => ((params: {result: string, diagnostic?: string, pick?: Array<{key: string, value: string}>}, options: {meta: object|null, type?: string}) => Promise<PlotTarget>)|null,
+ *   analysisTarget: () => AnalysisTargetResolver|null,
+ *   diagnosticTarget: () => DiagnosticTargetResolver|null,
  *   pictures: PictureEngine,
  * }} owners - `definition`: the read's own (its refusals name it); `analysisTarget()`,
  *   `diagnosticTarget()`: the resolver of each kind of plot, null while its owner is not on the page
  * @returns {{picture: (params: object, ctx: {signal: AbortSignal|null, meta: object|null}) => Promise<object>}}
  */
 export function createPictureReads({ definition, analysisTarget, diagnosticTarget, pictures }) {
-  /** The owner a target kind is resolved by, or a refusal while it is not on the page. */
+  /**
+   * @overload
+   * @param {'analysis'} kind
+   * @returns {AnalysisTargetResolver}
+   */
+  /**
+   * @overload
+   * @param {'result'} kind
+   * @returns {DiagnosticTargetResolver}
+   */
+  /**
+   * The owner a target kind is resolved by, or a refusal while it is not on the page.
+   * @param {'analysis'|'result'} kind
+   * @returns {AnalysisTargetResolver|DiagnosticTargetResolver}
+   */
   function ownerOf(kind) {
     const owner = kind === 'analysis' ? analysisTarget() : diagnosticTarget();
     if (owner === null) {

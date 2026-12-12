@@ -335,7 +335,7 @@ export const MATRIX_TOTALS = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (developer doc 40). The first run's own rates take their place.
+  // own (developer doc 40, the engine and the worker gang). The first run's own rates take their place.
   // `gsum` and `genes` add an entry into its gene as QC metrics' phases of those names do, at their rates; `want`
   // is one worker's, measured in Chromium on the PBMC's Pearson residuals; `rowGroups`, of groups, on two V8 threads.
   rates: {

@@ -1,6 +1,6 @@
 /**
  * The first-class matrix on the Prepare methods' fixtures (QC metrics, QC
- * flags, gene selection, PCA on counts; a gene selection of `raw.var` on a
+ * flags, size factors, gene selection, PCA on counts; a gene selection of `raw.var` on a
  * raw-mapped file): a test a computation and the walks that leave the page
  * (`helpers/compute-first-class-walks.mjs`).
  */

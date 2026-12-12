@@ -23,7 +23,9 @@ and so where each scratch buffer is made and what the gang holds of it
 (`ScratchHeld`).
 `chain.js` plans a chain (each step's shape, workers and layout, and the
 bytes the chain holds at its peak; where each output stream goes: held or
-spilled): the plan a price is made of and a run follows. `handoff.js` is how an array reaches a run or leaves it without the
+spilled): the plan a price is made of and a run follows. `held.js` says
+which of a chain's buffers are held by rows on handed-over buffers, the
+rows each member holds, and what the gang holds of them. `handoff.js` is how an array reaches a run or leaves it without the
 page holding it, and how a stream's blocks reach its slots
 (`openStreamWriter`, `fillStream`; `rowsSource`, the blocks of a matrix of
 rows an output stream wrote).
@@ -186,12 +188,60 @@ second, which would move nothing the first did not), and what a gang holds
 of the pieces under way is counted on it (`chain.js`: on handed-over
 buffers the pieces of two calls in a row are under way at once, with the
 parts a run of gathers between them moves; each call sends at most what its
-phase says, `sends`, and each gather its buffer). On shared memory a gather
+phase says, `sends`, and each gather its buffer; a phase its work says is
+called once at most is not counted twice in a row). On shared memory a gather
 costs nothing: every call already ends at a barrier. No unit of a phase that
 does not own the buffer reads it (but a scattered call after a gather), and
 after a gather no call that owns it writes it again before the scattered
 call has read it. A program that breaks either gives other bytes on
 handed-over buffers, which the comparison shows (`toy-owned-late`).
+
+**A pair.** Two state buffers a program writes in turn, each call that
+writes one reading the other at any cell (two snapshots: the one a step
+reads and the one it writes), are declared a pair: `pair: { with: 'B',
+part: p }` on each, of the same type and length (`../program.js`
+`pairOf`). Part `u` is elements `[u · p, (u + 1) · p)`, the last cut at the
+length. A call writes one of the pair at most: unit `u` writes part `u` of
+it only, and its phase has a unit a part and no `weight`, so unit `u` runs
+on the same worker in every call that writes either (the guard and the
+handed-over gang refuse any other range). A unit reads only the one written
+last, anywhere; of the one its call writes, nothing. On handed-over buffers
+a worker then holds the one written last whole and of the other only its
+own units' parts (`layout.js` `chainLayout`, the arena's tail; `member.js`
+`PairsHeld`): a gang holds one buffer a worker and one buffer's parts
+between them, not two buffers a worker. A unit indexes a buffer of the pair
+at `i − c.from.B`. A program that reads the other gives other bytes guarded
+(it is poisoned in one thread) and on handed-over buffers, which the
+comparison shows (`toy-pair-late`). A WebAssembly program declares no pair:
+its kernels take whole buffers.
+
+**Held by rows.** A graph's entries (its columns, its weights) that a
+program reads, or writes, only at the rows each unit is about are declared
+held by rows: `held: { entries: 'indptr' }` on an input or an output, the
+row pointers a buffer of the same role, one 32-bit integer a row and one
+more, held whole (`../program.js` `heldOf`). Every phase that touches it
+says its units' rows (`rows: (S, u) => [from, to)`) and has no weight, so
+every worker knows its rows before the run (`held.js` `heldRowsOf`); a
+phase that says no rows touches it nowhere. A unit indexes it at
+`e − c.from.indices`. On handed-over buffers, for a step on more than one
+worker, the plan holds it by rows (`held.js` `heldOfChain`): it lies in no
+arena, each member holds its own rows' entries, and the plan counts them
+beside the arenas (`StepPlan.heldBytes`). A fed input comes whole to
+member 0, which sends each member its rows once the pointers are in; an
+input linked to an output whole in member 0's arena is sent from there; an
+output is held so only where one later step alone reads it, by rows of the
+pointers it made, on as many workers: the members then send each other
+what each wrote of the others' rows (exchanged). A buffer any step reads
+anywhere stays whole in every arena. Guarded, each unit is handed its own
+rows' entries alone, so a program that reads another's fails the
+comparison (`toy-graph-sum-whole`). A WebAssembly program holds none by
+rows.
+
+**Pieces between members.** On handed-over buffers member 0 sends an input
+down the gang, and each sender a window of one held by rows, with no more
+than `handoff.js` `PASSED_WINDOW` pieces under way: the member a piece ends
+at says it has it. The plan counts that window (`chain.js` `feedBytesOf`),
+whatever the input's size.
 
 **A fold.** A phase may fold into a state buffer that is not owned
 (`folds: 'Z'`): each **tile** of it (`tiles: S => T`, the same in every call;
@@ -248,7 +298,10 @@ phase that overwrites the block after the first traversal's readers of it
 (`../programs/pca-krylov.js` makes each log1p value so: `values`); the
 comparison runs every example resident and not, and holds that no byte of a
 result follows it. `chain.js` gives a stream `STREAM_SLOTS`, or a traversal's
-blocks when it has fewer (resident at no cost); the page's plan
+blocks when it has fewer (resident at no cost), and one slot at least: a
+stream of no blocks (a matrix of no cells) is filled with nothing, is never
+resident and has nothing to hold (`residentSlotsOf`: null), so no plan asks
+slots for it; the page's plan
 (`app/worker-pool/kernel-run.js`) gives every block of a traversal to a stream
 read on more than one traversal where the chain, all of it counted (once on
 shared memory; handed over, every member's shares: `chain.js` `streamBytes`),
@@ -268,7 +321,8 @@ the member it is for as it passes a member's message.
 - **Handed over:** to every member, each its **share** of the block
   (`share.js`): where the stream's phases say what their units read, the
   entries the units that member runs read of it (every entry of its own
-  majors, and of the other majors those of its own minors), cut by the
+  majors, and of the other majors those of its own minors), of the phases
+  the run calls (a phase its `work` states no calls of reads nothing), cut by the
   filler, in the block's own form (every major of the block, each with the
   entries of it the share keeps); where they say nothing, the block whole.
   A member holds each share outside its arena, in arrays the size of the
@@ -365,7 +419,8 @@ are a writer and a reader to copy from.
 | | |
 | --- | --- |
 | `c.S`, `c.params` | The run's shape and parameters |
-| `c.v` | Every buffer as a typed array by name, at its declared length (`c.v.lists`); of scratch, the buffers its phase names, this worker's own |
+| `c.v` | Every buffer as a typed array by name, at its declared length (`c.v.lists`); of scratch, the buffers its phase names, this worker's own; of a pair, on handed-over buffers, this worker's own parts of the one its call writes |
+| `c.from` | By buffer, the element `c.v` starts at: 0 for a buffer held whole; of a pair, the first of this worker's parts where it holds those. Index a pair's buffer at `i − c.from.B`, read into a local once a unit |
 | `c.part` | `Float64Array(partial)`, zero when the unit starts and kept through its steps: the unit's numbers |
 | `c.step` | The steps the unit has taken of this call before this one: 0, then one more each time it answered `AGAIN` (below) |
 | `c.streams` | The plan arrays of the run's streams, by stream (`c.streams.X.cuts`) |
@@ -377,7 +432,7 @@ are a writer and a reader to copy from.
 Read the call's arguments by index (`a[0]`), not by destructuring them in
 the parameter list (`run(c, u, [round])`): `a` is a frozen array, one
 engine then compiles the whole function, loop included, far worse (measured
-on the layout's epoch: developer doc 40), and the destructuring makes an
+on the layout's epoch: developer doc 40, the numeric library), and the destructuring makes an
 iterator a run.
 
 Make an integer a unit is handed an integer once, at the entry of the
@@ -438,7 +493,7 @@ memory what its plan counts. `runInline` with `guard: true` and with
 9. **A unit makes nothing**: no array, object, view, string or closure a
    run, in its body, in what its phase declares of it, or in a helper either
    calls, because a gang's member holds its arena and one engine then
-   collects nothing it makes for the whole run (developer doc 40, the gang's
+   collects nothing it makes for the whole run (developer doc 40, the engine and the worker gang: the gang's
    garbage). Read a range as numbers (`../pass/grain.js` `rowUnitFirst`,
    `rowUnitEnd`; `../pass/stream.js` `geneUnitFirst`, `geneUnitEnd`), never
    by destructuring a pair, and the call's arguments by index; tell what a
@@ -645,7 +700,7 @@ two things to keep in mind:
   collector may put off by what the thread holds, and a member holds an
   arena: WebKit lets such a thread's garbage grow to about the arena's size
   before it collects any, so whatever a member made for each unit stayed in
-  memory, counted by no plan, for the whole run (developer doc 40, the
+  memory, counted by no plan, for the whole run (developer doc 40, the engine and the worker gang: the
   gang's garbage). So a unit is not awaited unless it lent its worker
   (`member.js` `runUnit` answers at once, a promise only then), the barrier
   and a block's wait answer at once unless the worker is lent
@@ -670,8 +725,9 @@ steps `{ program, params, inputLengths, links, streams }` (`links`:
 output where it lies; `streams`: each stream's cut and its slots). A step
 that reads a stream runs on as many workers as any other; the reader
 decodes its blocks on its own decode workers meanwhile. Its peak,
-`heldBytes`, is the arena once on shared memory and once a member handed
-over (in whole pages where it is a WebAssembly memory), and the largest of
+`heldBytes`, is the arena once on shared memory and each member's own handed
+over (in whole pages where it is a WebAssembly memory; they differ by the
+parts of a pair each holds), and the largest of
 what a step holds beside it, which the step gives back when it ends: its
 members' shares of its streams' blocks (`streamBytes`), the scratch its
 members make (`scratchBytes`), the pieces its calls send (`meshBytes`),

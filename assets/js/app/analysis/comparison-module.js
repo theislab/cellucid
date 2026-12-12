@@ -27,17 +27,8 @@ import { analysisFactoryOf } from './ui/analysis-types/factories.js';
 import { createAnalysisWindowManager } from './ui/analysis-window-manager.js';
 import { prefetchPlotly } from './plots/plotly-loader.js';
 
-// Import plot types to register them
-import './plots/types/barplot.js';
-import './plots/types/boxplot.js';
-import './plots/types/violinplot.js';
-import './plots/types/histogram.js';
-import './plots/types/pieplot.js';
-import './plots/types/densityplot.js';
-import './plots/types/heatmap.js';
-import './plots/types/volcanoplot.js';
-import './plots/types/scatterplot.js';
-import './plots/types/gene-heatmap.js';
+// Every plot type registered, in the order the panel offers them.
+import './plots/types/index.js';
 import { formatCount, formatCountOf } from '../../utils/format-units.js';
 import { isLeftOutResult } from './shared/analysis-result-session.js';
 import { failureDetails, sayFailure } from '../../utils/errors.js';

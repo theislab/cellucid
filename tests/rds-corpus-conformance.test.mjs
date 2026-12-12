@@ -27,6 +27,7 @@ import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { annDataCellucidRecord, positionalColumnNames, recordedReductionKeys, reductionKey } from '../assets/js/data/anndata/transcode/sce.js';
+import { plainValue } from '../assets/js/data/anndata/transcode/r-values.js';
 
 const ARCHIVE = new URL('./fixtures/rds/corpus.zip', import.meta.url);
 const CACHE_BYTES = 64 * 1024 * 1024;
@@ -171,7 +172,7 @@ test('a reduction an apply wrote is read under the key it was written from, the 
   assert.deepEqual([...recordedReductionKeys({ computed: 'damaged' }, 'sce', 'main')], []);
 });
 
-test('an R object\'s records of applies and computed results become the JSON text an AnnData keeps', () => {
+test('an R object\'s records of applies and computed results become the JSON text an AnnData keeps', async () => {
   const record = {
     id: 'pbmc',
     history_applied: { package: 'r', columns: 'leiden' },
@@ -187,4 +188,24 @@ test('an R object\'s records of applies and computed results become the JSON tex
   assert.equal(Object.hasOwn(written, 'analyses'), false);
   // Text already (an AnnData's record carried by an R object) stays as it is.
   assert.equal(annDataCellucidRecord({ computed: '[]' }).computed, '[]');
+  // R's NULL members are the history model's nullable fields: kept as null in the text, left out of the rest.
+  // The record as the parser gives it: list(id = "pbmc", citation = NULL, history_applied = list(...), analyses = list(...)).
+  const text = value => ({ kind: 'string', values: [value], length: 1, attributes: {} });
+  const nothing = { kind: 'null' };
+  const list = (entries, named = true) => ({
+    kind: 'list',
+    items: entries.map(([, value]) => value),
+    length: entries.length,
+    attributes: named ? { names: { kind: 'string', values: entries.map(([name]) => name), length: entries.length, attributes: {} } } : {},
+  });
+  const parsed = list([
+    ['id', text('pbmc')],
+    ['citation', nothing],
+    ['history_applied', list([['', list([['expression', list([['target', list([['kind', text('fixed')], ['cells', nothing]])]])]])]], false)],
+    ['analyses', list([['', list([['key', text('rank_genes_groups')], ['provenance', list([['scope', nothing]])]])]], false)],
+  ]);
+  const nulls = annDataCellucidRecord(await plainValue(parsed, { readRegion: async () => new Uint8Array(0) }));
+  assert.deepEqual(Object.keys(nulls).sort(), ['analyses', 'history_applied', 'id']);
+  assert.equal(JSON.parse(nulls.history_applied)[0].expression.target.cells, null);
+  assert.equal(JSON.parse(nulls.analyses)[0].provenance.scope, null);
 });

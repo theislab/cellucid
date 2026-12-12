@@ -78,6 +78,21 @@ export function base64OfBytes(bytes) {
 }
 
 /**
+ * Base64 text as bytes in a buffer of their own.
+ *
+ * @overload
+ * @param {string} text
+ * @returns {Uint8Array<ArrayBuffer>}
+ */
+/**
+ * Base64 text as bytes where `allocate` puts them.
+ *
+ * @overload
+ * @param {string} text
+ * @param {(length: number) => Uint8Array} allocate
+ * @returns {Uint8Array}
+ */
+/**
  * Base64 text as bytes. Padding may be left out (base64's forgiving decode,
  * as `atob` reads it); anything else that is not base64 throws `atob`'s
  * `InvalidCharacterError`.

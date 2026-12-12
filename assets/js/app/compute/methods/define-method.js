@@ -87,6 +87,11 @@
  * another). An option of kind `cell` or `categories` names a field and
  * something of it (a root: its category and a cell; terminal states: some
  * categories); the element read is the field (`INPUT_KINDS[kind].key`).
+ * An input of kind `labelings` reads several labelings at once, one
+ * labeling a field its option names (a reference's cell types and their
+ * coarse level): a run reads each as an input of kind `labeling` of the
+ * instance role `<role>.<i>`, in the list's order (`inputOfRole`,
+ * `resolve.js`), so every reader of a labeling reads each of them.
  * `makes: {method, output, pass, sets?}` says which method makes it when
  * there is none: `output` is that method's output it reads, `pass` the
  * options handed on as they are (the cells), and `sets(params, cells)` the
@@ -158,7 +163,8 @@
  * key}`: PAGA's `<groups>_sizes`), each read of the recipe's params, or the
  * key another output of it is written under with an ending (`{follows:
  * role, ending}`: a label's confidence beside it, `cell_type_2_confidence`
- * beside `cell_type_2`), whatever that key became.
+ * beside `cell_type_2`), whatever that key became; a family follows a
+ * family written for the same values, instance by instance.
  * `keysAt` is the one place keys follow from a name. A key made of the data
  * (a value of a family, a key from the params: a modality's field
  * `rna:cell_type`, a category `NK/T`) is written under the name a store can
@@ -179,7 +185,12 @@
  * fed)` (`fed`: the inputs a step of the run makes, with the columns each
  * is made with; its `reads`: outputs read into the page for `elements` and
  * `summary`, `app/compute/chain.js`), `elements` and `summary`
- * (`kernels/neighbors.js` says each); `widths(resolved, shape)`, the
+ * (`kernels/neighbors.js` says each); `medians`, the names of its `reads`
+ * whose median over the cells with a value its summary takes
+ * (`made.medians[name]`, each read it holds): a selection over every cell,
+ * which the run makes on an analysis worker before the summary
+ * (`order-statistics.js` `mediansOf`), not the kernel on the page's
+ * thread; `widths(resolved, shape)`, the
  * columns of each output that is an array of rows, when it writes one (a
  * later step of the same run reads it before it is made);
  * `marked(resolved, shape)`, the most genes each gene selection it writes
@@ -270,6 +281,7 @@ import { STRUCTURES } from '../structures.js';
 import { QC_FAMILY_KEYS } from '../../analysis/shared/gene-sets.js';
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { EXPRESSION_TARGET_SUM, targetSumWords } from '../../../data/expression-transform.js';
+import { ContractError } from '../../../utils/errors.js';
 
 /** The (i) tip key of a family's row (`compute-family-clustering`). */
 const familyTipKey = id => `compute-family-${id}`;
@@ -343,6 +355,7 @@ export const INPUT_KINDS = Object.freeze({
   embedding: Object.freeze({ slot: 'obsm', option: 'embedding', words: 'embedding', none: 'none', groups: false }),
   graph: Object.freeze({ slot: 'obsp', option: 'graph', words: 'neighbor graph', groups: false }),
   labeling: Object.freeze({ slot: 'obs', option: 'labeling', words: 'labeling', none: 'every cell together', groups: true }),
+  labelings: Object.freeze({ slot: 'obs', option: 'labelings', words: 'labelings', none: 'no labeling', groups: true }),
   cell: Object.freeze({ slot: 'obs', option: 'cell', words: 'cell of a category', key: 'field', groups: true }),
   categories: Object.freeze({ slot: 'obs', option: 'categories', words: 'categories of a field', key: 'field', none: 'found by the method', groups: true }),
   pseudotime: Object.freeze({ slot: 'obs', option: 'pseudotime', words: 'pseudotime', groups: false }),
@@ -354,23 +367,93 @@ export const INPUT_KINDS = Object.freeze({
 });
 
 for (const [id, kind] of Object.entries(INPUT_KINDS)) {
-  if (typeof kind.groups !== 'boolean') throw new TypeError(`The input kind '${id}' of INPUT_KINDS does not say whether the field it names groups the cells (groups: true or false), which the data guard reads.`);
+  if (typeof kind.groups !== 'boolean') throw new ContractError('input-kinds-groups', `The input kind '${id}' of INPUT_KINDS does not say whether the field it names groups the cells (groups: true or false), which the data guard reads.`);
 }
 
 /**
- * The field an input's value names whose categories group the cells
- * (`INPUT_KINDS[kind].groups`), or null: of a kind that groups none, or a
- * value that names no field (Automatic, none chosen).
+ * The fields an input's value names whose categories group the cells
+ * (`INPUT_KINDS[kind].groups`): none of a kind that groups none, or of a
+ * value that names no field (Automatic, none chosen); each of a list of
+ * labelings.
  *
  * @param {string} kind
  * @param {unknown} value - The value of the option that names the input
- * @returns {string|null}
+ * @returns {string[]}
  */
-export function groupingField(kind, value) {
+export function groupingFields(kind, value) {
   const { groups, key } = INPUT_KINDS[kind];
-  if (!groups) return null;
+  if (!groups) return [];
+  if (kind === 'labelings') return Array.isArray(value) ? value.filter(field => typeof field === 'string') : [];
   const field = key === undefined ? value : isObjectRecord(value) ? value[key] : null;
-  return typeof field === 'string' ? field : null;
+  return typeof field === 'string' ? [field] : [];
+}
+
+/** An instance role of a list of labelings: `<role>.<i>`, the labeling's place in the list. */
+const INSTANCE_ROLE = /^([a-z][a-z0-9_]*)\.(0|[1-9][0-9]*)$/;
+
+/** The instance role of the `at`th labeling of a list of labelings `role`. */
+export const instanceRole = (role, at) => `${role}.${at}`;
+
+/** Of each list of labelings, its instances made so far, by place: one frozen input each. */
+const instancesOf = new WeakMap();
+
+/**
+ * The input a role of a run's inputs is read as: the input the method
+ * declares under it, or, for an instance role `<role>.<i>` of a list of
+ * labelings (`labelings`), the `i`th labeling of that list, an input of kind
+ * `labeling` of the instance role (`family`: the list's role, `at`: its
+ * place), named by the list's option and of its dataset; undefined for a
+ * role of neither.
+ *
+ * @param {{inputs: ReadonlyArray<Object>}} method
+ * @param {string} role
+ * @returns {Object|undefined}
+ */
+export function inputOfRole(method, role) {
+  const declared = method.inputs.find(input => input.role === role);
+  if (declared !== undefined) return declared;
+  const parts = INSTANCE_ROLE.exec(role);
+  const list = parts === null ? undefined : method.inputs.find(input => input.role === parts[1] && input.kind === 'labelings');
+  if (list === undefined) return undefined;
+  const at = Number(parts[2]);
+  if (!instancesOf.has(list)) instancesOf.set(list, []);
+  const made = instancesOf.get(list);
+  made[at] ??= Object.freeze({ ...list, role, kind: 'labeling', none: INPUT_KINDS.labeling.none, family: list.role, at });
+  return made[at];
+}
+
+/**
+ * The inputs a run reads at its roles (`roles`, a plan's or a recipe's):
+ * each declared input but a list of labelings, and each instance of one
+ * the roles hold, in its list's place and order.
+ *
+ * @param {{id: string, inputs: ReadonlyArray<Object>}} method
+ * @param {Iterable<string>} roles
+ * @returns {Object[]}
+ */
+export function inputsAt(method, roles) {
+  const held = [...roles];
+  return method.inputs.flatMap(input => {
+    if (input.kind !== 'labelings') return [input];
+    const instances = held.map(role => inputOfRole(method, role)).filter(each => each?.family === input.role);
+    return instances.sort((a, b) => a.at - b.at);
+  });
+}
+
+/** How a value of the cells option names a page's groups: `page:<name>`. */
+const PAGE_CELLS = 'page:';
+
+/**
+ * The field whose categories, or the page whose groups, a value of the cells
+ * option names (`option-schema.js`, kind `cells`: `{field, categories}`,
+ * `page:<name>`); neither for every cell or the cells the view shows.
+ *
+ * @param {unknown} value
+ * @returns {{field: string|null, page: string|null}}
+ */
+export function cellsNamedBy(value) {
+  if (isObjectRecord(value)) return { field: typeof value.field === 'string' ? value.field : null, page: null };
+  return { field: null, page: typeof value === 'string' && value.startsWith(PAGE_CELLS) ? value.slice(PAGE_CELLS.length) : null };
 }
 
 /**
@@ -384,9 +467,9 @@ export function groupingField(kind, value) {
  */
 export function requireEveryInputKind(where, kinds) {
   const missing = Object.keys(INPUT_KINDS).filter(kind => !kinds.includes(kind));
-  if (missing.length > 0) throw new TypeError(`${where} has no entry for the ${countNoun(missing.length, 'input kind')} ${missing.map(kind => `'${kind}'`).join(', ')} of INPUT_KINDS (app/compute/methods/define-method.js): add one for each.`);
+  if (missing.length > 0) throw new ContractError('input-kinds-missing', `${where} has no entry for the ${countNoun(missing.length, 'input kind')} ${missing.map(kind => `'${kind}'`).join(', ')} of INPUT_KINDS (app/compute/methods/define-method.js): add one for each.`);
   const unknown = kinds.filter((kind, at) => !Object.hasOwn(INPUT_KINDS, kind) || kinds.indexOf(kind) !== at);
-  if (unknown.length > 0) throw new TypeError(`${where} names ${unknown.map(kind => `'${kind}'`).join(', ')}, which is no input kind of INPUT_KINDS or is named twice.`);
+  if (unknown.length > 0) throw new ContractError('input-kinds-unknown', `${where} names ${unknown.map(kind => `'${kind}'`).join(', ')}, which is no input kind of INPUT_KINDS or is named twice.`);
 }
 
 /**
@@ -395,7 +478,7 @@ export function requireEveryInputKind(where, kinds) {
  * is refused where the method is defined, so a misspelt one fails there,
  * not as a part no run reads.
  */
-export const KERNEL_PARTS = Object.freeze(['programs', 'resolve', 'chain', 'elements', 'summary', 'widths', 'marked', 'ended', 'sizedBy', 'roomFor', 'sweepChain', 'sweepSplit', 'searchChain', 'searched', 'examples']);
+export const KERNEL_PARTS = Object.freeze(['programs', 'resolve', 'chain', 'elements', 'summary', 'medians', 'widths', 'marked', 'ended', 'sizedBy', 'roomFor', 'sweepChain', 'sweepSplit', 'searchChain', 'searched', 'examples']);
 
 /**
  * The kinds of input a kernel may be sized by (`kernel.sizedBy.roles`):
@@ -488,7 +571,7 @@ const INPUT_SOURCES = Object.freeze(['open', 'reference']);
  * pseudotime, a gene selection, a gene list or gene families of another
  * dataset would name cells or genes of a dataset no one sees.
  */
-const REFERENCE_KINDS = Object.freeze(['expression', 'latent', 'embedding', 'graph', 'labeling', 'result']);
+const REFERENCE_KINDS = Object.freeze(['expression', 'latent', 'embedding', 'graph', 'labeling', 'labelings', 'result']);
 
 /** What an input's `makes` says: the method that makes it, its output read, the options handed on and those set. */
 export const MAKES_PARTS = Object.freeze(['method', 'output', 'pass', 'sets']);
@@ -562,7 +645,7 @@ export const SHARED_OPTIONS = Object.freeze([
  */
 export const REFERENCE_OPTIONS = Object.freeze([
   {
-    key: 'reference', kind: 'dataset', label: 'Reference', default: null, required: true, scanpy: null, defaultText: 'Not chosen: a reference is needed',
+    key: 'reference', kind: 'dataset', label: 'Reference', default: null, required: true, scanpy: null, defaultText: 'None chosen yet',
     means: 'the dataset read beside the one open, by the name Open takes: a sample, a dataset of My datasets, or a link',
     help: 'The dataset read beside the open one: a sample, a dataset of My datasets, or a link. It is read in this tab and never shown; a link this tab has not seen is confirmed first.',
   },
@@ -609,23 +692,24 @@ export const isSharedOption = entry => SHARED_KEYS.has(entry.key);
  */
 export const isToolOption = entry => entry.group === 'essentials' || entry.means !== undefined || isSharedOption(entry);
 
-function fail(id, words) {
-  throw new TypeError(`Method '${id}': ${words}`);
+/** Refuse the method `id`'s declaration: `code` names the rule it breaks (`ContractError`), `words` say how. */
+function fail(id, code, words) {
+  throw new ContractError(code, `Method '${id}': ${words}`);
 }
 
 function requireLine(id, value, what) {
-  if (typeof value !== 'string' || value.length === 0 || value.trim() !== value || value.includes('\n')) fail(id, `${what} is one trimmed line of text.`);
+  if (typeof value !== 'string' || value.length === 0 || value.trim() !== value || value.includes('\n')) fail(id, 'one-line-text', `${what} is one trimmed line of text.`);
   return value;
 }
 
 /** One option as an entry of the options schema: filed in its group, its tip under its key. */
 function optionEntry(id, option) {
-  if (!isObjectRecord(option)) fail(id, 'an option is a record.');
+  if (!isObjectRecord(option)) fail(id, 'option-record', 'an option is a record.');
   const { help, advanced, tip, ...entry } = option;
   requireLine(id, help, `the help of option '${String(option.key)}'`);
-  if (advanced !== undefined && advanced !== true) fail(id, `option '${option.key}' is advanced: true, or says nothing of it.`);
+  if (advanced !== undefined && advanced !== true) fail(id, 'option-advanced', `option '${option.key}' is advanced: true, or says nothing of it.`);
   if (option.scanpy !== null && (typeof option.scanpy !== 'string' || !ROLE.test(option.scanpy))) {
-    fail(id, `option '${option.key}' names the scanpy argument it stands for (scanpy), or null when scanpy has none.`);
+    fail(id, 'option-scanpy', `option '${option.key}' names the scanpy argument it stands for (scanpy), or null when scanpy has none.`);
   }
   if (option.means !== undefined) requireLine(id, option.means, `what option '${option.key}' means to an agent`);
   return { ...entry, help, tip: tip ?? methodTipKey(id, option.key), group: advanced === true ? ADVANCED_GROUP.id : 'essentials' };
@@ -634,85 +718,85 @@ function optionEntry(id, option) {
 /** The fixed choices of a `flags` option an input or an output names, or a refusal naming the option. */
 function fixedFlags(id, options, key, what) {
   const entry = options.keys.includes(key) ? options.entry(key) : null;
-  if (entry === null || entry.kind !== 'flags' || !Array.isArray(entry.choices)) fail(id, `${what} names '${String(key)}', which is no flags option of it with choices fixed in its declaration.`);
+  if (entry === null || entry.kind !== 'flags' || !Array.isArray(entry.choices)) fail(id, 'flags-option-named', `${what} names '${String(key)}', which is no flags option of it with choices fixed in its declaration.`);
   return entry.choices;
 }
 
 function requireInputs(id, inputs, options) {
-  if (!Array.isArray(inputs)) fail(id, 'inputs is a list (empty for a method that reads the expression values alone is still a list).');
+  if (!Array.isArray(inputs)) fail(id, 'inputs-list', 'inputs is a list (empty for a method that reads the expression values alone is still a list).');
   const roles = new Set();
   const checked = inputs.map(input => {
-    if (!isObjectRecord(input) || typeof input.role !== 'string' || !ROLE.test(input.role) || roles.has(input.role)) fail(id, 'each input has a role of its own.');
+    if (!isObjectRecord(input) || typeof input.role !== 'string' || !ROLE.test(input.role) || roles.has(input.role)) fail(id, 'input-role', 'each input has a role of its own.');
     roles.add(input.role);
     const unknown = Object.keys(input).find(key => !INPUT_PARTS.includes(key));
-    if (unknown !== undefined) fail(id, `input '${input.role}' has the unknown part '${unknown}'.`);
-    if (!Object.hasOwn(INPUT_KINDS, input.kind)) fail(id, `input '${input.role}' is one of ${Object.keys(INPUT_KINDS).join(', ')}, not '${String(input.kind)}'.`);
+    if (unknown !== undefined) fail(id, 'input-unknown-part', `input '${input.role}' has the unknown part '${unknown}'.`);
+    if (!Object.hasOwn(INPUT_KINDS, input.kind)) fail(id, 'input-kind', `input '${input.role}' is one of ${Object.keys(INPUT_KINDS).join(', ')}, not '${String(input.kind)}'.`);
     const kind = INPUT_KINDS[input.kind];
     const named = input.option !== undefined;
     const source = input.source ?? 'open';
-    if (!INPUT_SOURCES.includes(source) || input.source === 'open') fail(id, `input '${input.role}' is read of the reference (source: 'reference'), or says nothing of it for the dataset open.`);
+    if (!INPUT_SOURCES.includes(source) || input.source === 'open') fail(id, 'input-source', `input '${input.role}' is read of the reference (source: 'reference'), or says nothing of it for the dataset open.`);
     if (source === 'reference') {
-      if (!REFERENCE_KINDS.includes(input.kind)) fail(id, `input '${input.role}' is read of the reference, which is read for a ${REFERENCE_KINDS.join(', ')}, not a ${input.kind}.`);
-      if (!options.keys.includes('reference') || options.entry('reference').kind !== 'dataset') fail(id, `input '${input.role}' is read of the reference, and the method has no option 'reference' of kind dataset that names it (REFERENCE_OPTIONS).`);
-      if (input.from !== undefined) fail(id, `input '${input.role}' is read of the reference, where no input follows another.`);
+      if (!REFERENCE_KINDS.includes(input.kind)) fail(id, 'input-reference-kind', `input '${input.role}' is read of the reference, which is read for a ${REFERENCE_KINDS.join(', ')}, not a ${input.kind}.`);
+      if (!options.keys.includes('reference') || options.entry('reference').kind !== 'dataset') fail(id, 'input-reference-option', `input '${input.role}' is read of the reference, and the method has no option 'reference' of kind dataset that names it (REFERENCE_OPTIONS).`);
+      if (input.from !== undefined) fail(id, 'input-reference-follows', `input '${input.role}' is read of the reference, where no input follows another.`);
     }
     // An option names an input of its own dataset: one of the reference's arrays is chosen among the reference's.
     if (named && options.keys.includes(input.option) && (options.entry(input.option).source ?? 'open') !== source) {
-      fail(id, `input '${input.role}' is read of the ${source === 'reference' ? 'reference' : 'dataset open'}, and its option '${input.option}' chooses among the arrays of ${source === 'reference' ? 'the dataset open' : 'the reference'} (source).`);
+      fail(id, 'input-source-arrays', `input '${input.role}' is read of the ${source === 'reference' ? 'reference' : 'dataset open'}, and its option '${input.option}' chooses among the arrays of ${source === 'reference' ? 'the dataset open' : 'the reference'} (source).`);
     }
     // An input of the reference no option names reads what Automatic finds there.
     if (!(source === 'reference' && input.kind === 'expression' && !named && input.from === undefined) && named === (input.from !== undefined)) {
-      fail(id, `input '${input.role}' is named by an option of the method (option), or follows another input (from): one of the two.`);
+      fail(id, 'input-option-or-from', `input '${input.role}' is named by an option of the method (option), or follows another input (from): one of the two.`);
     }
-    if (named && !options.keys.includes(input.option)) fail(id, `input '${input.role}' is named by the option '${input.option}', which the method does not have.`);
-    if (named && options.entry(input.option).kind !== kind.option) fail(id, `input '${input.role}' is a ${input.kind}, named by an option of kind ${kind.option}, and its option '${input.option}' is a ${options.entry(input.option).kind}.`);
-    if (!named && source === 'open' && input.kind !== 'latent') fail(id, `input '${input.role}' follows another input, and the one input that does is the latent space a graph was made from.`);
+    if (named && !options.keys.includes(input.option)) fail(id, 'input-option-missing', `input '${input.role}' is named by the option '${input.option}', which the method does not have.`);
+    if (named && options.entry(input.option).kind !== kind.option) fail(id, 'input-option-kind', `input '${input.role}' is a ${input.kind}, named by an option of kind ${kind.option}, and its option '${input.option}' is a ${options.entry(input.option).kind}.`);
+    if (!named && source === 'open' && input.kind !== 'latent') fail(id, 'input-follows-latent', `input '${input.role}' follows another input, and the one input that does is the latent space a graph was made from.`);
     // A gene list is one set: an option of gene sets that holds one.
-    if (named && input.kind === 'geneList' && options.entry(input.option).single !== true) fail(id, `input '${input.role}' is a gene list, named by an option of one gene set (single: true).`);
+    if (named && input.kind === 'geneList' && options.entry(input.option).single !== true) fail(id, 'input-gene-list-single', `input '${input.role}' is a gene list, named by an option of one gene set (single: true).`);
     if (input.kind === 'families') {
       const families = fixedFlags(id, options, input.option, `input '${input.role}'`);
-      if (families.length > FAMILIES_MOST) fail(id, `input '${input.role}' reads at most ${FAMILIES_MOST} gene families: its fill holds a gene's families as the bits of one byte.`);
+      if (families.length > FAMILIES_MOST) fail(id, 'input-families-most', `input '${input.role}' reads at most ${FAMILIES_MOST} gene families: its fill holds a gene's families as the bits of one byte.`);
       // A family is found by its pattern of gene names, named by scanpy's key: one with no pattern could not be read.
       const unknown = families.map(choice => choice.value).filter(family => !Object.hasOwn(QC_FAMILY_KEYS, family));
-      if (unknown.length > 0) fail(id, `input '${input.role}' reads the gene families ${Object.keys(QC_FAMILY_KEYS).join(', ')}; its option '${input.option}' offers ${unknown.join(', ')}, which none is.`);
+      if (unknown.length > 0) fail(id, 'input-families-offered', `input '${input.role}' reads the gene families ${Object.keys(QC_FAMILY_KEYS).join(', ')}; its option '${input.option}' offers ${unknown.join(', ')}, which none is.`);
     }
     const ofResult = input.kind === 'result';
     if (ofResult !== (input.of !== undefined) || ofResult !== (input.reads !== undefined)) {
-      fail(id, `input '${input.role}' says the method whose result it reads (of) and the roles of it read (reads(params)) exactly when it is of kind result.`);
+      fail(id, 'input-result-of', `input '${input.role}' says the method whose result it reads (of) and the roles of it read (reads(params)) exactly when it is of kind result.`);
     }
-    if (ofResult && (typeof input.of !== 'string' || !METHOD_ID.test(input.of) || typeof input.reads !== 'function')) fail(id, `input '${input.role}' reads a result of a method by its id (of), the roles read as reads(params) => ({required, optional}).`);
-    if (input.orAll !== undefined && (input.orAll !== true || input.kind !== 'genes')) fail(id, `input '${input.role}' reads every gene when there is no column (orAll: true) only as an input of kind genes.`);
-    if (input.distances !== undefined && (input.distances !== true || input.kind !== 'graph')) fail(id, `input '${input.role}' reads a graph's distances where it has them (distances: true) only as an input of kind graph.`);
+    if (ofResult && (typeof input.of !== 'string' || !METHOD_ID.test(input.of) || typeof input.reads !== 'function')) fail(id, 'input-result-reads', `input '${input.role}' reads a result of a method by its id (of), the roles read as reads(params) => ({required, optional}).`);
+    if (input.orAll !== undefined && (input.orAll !== true || input.kind !== 'genes')) fail(id, 'input-or-all', `input '${input.role}' reads every gene when there is no column (orAll: true) only as an input of kind genes.`);
+    if (input.distances !== undefined && (input.distances !== true || input.kind !== 'graph')) fail(id, 'input-distances', `input '${input.role}' reads a graph's distances where it has them (distances: true) only as an input of kind graph.`);
     // An option that may name nothing in so many words names an input a run can read nothing of.
     if (named && options.entry(input.option).explicitNone !== undefined && kind.none === undefined) {
-      fail(id, `input '${input.role}' is named by an option with an explicit none (explicitNone), and an input of kind ${input.kind} always reads something.`);
+      fail(id, 'input-explicit-none', `input '${input.role}' is named by an option with an explicit none (explicitNone), and an input of kind ${input.kind} always reads something.`);
     }
     // Its own words for what a run reads when it reads nothing, said inside a sentence: of an input that can read nothing.
     if (input.none !== undefined) {
-      if (kind.none === undefined) fail(id, `input '${input.role}' says what it reads when it reads nothing (none), and an input of kind ${input.kind} always reads something.`);
+      if (kind.none === undefined) fail(id, 'input-none-always-reads', `input '${input.role}' says what it reads when it reads nothing (none), and an input of kind ${input.kind} always reads something.`);
       if (input.none === null) {
         // A run that cannot read nothing: one is named, found, or made, never left out.
         if (!named || input.makes !== undefined || options.entry(input.option).explicitNone !== undefined) {
-          fail(id, `input '${input.role}' reads one always (none: null) only where an option names it with no explicit none and nothing makes it: found or named.`);
+          fail(id, 'input-none-null', `input '${input.role}' reads one always (none: null) only where an option names it with no explicit none and nothing makes it: found or named.`);
         }
       } else {
         requireLine(id, input.none, `what input '${input.role}' reads when it reads nothing (none)`);
-        if (!/^[a-z]/.test(input.none)) fail(id, `input '${input.role}' says what it reads when it reads nothing inside a sentence, starting in lower case, not '${input.none}'.`);
+        if (!/^[a-z]/.test(input.none)) fail(id, 'input-none-lower-case', `input '${input.role}' says what it reads when it reads nothing inside a sentence, starting in lower case, not '${input.none}'.`);
       }
     }
     let makes = null;
     if (input.makes !== undefined) {
       const { method, output, pass, sets } = input.makes ?? {};
-      if (!named) fail(id, `input '${input.role}' is named by no option, so nothing is made for it (makes).`);
-      if (!MADE_KINDS.includes(input.kind)) fail(id, `input '${input.role}' is a ${input.kind}, which no method makes: what is made when missing is a ${MADE_KINDS.slice(0, -1).map(kind => INPUT_KINDS[kind].words).join(', ')} or a ${INPUT_KINDS[MADE_KINDS.at(-1)].words}.`);
+      if (!named) fail(id, 'input-makes-unnamed', `input '${input.role}' is named by no option, so nothing is made for it (makes).`);
+      if (!MADE_KINDS.includes(input.kind)) fail(id, 'input-makes-kind', `input '${input.role}' is a ${input.kind}, which no method makes: what is made when missing is a ${MADE_KINDS.slice(0, -1).map(kind => INPUT_KINDS[kind].words).join(', ')} or a ${INPUT_KINDS[MADE_KINDS.at(-1)].words}.`);
       if (typeof method !== 'string' || !METHOD_ID.test(method) || typeof output !== 'string' || !ROLE.test(output) || !Array.isArray(pass)
         || pass.some(key => !options.keys.includes(key)) || Object.keys(input.makes).some(part => !MAKES_PARTS.includes(part))) {
-        fail(id, `input '${input.role}' says what makes it as { method, output, pass, sets? }: a method, the output of it that is read, the options of this method handed on to it, and the options of it this method sets.`);
+        fail(id, 'input-makes-shape', `input '${input.role}' says what makes it as { method, output, pass, sets? }: a method, the output of it that is read, the options of this method handed on to it, and the options of it this method sets.`);
       }
-      if (ofResult && method !== input.of) fail(id, `input '${input.role}' reads a result of '${input.of}', so that is what makes it, not '${method}'.`);
+      if (ofResult && method !== input.of) fail(id, 'input-makes-result-of', `input '${input.role}' reads a result of '${input.of}', so that is what makes it, not '${method}'.`);
       // What the maker is made with beyond the defaults is found by the key it writes: so far, a graph's.
       if (sets !== undefined && (typeof sets !== 'function' || input.kind !== 'graph')) {
-        fail(id, `input '${input.role}' sets options of its maker as sets(params, cells), a function, and only a graph input does: its own graph is found by the key its maker writes.`);
+        fail(id, 'input-makes-sets', `input '${input.role}' sets options of its maker as sets(params, cells), a function, and only a graph input does: its own graph is found by the key its maker writes.`);
       }
       makes = Object.freeze({ method, output, pass: Object.freeze([...pass]), ...(sets === undefined ? {} : { sets }) });
     }
@@ -723,12 +807,12 @@ function requireInputs(id, inputs, options) {
     });
   });
   for (const [at, input] of checked.entries()) {
-    if (input.from !== null && !checked.some(other => other.role === input.from && other.kind === 'graph' && other.option !== null)) fail(id, `input '${input.role}' follows the input '${input.from}', which is not a graph an option names.`);
+    if (input.from !== null && !checked.some(other => other.role === input.from && other.kind === 'graph' && other.option !== null)) fail(id, 'input-follows-graph', `input '${input.role}' follows the input '${input.from}', which is not a graph an option names.`);
     // An embedding left to the other dimension of another reads that one's first: an embedding input declared before
     // it, which always reads one (no explicit none: the other dimension of none is nothing to read).
     const of = input.kind === 'embedding' && input.option !== null ? options.entry(input.option).automatic?.otherDimensionOf : undefined;
     if (of !== undefined && !checked.slice(0, at).some(other => other.kind === 'embedding' && other.option === of && options.entry(of).explicitNone === undefined)) {
-      fail(id, `input '${input.role}' reads, left to Automatic, the other dimension of the embedding its option '${of}' names, which names no embedding input declared before it that always reads one.`);
+      fail(id, 'input-other-dimension', `input '${input.role}' reads, left to Automatic, the other dimension of the embedding its option '${of}' names, which names no embedding input declared before it that always reads one.`);
     }
   }
   return Object.freeze(checked);
@@ -766,45 +850,45 @@ function requireEach(id, output, options, recorded) {
   if (typeof output.each === 'string') {
     const choices = fixedFlags(id, options, output.each, `output '${output.role}' is written for each value of`);
     const bad = choices.find(choice => !INSTANCE_VALUE.test(choice.value));
-    if (bad !== undefined) fail(id, `output '${output.role}' is written for each value of '${output.each}', whose choice '${bad.value}' is no end of a role (lowercase letters, digits, underscores).`);
+    if (bad !== undefined) fail(id, 'output-each-choice', `output '${output.role}' is written for each value of '${output.each}', whose choice '${bad.value}' is no end of a role (lowercase letters, digits, underscores).`);
     return output.each;
   }
   const list = isObjectRecord(output.each) && Object.keys(output.each).length === 1 ? output.each.list : undefined;
   if (typeof list !== 'string' || !(options.keys.includes(list) || recorded.includes(list))) {
-    fail(id, `output '${output.role}' is written for each value of a flags option (each: '<option>') or of a list its recipe resolves (each: {list: '<option or recorded value>'}), not ${JSON.stringify(output.each)}.`);
+    fail(id, 'output-each-shape', `output '${output.role}' is written for each value of a flags option (each: '<option>') or of a list its recipe resolves (each: {list: '<option or recorded value>'}), not ${JSON.stringify(output.each)}.`);
   }
   // A list of fixed choices names its instances by value: one way for one thing.
   if (options.keys.includes(list) && options.entry(list).kind === 'flags' && Array.isArray(options.entry(list).choices)) {
-    fail(id, `output '${output.role}' is written for each value of '${list}', a flags option of fixed choices: say it as each: '${list}', so each instance is named by its value.`);
+    fail(id, 'output-each-flags', `output '${output.role}' is written for each value of '${list}', a flags option of fixed choices: say it as each: '${list}', so each instance is named by its value.`);
   }
   return Object.freeze({ list });
 }
 
 function requireOutputs(id, outputs, options, recorded, inputs) {
-  if (!Array.isArray(outputs) || outputs.length === 0) fail(id, 'outputs lists at least one element the method writes.');
+  if (!Array.isArray(outputs) || outputs.length === 0) fail(id, 'outputs-list', 'outputs lists at least one element the method writes.');
   const roles = new Set();
   const known = ['role', 'structure', 'final', 'when', 'writtenWhen', 'each', 'cellTotals', 'lineages', 'carries'];
   const checked = outputs.map(output => {
-    if (!isObjectRecord(output) || typeof output.role !== 'string' || !ROLE.test(output.role) || roles.has(output.role)) fail(id, 'each output has a role of its own.');
+    if (!isObjectRecord(output) || typeof output.role !== 'string' || !ROLE.test(output.role) || roles.has(output.role)) fail(id, 'output-role', 'each output has a role of its own.');
     roles.add(output.role);
     const unknown = Object.keys(output).find(key => !known.includes(key));
-    if (unknown !== undefined) fail(id, `output '${output.role}' has the unknown part '${unknown}'.`);
-    if (!Object.hasOwn(STRUCTURES, output.structure)) fail(id, `output '${output.role}' has the structure '${String(output.structure)}', which app/compute/structures.js does not list.`);
-    if (typeof output.final !== 'boolean') fail(id, `output '${output.role}' says whether a person asked for it (final: true) or a later step is made from it (final: false).`);
-    if (output.when !== undefined && typeof output.when !== 'function') fail(id, `output '${output.role}' is written when(params) holds: a function.`);
-    if ((output.when === undefined) !== (output.writtenWhen === undefined)) fail(id, `output '${output.role}' says when it is written in a clause (writtenWhen) exactly when it is written only sometimes (when).`);
+    if (unknown !== undefined) fail(id, 'output-unknown-part', `output '${output.role}' has the unknown part '${unknown}'.`);
+    if (!Object.hasOwn(STRUCTURES, output.structure)) fail(id, 'output-structure', `output '${output.role}' has the structure '${String(output.structure)}', which app/compute/structures.js does not list.`);
+    if (typeof output.final !== 'boolean') fail(id, 'output-final', `output '${output.role}' says whether a person asked for it (final: true) or a later step is made from it (final: false).`);
+    if (output.when !== undefined && typeof output.when !== 'function') fail(id, 'output-when', `output '${output.role}' is written when(params) holds: a function.`);
+    if ((output.when === undefined) !== (output.writtenWhen === undefined)) fail(id, 'output-written-when', `output '${output.role}' says when it is written in a clause (writtenWhen) exactly when it is written only sometimes (when).`);
     if (output.writtenWhen !== undefined) requireLine(id, output.writtenWhen, `when output '${output.role}' is written`);
     const each = requireEach(id, output, options, recorded);
     if (output.cellTotals !== undefined && (output.cellTotals !== true || STRUCTURES[output.structure].slot !== 'obs' || each !== null)) {
-      fail(id, `output '${output.role}' says it is each cell's total of the matrix read as cellTotals: true, on one obs column, or says nothing of it.`);
+      fail(id, 'output-cell-totals', `output '${output.role}' says it is each cell's total of the matrix read as cellTotals: true, on one obs column, or says nothing of it.`);
     }
     if (output.lineages !== undefined && (STRUCTURES[output.structure].slot !== 'obs' || typeof output.lineages !== 'string')) {
-      fail(id, `output '${output.role}' names the frame its lineages are the columns of (lineages: '<role>') only as a column of the cells.`);
+      fail(id, 'output-lineages-column', `output '${output.role}' names the frame its lineages are the columns of (lineages: '<role>') only as a column of the cells.`);
     }
     if (output.carries !== undefined) {
       const from = inputs.find(input => input.role === output.carries);
-      if (output.structure !== 'obs.labels') fail(id, `output '${output.role}' carries the categories of a field it read (carries) only as a labeling of the cells (obs.labels).`);
-      if (from === undefined || from.slot !== 'obs' || !INPUT_KINDS[from.kind].groups) fail(id, `output '${output.role}' carries the categories of the field its input '${String(output.carries)}' read, which is no input of it that names a categorical field.`);
+      if (output.structure !== 'obs.labels') fail(id, 'output-carries-labeling', `output '${output.role}' carries the categories of a field it read (carries) only as a labeling of the cells (obs.labels).`);
+      if (from === undefined || from.slot !== 'obs' || !INPUT_KINDS[from.kind].groups) fail(id, 'output-carries-input', `output '${output.role}' carries the categories of the field its input '${String(output.carries)}' read, which is no input of it that names a categorical field.`);
     }
     return Object.freeze({
       role: output.role, slot: STRUCTURES[output.structure].slot, structure: output.structure, final: output.final,
@@ -815,14 +899,14 @@ function requireOutputs(id, outputs, options, recorded, inputs) {
   for (const output of checked.filter(each => each.lineages !== null)) {
     const frame = checked.find(other => other.role === output.lineages);
     if (frame === undefined || STRUCTURES[frame.structure].slot !== 'obsm' || STRUCTURES[frame.structure].form !== 'frame' || frame.each !== null) {
-      fail(id, `output '${output.role}' has its lineages in the columns of '${output.lineages}', which is no data frame of the cells the method writes once.`);
+      fail(id, 'output-lineages-frame', `output '${output.role}' has its lineages in the columns of '${output.lineages}', which is no data frame of the cells the method writes once.`);
     }
   }
-  if (checked.filter(output => output.cellTotals).length > 1) fail(id, 'one output at most is each cell\'s total of the matrix read (cellTotals).');
+  if (checked.filter(output => output.cellTotals).length > 1) fail(id, 'outputs-cell-totals-one', 'one output at most is each cell\'s total of the matrix read (cellTotals).');
   const joined = checked.filter(output => STRUCTURES[output.structure].with !== null);
   for (const output of joined) {
     const partner = STRUCTURES[output.structure].with;
-    if (checked.filter(other => other.structure === partner).length !== 1) fail(id, `output '${output.role}' is written only with a '${partner}', of which the method writes exactly one.`);
+    if (checked.filter(other => other.structure === partner).length !== 1) fail(id, 'output-partner', `output '${output.role}' is written only with a '${partner}', of which the method writes exactly one.`);
   }
   return Object.freeze(checked);
 }
@@ -848,7 +932,7 @@ function eachChoices(method, output) {
 function listValues(method, output, params) {
   const values = params[output.each.list];
   if (!Array.isArray(values) || values.some(value => typeof value !== 'string' || value === '') || new Set(values).size !== values.length) {
-    throw new TypeError(`Method '${method.id}': its output '${output.role}' is written for each value of the list '${output.each.list}', and the recipe holds ${JSON.stringify(values)} there, not distinct names.`);
+    throw new ContractError('output-each-values-distinct', `Method '${method.id}': its output '${output.role}' is written for each value of the list '${output.each.list}', and the recipe holds ${JSON.stringify(values)} there, not distinct names.`);
   }
   return values;
 }
@@ -913,7 +997,7 @@ export function outputsOf(method, params, { varAxis = 'var' } = {}) {
       continue;
     }
     const asked = params[output.each];
-    if (!Array.isArray(asked)) throw new TypeError(`Method '${method.id}': its output '${output.role}' is written for each value of '${output.each}', and the recipe holds ${JSON.stringify(asked)} there.`);
+    if (!Array.isArray(asked)) throw new ContractError('output-each-values', `Method '${method.id}': its output '${output.role}' is written for each value of '${output.each}', and the recipe holds ${JSON.stringify(asked)} there.`);
     for (const value of eachChoices(method, output)) {
       if (asked.includes(value)) out.push(Object.freeze({ ...written(output, `${output.role}.${value}`, value), slot }));
     }
@@ -957,7 +1041,7 @@ function dataKey(key, params, value) {
 
 /** `keysAt` of the superset alone: what a definition is checked with. */
 function supersetKeys(method, params, number) {
-  if (!Number.isSafeInteger(number) || number < 1) throw new TypeError(`Method '${method.id}': a result's number is a whole number from 1, not ${String(number)}.`);
+  if (!Number.isSafeInteger(number) || number < 1) throw new ContractError('result-number', `Method '${method.id}': a result's number is a whole number from 1, not ${String(number)}.`);
   const given = typeof params.key_added === 'string' ? params.key_added : null;
   const outputs = supersetOf(method, params);
   /** @type {Record<string, string>} */
@@ -990,13 +1074,15 @@ function supersetKeys(method, params, number) {
         if (keys[at] !== `${name}${suffix}`) madeOf[role] = `${name}${suffix}`;
       });
     }
-    // A key that follows another output's: that key as it was given out, with its ending.
+    // A key that follows another output's: that key as it was given out, with its ending; an instance of a family
+    // follows the same instance of the family it follows.
     for (const { role, family } of outputs) {
       const key = method.name.keys[family];
       if (!follower(key)) continue;
-      if (superset[key.follows] === undefined) throw new TypeError(`Method '${method.id}': its output '${role}' follows '${key.follows}', which this recipe does not write.`);
-      superset[role] = `${superset[key.follows]}${key.ending}`;
-      if (madeOf[key.follows] !== undefined) madeOf[role] = `${madeOf[key.follows]}${key.ending}`;
+      const followed = `${key.follows}${role.slice(family.length)}`;
+      if (superset[followed] === undefined) throw new ContractError('output-follows-written', `Method '${method.id}': its output '${role}' follows '${followed}', which this recipe does not write.`);
+      superset[role] = `${superset[followed]}${key.ending}`;
+      if (madeOf[followed] !== undefined) madeOf[role] = `${madeOf[followed]}${key.ending}`;
     }
     return { name: null, superset: Object.fromEntries(outputs.map(({ role }) => [role, superset[role]])), madeOf };
   }
@@ -1004,10 +1090,10 @@ function supersetKeys(method, params, number) {
   const name = number === 1 ? base : `${base}_${number}`;
   const keys = method.name.keys(name, given !== null);
   for (const { role } of outputs) {
-    if (typeof keys?.[role] !== 'string' || keys[role].length === 0) throw new TypeError(`Method '${method.id}': name.keys('${name}') gives no key for its output '${role}'.`);
+    if (typeof keys?.[role] !== 'string' || keys[role].length === 0) throw new ContractError('name-keys-output-key', `Method '${method.id}': name.keys('${name}') gives no key for its output '${role}'.`);
     superset[role] = keys[role];
   }
-  for (const role of Object.keys(keys)) if (!Object.hasOwn(superset, role)) throw new TypeError(`Method '${method.id}': name.keys('${name}') names '${role}', which is no output of it.`);
+  for (const role of Object.keys(keys)) if (!Object.hasOwn(superset, role)) throw new ContractError('name-keys-unknown-output', `Method '${method.id}': name.keys('${name}') names '${role}', which is no output of it.`);
   return { name, superset, madeOf };
 }
 
@@ -1016,10 +1102,13 @@ function requireDistinctKeys(id, superset, keys, at) {
   const seen = new Map();
   for (const { role, slot } of superset) {
     const where = `${slot}/${keys[role]}`;
-    if (seen.has(where)) fail(id, `its outputs '${seen.get(where)}' and '${role}' are both written as ${slot}['${keys[role]}'] ${at}.`);
+    if (seen.has(where)) fail(id, 'output-keys-distinct', `its outputs '${seen.get(where)}' and '${role}' are both written as ${slot}['${keys[role]}'] ${at}.`);
     seen.set(where, role);
   }
 }
+
+/** Whether two outputs are written for the same values: both once, for the same flags option, or over the same list. */
+const sameEach = (a, b) => a === b || (overList({ each: a }) && overList({ each: b }) && a.list === b.list);
 
 /** Whether a key of a set is one scanpy derives from an option: `{from: params => key}`. */
 const fromParams = key => isObjectRecord(key) && Object.keys(key).length === 1 && typeof key.from === 'function';
@@ -1035,33 +1124,34 @@ export const follower = key => isObjectRecord(key) && Object.keys(key).length ==
  */
 function requireName(id, method) {
   const { name } = method;
-  if (!isObjectRecord(name) || !NAME_FORMS.includes(/** @type {string} */ (name.form))) fail(id, `name is of the form 'named' (keys follow one name, as scanpy's key_added) or 'set' (scanpy's fixed keys), not ${JSON.stringify(name?.form)}.`);
+  if (!isObjectRecord(name) || !NAME_FORMS.includes(/** @type {string} */ (name.form))) fail(id, 'name-form', `name is of the form 'named' (keys follow one name, as scanpy's key_added) or 'set' (scanpy's fixed keys), not ${JSON.stringify(name?.form)}.`);
   const families = new Set(method.outputs.filter(output => output.each !== null).map(output => output.role));
   if (name.form === 'named') {
     const argument = name.argument === undefined || (typeof name.argument === 'string' && FUNCTION_NAME.test(name.argument));
     if (typeof name.base !== 'function' || typeof name.keys !== 'function' || !argument || Object.keys(name).length !== (name.argument === undefined ? 3 : 4)) {
-      fail(id, 'a named form gives base(params), the usual name of a result, and keys(base, given), each output\'s key from a name; and argument, the scanpy argument that takes the name, where it is not key_added.');
+      fail(id, 'name-named-parts', 'a named form gives base(params), the usual name of a result, and keys(base, given), each output\'s key from a name; and argument, the scanpy argument that takes the name, where it is not key_added.');
     }
-    if (families.size > 0) fail(id, `its outputs ${[...families].join(', ')} are written for each value of an option or a list, which only a set of fixed keys can name: its name is of the form 'set'.`);
+    if (families.size > 0) fail(id, 'name-named-each', `its outputs ${[...families].join(', ')} are written for each value of an option or a list, which only a set of fixed keys can name: its name is of the form 'set'.`);
     // Every key moves with the name, or numbering a key the file stores would never find a free one.
     for (const given of [false, true]) {
       const [a, b] = PROBE_BASES.map(base => name.keys(base, given));
       const still = method.outputs.find(output => typeof a?.[output.role] === 'string' && a[output.role] === b?.[output.role]);
-      if (still !== undefined) fail(id, `name.keys gives '${a[still.role]}' to its output '${still.role}' for every name: each key follows from the name.`);
+      if (still !== undefined) fail(id, 'name-keys-follow-name', `name.keys gives '${a[still.role]}' to its output '${still.role}' for every name: each key follows from the name.`);
     }
   } else {
     if (!isObjectRecord(name.keys) || Object.keys(name).length !== 2) {
-      fail(id, 'a set form gives keys: {[output role]: key}: a key, {from: params => key} for one scanpy derives from an option, {follows: role, ending} for one written beside another output\'s key, or a function of the value for an output written for each value of an option or a list.');
+      fail(id, 'name-set-keys', 'a set form gives keys: {[output role]: key}: a key, {from: params => key} for one scanpy derives from an option, {follows: role, ending} for one written beside another output\'s key, or a function of the value for an output written for each value of an option or a list.');
     }
     for (const output of method.outputs) {
       const key = name.keys[output.role];
-      // A key follows another output's own key (one that follows none), written whenever this one is.
-      const follows = follower(key) && method.outputs.some(other => other.role === key.follows && other.each === null && !follower(name.keys[other.role]) && other.when === output.when);
-      const right = output.each === null ? (typeof key === 'string' && key.length > 0) || fromParams(key) || follows : typeof key === 'function';
-      if (!right) fail(id, `name.keys gives its output '${output.role}' ${output.each === null ? 'its key, {from: params => key}, or {follows: role, ending} of an output written with it' : 'a function of the value it is written for'}.`);
+      // A key follows another output's own key (one that follows none), written whenever this one is and for the same
+      // values: an instance follows the same instance.
+      const follows = follower(key) && method.outputs.some(other => other.role === key.follows && sameEach(other.each, output.each) && !follower(name.keys[other.role]) && other.when === output.when);
+      const right = output.each === null ? (typeof key === 'string' && key.length > 0) || fromParams(key) || follows : typeof key === 'function' || follows;
+      if (!right) fail(id, 'name-keys-output', `name.keys gives its output '${output.role}' ${output.each === null ? 'its key, {from: params => key}, or {follows: role, ending} of an output written with it' : 'a function of the value it is written for, or {follows: role, ending} of a family written for the same values'}.`);
     }
     const extra = Object.keys(name.keys).find(role => !method.outputs.some(output => output.role === role));
-    if (extra !== undefined) fail(id, `name.keys names '${extra}', which is no output of it.`);
+    if (extra !== undefined) fail(id, 'name-keys-unknown-output', `name.keys names '${extra}', which is no output of it.`);
   }
   const lists = Object.fromEntries(method.outputs.filter(overList).map(output => [output.each.list, LIST_PROBE]));
   const derived = name.form === 'set' && method.outputs.some(output => fromParams(name.keys[output.role]));
@@ -1074,7 +1164,7 @@ function requireName(id, method) {
         // naming would otherwise number apart.
         const { superset, madeOf } = supersetKeys(method, probe, number);
         const made = { ...superset, ...madeOf };
-        for (const [role, key] of Object.entries(made)) if (typeof key !== 'string' || key.length === 0) fail(id, `its output '${role}' gets no key (${JSON.stringify(key)}).`);
+        for (const [role, key] of Object.entries(made)) if (typeof key !== 'string' || key.length === 0) fail(id, 'output-key-empty', `its output '${role}' gets no key (${JSON.stringify(key)}).`);
         requireDistinctKeys(id, supersetOf(method, probe), made, `for the number ${number}${keyAdded === null ? '' : ' and a given name'}${derived ? ` at ${JSON.stringify(params)}` : ''}`);
       }
     }
@@ -1097,24 +1187,24 @@ function requireSweepNames(id, method) {
   const defaults = method.options.defaults();
   const [a, b] = [first, second].map(value => keysAt(method, { params: rungParams(method, defaults, value) }).written);
   const same = Object.keys(a).find(role => a[role] === b[role]);
-  if (same !== undefined) fail(id, `its sweep's rungs at ${first} and ${second} both write '${a[same]}' as its output '${same}': a rung's ${sweep.each} is in its usual name.`);
+  if (same !== undefined) fail(id, 'sweep-rung-keys', `its sweep's rungs at ${first} and ${second} both write '${a[same]}' as its output '${same}': a rung's ${sweep.each} is in its usual name.`);
 }
 
 function requireSummary(id, summary) {
-  if (!Array.isArray(summary) || summary.length === 0) fail(id, 'summary lists the numbers a result answers.');
+  if (!Array.isArray(summary) || summary.length === 0) fail(id, 'summary-list', 'summary lists the numbers a result answers.');
   const keys = new Set();
   return Object.freeze(summary.map(entry => {
-    if (!isObjectRecord(entry) || typeof entry.key !== 'string' || !ROLE.test(entry.key) || keys.has(entry.key)) fail(id, 'each summary number has a key of its own.');
+    if (!isObjectRecord(entry) || typeof entry.key !== 'string' || !ROLE.test(entry.key) || keys.has(entry.key)) fail(id, 'summary-key', 'each summary number has a key of its own.');
     keys.add(entry.key);
-    if (!isSentenceCase(entry.label)) fail(id, `the label of the summary number '${entry.key}' is sentence case.`);
-    if (!SUMMARY_TYPES.includes(entry.type)) fail(id, `the summary number '${entry.key}' is one of ${SUMMARY_TYPES.join(', ')}.`);
+    if (!isSentenceCase(entry.label)) fail(id, 'summary-label', `the label of the summary number '${entry.key}' is sentence case.`);
+    if (!SUMMARY_TYPES.includes(entry.type)) fail(id, 'summary-type', `the summary number '${entry.key}' is one of ${SUMMARY_TYPES.join(', ')}.`);
     if (entry.unit !== undefined) requireLine(id, entry.unit, `the unit of the summary number '${entry.key}'`);
     // A list's length is a function of the recipe, never of the data's size: what is as long as the cells or the genes is an element.
-    if ((entry.type === 'numbers') !== (typeof entry.length === 'function')) fail(id, `the summary number '${entry.key}' gives length(params) exactly when it is a list of numbers.`);
-    if (entry.when !== undefined && typeof entry.when !== 'function') fail(id, `the summary number '${entry.key}' is answered when(params) holds: a function.`);
-    if (entry.cellValue !== undefined && (entry.cellValue !== true || entry.type === 'boolean')) fail(id, `the summary number '${entry.key}' says it is one cell's own value as cellValue: true (a number), or says nothing of it.`);
+    if ((entry.type === 'numbers') !== (typeof entry.length === 'function')) fail(id, 'summary-length', `the summary number '${entry.key}' gives length(params) exactly when it is a list of numbers.`);
+    if (entry.when !== undefined && typeof entry.when !== 'function') fail(id, 'summary-when', `the summary number '${entry.key}' is answered when(params) holds: a function.`);
+    if (entry.cellValue !== undefined && (entry.cellValue !== true || entry.type === 'boolean')) fail(id, 'summary-cell-value', `the summary number '${entry.key}' says it is one cell's own value as cellValue: true (a number), or says nothing of it.`);
     const unknown = Object.keys(entry).find(part => !['key', 'label', 'type', 'unit', 'length', 'when', 'cellValue'].includes(part));
-    if (unknown !== undefined) fail(id, `the summary number '${entry.key}' has the unknown part '${unknown}'.`);
+    if (unknown !== undefined) fail(id, 'summary-unknown-part', `the summary number '${entry.key}' has the unknown part '${unknown}'.`);
     return Object.freeze({
       key: entry.key, label: entry.label, type: entry.type, unit: entry.unit ?? null, length: entry.length ?? null, when: entry.when ?? null, cellValue: entry.cellValue === true,
     });
@@ -1129,37 +1219,37 @@ function requireSummary(id, summary) {
  */
 function requireDiagnostics(id, diagnostics, { summary, superset, outputs, inputs, ranked, sweep }) {
   const readable = new Set([...superset.map(output => output.role), ...outputs.filter(overList).map(output => output.role)]);
-  if (!Array.isArray(diagnostics)) fail(id, 'diagnostics lists the plots its details draw (empty for none).');
+  if (!Array.isArray(diagnostics)) fail(id, 'diagnostics-list', 'diagnostics lists the plots its details draw (empty for none).');
   const ids = new Set();
   return Object.freeze(diagnostics.map(diagnostic => {
-    if (!isObjectRecord(diagnostic) || typeof diagnostic.id !== 'string' || !DIAGNOSTIC_ID.test(diagnostic.id) || ids.has(diagnostic.id)) fail(id, 'each diagnostic has an id of its own, lowercase words joined by hyphens.');
+    if (!isObjectRecord(diagnostic) || typeof diagnostic.id !== 'string' || !DIAGNOSTIC_ID.test(diagnostic.id) || ids.has(diagnostic.id)) fail(id, 'diagnostic-id', 'each diagnostic has an id of its own, lowercase words joined by hyphens.');
     ids.add(diagnostic.id);
     const unknown = Object.keys(diagnostic).find(key => !['id', 'title', 'plot', 'reads', 'axes', 'when'].includes(key));
-    if (unknown !== undefined) fail(id, `diagnostic '${diagnostic.id}' has the unknown part '${unknown}'.`);
+    if (unknown !== undefined) fail(id, 'diagnostic-unknown-part', `diagnostic '${diagnostic.id}' has the unknown part '${unknown}'.`);
     requireLine(id, diagnostic.title, `the title of diagnostic '${diagnostic.id}'`);
-    if (!isSentenceCase(diagnostic.title)) fail(id, `the title of diagnostic '${diagnostic.id}' is sentence case.`);
-    if (typeof diagnostic.plot !== 'string' || diagnostic.plot === '') fail(id, `diagnostic '${diagnostic.id}' names the plot type it is drawn as (plot).`);
-    if (diagnostic.when !== undefined && typeof diagnostic.when !== 'function') fail(id, `diagnostic '${diagnostic.id}' is drawn when(params) holds: a function.`);
+    if (!isSentenceCase(diagnostic.title)) fail(id, 'diagnostic-title', `the title of diagnostic '${diagnostic.id}' is sentence case.`);
+    if (typeof diagnostic.plot !== 'string' || diagnostic.plot === '') fail(id, 'diagnostic-plot', `diagnostic '${diagnostic.id}' names the plot type it is drawn as (plot).`);
+    if (diagnostic.when !== undefined && typeof diagnostic.when !== 'function') fail(id, 'diagnostic-when', `diagnostic '${diagnostic.id}' is drawn when(params) holds: a function.`);
     const reads = diagnostic.reads;
     const flags = ['ranked', 'dependants'];
     const lists = isObjectRecord(reads) ? Object.entries(reads).filter(([part]) => !flags.includes(part) && part !== 'siblings') : [];
     if (!isObjectRecord(reads) || Object.keys(reads).length === 0 || Object.keys(reads).some(part => !['summary', 'elements', 'inputs', 'siblings', ...flags].includes(part))
       || lists.some(([, list]) => !Array.isArray(list) || list.length === 0) || flags.some(part => reads[part] !== undefined && reads[part] !== true)) {
-      fail(id, `diagnostic '${diagnostic.id}' reads { summary, elements, inputs, ranked, dependants, siblings }: lists of its summary keys, its outputs' roles and its inputs' roles; ranked: true for the genes its method ranks, dependants: true for the results computed from it; siblings: the option its sweep sets, for the rungs of one ladder.`);
+      fail(id, 'diagnostic-reads-shape', `diagnostic '${diagnostic.id}' reads { summary, elements, inputs, ranked, dependants, siblings }: lists of its summary keys, its outputs' roles and its inputs' roles; ranked: true for the genes its method ranks, dependants: true for the results computed from it; siblings: the option its sweep sets, for the rungs of one ladder.`);
     }
     // The rungs of one ladder are the mounted results that differ in the value a sweep sets: a method of no sweep has none.
     if (reads.siblings !== undefined && (sweep === null || reads.siblings !== sweep.each)) {
-      fail(id, `diagnostic '${diagnostic.id}' reads the rungs of a ladder by '${String(reads.siblings)}', which is not the option its sweep sets.`);
+      fail(id, 'diagnostic-reads-siblings', `diagnostic '${diagnostic.id}' reads the rungs of a ladder by '${String(reads.siblings)}', which is not the option its sweep sets.`);
     }
     // The selection and the statistics a recipe ranks its genes by (`ranked`): each recipe's own, all of them written.
-    if (reads.ranked === true && ranked === null) fail(id, `diagnostic '${diagnostic.id}' reads the genes it ranks (ranked), and it ranks none.`);
+    if (reads.ranked === true && ranked === null) fail(id, 'diagnostic-reads-ranked', `diagnostic '${diagnostic.id}' reads the genes it ranks (ranked), and it ranks none.`);
     // A plot reads the result alone (its summary, its elements, the arrays its recipe names), so it draws the same everywhere and after a remake.
     const missing = [
       ...(reads.summary ?? []).filter(key => !summary.some(entry => entry.key === key)).map(key => `summary '${key}'`),
       ...(reads.elements ?? []).filter(role => !readable.has(role)).map(role => `output '${role}'`),
       ...(reads.inputs ?? []).filter(role => !inputs.some(input => input.role === role)).map(role => `input '${role}'`),
     ];
-    if (missing.length > 0) fail(id, `diagnostic '${diagnostic.id}' reads ${missing.join(', ')}, which it does not have.`);
+    if (missing.length > 0) fail(id, 'diagnostic-reads-missing', `diagnostic '${diagnostic.id}' reads ${missing.join(', ')}, which it does not have.`);
     return Object.freeze({
       id: diagnostic.id, title: diagnostic.title, plot: diagnostic.plot, when: diagnostic.when ?? null,
       reads: Object.freeze({
@@ -1180,17 +1270,17 @@ function requireDiagnostics(id, diagnostics, { summary, superset, outputs, input
 function requireAxes(id, diagnostic) {
   const axes = diagnostic.axes;
   if (axes === undefined) {
-    if (diagnostic.plot === 'scatterplot') fail(id, `diagnostic '${diagnostic.id}' draws points, so it says which elements its axes are (axes: {x, y, color?, log?}).`);
+    if (diagnostic.plot === 'scatterplot') fail(id, 'diagnostic-axes-scatter', `diagnostic '${diagnostic.id}' draws points, so it says which elements its axes are (axes: {x, y, color?, log?}).`);
     return null;
   }
   if (!isObjectRecord(axes) || Object.keys(axes).some(part => !['x', 'y', 'color', 'log'].includes(part))) {
-    fail(id, `diagnostic '${diagnostic.id}' says its axes as {x, y, color?, log?}.`);
+    fail(id, 'diagnostic-axes-shape', `diagnostic '${diagnostic.id}' says its axes as {x, y, color?, log?}.`);
   }
   const roles = [['x', axes.x], ['y', axes.y], ['color', axes.color ?? null]].filter(([part, role]) => role !== null || part === 'y');
   const stray = roles.find(([, role]) => !diagnostic.reads.elements?.includes(role));
-  if (stray !== undefined) fail(id, `diagnostic '${diagnostic.id}' draws its ${stray[0]} axis from '${String(stray[1])}', which is none of the elements it reads.`);
+  if (stray !== undefined) fail(id, 'diagnostic-axis-element', `diagnostic '${diagnostic.id}' draws its ${stray[0]} axis from '${String(stray[1])}', which is none of the elements it reads.`);
   const log = axes.log ?? [];
-  if (!Array.isArray(log) || log.some(axis => !['x', 'y'].includes(axis))) fail(id, `diagnostic '${diagnostic.id}' names the axes on a log scale as a list of 'x' and 'y'.`);
+  if (!Array.isArray(log) || log.some(axis => !['x', 'y'].includes(axis))) fail(id, 'diagnostic-axes-log', `diagnostic '${diagnostic.id}' names the axes on a log scale as a list of 'x' and 'y'.`);
   return Object.freeze({ x: axes.x, y: axes.y, color: axes.color ?? null, log: Object.freeze([...log]) });
 }
 
@@ -1271,25 +1361,26 @@ export function referencePackage(reference) {
 /**
  * The reason a reference is not one, or null: `{package: 'scanpy',
  * function}`, `{package, function}` of another package `REFERENCE_PACKAGES`
- * lists, or `{paper: doi, words, call}` (the call its code makes).
+ * lists, or `{paper: doi, words, call}` (the call its code makes); `code`
+ * names the rule it breaks (`ContractError`).
  *
  * @param {unknown} reference
- * @returns {string|null}
+ * @returns {{code: string, words: string}|null}
  */
 function referenceProblem(reference) {
-  if (!isObjectRecord(reference)) return 'a reference is a record';
+  if (!isObjectRecord(reference)) return { code: 'reference-record', words: 'a reference is a record' };
   if (Object.hasOwn(reference, 'paper')) {
     const { paper, words, call } = reference;
     if (Object.keys(reference).length !== 3 || typeof paper !== 'string' || !DOI.test(paper) || typeof words !== 'string' || words.trim() !== words || words === ''
       || typeof call !== 'string' || !FUNCTION_NAME.test(call)) {
-      return 'a paper is { paper: doi, words, call }: its DOI, its name in words, and the function its code calls';
+      return { code: 'reference-paper', words: 'a paper is { paper: doi, words, call }: its DOI, its name in words, and the function its code calls' };
     }
     return null;
   }
   const { package: name, function: fn } = reference;
-  if (Object.keys(reference).length !== 2 || typeof name !== 'string' || typeof fn !== 'string') return 'a function of a package is { package, function }';
-  if (!Object.hasOwn(REFERENCE_PACKAGES, name)) return `'${name}' is no package REFERENCE_PACKAGES lists (the language its lines are written in, and how they call it)`;
-  if (name === 'scanpy' ? !SCANPY_FUNCTION.test(fn) : !FUNCTION_NAME.test(fn)) return `'${fn}' is no function name of ${name}${name === 'scanpy' ? ' (pp.<name>, tl.<name>, experimental.pp.<name>, external.tl.<name>, …)' : ''}`;
+  if (Object.keys(reference).length !== 2 || typeof name !== 'string' || typeof fn !== 'string') return { code: 'reference-function-shape', words: 'a function of a package is { package, function }' };
+  if (!Object.hasOwn(REFERENCE_PACKAGES, name)) return { code: 'reference-package', words: `'${name}' is no package REFERENCE_PACKAGES lists (the language its lines are written in, and how they call it)` };
+  if (name === 'scanpy' ? !SCANPY_FUNCTION.test(fn) : !FUNCTION_NAME.test(fn)) return { code: 'reference-function-name', words: `'${fn}' is no function name of ${name}${name === 'scanpy' ? ' (pp.<name>, tl.<name>, experimental.pp.<name>, external.tl.<name>, …)' : ''}` };
   return null;
 }
 
@@ -1304,19 +1395,19 @@ export function referenceOf(method, params) {
   if (method.reference === null) return method.scanpy === null ? null : { package: 'scanpy', function: method.scanpy };
   const reference = method.reference(params);
   const problem = referenceProblem(reference);
-  if (problem !== null) throw new TypeError(`Method '${method.id}': its reference is not one (${problem}).`);
+  if (problem !== null) throw new ContractError(problem.code, `Method '${method.id}': its reference is not one (${problem.words}).`);
   return reference;
 }
 
 /** The cites checked: each `{text, doi}`, with `when(params)` when it is of some recipes only. */
 function requireCite(id, cite) {
-  if (!Array.isArray(cite) || cite.length === 0) fail(id, 'cite lists what to cite, each as { text, doi, when? }.');
+  if (!Array.isArray(cite) || cite.length === 0) fail(id, 'cite-list', 'cite lists what to cite, each as { text, doi, when? }.');
   return Object.freeze(cite.map(entry => {
     if (!isObjectRecord(entry) || typeof entry.text !== 'string' || entry.text.trim() !== entry.text || entry.text.length === 0
       || typeof entry.doi !== 'string' || !DOI.test(entry.doi) || Object.keys(entry).some(part => !['text', 'doi', 'when'].includes(part))) {
-      fail(id, 'cite lists what to cite, each as { text, doi, when? }.');
+      fail(id, 'cite-list', 'cite lists what to cite, each as { text, doi, when? }.');
     }
-    if (entry.when !== undefined && typeof entry.when !== 'function') fail(id, `the cite ${entry.doi} is of the recipes when(params) holds: a function.`);
+    if (entry.when !== undefined && typeof entry.when !== 'function') fail(id, 'cite-when', `the cite ${entry.doi} is of the recipes when(params) holds: a function.`);
     return Object.freeze({ text: entry.text, doi: entry.doi, when: entry.when ?? null });
   }));
 }
@@ -1340,20 +1431,20 @@ function requireSizedBy(id, sizedBy, inputs) {
   if (!isObjectRecord(sizedBy) || Object.keys(sizedBy).some(part => !['roles', 'sizes', 'measured'].includes(part))
     || !Array.isArray(roles) || roles.length === 0 || roles.some((role, at) => typeof role !== 'string' || roles.indexOf(role) !== at)
     || typeof sizes !== 'function' || Object.getPrototypeOf(sizes) !== GENERATOR_FUNCTION || typeof measured !== 'function') {
-    fail(id, `${said}.`);
+    fail(id, 'sized-by', `${said}.`);
   }
   for (const role of /** @type {string[]} */ (roles)) {
     const input = inputs.find(each => each.role === role);
-    if (input === undefined) fail(id, `${said}; it names '${role}', which is no input of it.`);
-    if (!SIZED_BY_KINDS.includes(input.kind)) fail(id, `${said}; its input '${role}' is a ${INPUT_KINDS[input.kind].words}, whose values no plan reads before its run.`);
-    if (input.makes !== null) fail(id, `${said}; its input '${role}' is made first when missing, and what a run makes is not there when its plan sizes it: size it by an input nothing makes.`);
+    if (input === undefined) fail(id, 'sized-by-input', `${said}; it names '${role}', which is no input of it.`);
+    if (!SIZED_BY_KINDS.includes(input.kind)) fail(id, 'sized-by-kind', `${said}; its input '${role}' is a ${INPUT_KINDS[input.kind].words}, whose values no plan reads before its run.`);
+    if (input.makes !== null) fail(id, 'sized-by-made', `${said}; its input '${role}' is made first when missing, and what a run makes is not there when its plan sizes it: size it by an input nothing makes.`);
   }
 }
 
 /** The words of each refusal its kernel throws, checked: `{[code]: (facts, read) => sentence}`. */
 function requireRefusals(id, refusals = {}) {
   if (!isObjectRecord(refusals) || Object.entries(refusals).some(([code, words]) => !METHOD_ID.test(code) || typeof words !== 'function')) {
-    fail(id, 'refusals words each code its kernel refuses a recipe with, as {[code]: (facts, read) => sentence}, or is left out when it refuses none.');
+    fail(id, 'refusals-shape', 'refusals words each code its kernel refuses a recipe with, as {[code]: (facts, read) => sentence}, or is left out when it refuses none.');
   }
   return Object.freeze({ ...refusals });
 }
@@ -1371,7 +1462,7 @@ function requireRefusals(id, refusals = {}) {
  * @returns {string}
  */
 export function refusalSentence(method, refusal, read = {}) {
-  if (!Object.hasOwn(method.refusals, refusal.code)) throw new TypeError(`Method '${method.id}': its kernel refuses with '${refusal.code}', which its refusals do not word.`);
+  if (!Object.hasOwn(method.refusals, refusal.code)) throw new ContractError('kernel-refusal-worded', `Method '${method.id}': its kernel refuses with '${refusal.code}', which its refusals do not word.`);
   return requireLine(method.id, method.refusals[refusal.code](refusal.facts, read), `the words of its refusal '${refusal.code}'`);
 }
 
@@ -1413,15 +1504,15 @@ export function citesOf(method, params) {
 function requireSweep(id, sweep, own) {
   if (sweep === undefined) return null;
   if (!isObjectRecord(sweep) || Object.keys(sweep).some(part => !SWEEP_PARTS.includes(part)) || SWEEP_PARTS.some(part => typeof sweep[part] !== 'string')) {
-    fail(id, 'its sweep is { list, each }: the option holding the values, and the option each value sets.');
+    fail(id, 'sweep-shape', 'its sweep is { list, each }: the option holding the values, and the option each value sets.');
   }
   const named = /** @type {{list: string, each: string}} */ (sweep);
   const list = own.find(option => option?.key === named.list);
   const each = own.find(option => option?.key === named.each);
   if (list === undefined || list.kind !== 'numbers' || list.nullable !== true || list.default !== null) {
-    fail(id, `its sweep's list '${named.list}' is an option of its own of kind numbers, nullable and null by default (one run of '${named.each}').`);
+    fail(id, 'sweep-list', `its sweep's list '${named.list}' is an option of its own of kind numbers, nullable and null by default (one run of '${named.each}').`);
   }
-  if (each === undefined || each.kind !== 'number' || each.nullable === true) fail(id, `its sweep sets '${named.each}', which is a number option of its own that is never null.`);
+  if (each === undefined || each.kind !== 'number' || each.nullable === true) fail(id, 'sweep-each', `its sweep sets '${named.each}', which is a number option of its own that is never null.`);
   return Object.freeze({ list: named.list, each: named.each });
 }
 
@@ -1521,7 +1612,7 @@ function requireGestures(id, gestures, method) {
   if (gestures === undefined) return Object.freeze([]);
   if (!Array.isArray(gestures) || gestures.length === 0 || gestures.some(gesture => !METHOD_GESTURES.includes(gesture))
     || new Set(gestures).size !== gestures.length || gestures.some((gesture, at) => at > 0 && METHOD_GESTURES.indexOf(gesture) < METHOD_GESTURES.indexOf(gestures[at - 1]))) {
-    fail(id, `its gestures are some of ${METHOD_GESTURES.join(', ')}, each once, in that order.`);
+    fail(id, 'gestures-list', `its gestures are some of ${METHOD_GESTURES.join(', ')}, each once, in that order.`);
   }
   const has = {
     labels: () => method.outputs.some(output => output.structure === 'obs.labels'),
@@ -1539,7 +1630,7 @@ function requireGestures(id, gestures, method) {
   };
   for (const gesture of /** @type {string[]} */ (gestures)) {
     const missing = GESTURE_NEEDS[gesture].find(need => !has[need]());
-    if (missing !== undefined) fail(id, `its gesture '${gesture}' needs ${what[missing]}.`);
+    if (missing !== undefined) fail(id, 'gesture-needs', `its gesture '${gesture}' needs ${what[missing]}.`);
   }
   return Object.freeze([.../** @type {string[]} */ (gestures)]);
 }
@@ -1579,19 +1670,19 @@ export function gestureOptions(method) {
  * @param {Record<string, any>} spec
  */
 export function defineMethod(spec) {
-  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) throw new TypeError('A method is declared as a record.');
+  if (spec === null || typeof spec !== 'object' || Array.isArray(spec)) throw new ContractError('method-record', 'A method is declared as a record.');
   const id = spec.id;
-  if (typeof id !== 'string' || !METHOD_ID.test(id)) throw new TypeError(`A method's id is lowercase words joined by hyphens, not ${JSON.stringify(id)}.`);
-  for (const key of Object.keys(spec)) if (!METHOD_PARTS.includes(key)) fail(id, `it has the unknown part '${key}'.`);
-  if (!METHOD_FAMILIES.some(family => family.id === spec.family)) fail(id, `its family is one of ${METHOD_FAMILIES.map(family => family.id).join(', ')}, not '${String(spec.family)}'.`);
-  if (spec.scanpy !== null && (typeof spec.scanpy !== 'string' || !SCANPY_FUNCTION.test(spec.scanpy))) fail(id, 'scanpy names the scanpy function it stands for, as \'tl.leiden\', or is null when scanpy has none.');
-  if (spec.reference !== undefined && typeof spec.reference !== 'function') fail(id, 'reference is a function of the recipe\'s params.');
-  if (spec.scanpy === null && spec.reference === undefined) fail(id, 'scanpy has no function for it, so its reference says what it stands for.');
+  if (typeof id !== 'string' || !METHOD_ID.test(id)) throw new ContractError('method-id', `A method's id is lowercase words joined by hyphens, not ${JSON.stringify(id)}.`);
+  for (const key of Object.keys(spec)) if (!METHOD_PARTS.includes(key)) fail(id, 'method-unknown-part', `it has the unknown part '${key}'.`);
+  if (!METHOD_FAMILIES.some(family => family.id === spec.family)) fail(id, 'method-family', `its family is one of ${METHOD_FAMILIES.map(family => family.id).join(', ')}, not '${String(spec.family)}'.`);
+  if (spec.scanpy !== null && (typeof spec.scanpy !== 'string' || !SCANPY_FUNCTION.test(spec.scanpy))) fail(id, 'method-scanpy', 'scanpy names the scanpy function it stands for, as \'tl.leiden\', or is null when scanpy has none.');
+  if (spec.reference !== undefined && typeof spec.reference !== 'function') fail(id, 'method-reference', 'reference is a function of the recipe\'s params.');
+  if (spec.scanpy === null && spec.reference === undefined) fail(id, 'method-reference-needed', 'scanpy has no function for it, so its reference says what it stands for.');
   for (const part of ['title', 'does', 'writes', 'tip']) requireLine(id, spec[part], part);
 
-  if (!Array.isArray(spec.options)) fail(id, 'options lists its own options.');
+  if (!Array.isArray(spec.options)) fail(id, 'options-list', 'options lists its own options.');
   const taken = spec.options.find(option => SHARED_KEYS.has(option?.key));
-  if (taken !== undefined) fail(id, `every method has the option '${taken.key}': it is not declared again.`);
+  if (taken !== undefined) fail(id, 'option-shared-declared', `every method has the option '${taken.key}': it is not declared again.`);
   const form = spec.name?.form;
   // key_added is scanpy's argument for a method whose keys follow one name (or the one it names); a set's fixed keys take
   // it as a suffix scanpy has no argument for.
@@ -1600,64 +1691,68 @@ export function defineMethod(spec) {
   const entries = sweptEntries(sweep, [...spec.options, ...shared].map(option => optionEntry(id, option)));
   const options = defineOptions({ id: actionTypeOf(id), groups: entries.some(entry => entry.group === ADVANCED_GROUP.id) ? [ADVANCED_GROUP] : [], options: entries });
   for (const entry of options.entries) {
-    if (typeof entry.default === 'function') fail(id, `option '${entry.key}' has a default that depends on the data; a step records the value itself, so say it as null and what null means.`);
+    if (typeof entry.default === 'function') fail(id, 'option-default-data', `option '${entry.key}' has a default that depends on the data; a step records the value itself, so say it as null and what null means.`);
     // The choices of a select are its flavours: fixed, so its parameter enumerates them, the docs list them and every one is checked; the data says only which cannot be used (`unusable`).
     if (['select', 'segmented', 'flags'].includes(entry.kind) && !Array.isArray(entry.choices) && entry.names === undefined && entry.pages !== true) {
-      fail(id, `option '${entry.key}' has choices fixed in its declaration; one the data rules out says why with unusable(context).`);
+      fail(id, 'option-choices-fixed', `option '${entry.key}' has choices fixed in its declaration; one the data rules out says why with unusable(context).`);
     }
   }
 
   // The lease registry reads the reference by its options' keys: a dataset option is the one REFERENCE_OPTIONS declares.
   const datasets = options.entries.filter(entry => entry.kind === 'dataset');
   if (datasets.length > 0 && (datasets.length > 1 || datasets[0].key !== 'reference' || [...REFERENCE_KEYS].some(key => !options.keys.includes(key)))) {
-    fail(id, `it reads one dataset beside the open one, named by the options of REFERENCE_OPTIONS (${[...REFERENCE_KEYS].join(', ')}), not by ${datasets.map(entry => `'${entry.key}'`).join(', ')}.`);
+    fail(id, 'reference-options', `it reads one dataset beside the open one, named by the options of REFERENCE_OPTIONS (${[...REFERENCE_KEYS].join(', ')}), not by ${datasets.map(entry => `'${entry.key}'`).join(', ')}.`);
   }
   const ofReference = options.entries.find(entry => entry.source === 'reference');
-  if (ofReference !== undefined && datasets.length === 0) fail(id, `its option '${ofReference.key}' chooses among the arrays of the reference (source), and it reads none (REFERENCE_OPTIONS).`);
+  if (ofReference !== undefined && datasets.length === 0) fail(id, 'reference-option-arrays', `its option '${ofReference.key}' chooses among the arrays of the reference (source), and it reads none (REFERENCE_OPTIONS).`);
   const inputs = requireInputs(id, spec.inputs, options);
   const outputs = requireOutputs(id, spec.outputs, options, isObjectRecord(spec.recorded) ? Object.keys(spec.recorded) : [], inputs);
   const following = outputs.find(output => STRUCTURES[output.structure].follows === 'labeling');
   if (following !== undefined && inputs.filter(input => input.kind === 'labeling').length !== 1) {
-    fail(id, `output '${following.role}' is by the categories of the labeling its result reads, so the method reads exactly one labeling.`);
+    fail(id, 'output-by-labeling-one', `output '${following.role}' is by the categories of the labeling its result reads, so the method reads exactly one labeling.`);
   }
-  for (const part of ['describe', 'code', 'notes']) if (typeof spec[part] !== 'function') fail(id, `${part} is a function.`);
-  if (spec.ranked !== undefined && typeof spec.ranked !== 'function') fail(id, 'ranked is a function of the recipe\'s params: ({flag, by, order}).');
+  for (const part of ['describe', 'code', 'notes']) if (typeof spec[part] !== 'function') fail(id, 'method-functions', `${part} is a function.`);
+  if (spec.ranked !== undefined && typeof spec.ranked !== 'function') fail(id, 'method-ranked', 'ranked is a function of the recipe\'s params: ({flag, by, order}).');
   const kernel = spec.kernel;
   if (!isObjectRecord(kernel) || !Array.isArray(kernel.programs) || kernel.programs.length === 0
     || ['resolve', 'chain', 'elements', 'summary'].some(part => typeof kernel[part] !== 'function')) {
-    fail(id, 'its kernel (kernels/<id>.js) gives programs, resolve, chain, elements and summary.');
+    fail(id, 'kernel-parts-needed', 'its kernel (kernels/<id>.js) gives programs, resolve, chain, elements and summary.');
   }
   // What a run read that it cannot compute from is said of the matrix it read: only a method that reads one says it.
   const readsMatrix = inputs.some(input => input.kind === 'expression');
-  if (inputs.some(input => input.kind === 'geneList') && !readsMatrix) fail(id, 'it reads a gene list, which is matched to the gene names of the matrix it reads: it reads the expression matrix.');
-  if (kernel.ended !== undefined && (typeof kernel.ended !== 'function' || !readsMatrix)) fail(id, 'its kernel gives ended(made) only as a function, and only when the method reads the expression matrix.');
-  for (const part of Object.keys(kernel)) if (!KERNEL_PARTS.includes(part)) fail(id, `its kernel gives the unknown part '${part}'; a kernel gives ${KERNEL_PARTS.join(', ')}.`);
+  if (inputs.some(input => input.kind === 'geneList') && !readsMatrix) fail(id, 'gene-list-matrix', 'it reads a gene list, which is matched to the gene names of the matrix it reads: it reads the expression matrix.');
+  if (kernel.ended !== undefined && (typeof kernel.ended !== 'function' || !readsMatrix)) fail(id, 'kernel-ended', 'its kernel gives ended(made) only as a function, and only when the method reads the expression matrix.');
+  for (const part of Object.keys(kernel)) if (!KERNEL_PARTS.includes(part)) fail(id, 'kernel-unknown-part', `its kernel gives the unknown part '${part}'; a kernel gives ${KERNEL_PARTS.join(', ')}.`);
   if (kernel.roomFor !== undefined && typeof kernel.roomFor !== 'function') {
-    fail(id, 'its kernel gives roomFor(refusal, shape) as a function: the shape to lay its chain out again with after its program refused the run, or null.');
+    fail(id, 'kernel-room-for', 'its kernel gives roomFor(refusal, shape) as a function: the shape to lay its chain out again with after its program refused the run, or null.');
   }
   if (kernel.sizedBy !== undefined) requireSizedBy(id, kernel.sizedBy, inputs);
+  if (kernel.medians !== undefined && (!Array.isArray(kernel.medians) || kernel.medians.length === 0 || !Object.isFrozen(kernel.medians)
+    || kernel.medians.some(name => typeof name !== 'string' || !ROLE.test(name)) || new Set(kernel.medians).size !== kernel.medians.length)) {
+    fail(id, 'kernel-medians', 'its kernel gives medians as a frozen list of the names of its reads whose medians its summary takes, each once.');
+  }
   // A sweep's rungs are computed in one chain and each given its share of it: its kernel says both.
   if ((sweep !== null && (typeof kernel.sweepChain !== 'function' || typeof kernel.sweepSplit !== 'function'))
     || [kernel.sweepChain, kernel.sweepSplit].some(part => part !== undefined && typeof part !== 'function')) {
-    fail(id, 'its kernel gives sweepChain(resolved, shape, values, fed) and sweepSplit(made, at, count), as functions, where it declares a sweep.');
+    fail(id, 'kernel-sweep', 'its kernel gives sweepChain(resolved, shape, values, fed) and sweepSplit(made, at, count), as functions, where it declares a sweep.');
   }
   // A search is laid out and read by its kernel alone: one part without the other searches nothing.
   if ((kernel.searchChain === undefined) !== (kernel.searched === undefined) || [kernel.searchChain, kernel.searched].some(part => part !== undefined && typeof part !== 'function')) {
-    fail(id, 'its kernel gives searchChain(resolved, shape, search, fed) and searched(made) together, as functions, or neither.');
+    fail(id, 'kernel-search', 'its kernel gives searchChain(resolved, shape, search, fed) and searched(made) together, as functions, or neither.');
   }
   // A rung is one result of one value: an output written once a value of the list would make a rung several results' part.
   const overSweep = sweep === null ? undefined : outputs.find(output => isObjectRecord(output.each) && output.each.list === sweep.list);
-  if (overSweep !== undefined) fail(id, `output '${overSweep.role}' is written once a value of '${sweep.list}', which its sweep lands as one result a value.`);
+  if (overSweep !== undefined) fail(id, 'output-over-sweep', `output '${overSweep.role}' is written once a value of '${sweep.list}', which its sweep lands as one result a value.`);
   if (spec.recorded === null || typeof spec.recorded !== 'object' || Object.entries(spec.recorded).some(([key, label]) => !ROLE.test(key) || options.keys.includes(key) || !isSentenceCase(label))) {
-    fail(id, 'recorded gives a sentence-case label to each value its recipe holds that is no option.');
+    fail(id, 'recorded-labels', 'recorded gives a sentence-case label to each value its recipe holds that is no option.');
   }
-  if (!Array.isArray(spec.differsFromReference) || spec.differsFromReference.length === 0) fail(id, 'differsFromReference says, in sentences, where its results differ from what it stands for (its reference).');
+  if (!Array.isArray(spec.differsFromReference) || spec.differsFromReference.length === 0) fail(id, 'differs-from-reference', 'differsFromReference says, in sentences, where its results differ from what it stands for (its reference).');
   spec.differsFromReference.forEach(sentence => requireLine(id, sentence, 'a difference from what it stands for'));
   const refusals = requireRefusals(id, spec.refusals);
   // The version's rule (one upgrader for each earlier version) is the catalog's (`defineAction`), checked where the action is defined.
-  if (spec.version !== undefined && (!Number.isSafeInteger(spec.version) || spec.version < 1)) fail(id, 'version is the version of its action\'s parameters, a whole number from 1, or is left out for 1.');
+  if (spec.version !== undefined && (!Number.isSafeInteger(spec.version) || spec.version < 1)) fail(id, 'version', 'version is the version of its action\'s parameters, a whole number from 1, or is left out for 1.');
   if (spec.upgrade !== undefined && (!isObjectRecord(spec.upgrade) || Object.values(spec.upgrade).some(upgrader => typeof upgrader !== 'function'))) {
-    fail(id, 'upgrade maps each earlier version of its action\'s parameters to the function that brings them to the next, or is left out.');
+    fail(id, 'upgrade', 'upgrade maps each earlier version of its action\'s parameters to the function that brings them to the next, or is left out.');
   }
 
   const method = {
@@ -1698,10 +1793,10 @@ export function defineMethod(spec) {
   requireSweepNames(id, method);
   // A layout or a latent fed to a later step of the run says its width before it is made; a selection fed to one says how many genes it marks.
   // A frame's columns are the data's (the terminal states a run finds), so no step reads one before it is made.
-  if (outputs.some(output => STRUCTURES[output.structure].form === 'array') && typeof kernel.widths !== 'function') fail(id, 'it writes an array of rows, so its kernel gives widths(resolved, shape): the columns of each.');
+  if (outputs.some(output => STRUCTURES[output.structure].form === 'array') && typeof kernel.widths !== 'function') fail(id, 'kernel-widths', 'it writes an array of rows, so its kernel gives widths(resolved, shape): the columns of each.');
   const selects = outputs.some(output => STRUCTURES[output.structure].lands === 'genes');
-  if (selects !== (typeof kernel.marked === 'function')) fail(id, 'its kernel gives marked(resolved, shape), the most genes each selection marks, exactly when it writes a gene selection.');
-  if (method.ranked !== null && !selects) fail(id, 'it ranks genes (ranked), and writes no gene selection to rank.');
+  if (selects !== (typeof kernel.marked === 'function')) fail(id, 'kernel-marked', 'its kernel gives marked(resolved, shape), the most genes each selection marks, exactly when it writes a gene selection.');
+  if (method.ranked !== null && !selects) fail(id, 'method-ranked-selection', 'it ranks genes (ranked), and writes no gene selection to rank.');
   return Object.freeze(method);
 }
 
@@ -1729,7 +1824,7 @@ export function parameterGrid(method) {
   const defaults = method.options.defaults();
   const own = method.options.entries.filter(entry => !isSharedOption(entry));
   // Each labeling a field of its own, as a run names two (a batch field and cell types): the first the probe itself.
-  const labelings = own.filter(entry => entry.kind === 'labeling').map(entry => entry.key);
+  const labelings = own.filter(entry => entry.kind === 'labeling' || entry.kind === 'labelings').map(entry => entry.key);
   const labelingProbe = entry => (labelings.indexOf(entry.key) === 0 ? LABELING_PROBE : `${LABELING_PROBE}_${entry.key}`);
   /** Each value an option can take from its declaration, at `record` (a flags option's choices may follow another). */
   const valuesOf = (entry, record) => {
@@ -1743,6 +1838,10 @@ export function parameterGrid(method) {
     // what an output written only with it needs. Its explicit none is a value of its own.
     if (entry.kind === 'labeling') {
       return [...(entry.automatic === 'none' || entry.required === true ? [labelingProbe(entry)] : []), ...(entry.explicitNone === undefined ? [] : [false])];
+    }
+    // Several labelings: one named, two named, and none where it may be none.
+    if (entry.kind === 'labelings') {
+      return [[labelingProbe(entry)], [labelingProbe(entry), `${labelingProbe(entry)}_2`], ...(entry.explicitNone === undefined ? [] : [false])];
     }
     // An embedding that may be none: one named, Automatic's and none each read differently.
     if (entry.kind === 'embedding' && entry.explicitNone !== undefined) return [EMBEDDING_PROBE, null, false];
@@ -1796,7 +1895,7 @@ export function parameterGrid(method) {
 export function elementsOf(method, made) {
   const held = method.kernel.elements(made);
   return outputsOf(method, made.resolved.params, { varAxis: made.varAxis ?? 'var' }).map(output => {
-    if (!isObjectRecord(held?.[output.role])) throw new TypeError(`Method '${method.id}': its kernel says nothing of what the output '${output.role}' holds.`);
+    if (!isObjectRecord(held?.[output.role])) throw new ContractError('kernel-output-held', `Method '${method.id}': its kernel says nothing of what the output '${output.role}' holds.`);
     const modality = ELEMENT_SLOTS[output.slot].modality ? made.modality ?? null : null;
     const element = { slot: output.slot, key: made.keys[output.role], modality, role: output.final ? 'final' : 'intermediate', ...held[output.role] };
     return STRUCTURES[output.structure].follows === 'labeling' ? { ...element, labeling: labelingRead(method, made) } : element;
@@ -1833,7 +1932,7 @@ function labelingRead(method, made) {
   const key = typeof read === 'string' ? labelingKeyIn(made.modality ?? null, read) : null;
   const categories = made.filled?.[role]?.codes?.categories;
   if (typeof key !== 'string' || !Array.isArray(categories)) {
-    throw new TypeError(`Method '${method.id}': its result is by the categories of the labeling its input '${role}' read, and the run read none.`);
+    throw new ContractError('result-labeling-read', `Method '${method.id}': its result is by the categories of the labeling its input '${role}' read, and the run read none.`);
   }
   return { key, categories: categories.map(String) };
 }
@@ -1858,7 +1957,7 @@ export function summaryOf(method, made) {
     const asked = when === null || when(params) === true;
     const value = numbers?.[key];
     if (!asked) {
-      if (value !== undefined) throw new TypeError(`Method '${method.id}': its kernel gives the summary number '${key}', which this recipe does not answer (its when does not hold).`);
+      if (value !== undefined) throw new ContractError('summary-number-unanswered', `Method '${method.id}': its kernel gives the summary number '${key}', which this recipe does not answer (its when does not hold).`);
       continue;
     }
     let right;
@@ -1866,11 +1965,11 @@ export function summaryOf(method, made) {
     else right = type === 'boolean' ? typeof value === 'boolean' : type === 'integer' ? Number.isSafeInteger(value) : typeof value === 'number' && Number.isFinite(value);
     if (!right) {
       const what = type === 'boolean' ? 'true or false' : type === 'numbers' ? `a list of ${length(params)} finite numbers` : `a finite ${type}`;
-      throw new TypeError(`Method '${method.id}': its kernel gives ${JSON.stringify(value)} for the summary number '${key}', which is ${what}.`);
+      throw new ContractError('summary-number-value', `Method '${method.id}': its kernel gives ${JSON.stringify(value)} for the summary number '${key}', which is ${what}.`);
     }
     out[key] = Array.isArray(value) ? [...value] : value;
   }
-  for (const key of Object.keys(numbers)) if (!method.summary.some(entry => entry.key === key)) throw new TypeError(`Method '${method.id}': its kernel gives the summary number '${key}', which its summary does not list.`);
+  for (const key of Object.keys(numbers)) if (!method.summary.some(entry => entry.key === key)) throw new ContractError('summary-number-unlisted', `Method '${method.id}': its kernel gives the summary number '${key}', which its summary does not list.`);
   return out;
 }
 

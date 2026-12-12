@@ -35,6 +35,33 @@ function histories() {
   return { ...base, api, store };
 }
 
+test('a saved state opened or loaded for an action hands on its heavy ask and its signal: to the opener, then to the history\'s restore', async () => {
+  resetMemoryModel();
+  const base = setup();
+  const store = createHistoryStore(memoryDatabase());
+  const opened = [];
+  const restored = [];
+  const api = createDatasetHistories({
+    dispatcher: base.dispatcher, domains: base.domains, notifications: recorder(), header: async () => HEADER,
+    loadSavedHistory: async (_open, options) => { restored.push(options); },
+    openSavedState: async (id, options) => { opened.push([id, options]); return { opened: true, problem: null, code: null }; },
+    store, chrome: { capture: () => CHROME }, version: () => '0.9.7',
+  });
+  const history = api.open({ id: 'demo', name: 'Demo' });
+  await history.showValues({ colors: { by: 'starting view', scale: new Float64Array(2) } });
+  await api.begin(history);
+  const saved = await api.savedStates.saveAs('Kept');
+  const { signal } = new AbortController();
+  const heavy = async () => {};
+  await api.savedStates.open(saved.id, { heavy, signal });
+  assert.deepEqual(opened, [[saved.id, { heavy, signal }]], 'the opener (the session controls) is given both');
+  await api.loadSaved(await openSavedState(saved.id, store), { heavy, signal });
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].heavy, heavy, 'the restore is given the heavy ask');
+  assert.equal(restored[0].signal, signal, 'the restore is given the signal');
+  await api.destroy();
+});
+
 test('named saves of each content are kept beside the autosave, with the page chrome and what wrote them', async () => {
   resetMemoryModel();
   const { api, dispatcher, store } = histories();

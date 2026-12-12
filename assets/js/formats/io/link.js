@@ -12,11 +12,18 @@
  *
  * - **Round trip** (`latencyMs`): the shortest of the latest requests whose
  *   time is mostly a round trip (their bytes' transfer at their share of the
- *   bandwidth at most half of it; every request until the bandwidth is
+ *   bandwidth at most half of it, and at most the round trip known; every
+ *   request until the bandwidth is
  *   measured), `RECENT_REQUESTS` of them: an upper bound on a round trip now
  *   (and, on a fast link, the cost of one request). A request mostly
  *   transfer says little of the round trip, and counted would make long
  *   requests look like a slow round trip, which lengthens requests more.
+ *   One that shares the link with more bytes than a round trip carries is
+ *   mostly transfer however long it took: when the bandwidth falls, its time
+ *   grows with its bytes, and judged by its time alone a window of large
+ *   reads would be taken for a longer round trip, against which no read is
+ *   long enough to show the lower bandwidth. A round trip that did grow is
+ *   seen by the smaller requests.
  * - **Round trip under load** (`loadedLatencyMs`): what a request takes as
  *   the reads go, less its bytes' transfer at its share of the bandwidth
  *   (the requests in flight sharing it): the median of the latest
@@ -46,7 +53,7 @@
  *   work. A server on this machine answers one request at a time while the
  *   reader thread takes each answer in, so a pass of thousands of small
  *   requests takes them at this pace, not at its round trips over the
- *   requests under way (measured: 40_decisions_compute.md). Kept once the
+ *   requests under way (measured: developer doc 40, the matrix pass). Kept once the
  *   stretch ends, until the next stretch of a window of ends or more
  *   replaces it: no price is made while the reads that measure it run. The
  *   page keeps it for the host across visits (`data/host-link-memory.js`),
@@ -55,11 +62,12 @@
  *   Requests a page's view waits for are not counted: an opening's bursts
  *   are timed by whatever else the reader thread does as they come and by
  *   requests of other kinds, and measure anything from a third to twice a
- *   pass's (measured: 40_decisions_compute.md).
+ *   pass's (measured: developer doc 40, the matrix pass).
  * - **Bandwidth** (`bytesPerMs`): the fastest of the latest requests'
  *   deliveries, each over one request (its bytes over its whole time, round
  *   trip included: a lower bound) or over the stretch of requests
- *   continuously in flight it ended (at most the latest requests', once the
+ *   continuously in flight it ended (the latest requests', or the whole
+ *   stretch's where those ended within a round trip, once the
  *   stretch has lasted a round trip past its first bytes).
  *
  * **A link changes while it is read** (a connection gets slower, then faster
@@ -866,8 +874,11 @@ export class LinkMeter {
       // stretch, as each request, counted half a tick longer: `clockTickMs`);
       // past a window of ends, its delivery is that of its latest ends only,
       // so a stretch that outlasts a change of the link measures the link now.
+      // Ends that came within a round trip (many requests sharing a connection
+      // end together) span too little to measure: the whole stretch's then.
       const latency = this.latencyMs;
-      const oldest = this._stretchCount >= RECENT_REQUESTS ? this._stretchCount % RECENT_REQUESTS : -1;
+      const windowed = this._stretchCount >= RECENT_REQUESTS && at - this._stretchAt[this._stretchCount % RECENT_REQUESTS] >= latency;
+      const oldest = windowed ? this._stretchCount % RECENT_REQUESTS : -1;
       const transferring = oldest < 0 ? at - this._busySince + this._halfTick - latency : at - this._stretchAt[oldest];
       const delivered = oldest < 0 ? this._busyBytes : this._busyBytes - this._stretchBytes[oldest];
       if (transferring >= latency && transferring > 0) this._rate(delivered / transferring, this._transferBound, false);
@@ -974,9 +985,10 @@ export class LinkMeter {
     // Half a tick longer than the clock says (`clockTickMs`).
     const duration = measured + this._halfTick;
     // A round trip when its bytes' transfer, at its share of the bandwidth as
-    // known before it, is at most half its time (or nothing is known yet).
+    // known before it, is at most half its time and at most the round trip
+    // known before it (or nothing is known yet): module doc.
     const before = this.bytesPerMs;
-    if (onConnection && (before <= 0 || bytes * sharing / before <= duration / 2)) {
+    if (onConnection && (before <= 0 || bytes * sharing / before <= Math.min(duration / 2, this.latencyMs))) {
       this._roundTrips[this._roundTripCount % RECENT_REQUESTS] = duration;
       this._roundTripCount++;
       this._latency = null;

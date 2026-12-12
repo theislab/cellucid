@@ -152,7 +152,9 @@ export const RELAY_STATUS_TOOL = Object.freeze({
  * called with, at the card's width. Their results carry, in
  * `_meta[VIEW_APP.meta]` (never shown to the model), the dataset's name, the
  * public link that opens it in Cellucid, when it has one, and the step of
- * the person's history the picture is after.
+ * the person's history the picture is after (`{name, label}`: named as the
+ * State panel and the chat's cards name it, `history/model.js` `stepName`,
+ * and labeled as the result's reader is sent it).
  */
 export const VIEW_APP = Object.freeze({
   uri: 'ui://cellucid/view',

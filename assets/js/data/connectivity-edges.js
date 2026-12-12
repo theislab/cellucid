@@ -635,13 +635,21 @@ function edgeBuildPlan(graph) {
 }
 
 /**
+ * The pieces a graph's rows are written in (`symmetricCsrInto`,
+ * `directedCsrFromLines`): `pieceElements` entries of 8 bytes and as many
+ * row pointers, each never more than the rows hold (`nnz` entries, a
+ * pointer a cell of `cells` and one more).
+ */
+const piecesBytes = (pieceElements, nnz, cells) => 8 * Math.min(pieceElements, nnz) + 4 * Math.min(pieceElements, cells + 1);
+
+/**
  * The bytes the reader holds at its peak while it hands a symmetric graph
  * of `nnz` stored entries to a computation in rows (`createGraphCheck`,
  * `symmetricCsrInto`): the check's triangle as the drawn edges' build holds
  * it (`connectivityEdgeBytes`), then the triangle with three cursors a cell
- * and the pieces being written (`pieceElements` entries of 8 bytes, and as
- * many row pointers), and the self-weights when they are asked for. The
- * rows themselves are the computation's, never the reader's.
+ * and the pieces being written (`piecesBytes`), and the self-weights when
+ * they are asked for. The rows themselves are the computation's, never the
+ * reader's.
  *
  * @param {{nCells: number, nnz: number, float32: boolean, relabelCells?: number|null, pieceElements: number, diagonal?: boolean}} graph -
  *   `nCells`: the lines checked (the cells, unless `relabelCells` are)
@@ -650,7 +658,7 @@ function edgeBuildPlan(graph) {
 export function symmetricCsrBytes({ nCells, nnz, float32, relabelCells = null, pieceElements, diagonal = false }) {
   const check = connectivityEdgeBytes({ nCells, nnz, float32, relabelCells });
   const cells = relabelCells ?? nCells;
-  const written = 4 * (cells + 1) + 8 * check.edges + 12 * cells + 12 * pieceElements;
+  const written = 4 * (cells + 1) + 8 * check.edges + 12 * cells + piecesBytes(pieceElements, nnz, cells);
   return Math.max(check.build, written) + (diagonal ? 4 * nCells + 4 * cells : 0);
 }
 
@@ -1138,10 +1146,11 @@ async function symmetricCsrInto(triangle, write, { relabel = null, entriesMost, 
   const head = allocateTypedArray(Int32Array, nCells, 'Connectivity row merge').fill(-1);
   const link = allocateTypedArray(Int32Array, nCells, 'Connectivity row merge');
   const cursor = allocateTypedArray(Uint32Array, nCells, 'Connectivity row merge');
-  const pieceEntries = Math.max(pieceElements, maxNeighbors);
+  // A piece holds no more than the rows it writes: their entries, and a pointer a cell and one more.
+  const pieceEntries = Math.max(Math.min(pieceElements, nnz), maxNeighbors);
   const outIndices = allocateTypedArray(Int32Array, pieceEntries, 'Connectivity rows');
   const outData = allocateTypedArray(Float32Array, pieceEntries, 'Connectivity rows');
-  const outPointers = allocateTypedArray(Int32Array, pieceElements, 'Connectivity row pointers');
+  const outPointers = allocateTypedArray(Int32Array, Math.min(pieceElements, nCells + 1), 'Connectivity row pointers');
   // The first pointer is 0 (the piece is zero as made).
   const state = { cell: 0, used: 0, pointers: 1, base: 0 };
   let pointersWritten = 0;
@@ -1203,7 +1212,7 @@ export async function symmetricCsrFromLines(lines, nCells, write, { entriesMost,
  * (`directedCsrFromLines`): each entry's target and float32 weight as
  * gathered and each line's first entry; for lines that are the graph's
  * columns (CSC) the same again by source; the line of each cell where the
- * lines are in another order; and the pieces being written.
+ * lines are in another order; and the pieces being written (`piecesBytes`).
  *
  * @param {{nCells: number, lines: number, nnz: number, byColumns: boolean, relabelled: boolean, pieceElements: number}} graph
  * @returns {number}
@@ -1212,7 +1221,7 @@ export function directedCsrBytes({ nCells, lines, nnz, byColumns, relabelled, pi
   const gathered = 8 * nnz + 4 * (lines + 1);
   // By source: the entries again, each source's first entry and a cursor a source.
   const transposed = byColumns ? 8 * nnz + 8 * nCells + 4 : 0;
-  return gathered + transposed + (relabelled ? 4 * nCells : 0) + 12 * pieceElements;
+  return gathered + transposed + (relabelled ? 4 * nCells : 0) + piecesBytes(pieceElements, nnz, nCells);
 }
 
 /**
@@ -1345,9 +1354,12 @@ export async function directedCsrFromLines(lines, nCells, write, { entriesMost, 
     }
     await pause();
     // The rows in cell order, each row's targets ascending, a piece at a time.
-    const outIndices = allocateTypedArray(Int32Array, pieceElements, 'Connectivity rows');
-    const outData = allocateTypedArray(Float32Array, pieceElements, 'Connectivity rows');
-    const outPointers = allocateTypedArray(Int32Array, pieceElements, 'Connectivity row pointers');
+    // A piece holds no more than the rows it writes: their entries, and a pointer a cell and one more.
+    const pieceEntries = Math.min(pieceElements, gathered);
+    const piecePointers = Math.min(pieceElements, nCells + 1);
+    const outIndices = allocateTypedArray(Int32Array, pieceEntries, 'Connectivity rows');
+    const outData = allocateTypedArray(Float32Array, pieceEntries, 'Connectivity rows');
+    const outPointers = allocateTypedArray(Int32Array, piecePointers, 'Connectivity row pointers');
     let used = 0;
     let base = 0;
     let pointers = 1;
@@ -1372,13 +1384,13 @@ export async function directedCsrFromLines(lines, nCells, write, { entriesMost, 
       }
       for (let j = from; j < to; j++) {
         if (j > from && rowTargets[j] === rowTargets[j - 1]) throw new Error('Sparse connectivity matrix contains a duplicate coordinate');
-        if (used === pieceElements) await flushEntries();
+        if (used === pieceEntries) await flushEntries();
         outIndices[used] = rowTargets[j];
         outData[used++] = rowValues[j];
         written++;
       }
       outPointers[pointers++] = written;
-      if (pointers === pieceElements) {
+      if (pointers === piecePointers) {
         await write.indptr(pointersWritten, outPointers.subarray(0, pointers));
         pointersWritten += pointers;
         pointers = 0;

@@ -31,9 +31,10 @@ import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { whenRecorded } from './helpers/dataset-ready.mjs';
 import { NEXT } from '../../assets/js/app/compute/ui/gestures/words.js';
 import {
-  categoriesOf, coloredBy, cutSomeCluster, drawLine, drawSquare, headStep, idleAskedAt, labelsDigest, largest, lineAcross,
-  middleOf, openDrawing, picturePlot, placesByCategory, replayHead, stepCount,
+  categoriesOf, coloredBy, cutSomeCluster, drawLine, drawSquare, headStep, idleAskedAt, labelsDigest, largest,
+  openDrawing, picturePlot, placesByCategory, replayHead, stepCount,
 } from './helpers/drawing-gestures.mjs';
+import { lineAcross, middleOf } from './helpers/cut-line.mjs';
 import { holdFrames } from './helpers/frame-scheduling.mjs';
 
 const CELLS = 3696;
@@ -135,7 +136,7 @@ test.describe('the drawing mode on Pancreas', () => {
         expect(await page.evaluate(() => window._cellucidViewer.isStrokesArmed())).toBe(false);
         const compute = region.getByRole('button', { name: 'Compute the ladder', exact: true });
         await expect(compute).toBeVisible();
-        await expect(status).toHaveText(/about|computed already/);
+        await expect(status).toHaveAttribute('data-reason', 'priced');
         await look(page, testInfo, 'scrub-no-ladder', 'clustering');
         await compute.click();
         const slider = region.getByRole('slider', { name: 'Resolution', exact: true });
@@ -227,6 +228,32 @@ test.describe('the drawing mode on Pancreas', () => {
         expect(await asked.steps(), 'the idle asked at the release holds its step').toBe(steps + 1);
         expect(await coloredBy(page)).toBe('leiden_r2');
         expect(await headStep(page)).toMatchObject({ type: 'color.by', params: { field: { source: 'obs', key: 'leiden_r2' } } });
+      });
+
+      await test.step('a drag pressed while a key\'s move settles: the key\'s step at its rung, then the drag\'s at the rung let go', async () => {
+        const steps = await stepCount(page);
+        expect(await coloredBy(page)).toBe('leiden_r2');
+        const box = await slider.boundingBox();
+        await slider.focus();
+        await page.keyboard.press('ArrowLeft');
+        // Pressed at once, at the first rung, and held until the first of the two steps is recorded before the drag moves on.
+        await page.mouse.move(box.x + 4, box.y + box.height / 2);
+        await page.mouse.down();
+        await expect.poll(() => stepCount(page)).toBe(steps + 1);
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 10 });
+        await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 10 });
+        await page.mouse.up();
+        await whenRecorded(page);
+        const last = await page.evaluate(async () => {
+          const history = window._cellucidHistories.current();
+          await history.idle();
+          const head = history.active.steps.get(history.active.headId);
+          const before = history.active.steps.get(head.parent);
+          return [before, head].map(step => ({ type: step.type, key: step.params.field?.key }));
+        });
+        expect(last).toEqual([{ type: 'color.by', key: 'leiden_r1.5' }, { type: 'color.by', key: 'leiden_r2' }]);
+        expect(await stepCount(page)).toBe(steps + 2);
+        expect(await coloredBy(page)).toBe('leiden_r2');
       });
 
       await test.step('the step of a scrub replays with no gesture', async () => {

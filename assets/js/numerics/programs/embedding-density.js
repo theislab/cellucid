@@ -60,6 +60,7 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { expOfNonPositive, pow } from '../det-math.js';
+import { FLOAT32_ROUNDING_SQUARED } from '../float32-rounding.js';
 import { defineProgram } from '../program.js';
 import { makeStream } from '../rng.js';
 import { exampleLatent, rowUnitOf, unitRowEnd, unitRowFirst } from './neighbor-exact.js';
@@ -86,10 +87,10 @@ const NUMBERINGS_MOST = 4;
 
 /**
  * Below this share of its own variance, what a direction holds beyond the
- * others is under what float32 positions hold (2⁻²⁴ of a value, squared):
- * the covariance is singular there.
+ * others is under what float32 positions hold (`float32-rounding.js`): the
+ * covariance is singular there.
  */
-const SINGULAR_SHARE = 2 ** -48;
+const SINGULAR_SHARE = FLOAT32_ROUNDING_SQUARED;
 
 /** @returns {never} */
 function refuse(words) {

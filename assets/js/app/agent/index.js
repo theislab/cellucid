@@ -30,18 +30,20 @@ import { agentDataStore, createShapeTracker, setShapeTracker } from './data-scop
  *   viewer: {onPresentedLayoutChange: Function},
  *   actions: object,
  *   state?: object|null,
- *   computed: {subscribe: (listener: () => void) => () => void},
+ *   computed: {subscribe: (listener: () => void) => () => void, value: () => import('../compute/computed-value.js').ComputedValue},
  *   notify: (sentence: string) => void,
  * }} options - `dom`: `dom-cache.js` `agent` (with the Agents panel's permissions line,
  *   `connectPermissionsSummary` and `connectPermissionsChange`, when the page has it);
  *   `state`: the page's data state, whose highlighted cells the chat can attach;
- *   `computed`: the page's computed data, whose mounts the chat's figure cards follow
+ *   `computed`: the page's computed data, whose mounts the chat's figure cards follow and whose results the guard
+ *   holds to the groups they are of
  */
 export function initAgents({ dom, viewer, actions, state = null, computed, notify }) {
   const dock = initAgentDock({ dock: dom.dock, grip: dom.dockGrip, sidebar: dom.dock.ownerDocument.getElementById('sidebar'), viewer });
   const dataStore = agentDataStore();
-  // Which groups and fields an agent shaped by naming cells, for the tool call's guard.
-  const shapes = createShapeTracker({ actions, state });
+  // Which groups and fields an agent shaped by naming cells, the computed labelings of such groups among them, for
+  // the tool call's guard.
+  const shapes = createShapeTracker({ actions, state, computed });
   setShapeTracker(shapes);
   const presence = initAgentPresence({
     root: dom.presence,

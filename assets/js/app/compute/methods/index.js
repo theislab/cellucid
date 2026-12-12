@@ -16,8 +16,8 @@ import { isObjectRecord } from '../../../utils/exact-record.js';
 import { optionValuesWords } from '../../analysis/options/option-schema.js';
 import { STRUCTURES, namingElement } from '../structures.js';
 import {
-  COMPUTED_HELP, COMPUTED_TIP, GESTURES_HELP, GESTURES_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, citesOf, isSharedOption, isToolOption, methodTipKey, parameterGrid, referenceCall,
-  referenceOf, resolvedParams,
+  COMPUTED_HELP, COMPUTED_TIP, GESTURES_HELP, GESTURES_TIP, INPUT_KINDS, METHODS_GUIDE_PAGE, METHOD_FAMILIES, SHARED_OPTIONS, STATUS_HELP, STATUS_TIP, cellsNamedBy, citesOf, inputOfRole, isSharedOption, isToolOption, methodTipKey, parameterGrid,
+  referenceCall, referenceOf, resolvedParams,
 } from './define-method.js';
 import { BATCH_MIXING } from './batch-mixing.js';
 import { CONDITION_ENRICHMENT } from './condition-enrichment.js';
@@ -35,6 +35,7 @@ import { LABEL_PURITY_METHOD } from './label-purity.js';
 import { LAYOUT_QUALITY } from './layout-quality.js';
 import { LEIDEN } from './leiden.js';
 import { NEIGHBORS } from './neighbors.js';
+import { NORMALIZE_TOTAL } from './normalize-total.js';
 import { PAGA_METHOD } from './paga.js';
 import { PALANTIR_DIFFMAP } from './palantir-diffmap.js';
 import { PALANTIR } from './palantir.js';
@@ -50,7 +51,7 @@ import { UMAP } from './umap.js';
 export { METHOD_FAMILIES };
 
 /** Every method, in the order its family's row offers it. */
-export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, SCORE_GENES, SCORE_GENES_CELL_CYCLE, SCRUBLET, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT, INGEST]);
+export const METHODS = Object.freeze([QC_METRICS_METHOD, QC_FLAGS_METHOD, NORMALIZE_TOTAL, HIGHLY_VARIABLE_GENES, PCA, NEIGHBORS, UMAP, TSNE, DRAW_GRAPH, EMBEDDING_DENSITY_METHOD, DIFFMAP, PALANTIR_DIFFMAP, LEIDEN, DENDROGRAM_METHOD, LABEL_PROPAGATION, LABEL_AGREEMENT_METHOD, DPT, PAGA_METHOD, PALANTIR, GENE_TRENDS, SCORE_GENES, SCORE_GENES_CELL_CYCLE, SCRUBLET, LAYOUT_QUALITY, LABEL_PURITY_METHOD, BATCH_MIXING, CONDITION_ENRICHMENT, INGEST]);
 
 const BY_ID = new Map(METHODS.map(method => [method.id, method]));
 if (BY_ID.size !== METHODS.length) throw new TypeError('Two methods of METHODS have one id.');
@@ -181,6 +182,32 @@ for (const method of METHODS) {
       OWN_NAMES.get(maker.id).add(set.key_added);
     }
   }
+}
+
+/**
+ * The groups of cells a mounted result's numbers are of, by name: the
+ * fields its recipe read whose categories group the cells (each input kind
+ * says whether it does, `INPUT_KINDS` `groups`: a labeling, a root's field,
+ * terminal states' field), and the field or the page its cells were named by
+ * as its step asked them (the recipe keeps only their digest). What the data
+ * guard checks a result's numbers, its tables, its pictures and the fields it
+ * wrote against groups an agent shaped by naming cells
+ * (`agent/bridge/data-guard.js` `SHAPED_INPUTS`, `agent/data-scope.js`
+ * `createShapeTracker`).
+ *
+ * @param {{method: string, recipe: {inputs: Array<{role: string, key: string|null}>}, asked: {params?: Record<string, unknown>}|null}} result
+ * @returns {{fields: string[], pages: string[]}}
+ */
+export function resultGroups(result) {
+  const method = resultMethodOf(result.method);
+  // Each labeling of a list of labelings is read under its own instance role (`inputOfRole`).
+  const fields = result.recipe.inputs
+    .filter(each => { const input = inputOfRole(method, each.role); return input !== undefined && INPUT_KINDS[input.kind].groups; })
+    .map(each => each.key ?? null)
+    .filter(key => typeof key === 'string');
+  const { field, page } = cellsNamedBy(result.asked?.params?.cells);
+  if (field !== null && !fields.includes(field)) fields.push(field);
+  return { fields, pages: page === null ? [] : [page] };
 }
 
 /**

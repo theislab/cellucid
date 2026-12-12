@@ -18,7 +18,7 @@
 
 import { pathToFileURL } from 'node:url';
 
-import { referenceLanguage, referenceOf, referencePackage, resolvedParams } from '../../assets/js/app/compute/methods/define-method.js';
+import { inputOfRole, referenceLanguage, referenceOf, referencePackage, resolvedParams } from '../../assets/js/app/compute/methods/define-method.js';
 import { methodOf } from '../../assets/js/app/compute/methods/index.js';
 import { inputsRead } from '../../assets/js/app/compute/methods/lines.js';
 
@@ -42,7 +42,7 @@ const matrix = (slot = 'X', key = null) => ({ matrix: read(slot, key) });
 function step(method, asked, inputs, holds, before = []) {
   const declared = methodOf(method);
   const recipe = { inputs: Object.entries(inputs).map(([role, input]) => ({ role, ...input })) };
-  for (const { role } of recipe.inputs) if (!declared.inputs.some(input => input.role === role)) throw new TypeError(`Method '${method}' has no input '${role}'.`);
+  for (const { role } of recipe.inputs) if (inputOfRole(declared, role) === undefined) throw new TypeError(`Method '${method}' has no input '${role}'.`);
   const params = resolvedParams(declared, asked, null);
   const code = declared.code(params, inputsRead(recipe, id => RESULTS[id]));
   const reference = referenceOf(declared, params);
@@ -250,12 +250,12 @@ export const CHAINS = Object.freeze([
   },
   {
     id: 'cells mapped onto a reference', dataset: 'pancreas', needs: [], steps: [
-      step('ingest', { reference: 'pancreas reference', values: 'log1p', reference_values: 'log1p', target_sum: 10000, n_pcs: 30, labels: 'clusters', embedding: 'X_umap' },
-        { ...matrix(), labels: read('obs', 'clusters'), embedding: read('obsm', 'X_umap') },
+      step('ingest', { reference: 'pancreas reference', values: 'log1p', reference_values: 'log1p', target_sum: 10000, n_pcs: 30, labels: ['clusters'], embedding: 'X_umap' },
+        { ...matrix(), 'labels.0': read('obs', 'clusters'), embedding: read('obsm', 'X_umap') },
         '"clusters" in adata.obs and adata.obsm["X_umap"].shape == (adata.n_obs, 2)',
         ['adata_ref = adata[::2].copy()', 'adata = adata[1::2].copy()', 'del adata.obs["clusters"]', 'del adata.obsm["X_umap"]']),
-      step('ingest', { reference: 'pancreas reference', values: 'log1p', reference_values: 'log1p', target_sum: 10000, n_pcs: 20, labels: 'clusters', embedding: false, cells: SOME },
-        { ...matrix(), labels: read('obs', 'clusters') }, subset('"clusters" in adata.obs'),
+      step('ingest', { reference: 'pancreas reference', values: 'log1p', reference_values: 'log1p', target_sum: 10000, n_pcs: 20, labels: ['clusters'], embedding: false, cells: SOME },
+        { ...matrix(), 'labels.0': read('obs', 'clusters') }, subset('"clusters" in adata.obs'),
         // scanpy's ingest reads a reference's X_umap with the curve its UMAP recorded: one with neither places nothing.
         ['adata_ref = adata[::2].copy()', 'del adata_ref.obsm["X_umap"]']),
     ],
@@ -389,6 +389,16 @@ export const CHAINS = Object.freeze([
       flags({ per_sample: false, mt_percent: 8, cells: { field: 'sample', categories: ['a'] } }, {}, [], 'subset'),
       qc({ qc_vars: [], percent_top: [], matrix: 'layer:counts' }, matrix('layers', 'counts'), '"total_counts" in adata.obs'),
     ].map((each, at) => (at === 4 ? { ...each, before: ['adata.layers["counts"] = adata.X.copy()'] } : each)),
+  },
+  {
+    // scanpy normalizes the matrix it reads in place: the counts are kept in a layer first, which the second step reads.
+    id: 'size factors of counts, and of a layer of some of the cells without the highly expressed genes', dataset: 'pbmc', needs: [], steps: [
+      step('normalize-total', { target_sum: 10000 }, matrix(), 'np.isfinite(adata.obs["size_factor"]).all() and adata.obs["size_factor"].max() > 0',
+        ['adata.layers["counts"] = adata.X.copy()', samples]),
+      step('normalize-total', {
+        target_sum: 2471.5, exclude_highly_expressed: true, max_fraction: 0.1, key_added: 'sf_kept', matrix: 'layer:counts', cells: { field: 'sample', categories: ['a'] },
+      }, matrix('layers', 'counts'), '"sf_kept" in subset.obs and subset.n_obs < adata.n_obs and subset.obs["sf_kept"].max() > 0'),
+    ],
   },
   {
     id: 'QC of raw counts, the gene names in a column', dataset: 'pbmc', needs: [], steps: [

@@ -1237,8 +1237,7 @@ function returnFocusTarget(prevFocus, resolver) {
  * first closes the details dialog over it, and its render lifecycle
  * (`onClose`) retires before the dialog leaves the page, because its content
  * holds abortable field loads that must not observe a detached tree.
- * `tests/community-annotation-modal-shell-parity-contract.test.mjs` pins it on
- * the one dialog implementation.
+ * `community-annotation-cap-voting.spec.mjs` walks it.
  */
 function showModal({
   title,

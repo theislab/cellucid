@@ -47,6 +47,7 @@
 
 import { isPlainRecord } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { isTypedArray } from '../../../utils/large-arrays.js';
 
 
 const NATIVE_TYPED_ARRAYS = new Map([
@@ -70,10 +71,6 @@ const SPECIAL_NUMBERS = new Map([
   ['-Infinity', -Infinity],
   ['-0', -0]
 ]);
-
-function isTypedArray(value) {
-  return ArrayBuffer.isView(value) && !(value instanceof DataView);
-}
 
 function specialNumberName(value) {
   if (Number.isNaN(value)) return 'NaN';

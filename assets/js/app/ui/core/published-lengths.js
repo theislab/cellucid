@@ -12,7 +12,7 @@
  * compute its style again at each write: under `<body>`, the document. Nor
  * can a property that does not inherit be handed down by `inherit`: WebKit
  * computes a reader's `var()` from the property's initial value there
- * (both measured: 40_decisions_compute.md).
+ * (both measured: developer doc 40, the page's frames).
  *
  * A reader that joins the page after a length was published (the history
  * tour's bar, the camera path's transport and caption, the notification

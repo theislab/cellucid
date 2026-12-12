@@ -67,7 +67,7 @@ const layoutOf = (made, dim = 2) => elementOf(made, 'obsm', dim === 3 ? 'X_draw_
  * kept as.
  */
 function assertReferenceStart(name, latent, width) {
-  const start = runInline(LATENT_START, { params: { d: width, dim: 2 }, inputs: { latent } }).outputs.start;
+  const start = runInline(LATENT_START, { params: { d: width, dim: 2, least: 2 }, inputs: { latent } }).outputs.start;
   const theirs = embeddingArray(FORCEATLAS2_REFERENCE.datasets[name].start.values);
   let most = 0;
   let size = 0;
@@ -99,7 +99,7 @@ test('draw-graph: its recipe records the forces, θ, the tree and the start, and
   assert.throws(() => resolve({ maxiter: 0 }), /iterations is 0/);
   assert.throws(() => resolve({ scaling_ratio: 0 }), /scaling is 0/);
   assert.throws(() => resolve({ theta: -1 }), /theta is -1/);
-  // The forces scanpy fixes are options with scanpy's values; θ's default is this method's (developer doc 40).
+  // The forces scanpy fixes are options with scanpy's values; θ's default is this method's (developer doc 40, ForceAtlas2).
   assert.deepEqual([DEFAULTS.scaling_ratio, DEFAULTS.gravity, DEFAULTS.theta, DEFAULTS.maxiter], [2, 1, 0.7, 500]);
 });
 

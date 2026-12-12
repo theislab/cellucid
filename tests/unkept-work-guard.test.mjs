@@ -11,13 +11,13 @@
  *   anyway, Cancel), or, for an agent's opening, the agent's consent path;
  *   declined, the change ends as a cancellation. `beforeunload` asks only
  *   while work is unkept.
- * - Every path that replaces the dataset passes the one guard
- *   (`app/main.js`), the agent's openings ask with the kind
- *   `replaces-unkept`, and saving a whole session file counts as saved.
+ * - The agent's openings ask with the kind `replaces-unkept`. That every path
+ *   that replaces the dataset (None, another dataset, a synthetic run) asks,
+ *   that leaving the page asks, and that saving a whole session file counts
+ *   as saved, is walked in tests/browser/unkept-work-question.spec.mjs.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 
 import { createHistoryStore } from '../assets/js/app/history/autosave-store.js';
 import { createDatasetHistories, workStepsOf } from '../assets/js/app/history/dataset-history.js';
@@ -31,7 +31,6 @@ import { HEADER } from './helpers/history-records.mjs';
 import { setup } from './helpers/history-fixtures.mjs';
 import { memoryDatabase, recorder } from './helpers/memory-history-database.mjs';
 
-const source = file => readFileSync(new URL(`../assets/js/${file}`, import.meta.url), 'utf8');
 
 function memoryStorage() {
   const items = new Map();
@@ -183,25 +182,6 @@ test('the dispatcher asks an agent with the kind replaces-unkept, only for an ac
   // The person's own opening is asked in the page, not here.
   await dispatcher.dispatch('t.open', {});
   assert.equal(asked.length, 1);
-});
-
-test('every path that replaces the dataset passes the one guard; the page asks before it is left', () => {
-  const main = source('app/main.js');
-  // Every opening (sample, My datasets, file, link, server, catalog, session of another dataset,
-  // dataset.open) is a reload in place; None clears; the benchmark replaces it too.
-  const changes = source('app/dataset/reload.js');
-  assert.match(changes, /if \(!isStartupLoad && loadMethod !== DATA_LOAD_METHODS\.SUBSAMPLE\) \{\s*step\('Asking before the dataset shown is replaced'\);\s*await confirmDatasetReplacement\(reloadTransaction, \{ to: datasetName \}\);/);
-  assert.match(changes, /async function clearActiveDatasetInPlace\(reloadTransaction\) \{\s*requireDatasetChangeTransaction\(reloadTransaction\);\s*reloadTransaction\.assertCurrent\(\);\s*await confirmDatasetReplacement\(reloadTransaction, \{ closing: true \}\);/);
-  assert.match(source('app/ui/modules/benchmark/benchmark-controls.js'), /const syntheticTransaction = datasetReloadCoordinator\.begin\(\);\s*try \{\s*try \{\s*await confirmDatasetReplacement\(syntheticTransaction, \{\}\);/);
-  assert.match(main, /window\.addEventListener\('beforeunload', warnBeforeLeavingUnkeptWork\);/);
-  assert.match(main, /window\.removeEventListener\('beforeunload', warnBeforeLeavingUnkeptWork\);/);
-  const open = source('app/ui/modules/dataset-open-action.js');
-  assert.match(open, /setAgentReplacementAsk\(/);
-  assert.match(open, /await owner\.confirmReplacing\(text\);/);
-  assert.match(source('app/history/persistence-actions.js'), /if \(shared\.scope\.content === 'history'\) histories\.markSaved\(\);/);
-  assert.match(source('app/actions/dispatcher.js'), /kind: 'replaces-unkept'/);
-  // Kept by the person (Cancel here, or the opening's Cancel), a choice says no "newer selection".
-  assert.doesNotMatch(source('app/ui/modules/dataset-controls.js'), /A newer dataset selection is now active/);
 });
 
 test('a step that only arranged the page (layout alone) is no work to lose; any other step is', () => {

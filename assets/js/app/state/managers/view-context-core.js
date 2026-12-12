@@ -12,6 +12,7 @@ import { collectViewFilters } from './filter-manager.js';
 import { getFieldRegistry } from '../../utils/field-registry.js';
 import {
   markSnapshotPublishedColors,
+  publishInkColoring,
   transparencyEpoch,
 } from './per-cell-array-ownership.js';
 import { carryFieldCountMemos } from './field/summary.js';
@@ -753,6 +754,7 @@ export const viewContextCoreMethods = {
 
     context.colorsArray = attributes.colors;
     context.categoryTransparency = attributes.transparency;
+    publishInkColoring(this.viewer, viewId, attributes.colors);
     // A view kept from the focused one shares its current transparency, whose
     // shown cells computeGlobalVisibility already counted.
     const counted = this._filteredCountMemo;

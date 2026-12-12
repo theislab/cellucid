@@ -15,6 +15,8 @@ const load = programLoader(TOYS);
 parentPort.on('message', async ({ id, start, pass }) => {
   if (pass !== undefined) {
     deliverToMember(pass.run, pass.from, pass.message);
+    // A piece of an input is copied (or passed on) by now: the thread that passes pieces on counts it landed.
+    if (pass.message?.values !== undefined && (pass.message.feed !== undefined || pass.message.held !== undefined)) parentPort.postMessage({ landed: true });
     return;
   }
   try {

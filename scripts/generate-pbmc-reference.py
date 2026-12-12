@@ -210,7 +210,7 @@ def reference() -> dict:
     names = adata.var_names.tolist()
 
     metrics = PREPARE.qc_of(counts, names, [20])
-    flags = PREPARE.flags64(metrics.obs, None)
+    flags, _, nearest = PREPARE.flags64(metrics.obs, None)
     flagged = np.zeros(counts.shape[0], dtype=bool)
     flagged[flags["outlier"]] = True
     flagged[flags["mtOutlier"]] = True
@@ -223,7 +223,7 @@ def reference() -> dict:
     run = ad.AnnData(values[:, genes].astype(np.float64).toarray())
     sc.pp.pca(run, n_comps=COMPONENTS, svd_solver="arpack", random_state=0)
     # Exact neighbours (scikit-learn's): above 4,096 cells scanpy would take pynndescent's approximate ones, whose
-    # graph the pinned scipy cannot hand back to scanpy (a sparse array where scanpy reads a matrix).
+    # lists follow the search's draws, and the reference is of the nearest cells themselves.
     sc.pp.neighbors(run, n_neighbors=NEIGHBOURS, use_rep="X_pca", transformer="sklearn", random_state=0)
     graph = nx.from_scipy_sparse_array(run.obsp["connectivities"])
     labelings = []
@@ -253,7 +253,7 @@ def reference() -> dict:
             "mtOutlier": flags["mtOutlier"],
             "kept": int(kept.size),
             "thresholds": {metric: by_group["0"] for metric, by_group in flags["thresholds"].items()},
-            "nearest": flags["nearest"],
+            "nearest": nearest,
         },
         "genes": {"flavor": "deviance", "n": GENES, "minCells": MIN_CELLS, "positions": genes.tolist(),
                   "devianceFormChecked": deviance_form},

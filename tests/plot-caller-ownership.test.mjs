@@ -255,7 +255,7 @@ async function withFakeDOM(run) {
     createElement(tagName) {
       // A PNG is drawn from the plot's SVG on a canvas (`plotly-loader.js` `imageOf`).
       if (tagName === 'canvas') {
-        return { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,iVBORw0KGgo=' };
+        return { width: 0, height: 0, getContext: () => ({ drawImage() {} }), toBlob: done => done(new Blob([Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)], { type: 'image/png' })) };
       }
       return new FakeElement(tagName, document);
     },

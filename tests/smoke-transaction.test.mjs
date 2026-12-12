@@ -880,12 +880,10 @@ test('smoke never samples a float32 texture through filtering', async () => {
   // OES_texture_float_linear is absent on iOS; a LINEAR float32 texture is
   // incomplete there and reads as black. Every float32 texture smoke creates
   // is NEAREST and read with texelFetch.
-  const { NORMALIZE_FS, REDUCE_MAX_FS } = await import(
+  const { NORMALIZE_FS } = await import(
     '../assets/js/rendering/shaders/density-shaders.js'
   );
-  for (const source of [NORMALIZE_FS, REDUCE_MAX_FS]) {
-    assert.doesNotMatch(source, /(?<![A-Za-z])texture\s*\(/);
-  }
+  assert.doesNotMatch(NORMALIZE_FS, /(?<![A-Za-z])texture\s*\(/);
   // Every float32 texture a density build makes, the volume's atlas among them, filters NEAREST on both sides.
   const fake = smokeCapableGl();
   const { positions, options } = twoPoints();

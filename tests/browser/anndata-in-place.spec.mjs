@@ -31,7 +31,7 @@
  */
 import path from 'node:path';
 
-import { expect, test } from './helpers/test.mjs';
+import { closePageWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { DATASETS, SAMPLES, skipWithoutSample } from './helpers/datasets-host.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { openStarted } from './helpers/dataset-loading.mjs';
@@ -41,7 +41,8 @@ import { chooseCategoricalField, waitForPageAtRest, whenActionsDone } from './he
 import { act, move } from './helpers/computed.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { answerFolderPicker, chooseSave, openFolder, removeFolder, saveIntoFolder, writeFolder } from './helpers/private-folder.mjs';
+import { chooseSave, openFolder, saveIntoFolder } from './helpers/private-folder.mjs';
+import { answerFolderPicker, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
 
 skipWithoutSample(test, 'pancreas');
 
@@ -101,11 +102,15 @@ test.afterEach(async ({ page }) => {
   await removeFolder(page, FOLDER);
 });
 
-/** Pancreas opened from its folder in the private file system, with a category of its own renamed, a column pushed and cells highlighted. */
-async function openWithState(page) {
+/**
+ * Pancreas opened from its folder in the private file system, with a category of its own renamed, a column pushed and
+ * cells highlighted; `beforeOpen` runs once the folder is written, before it opens.
+ */
+async function openWithState(page, { beforeOpen = async () => {} } = {}) {
   await answerFolderPicker(page, FOLDER);
   await openStarted(page);
   await writeFolder(page, path.join(DATASETS, FOLDER), FOLDER);
+  await beforeOpen();
   await openFolder(page, { name: NAME, cells: CELLS });
   const clusters = await page.evaluate(async () => {
     const state = window._cellucidState;
@@ -135,19 +140,20 @@ test('a save into the folder: asked where and what it does, leave to write in th
   const where = await chooseSave(page);
   await expect(where.getByRole('radio', { name: `Into the folder ${FOLDER}` })).toBeChecked();
   await expect(where.getByRole('radio', { name: 'As a new file (.zarr.zip)' })).toBeEnabled();
-  await expect(where.locator('.save-anndata-choice-line').first()).toHaveText('Adds to it; nothing it holds is rewritten.');
+  await expect(where.locator('.save-anndata-choice-line').first()).toHaveAttribute('data-state', 'offered');
   await picture(page, where, testInfo, 'where-chromium');
   await where.getByRole('button', { name: 'Save', exact: true }).click();
 
   // What it does: one line a group, the names behind a click; nothing asked of the browser yet.
   const question = page.locator('dialog.save-anndata-dialog[open]');
   await expect(question.locator('.confirm-dialog-title')).toHaveText(`Save into ${FOLDER}?`);
-  const adds = question.locator('.save-anndata-group', { hasText: /^Adds \d+/ });
+  const adds = question.locator('.save-anndata-group[data-group="adds"]');
   await expect(adds).toHaveCount(1);
   await adds.locator('summary').click();
   await expect(adds.getByRole('listitem').filter({ hasText: 'obs/pushed_score' })).toHaveCount(1);
   await expect(adds.getByRole('listitem').filter({ hasText: `obs/${PICKED}` })).toHaveCount(1);
-  const copyOnly = question.locator('.save-anndata-group', { hasText: 'Left to a copy: 1' });
+  const copyOnly = question.locator('.save-anndata-group[data-group="copy-only"]');
+  await expect(copyOnly).toHaveCount(1);
   await copyOnly.locator('summary').click();
   await expect(copyOnly.getByRole('listitem')).toHaveText([`renaming ${clusters[0]} to Renamed here in clusters`]);
   await picture(page, question, testInfo, 'into-folder-chromium');
@@ -186,6 +192,73 @@ test('a save into the folder: asked where and what it does, leave to write in th
   expect(reopened).toEqual({ source: 'local-user', columns: written.order, interrupted: false });
 });
 
+test('told what only a copy saves, the person takes the copy instead: its file dialog opens in that click, the folder untouched', async ({ page, browserName }, testInfo) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium writes into a folder of this computer: elsewhere the copy is the one choice');
+  test.setTimeout(240_000);
+  await openWithState(page);
+  // The browser's save dialog answered with a file of the private file system, recording whether the click let it open.
+  await page.evaluate(() => {
+    window.__copyAsked = [];
+    window.showSaveFilePicker = async ({ suggestedName }) => {
+      window.__copyAsked.push({ name: suggestedName, inClick: navigator.userActivation.isActive });
+      return (await navigator.storage.getDirectory()).getFileHandle(suggestedName, { create: true });
+    };
+  });
+  await (await chooseSave(page)).getByRole('button', { name: 'Save', exact: true }).click();
+  const question = page.locator('dialog.save-anndata-dialog[open]');
+  await expect(question.locator('.save-anndata-group[data-group="copy-only"]').getByRole('listitem', { includeHidden: true })).toHaveCount(1);
+  const instead = question.getByRole('button', { name: 'Save a copy instead' });
+  await expect(instead).toBeVisible();
+  await picture(page, question, testInfo, 'copy-instead-chromium');
+  try {
+    await instead.click();
+    await expect(page.locator('.notification', { hasText: /Saved .*\.zarr\.zip/ })).toHaveCount(1, { timeout: 60_000 });
+    expect(await page.evaluate(() => window.__copyAsked)).toEqual([{ name: `${NAME} with this state.zarr.zip`, inClick: true }]);
+    expect(await page.evaluate(() => window.__folderAsked)).toEqual([]);
+    const folder = await readFolder(page);
+    expect({ pushed: folder.pushed, picked: folder.picked, inPlace: folder.inPlace, journal: folder.journal }).toEqual({ pushed: null, picked: null, inPlace: null, journal: false });
+  } finally {
+    await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      for await (const [name] of root.entries()) if (name.endsWith('.zarr.zip')) await root.removeEntry(name);
+    });
+  }
+});
+
+test('a save an earlier one left, over a folder changed since, cannot be finished: the person removes its record and saves into the folder as it is', async ({ page, browserName }, testInfo) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium writes into a folder of this computer');
+  test.setTimeout(240_000);
+  // The record of a save cut short while it wrote, whose obs column list the folder no longer has.
+  await openWithState(page, {
+    beforeOpen: () => page.evaluate(async folder => {
+      const handle = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
+      const writable = await (await handle.getFileHandle('.cellucid-in-place.json', { create: true })).createWritable();
+      await writable.write(JSON.stringify({
+        cellucid: 'cellucid-in-place', version: 1, token: 't', zarr_format: 2, consolidated: true, stage: 'write',
+        add: [], hide: [], listed: {}, frames: { obs: { order: ['gone'], hidden: ['gone'], shown: ['gone'] } }, rewrites: [], documents: null, records: null,
+      }));
+      await writable.close();
+    }, FOLDER),
+  });
+  const where = await chooseSave(page);
+  await expect(where.locator('.save-anndata-choice-line').first()).toHaveAttribute('data-state', 'interrupted');
+  await where.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.locator('dialog.save-anndata-dialog[open]').getByRole('button', { name: 'Save into the folder' }).click();
+  const refused = page.locator('.notification[data-reason="INTERRUPTED_CHANGED"]');
+  await expect(refused).toHaveCount(1, { timeout: 60_000 });
+  const remove = refused.getByRole('button', { name: 'Remove the record' });
+  await expect(remove).toBeVisible();
+  await picture(page, refused, testInfo, 'remove-record-chromium');
+  expect((await readFolder(page)).journal).toBe(true);
+  await remove.click();
+  await expect(page.locator('.notification[data-reason="record-removed"]')).toHaveCount(1);
+  expect((await readFolder(page)).journal).toBe(false);
+  // The folder no longer says a save into it was cut short, and a save writes into it as it is.
+  await saveIntoFolder(page, FOLDER);
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 2 added/ })).toHaveCount(1, { timeout: 60_000 });
+  expect((await readFolder(page)).order.slice(-2)).toEqual(['pushed_score', PICKED]);
+});
+
 test('a save into the folder writes into the folder this tab opened, though another tab opened a copy of it since', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Only Chromium writes into a folder of this computer');
   test.setTimeout(240_000);
@@ -205,7 +278,7 @@ test('a save into the folder writes into the folder this tab opened, though anot
       return (await keptLocalFile(getDataSourceManager().getCurrentDatasetId()))?.name ?? null;
     })).toBe(COPY);
   } finally {
-    await other.close();
+    await closePageWithApplicationRetirement(other);
   }
   try {
     // This tab's save asks about, and writes into, the folder this tab read.
@@ -231,10 +304,10 @@ test('a second save into the folder replaces only what the first wrote', async (
   await takeSteps(page, [['field.push', pushedScore(2), { origin: 'host', host: 'python' }]]);
   await saveIntoFolder(page, FOLDER, {
     inspect: async question => {
-      const replaces = question.locator('.save-anndata-group', { hasText: 'Replaces 1 an earlier save into it wrote' });
+      const replaces = question.locator('.save-anndata-group[data-group="replaces"]');
       await replaces.locator('summary').click();
       await expect(replaces.getByRole('listitem')).toHaveText(['obs/pushed_score']);
-      await expect(question.locator('.save-anndata-group', { hasText: /^Adds/ })).toHaveCount(0);
+      await expect(question.locator('.save-anndata-group[data-group="adds"]')).toHaveCount(0);
     },
   });
   await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: 1 replaced/ })).toHaveCount(1, { timeout: 60_000 });

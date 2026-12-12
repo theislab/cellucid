@@ -12,6 +12,7 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
+import { basisName } from '../../../data/data-mapping.js';
 import { countNoun, formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { KEPT_NEIGHBORS, TSNE_KERNEL, divergenceIterations, perplexityNeighbors } from '../kernels/tsne.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
@@ -20,9 +21,6 @@ import { SEED_OPTION } from './shared.js';
 
 /** The name of a result when none is given: scanpy's, which the data mapping ranks as an embedding. */
 const USUAL_NAME = 'X_tsne';
-
-/** The prefix scanpy gives the usual embedding's key and leaves off its `uns` record's (`X_tsne`, `tsne`). */
-const EMBEDDING_PREFIX = 'X_';
 
 /**
  * The name of the neighbors a t-SNE makes first and reads: not `tsne`,
@@ -65,7 +63,7 @@ export const TSNE = defineMethod({
     },
     {
       key: 'learning_rate', kind: 'number', above: 0, nullable: true, label: 'Learning rate', default: null, advanced: true, scanpy: 'learning_rate',
-      defaultText: 'The cells over the exaggeration, in each phase',
+      defaultText: 'Cells ÷ exaggeration',
       help: 'How far each iteration moves the cells. Left to Automatic, the number of cells over the exaggeration in force: the cells over 12 in the early iterations, then the cells, so a large dataset converges in the same iterations as a small one.',
     },
     {
@@ -111,7 +109,7 @@ export const TSNE = defineMethod({
     form: 'named',
     base: () => USUAL_NAME,
     // scanpy's keys: a name the person gave is the key of both; the usual name's record leaves the prefix off.
-    keys: (base, given) => ({ embedding: base, tsne: given || !base.startsWith(EMBEDDING_PREFIX) ? base : base.slice(EMBEDDING_PREFIX.length) }),
+    keys: (base, given) => ({ embedding: base, tsne: given ? base : basisName(base) }),
   },
   kernel: TSNE_KERNEL,
   refusals: {
@@ -119,6 +117,7 @@ export const TSNE = defineMethod({
     'no-neighbors-read': ({ perplexity }) => `t-SNE reads three times the perplexity in neighbors, rounded down, and at ${formatSignificant(Number(perplexity))} that is none: give a perplexity of a third or more.`,
     'too-few-cells': ({ cells }) => `t-SNE needs at least two cells to hold apart, and there ${countNoun(cells, 'is', 'are')} ${formatCountOf(cells, 'cell')}.`,
     'latent-too-narrow': ({ columns, dimensions }) => `t-SNE starts from the first ${dimensions} principal components of the latent space its neighbors are made from, and it has ${formatCountOf(columns, 'column')}: read a latent space of at least ${formatCountOf(dimensions, 'column')} (Latent space, Columns used).`,
+    'latent-rank': ({ columns, rank, dimensions }) => `t-SNE starts from the first ${dimensions} principal components of the latent space its neighbors are made from, and its cells spread along ${rank === 0 ? 'none' : formatCountOf(rank, 'direction')} of its ${formatCountOf(columns, 'column')} (its rank): the layout would stay flat. Read a latent space its cells spread along at least ${formatCountOf(dimensions, 'direction')} of (Latent space).`,
     'tsne-grid': ({ boxes, boxesMost }) => `The layout grew past the grid laid out for it (${boxes} boxes an axis, room for ${boxesMost}) even when made again with more room: run it again.`,
   },
   recorded: {

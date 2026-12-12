@@ -92,6 +92,32 @@ test.describe('agent chat: history actions that show another tracker', () => {
       expect(resultJson(after.text)).toMatchObject({ saved, name: 'Scored', dataset_opened: false, already_shown: false });
       // The saved state's own coloring is shown again.
       expect(after.field).toBe('score');
+
+      // Its Stop reaches the history's restore through the page's opening of it: stopped there, it ends at once.
+      const stopped = await page.evaluate(async saved => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        const { cancelled } = await import('/assets/js/utils/abort.js');
+        const histories = window._cellucidHistories;
+        const load = histories.loadSaved;
+        let given;
+        histories.loadSaved = (_source, options) => {
+          given = options?.signal ?? null;
+          if (given === null) return Promise.reject(new Error('the restore is given no signal'));
+          return new Promise((_resolve, reject) => given.addEventListener('abort', () => reject(given.reason), { once: true }));
+        };
+        try {
+          const stop = new AbortController();
+          const opening = getActions().dispatch('history.saved.open', { saved }, { signal: stop.signal }).then(() => 'opened', error => error.name);
+          let ended = false;
+          void opening.then(() => { ended = true; });
+          while (given === undefined && !ended) await new Promise(resolve => setTimeout(resolve, 0));
+          stop.abort(cancelled('user', 'The person stopped Claude.'));
+          return { given: given instanceof AbortSignal, ended: await opening };
+        } finally {
+          histories.loadSaved = load;
+        }
+      }, saved);
+      expect(stopped).toEqual({ given: true, ended: 'AbortError' });
       expect(errors).toEqual([]);
     });
   });

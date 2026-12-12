@@ -17,8 +17,12 @@ import { createGeneSignatureUI } from './gene-signature-ui.js';
 import { createGenesPanelUI } from './genes-panel-ui.js';
 import { createQuickInsights } from './quick-insights-ui.js';
 
-/** Mode id → `(options) => UI` (`options.container` is where it draws). */
-export const ANALYSIS_FACTORIES = new Map([
+/**
+ * @typedef {(options: object) => object} AnalysisFactory - Makes an analysis's UI; `options.container` is where it draws
+ */
+
+/** Mode id → its UI's factory. */
+export const ANALYSIS_FACTORIES = new Map(/** @type {Array<[string, AnalysisFactory]>} */ ([
   ['genesPanel', createGenesPanelUI],
   ['differential', createDEAnalysisUI],
   ['dotplot', createDotplotUI],
@@ -27,7 +31,7 @@ export const ANALYSIS_FACTORIES = new Map([
   ['simple', createQuickInsights],
   ['detailed', createDetailedAnalysisUI],
   ['correlation', createCorrelationAnalysisUI],
-]);
+]));
 
 /**
  * The factory of an analysis. An analysis the registry lists and nothing
@@ -35,7 +39,7 @@ export const ANALYSIS_FACTORIES = new Map([
  * on nothing.
  *
  * @param {{id: string, title: string}} mode - An `ANALYSIS_MODES` entry.
- * @returns {(options: object) => object}
+ * @returns {AnalysisFactory}
  */
 export function analysisFactoryOf(mode) {
   const factory = ANALYSIS_FACTORIES.get(mode.id);

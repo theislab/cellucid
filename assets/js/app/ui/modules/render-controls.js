@@ -2,9 +2,9 @@
  * @fileoverview Rendering + volumetric smoke controls.
  *
  * Wires visualization controls (background, point size, lighting, fog, size
- * attenuation), the renderer controls (shader quality, adaptive LOD, forced LOD
- * level, frustum culling, antialiasing) and smoke controls
- * (grid/quality/density/etc) to the Viewer.
+ * attenuation), the renderer controls (shader quality and the density ink's
+ * strength and mix, adaptive LOD, forced LOD level, frustum culling,
+ * antialiasing) and smoke controls (grid/quality/density/etc) to the Viewer.
  *
  * Antialiasing is the one control here that publishes to two places: to the
  * viewer, like its neighbors, and to `localStorage`, because the preference
@@ -30,7 +30,7 @@
 import { lodLadder } from '../../../rendering/high-perf/draw-order.js';
 import { parseFiniteNumberInRange } from '../../utils/number-utils.js';
 import { notices } from '../../../utils/notices.js';
-import { formatDecimal } from '../components/display-format.js';
+import { formatDecimal, formatMultiplier } from '../components/display-format.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import {
   antialiasingInForce,
@@ -44,9 +44,11 @@ import {
 } from '../../../rendering/smoke-cloud/smoke-density-contract.js';
 import { reportSmokeUnavailable } from '../../utils/smoke-availability.js';
 import {
+  SHADER_QUALITY_TRAITS,
   describeShaderQualities,
   isShaderQuality,
 } from '../../../rendering/shader-quality.js';
+import { requireInkMix } from '../../../rendering/ink/ink-coloring.js';
 import {
   smokeAbsorptionScale,
   smokeDensityScale,
@@ -96,6 +98,7 @@ const RANGE_CONTROLS = Object.freeze([
   ['lightingInput', 'Lighting strength', '1'],
   ['fogInput', 'Fog density', '1'],
   ['sizeAttenuationInput', 'Perspective size scaling', '1'],
+  ['hpInkStrengthInput', 'Ink strength', '1'],
   ['smokeGridInput', 'Smoke grid density', '1'],
   ['smokeStepsInput', 'Smoke ray quality', '1'],
   ['smokeDensityInput', 'Smoke density', '1'],
@@ -115,6 +118,7 @@ const DISPLAY_CONTROLS = Object.freeze([
   'lightingDisplay',
   'fogDisplay',
   'sizeAttenuationDisplay',
+  'hpInkStrengthDisplay',
   'smokeGridDisplay',
   'smokeStepsDisplay',
   'smokeDensityDisplay',
@@ -142,6 +146,10 @@ const VIEWER_METHODS = Object.freeze([
   'getSmokeSupport',
   'hasSnapshots',
   'setShaderQuality',
+  'setInkStrength',
+  'setInkMix',
+  'getInkColoring',
+  'getFocusedViewId',
   'setAdaptiveLOD',
   'setForceLOD',
   'getLODLevelCount',
@@ -164,6 +172,16 @@ const VIEWER_METHODS = Object.freeze([
  * whenever the slider is shown or touched (`syncForcedLodRange`).
  */
 const FORCED_LOD_MINIMUM = -1;
+
+/**
+ * The density ink's strength at a slider position (0–100): ×0.25 to ×4 on a
+ * logarithmic scale, ×1 (the typical cell at the look's typical ink) in the
+ * middle, doubling every quarter of the track, so equal movements make
+ * equally noticeable changes in either direction.
+ */
+function inkStrengthAt(position) {
+  return 2 ** ((position - 50) / 25);
+}
 
 function assertMethod(owner, method, label) {
   if (typeof owner[method] !== 'function') {
@@ -365,11 +383,18 @@ function assertSmokeGridSize(value) {
  * @param {HTMLElement|null} options.dom.cloudResolutionDisplay
  * @param {HTMLInputElement|null} options.dom.noiseResolutionInput
  * @param {HTMLElement|null} options.dom.noiseResolutionDisplay
+ * @param {HTMLElement|null} options.dom.inkControls
+ * @param {HTMLInputElement|null} options.dom.hpInkStrengthInput
+ * @param {HTMLElement|null} options.dom.hpInkStrengthDisplay
+ * @param {HTMLElement|null} options.dom.inkMixRow
+ * @param {HTMLSelectElement|null} options.dom.hpInkMixSelect
  * @param {{ rebuildSmokeDensity: (gridSize: number) => void }} options.smoke
+ * @param {{ on: Function, off: Function }} options.state - says when the
+ *   focused view's coloring may have changed (`visibility:changed`)
  */
 export function initRenderControls(options) {
-  requireExactObjectKeys(options, ['viewer', 'dom', 'smoke'], 'Render controls initialization');
-  const { viewer, dom, smoke } = options;
+  requireExactObjectKeys(options, ['viewer', 'dom', 'smoke', 'state'], 'Render controls initialization');
+  const { viewer, dom, smoke, state } = options;
   if (viewer === null || typeof viewer !== 'object' || Array.isArray(viewer)) {
     throw new TypeError('Render controls require one current viewer object.');
   }
@@ -378,6 +403,11 @@ export function initRenderControls(options) {
   }
   requireExactObjectKeys(smoke, ['rebuildSmokeDensity'], 'Render controls smoke owner');
   assertMethod(smoke, 'rebuildSmokeDensity', 'Render controls smoke owner');
+  if (state === null || typeof state !== 'object') {
+    throw new TypeError('Render controls require the data state.');
+  }
+  assertMethod(state, 'on', 'Render controls state');
+  assertMethod(state, 'off', 'Render controls state');
   if (dom === null || typeof dom !== 'object' || Array.isArray(dom)) {
     throw new TypeError('Render controls require one current DOM inventory.');
   }
@@ -426,6 +456,11 @@ export function initRenderControls(options) {
     noiseResolutionInput,
     noiseResolutionDisplay,
     hpShaderQualitySelect,
+    inkControls,
+    hpInkStrengthInput,
+    hpInkStrengthDisplay,
+    inkMixRow,
+    hpInkMixSelect,
     hpLodEnabledCheckbox,
     hpLodForceInput,
     hpLodForceContainer,
@@ -446,6 +481,10 @@ export function initRenderControls(options) {
   assertContainer(smokeControls, 'Smoke controls');
   assertEventControl(hpShaderQualitySelect, 'Shader quality selector');
   assertShaderQuality(hpShaderQualitySelect.value);
+  assertHideableElement(inkControls, 'Density ink controls');
+  assertHideableElement(inkMixRow, 'Density ink mix row');
+  assertEventControl(hpInkMixSelect, 'Density ink mix selector');
+  requireInkMix(hpInkMixSelect.value);
   assertToggleControl(hpLodEnabledCheckbox, 'Adaptive LOD toggle');
   assertToggleControl(hpFrustumCullingCheckbox, 'Frustum culling toggle');
   assertToggleControl(hpAntialiasCheckbox, 'Antialiasing toggle');
@@ -1082,7 +1121,54 @@ export function initRenderControls(options) {
       hpShaderQualitySelect.value = previousQuality;
       reportRendererControlFailure('Shader quality', error);
     }
+    syncInkControls();
   });
+
+  // ---------------------------------------------------------------------------
+  // Density ink: its strength and its mix
+  //
+  // Both are the viewer's settings whatever the look (a session restores them
+  // in any order with the quality), shown only while the look is density ink.
+  // The mix means something only for a continuous field: the row shows while
+  // the focused view's cells are colored by one (`getInkColoring`), and a
+  // categorical field always mixes its colors. That coloring changes when a
+  // field is activated or another view is focused, every one of which the
+  // state says as `visibility:changed`, after publishing the view's colors
+  // and its coloring to the viewer.
+  //
+  // The rows ship hidden and are not in the deferred list
+  // (`deferred-control-readiness.js`): they show only once the quality select
+  // (itself deferred) has been wired and set to the look.
+  // ---------------------------------------------------------------------------
+
+  function syncInkControls() {
+    const inkShown = SHADER_QUALITY_TRAITS[acceptedShaderQuality].ink;
+    inkControls.hidden = !inkShown;
+    inkMixRow.hidden = !inkShown
+      || viewer.getInkColoring(viewer.getFocusedViewId()).field !== 'continuous';
+  }
+
+  const readInkStrength = defineControlReadout(
+    hpInkStrengthInput,
+    value => formatMultiplier(inkStrengthAt(Number(value)), 2)
+  );
+
+  function updateInkStrength() {
+    const position = readExactRange(hpInkStrengthInput, 'Ink strength', '1');
+    viewer.setInkStrength(inkStrengthAt(position));
+    hpInkStrengthDisplay.textContent = readInkStrength(String(position));
+  }
+
+  function updateInkMix() {
+    viewer.setInkMix(requireInkMix(hpInkMixSelect.value));
+  }
+
+  listen(hpInkStrengthInput, 'input', updateInkStrength);
+  listen(hpInkMixSelect, 'change', updateInkMix);
+  state.on('visibility:changed', syncInkControls);
+  updateInkStrength();
+  updateInkMix();
+  syncInkControls();
 
   listen(hpFrustumCullingCheckbox, 'change', event => {
     noteOwnPerformanceChoice(event);
@@ -1546,6 +1632,7 @@ export function initRenderControls(options) {
       destroyed = true;
       renderModeChangeHandler = null;
       domLifecycle.abort();
+      state.off('visibility:changed', syncInkControls);
       stopFollowingFrameCost();
       stopFollowingCallerPerformance();
       stopWaiting();

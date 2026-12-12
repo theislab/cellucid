@@ -1,16 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 
 import {
   createLatestDatasetReloadCoordinator
 } from '../assets/js/app/dataset-reload-outcome.js';
+import { initDatasetControls, NONE_DATASET_VALUE } from '../assets/js/app/ui/modules/dataset-controls.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
-
-const moduleUrl = new URL(
-  '../assets/js/app/ui/modules/dataset-controls.js',
-  import.meta.url
-);
 
 class FakeClassList {
   constructor() {
@@ -544,7 +539,6 @@ test('dataset teardown drains a rejected reload without publishing stale UI', as
   harness.manager.activeMetadata = current;
 
   const reload = createDeferred();
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -587,7 +581,6 @@ test('dataset teardown drains a rejected reload without publishing stale UI', as
 });
 
 test('dataset controls require their exact top-level contract', async () => {
-  const { initDatasetControls } = await import(moduleUrl);
   assert.throws(
     () => initDatasetControls({}),
     /must contain exactly: callbacks, clearDataset, dataSourceManager, datasetCard, datasetChanges, dom, reloadDataset/
@@ -608,7 +601,6 @@ test('catalog keeps None explicit and distinguishes equal ids across sources', a
     { sourceType: 'remote', datasets: [second, secondOther], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls, NONE_DATASET_VALUE } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -638,7 +630,6 @@ test('catalog keeps None explicit and distinguishes equal ids across sources', a
 test('an empty catalog publishes the exact ready outcome and leaves None usable', async t => {
   const harness = makeHarness([]);
   t.after(harness.browser.restore);
-  const { initDatasetControls, NONE_DATASET_VALUE } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -687,7 +678,6 @@ test('an older catalog request publishes superseded without disturbing the newer
   harness.manager.getAllDatasets = () => new Promise(resolve => {
     pendingCatalogs.push(resolve);
   });
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -726,7 +716,6 @@ test('an older catalog request publishes superseded without disturbing the newer
 test('catalog failure remains visible and disables ambiguous selection', async t => {
   const harness = makeHarness(new Error('catalog offline'));
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -765,7 +754,6 @@ test('catalog publication replaces an in-flight exact dataset event atomically',
   harness.manager.getAllDatasets = () => new Promise(resolve => {
     resolveCatalog = resolve;
   });
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -803,7 +791,6 @@ test('selection reloads in place and None clears every exact runtime owner', asy
     { sourceType: 'local-demo', datasets: [metadata], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls, NONE_DATASET_VALUE } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -879,7 +866,6 @@ test('a superseded None selection remains owned by the newer dataset intent', as
     const superseded = cancelled('superseded',
     'A newer selection owns dataset publication.'
   );
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -927,7 +913,6 @@ test('an older DOM selection settlement cannot mutate a newer pending selection'
     pending.set(selection.datasetId, { request, selection });
     return request.promise;
   };
-    const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -998,7 +983,6 @@ test('selecting the committed dataset retires an older pending DOM intent', asyn
   harness.manager.activeSourceType = 'local-demo';
   harness.manager.activeMetadata = current;
   const pending = createDeferred();
-    const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1047,7 +1031,6 @@ test('DOM switch failure rolls back selection and preserves terminal error styli
     { sourceType: 'local-demo', datasets: [metadata], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls, NONE_DATASET_VALUE } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1087,7 +1070,6 @@ test('DOM None and malformed failures preserve rollback error styling', async t 
   harness.manager.activeDatasetId = metadata.id;
   harness.manager.activeSourceType = 'local-demo';
   harness.manager.activeMetadata = metadata;
-  const { initDatasetControls, NONE_DATASET_VALUE } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1137,7 +1119,6 @@ test('terminal switch and malformed event failures are not guessed or hidden', a
     { sourceType: 'local-demo', datasets: [metadata], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1205,7 +1186,6 @@ test('a failed source is named next to the selector while healthy sources still 
     }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1251,7 +1231,6 @@ test('an unavailable source is never announced as a failure', async t => {
     { sourceType: 'local-demo', datasets: [metadata], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1291,8 +1270,6 @@ test('the notice retry clears the cached failure and reports its outcome', async
       pendingCatalog = resolve;
     });
   };
-
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1358,7 +1335,6 @@ test('a retry that fails again says so instead of settling silently', async t =>
   ];
   const harness = makeHarness(failedCatalog);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1400,7 +1376,6 @@ test('a retry that fails again says so instead of settling silently', async t =>
 test('a total catalog failure offers the retry instead of a page reload', async t => {
   const harness = makeHarness(new Error('catalog offline'));
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1448,7 +1423,6 @@ test('destroy retires the notice so no dead retry stays on screen', async t => {
     }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1480,7 +1454,6 @@ test('the catalog contract rejects a source record that reports both datasets an
     }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1517,7 +1490,6 @@ test('a choice overtaken by a change made outside the controls puts the select b
   
   const reload = createDeferred();
   const reloadTransactions = [];
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1585,7 +1557,6 @@ test('the sample catalog lists its entries while the startup dataset opens and m
       : {})
   });
   const opening = createDeferred();
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1665,7 +1636,6 @@ test('a listing that settles after a failed switch keeps the switch\'s notice', 
         }
       : {})
   });
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1729,7 +1699,6 @@ test('while a link holds the dataset, the samples are listed by their entries an
         }
       : {})
   });
-  const { initDatasetControls } = await import(moduleUrl);
   const controls = initDatasetControls({
     dom: harness.dom,
     datasetCard: harness.card,
@@ -1786,7 +1755,6 @@ test('a dataset is named by the name the Dataset box shows for it, never by its 
       getType: () => type,
       getAnnDataSource: () => ({ reopenCells: async () => ({}) }),
     });
-    const { initDatasetControls } = await import(moduleUrl);
     const controls = initDatasetControls({
       dom: harness.dom,
       datasetCard: harness.card,
@@ -1828,7 +1796,6 @@ test('a dataset no listing named yet is "the dataset", never its id', async t =>
   const id = `url:${encodeURIComponent('https://host.test/data/atlas.zarr.zip')}`;
   const harness = makeHarness([]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const reloads = [];
   const controls = initDatasetControls({
     dom: harness.dom,
@@ -1864,7 +1831,6 @@ test('a change the person stops while it is the newest puts the Dataset box and 
     { sourceType: 'local-demo', datasets: [shown, other], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   let keep = false;
   const controls = initDatasetControls({
     dom: harness.dom,
@@ -1910,7 +1876,6 @@ test('while a choice opens, a late write of the dataset it replaces leaves the D
     { sourceType: 'local-demo', datasets: [current, target, broken], error: null }
   ]);
   t.after(harness.browser.restore);
-  const { initDatasetControls } = await import(moduleUrl);
   const reloads = new Map([['target', createDeferred()], ['broken', createDeferred()]]);
   const controls = initDatasetControls({
     dom: harness.dom,

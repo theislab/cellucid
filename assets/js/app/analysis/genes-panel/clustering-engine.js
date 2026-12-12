@@ -264,7 +264,7 @@ export class ClusteringEngine {
    * distance blocks on every worker, then the merges in one.
    *
    * @param {import('../operations/compute-manager.js').ComputeManager} computeManager
-   * @param {Float32Array} values - Items × features, finite
+   * @param {Float32Array|Float64Array} values - Items × features, finite
    * @param {number} nItems - At least 2
    * @param {number} nFeatures
    * @param {string} metric

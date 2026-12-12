@@ -20,7 +20,9 @@
  *   unused gene holds, `with` names an array of the cells, a form is written
  *   in its own encodings, only an `uns` element follows a labeling), every
  *   form a slot takes is some structure's, and the document the packages
- *   read (schema 3) writes each structure's form and its slot's axis.
+ *   read (schema 4) writes each structure's form and its slot's axis, and
+ *   scanpy's records that name a column (`groupings`), the one rule of what
+ *   follows a renamed column.
  *
  * Without it the store, the mount, the copy and the two packages would each
  * keep a slot list of their own, and a slot added in one would be written
@@ -33,7 +35,8 @@ import {
   ELEMENT_FORMS, ELEMENT_SLOTS, ELEMENT_SLOT_NAMES, elementGroupPath, elementPath, formOf, geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixPath, matrixRef,
   matrixValue, ownRef, perCell, presentedRef, slotOf, slotOnGeneAxis, varAxisOf,
 } from '../assets/js/data/anndata/element-slots.js';
-import { STRUCTURES, STRUCTURE_SLOTS, checkStructure, structuresDocument, structuresJson } from '../assets/js/app/compute/structures.js';
+import { STRUCTURES, STRUCTURE_SLOTS, checkStructure, structuresDocument } from '../assets/js/app/compute/structures.js';
+import { CONSUMERS, GROUPINGS, STRUCTURE_HOMES, groupingOf, movedGroupingKey, renamedGrouping } from '../assets/js/data/anndata/structure-homes.js';
 
 test('each slot says where its elements are, the form they take, the axis of their rows and whether a modality holds its own', () => {
   assert.deepEqual(ELEMENT_SLOT_NAMES, ['obs', 'var', 'raw.var', 'obsm', 'varm', 'raw.varm', 'obsp', 'uns']);
@@ -211,19 +214,23 @@ test('every structure keeps the table\'s rules, and a structure that breaks one 
   };
   assert.equal(checkStructure('varm.loadings', { ...base, slot: 'varm', unused: 'zero', with: 'obsm.latent' }, table).with, 'obsm.latent');
   assert.equal(checkStructure('var.means', base, table).with, null);
-  // A form is the slot's first unless the structure names another; with, follows and parts are null unless said.
-  assert.deepEqual({ ...checkStructure('var.means', base, table) }, { ...base, form: 'column', with: null, follows: null, parts: null });
-  assert.deepEqual({ ...checkStructure('var.means', { ...base, form: null, with: null, follows: null, parts: null }, table) }, { ...base, form: 'column', with: null, follows: null, parts: null });
+  // A form is the slot's first unless the structure names another; with, follows, parts and record are null unless said.
+  const unsaid = { with: null, follows: null, parts: null, record: null };
+  assert.deepEqual({ ...checkStructure('var.means', base, table) }, { ...base, form: 'column', ...unsaid });
+  assert.deepEqual({ ...checkStructure('var.means', { ...base, form: null, ...unsaid }, table) }, { ...base, form: 'column', ...unsaid });
   const uns = { slot: 'uns', outside: null, unused: null, lands: null };
   assert.equal(checkStructure('uns.cell', { ...uns, form: 'cell', encoding: 'numeric-scalar' }, table).form, 'cell');
   assert.equal(checkStructure('uns.sizes', { ...uns, encoding: 'array', follows: 'labeling' }, table).follows, 'labeling');
   assert.equal(checkStructure('varm.table', { ...base, slot: 'varm', form: 'frame', encoding: 'dataframe', unused: 'nan' }, table).form, 'frame');
   assert.equal(checkStructure('uns.values', { ...uns, encoding: 'array', with: 'obsm.latent' }, table).with, 'obsm.latent');
-  // Read as parts: a record of uns, its arrays from itself and each cell's group from the labeling it follows.
-  const groups = { ...uns, encoding: 'dict', follows: 'labeling', parts: { codes: 'obs', edges: 'uns' } };
-  assert.deepEqual({ ...checkStructure('uns.groups', groups, table).parts }, { codes: 'obs', edges: 'uns' });
+  // Read as parts: a record of uns, its arrays from itself as the reader of its record reads them (a graph of groups:
+  // its upper triangle and its places), and each cell's group from the labeling it follows.
+  const recordParts = { edgeA: 'uns', edgeB: 'uns', edgeW: 'uns', pos: 'uns' };
+  const groups = { ...uns, encoding: 'dict', follows: 'labeling', parts: { codes: 'obs', ...recordParts }, record: 'paga-record' };
+  assert.deepEqual({ ...checkStructure('uns.groups', groups, table).parts }, { codes: 'obs', ...recordParts });
+  assert.equal(checkStructure('uns.groups', groups, table).record, 'paga-record');
   assert.ok(Object.isFrozen(checkStructure('uns.groups', groups, table).parts));
-  assert.deepEqual({ ...checkStructure('uns.lists', { ...uns, encoding: 'dict', parts: { edges: 'uns' } }, table).parts }, { edges: 'uns' });
+  assert.deepEqual({ ...checkStructure('uns.lists', { ...uns, encoding: 'dict', parts: recordParts, record: 'paga-record' }, table).parts }, recordParts);
   const refused = [
     ['var.means', { ...base, outside: 'nan' }, /a cell outside the scope holds exactly when it holds a value a cell/],
     ['obs.means', { ...base, slot: 'obs', outside: 'nan', unused: 'nan' }, /says what an unused gene holds, and is not on the genes/],
@@ -258,21 +265,29 @@ test('every structure keeps the table\'s rules, and a structure that breaks one 
     ['uns.groups', { ...groups, parts: {} }, /is read as parts, and names none/],
     ['uns.groups', { ...groups, parts: { codes: 'obsm' } }, /reads its part 'codes' from obsm, not one of uns, obs/],
     ['uns.groups', { ...groups, follows: null }, /reads each cell's group as a part, and follows no labeling/],
+    // Its uns parts are its record reader's, named exactly when it is read as parts.
+    ['uns.groups', { ...groups, record: null }, /is read as parts, and names no reader of its record/],
+    ['uns.groups', { ...groups, record: 'dendrogram-record' }, /names the unknown record reader 'dendrogram-record', not one of paga-record/],
+    ['uns.groups', { ...groups, parts: { codes: 'obs', edges: 'uns' } }, /reads edges from its record, and its reader 'paga-record' reads edgeA, edgeB, edgeW, pos/],
+    ['uns.groups', { ...groups, parts: { codes: 'obs', ...recordParts, more: 'uns' } }, /reads edgeA, edgeB, edgeW, pos, more from its record/],
+    ['uns.record', { ...uns, encoding: 'dict', record: 'paga-record' }, /names the record reader 'paga-record', and is not read as parts/],
   ];
   for (const [id, structure, pattern] of refused) assert.throws(() => checkStructure(id, structure, table), pattern, id);
 });
 
-test('the document the packages read (schema 3) writes each structure with its form and its slot\'s axis, and every rule\'s words', () => {
+test('the document the packages read (schema 4) writes each structure with its form and its slot\'s axis, every rule\'s words, and scanpy\'s records that name a column', () => {
   const document = structuresDocument();
-  assert.equal(document.schema, 3);
-  assert.deepEqual(JSON.parse(structuresJson()), JSON.parse(JSON.stringify(document)));
+  assert.equal(document.schema, 4);
+  assert.deepEqual(document.groupings, GROUPINGS);
+  // Plain JSON: what the document holds is what its file holds.
+  assert.deepEqual(JSON.parse(JSON.stringify(document)), document);
   assert.deepEqual(Object.keys(document.structures), Object.keys(STRUCTURES));
   assert.deepEqual(document.forms, ELEMENT_FORMS);
   for (const [id, entry] of Object.entries(document.structures)) {
     const structure = STRUCTURES[id];
     // Every property but how a step of the app reads it as parts, which no writer needs.
-    const { parts: _parts, ...written } = structure;
-    assert.deepEqual(entry, { ...written, axis: ELEMENT_SLOTS[structure.slot].axis }, id);
+    const { parts: _parts, record: _record, ...written } = structure;
+    assert.deepEqual(entry, { ...written, axis: ELEMENT_SLOTS[structure.slot].axis, ...STRUCTURE_HOMES[id] }, id);
     // A writer keys by (form, axis): the form is the structure's own, which a slot of several forms does not say.
     assert.equal(entry.form, formOf(structure), id);
     assert.ok(Object.hasOwn(document.forms, entry.form), id);
@@ -281,5 +296,31 @@ test('the document the packages read (schema 3) writes each structure with its f
     if (entry.lands !== null) assert.ok(Object.hasOwn(document.lands, entry.lands), id);
     if (entry.follows !== null) assert.ok(Object.hasOwn(document.follows, entry.follows), id);
     assert.ok(Object.hasOwn(document.encodings, entry.encoding), id);
+  }
+});
+
+test('scanpy\'s records that name a column follow its rename by one rule: each kind told by its members, named in its form, keyed ones moved, any other record as it is', () => {
+  const names = new Map([['leiden', 'cluster'], ['batch', 'donor']]);
+  // A record of each kind, as scanpy writes it, naming a column renamed.
+  const markers = { params: { groupby: 'leiden', reference: 'rest' }, names: ['a'] };
+  assert.deepEqual(renamedGrouping(markers, names), { params: { groupby: 'cluster', reference: 'rest' }, names: ['a'] });
+  assert.deepEqual(renamedGrouping({ groupby: ['leiden'], linkage: [0.5] }, names), { groupby: ['cluster'], linkage: [0.5] });
+  assert.deepEqual(renamedGrouping({ groups: 'leiden', connectivities: [1] }, names), { groups: 'cluster', connectivities: [1] });
+  assert.deepEqual(renamedGrouping({ covariate: 'leiden', components: [1, 2] }, names), { covariate: 'cluster', components: [1, 2] });
+  assert.deepEqual(renamedGrouping({ batched_by: 'batch', batches: {} }, names), { batched_by: 'donor', batches: {} });
+  // One that names no column renamed, of several columns, or of no kind scanpy has, as it is (the same object).
+  for (const record of [markers, { covariate: null, components: [1, 2] }, { groupby: ['leiden', 'batch'], linkage: [0.5] }, { groupby: 'leiden', note: 'x' }, [1, 2]]) {
+    const same = renamedGrouping(record, record === markers ? new Map() : names);
+    assert.equal(same, record);
+  }
+  assert.equal(groupingOf(path => ['groupby'].includes(path.join('/'))), null);
+  // A record scanpy keys by the column moves to the key of the new name; any other key stays.
+  assert.equal(movedGroupingKey('dendrogram_leiden', names), 'dendrogram_cluster');
+  assert.equal(movedGroupingKey('leiden_sizes', names), 'cluster_sizes');
+  for (const key of ['dendrogram_other', 'leiden_colors', 'paga', 'dendrogram_', '_sizes']) assert.equal(movedGroupingKey(key, names), null, key);
+  // Every kind's readers are scanpy's calls the table names, at least one a kind.
+  for (const row of Object.values(GROUPINGS)) {
+    assert.ok(row.calls.length > 0);
+    for (const call of row.calls) assert.ok(Object.hasOwn(CONSUMERS.scanpy, call), call);
   }
 });

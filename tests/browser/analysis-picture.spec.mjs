@@ -21,10 +21,14 @@
  *   folded or not, one picture; a computed result's diagnostic. Under names
  *   and summaries only a diagnostic of every cell is refused and one of
  *   genes is sent; the export of a diagnostic downloads its image.
- * - At Suo (the alone set, Chromium): a picture of each plot type, drawn of
- *   Suo's own fields at a picture's default size, holds no frame of the page
- *   over the frame rule's 50 ms, but the composition bars (`NOT_HELD_AT_SUO`).
- *   Its frames are of Suo's size on this
+ * - At Suo (the alone set, every engine): a picture of each plot type, drawn
+ *   of Suo's own fields at a picture's default size, holds the page's thread
+ *   no longer than the frame rule's 50 ms at a time, but the composition bars
+ *   (`NOT_HELD_AT_SUO`) and, in WebKit, the bar plot and the heatmap
+ *   (`NOT_HELD_AT_SUO_IN`). The thread's holds are timed by a message the page
+ *   answers at each turn of its event loop, the same in every engine
+ *   (`watchFrames`' `held`); Chromium's main-thread frames are said beside
+ *   them, with the script that held each. Its holds are of Suo's size on this
  *   machine, so it is in the alone set only (`BROWSER_ALONE_TAG`), and it
  *   skips where the datasets repository is not beside the checkout.
  */
@@ -36,7 +40,7 @@ import { decodePng } from './helpers/png-pixels.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { watchFrames } from './helpers/compute-run-measure.mjs';
 import { openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
-import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
+import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
 import { PREPARE_CELLS, PREPARE_FIXTURE, openRows } from './helpers/compute-rows.mjs';
 import { idle } from './helpers/compute-workflow.mjs';
 
@@ -62,7 +66,7 @@ const FILLED = new Set(['heatmap', 'gene-heatmap']);
 
 test('every plot type that can be drawn has a drawing here', async ({ page }) => {
   await openPlotHarness(page);
-  const types = await page.evaluate(async () => Object.keys((await import('/assets/js/app/analysis/plots/plot-picture.js')).PLOT_TYPE_MODULES).sort());
+  const types = await page.evaluate(async () => (await (await import('/assets/js/app/analysis/plots/plot-picture.js')).plotTypes()).map(type => type.id).sort());
   expect(types).toEqual([...PLOT_TYPES].sort());
 });
 
@@ -342,23 +346,73 @@ test('an agent\'s picture of a plot: an analysis\'s in the panel and in a window
   expect(errors).toEqual([]);
 });
 
+// Every plot draws a modebar, a picture's included. A style sheet added to or taken from a page restyles the whole
+// page in WebKit, so a modebar's colours are one sheet a set of colours, added once and kept (the vendored Plotly's
+// header; developer doc 40, a plot's picture: the plots at Suo's scale).
+test('a plot\'s modebar keeps its colours, and drawing, updating and purging plots of those colours adds or takes no style sheet', async ({ page }) => {
+  await openPlotHarness(page);
+  const seen = await page.evaluate(async () => {
+    const { loadPlotly, getPlotlyConfig } = await import('/assets/js/app/analysis/plots/plotly-loader.js');
+    const Plotly = await loadPlotly();
+    const sheets = () => [...document.styleSheets].map(sheet => sheet.ownerNode?.id || sheet.href || sheet.ownerNode?.textContent.slice(0, 60));
+    const colours = (color, activecolor, bgcolor) => ({ modebar: { color, activecolor, bgcolor } });
+    const draw = async modebar => {
+      const host = document.createElement('div');
+      host.style.cssText = 'width: 400px; height: 300px;';
+      document.body.append(host);
+      await Plotly.newPlot(host, [{ type: 'bar', x: ['a', 'b'], y: [1, 2] }], modebar, getPlotlyConfig());
+      return host;
+    };
+    const painted = host => ({
+      icon: getComputedStyle(host.querySelector('.modebar-btn:not(.active) .icon path')).fill,
+      active: getComputedStyle(host.querySelector('.modebar-btn.active .icon path')).fill,
+      group: getComputedStyle(host.querySelector('.modebar-group')).backgroundColor,
+    });
+    const red = colours('rgb(255, 0, 0)', 'rgb(0, 0, 255)', 'rgb(255, 255, 0)');
+    const first = await draw(red);
+    const once = sheets();
+    const second = await draw(red);
+    const afterSecond = sheets();
+    await Plotly.relayout(second, { dragmode: 'pan' });
+    const afterUpdate = sheets();
+    const paintedRed = [painted(first), painted(second)];
+    Plotly.purge(first);
+    first.remove();
+    const afterPurge = sheets();
+    const green = await draw(colours('rgb(0, 128, 0)', 'rgb(0, 0, 255)', 'rgb(255, 255, 0)'));
+    return { once, afterSecond, afterUpdate, afterPurge, paintedRed, paintedGreen: painted(green), added: sheets().length - afterPurge.length };
+  });
+  expect(seen.afterSecond, 'a second plot of the same colours adds no style sheet').toEqual(seen.once);
+  expect(seen.afterUpdate, 'an update adds or takes none').toEqual(seen.once);
+  expect(seen.afterPurge, 'a purge takes none').toEqual(seen.once);
+  const red = { icon: 'rgb(255, 0, 0)', active: 'rgb(0, 0, 255)', group: 'rgb(255, 255, 0)' };
+  expect(seen.paintedRed).toEqual([red, red]);
+  expect(seen.paintedGreen).toEqual({ ...red, icon: 'rgb(0, 128, 0)' });
+  expect(seen.added, 'another set of colours adds one sheet').toBe(1);
+});
+
 /** The longest a frame of the page may hold its thread while a picture is drawn: the frame rule's budget. */
 const FRAME_BUDGET_MS = 50;
 /** A picture's default size (an agent's read asks for none). */
 const PICTURE = Object.freeze({ width: 800, height: 600 });
 /**
  * The one plot type not held to the budget at Suo: its 69 × 25 bars and 69-entry legend are one Plotly draw that
- * lays each legend entry out on its own (a measured row, developer doc 40, the plots at Suo's scale).
+ * lays each legend entry out on its own (a measured row, developer doc 40, a plot's picture: the plots at Suo's scale).
  */
 const NOT_HELD_AT_SUO = Object.freeze(['composition-bars']);
+/**
+ * Not held in WebKit only: the bar plot, the page's first Plotly draw, which pays Plotly's one-time setup in one task,
+ * and the heatmap, whose margins are settled by a Plotly pass that draws it twice in one task (measured rows,
+ * developer doc 40, a plot's picture: the plots at Suo's scale).
+ */
+const NOT_HELD_AT_SUO_IN = Object.freeze({ webkit: Object.freeze(['barplot', 'heatmap']) });
 
 test.describe('at Suo', () => {
   skipWithoutSample(test, 'suo');
 
-  // A frame that held the page's thread is read where the engine says it: Chromium's Long Animation Frames. A
-  // picture is drawn by script and a 2D canvas, so the frames are the page's thread's whatever draws WebGL.
-  test('a picture of each plot type drawn of Suo holds no frame of the page over the frame rule\'s budget', { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
-    test.skip(browserName !== 'chromium', 'Only Chromium says which frames held the page\'s thread (Long Animation Frames)');
+  // A picture is drawn by script and a 2D canvas, so what it costs a person is the time it holds the page's thread,
+  // whatever draws WebGL.
+  test('a picture of each plot type drawn of Suo holds the page\'s thread no longer than the frame rule\'s budget', { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(12 * 60_000);
     const server = await serveSuo();
     try {
@@ -414,30 +468,30 @@ test.describe('at Suo', () => {
             strips: null,
           },
         };
-        const { PLOT_TYPE_MODULES, plotTypeOf } = await import('/assets/js/app/analysis/plots/plot-picture.js');
+        const { plotTypes } = await import('/assets/js/app/analysis/plots/plot-picture.js');
         // Plotly evaluated before: its evaluation is one task of the page whenever it first loads, the analysis
         // panel's at its next idle moment (`plotly-loader.js` `prefetchPlotly`), not a picture's.
         await (await import('/assets/js/app/analysis/plots/plotly-loader.js')).loadPlotly();
-        await Promise.all(Object.keys(PLOT_TYPE_MODULES).map(plotTypeOf));
+        const ids = (await plotTypes()).map(type => type.id);
         window.__suoDrawings = Object.fromEntries(Object.entries(pages).map(([plotType, pageData]) => [plotType, { plotType, pageData, options: {} }]));
-        return Object.keys(PLOT_TYPE_MODULES).sort();
+        return ids.sort();
       });
       expect(types).toEqual([...PLOT_TYPES].sort());
       const measured = [];
       for (const type of types) {
         const doing = `picture of the ${type}`;
-        const { answer, ms, longFrames } = await watchFrames(page, doing, () => page.evaluate(async ({ plotType, size }) => {
+        const { answer, ms, longFrames, held } = await watchFrames(page, doing, () => page.evaluate(async ({ plotType, size }) => {
           const { pictureOfDrawing } = await import('/assets/js/app/analysis/plots/plot-picture.js');
           const picture = await pictureOfDrawing(window.__suoDrawings[plotType], size);
           return { bytes: picture.size, type: picture.type };
-        }, { plotType: type, size: PICTURE }));
+        }, { plotType: type, size: PICTURE }), { held: true });
         expect(answer.type).toBe('image/png');
-        measured.push({ type, ms: Math.round(ms), bytes: answer.bytes, longFrames });
+        measured.push({ type, ms: Math.round(ms), bytes: answer.bytes, heldMs: Math.round(held[doing]), longFrames });
       }
       testInfo.annotations.push({ type: 'picture frames at Suo', description: JSON.stringify(measured) });
-      console.log(`Pictures at Suo, ${PICTURE.width} × ${PICTURE.height}:\n${measured.map(row => `  ${row.type}: ${row.ms} ms, ${row.bytes} bytes; frames over ${FRAME_BUDGET_MS} ms: ${JSON.stringify(row.longFrames)}`).join('\n')}`);
-      // Long Animation Frames are exactly the frames over 50 ms, the budget.
-      expect(measured.filter(row => row.longFrames.length > 0 && !NOT_HELD_AT_SUO.includes(row.type)), 'no picture holds a frame over the budget').toEqual([]);
+      console.log(`Pictures at Suo, ${browserName}, ${PICTURE.width} × ${PICTURE.height}:\n${measured.map(row => `  ${row.type}: ${row.ms} ms, ${row.bytes} bytes; the thread held at most ${row.heldMs} ms; main-thread frames over ${FRAME_BUDGET_MS} ms: ${row.longFrames === null ? 'not said by this engine' : JSON.stringify(row.longFrames)}`).join('\n')}`);
+      const notHeld = [...NOT_HELD_AT_SUO, ...(NOT_HELD_AT_SUO_IN[browserName] ?? [])];
+      expect(measured.filter(row => row.heldMs > FRAME_BUDGET_MS && !notHeld.includes(row.type)).map(({ type, heldMs }) => ({ type, heldMs })), 'no picture holds the page\'s thread over the budget').toEqual([]);
     } finally {
       await stopServing(server);
     }

@@ -12,15 +12,16 @@
  * reported; no result holds a cells × genes array (PCA's stored bytes are its
  * scores, its loadings and its record); and PCA's memory is given back when it
  * ends, so neighbors, planned the moment PCA has ended, are planned in the
- * memory the browser holds. And the trajectory on the graph the first run
- * made: a diffusion map, diffusion pseudotime from the earliest HSC_MPP cell,
- * PAGA of the Leiden clusters, what a UMAP's spectral start adds to its
- * default start (one epoch from each), the Palantir-style pseudotime with its
- * own diffusion maps made first, and gene trends along it. And the
- * embeddings: t-SNE with its own neighbors made first, then a second t-SNE
- * reading them; ForceAtlas2 in 2D and in 3D on neighbors made from the
- * mapped latent space; the density on the stored 2D and 3D UMAPs, over
- * every cell and by cell type. And clustering, scores and quality, on both transports: Leiden's
+ * memory the browser holds. And, on both transports, the trajectory on the
+ * graph the first run made: a diffusion map, diffusion pseudotime from the
+ * earliest HSC_MPP cell, PAGA of the Leiden clusters, what a UMAP's spectral
+ * start adds to its default start (one epoch from each); the Palantir-style
+ * pseudotime with its own diffusion maps made first, on neighbors made
+ * first, and gene trends along it. And, on both transports, the embeddings:
+ * t-SNE with its own neighbors made first, then a second t-SNE reading them;
+ * ForceAtlas2 in 2D and in 3D on neighbors made from the mapped latent
+ * space; the density on the stored 2D and 3D UMAPs, over every cell and by
+ * cell type. And clustering, scores and quality, on both transports: Leiden's
  * ladder of the stored graph and the Scrub over it (its frames only), the
  * cut's search across Mid erythroid (its sides a band across the type's long
  * axis in the stored 2-D UMAP, as the plot's Cut finds them) and its step, a
@@ -46,23 +47,26 @@
  * the same bytes on both transports and in every engine.
  *
  * Memory is held to the model's count: what it counts for each step stays
- * within this machine's bar, and what the gang's workers hold stays within
- * what it counts. The browser's resident memory is recorded beside it, not
- * held to a bar: the system keeps pages a process gave back resident until
+ * within the room the page planned the step in (what the page may use, less
+ * what it held when the step was priced), the price states no less than it,
+ * and what the gang's workers hold stays within what it counts. The
+ * browser's resident memory is recorded beside it, not held to a bar: the
+ * system keeps pages a process gave back resident until
  * it needs them (on macOS, `footprint`'s "reclaimable"), so the resident
  * peak follows how busy the rest of the machine is, not what the page holds
- * (developer doc 40 has the measurement).
+ * (developer doc 40, the engine and the worker gang, has the measurement).
  *
  * It is held to the budgets of the machine they were measured on
- * (developer doc 40 has the machine, the table and what was measured), so
+ * (developer doc 40, the scale budgets, has the machine, the table and what was measured), so
  * its tests declare `BROWSER_ALONE_TAG` and are no part of the smoke specs, of
  * a plain run or of a hosted runner's suite: they run in
  * `CELLUCID_BROWSER_SET=alone` (`scripts/test-suites.mjs`) at the end of a
  * wave, one engine a run, with nothing else heavy beside them, and
  * skip where the datasets repository is not beside the checkout
  * (`CELLUCID_DATASETS_ROOT`). What holds on any machine is asserted too:
- * the price said before a run is the run's time and memory within a factor
- * of two, and one result under one recipe.
+ * the price said before a run holds the run's time by one rule
+ * (`helpers/compute-run-measure.mjs` `timeHeldToPrice`), its memory is never
+ * under what the model counted, and one recipe gives one result.
  *
  * The page is opened as a deployed site (`DEPLOYED_APP_ORIGIN`): it runs
  * the page bundle and starts each worker from its one bundle file, as a
@@ -89,7 +93,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { expect, test } from './helpers/test.mjs';
-import { runMeasured, watchFrames } from './helpers/compute-run-measure.mjs';
+import { runMeasured, timeHeldToPrice, watchFrames } from './helpers/compute-run-measure.mjs';
 import { HALVES_SKIP, labelAccuracy, writeHalves } from './helpers/dataset-halves.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { SAMPLES, skipWithoutSample } from './helpers/datasets-host.mjs';
@@ -97,7 +101,8 @@ import { openDrawing } from './helpers/drawing-gestures.mjs';
 import { serveIsolated } from './helpers/isolation.mjs';
 import { DEPLOYED_APP_ORIGIN } from './helpers/origins.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
-import { answerFolderPicker, chooseSave, removeFolder, writeFolder } from './helpers/private-folder.mjs';
+import { chooseSave } from './helpers/private-folder.mjs';
+import { answerFolderPicker, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
 import { SUO_CELLS as CELLS, SUO_STORE, openSuo, openSuoFolder, serveSuo, stopServing } from './helpers/suo-sample.mjs';
 import { bytesOfKind, watchThreads } from './helpers/thread-memory.mjs';
 import { SPREADING } from '../../assets/js/app/compute/kernels/label-propagation.js';
@@ -106,7 +111,7 @@ import { LEIDEN } from '../../assets/js/app/compute/methods/leiden.js';
 import { CUT_CLEAN_SHARE, CUT_LADDER, CUT_REFINE_RUNGS } from '../../assets/js/app/compute/ui/gestures/cut.js';
 import { KERNEL_RUNS_STORAGE_KEY } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { browserLaunchOptions } from '../../scripts/lib/browser-launch.mjs';
-import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
+import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RECORDS = path.resolve(HERE, '../../test-results/compute-scale');
@@ -129,16 +134,15 @@ const execFileAsync = promisify(execFile);
  * measurement's budget also holds every run, the lower of the two; Firefox's
  * and WebKit's are set when those engines are timed alone). A budget is 1.6 times what a
  * person waits for the step on this machine, from Run to its result landed (storing included),
- * the median of runs alone, rounded up (developer doc 40 has the table); null
+ * the median of runs alone, rounded up (developer doc 40, the scale budgets, has the table); null
  * where no run in that engine has measured it yet, which fails and says so.
  * Firefox's and WebKit's are timed through the driver, which costs those
  * engines more with every request a page has made (Playwright's Firefox keeps
  * every response's body, WebKit's inspector a record of every request): their
  * budgets of a step that reads the matrix again on every traversal (PCA on
  * handed-over buffers, where the page plans from the memory those engines do
- * not report) hold that cost too, and developer doc 40 says how much of each
- * it is. And on each transport the most the memory model may count for one
- * step's computations (`countedBytes`).
+ * not report) hold that cost too, and developer doc 40, the scale budgets, says how much of each
+ * it is.
  */
 const BUDGETS = {
   shared: {
@@ -191,7 +195,6 @@ const BUDGETS = {
     enrichment: { chromium: 11, firefox: 11, webkit: 14 },
     saveInPlace: { chromium: 5, firefox: null, webkit: null },
     ingest: { chromium: 54, firefox: 53, webkit: 41 },
-    countedBytes: 3 * GIB,
   },
   handed: {
     neighbors: { chromium: 8, firefox: 14, webkit: 14 },
@@ -204,6 +207,22 @@ const BUDGETS = {
     hvgV3: { chromium: 5, firefox: 9, webkit: 9 },
     pca: { chromium: 46, firefox: 542, webkit: 283 },
     prepareChain: { chromium: 64, firefox: 572, webkit: 314 },
+    diffmap: { chromium: 30, firefox: 53, webkit: 30 },
+    dpt: { chromium: 2, firefox: 2, webkit: 3 },
+    paga: { chromium: 1, firefox: 2, webkit: 2 },
+    trajectoryChain: { chromium: 166, firefox: 193, webkit: 119 },
+    spectralStart: { chromium: 15, firefox: 24, webkit: 18 },
+    palantir: { chromium: 52, firefox: 55, webkit: 48 },
+    palantirWithMaps: { chromium: 100, firefox: 134, webkit: 96 },
+    geneTrends: { chromium: 7, firefox: 9, webkit: 9 },
+    tsneWithNeighbors: { chromium: 297, firefox: 787, webkit: 540 },
+    tsne: { chromium: 229, firefox: 611, webkit: 391 },
+    drawGraph: { chromium: 122, firefox: 186, webkit: 118 },
+    drawGraph3d: { chromium: 261, firefox: 429, webkit: 243 },
+    density: { chromium: 1, firefox: 1, webkit: 1 },
+    densityByType: { chromium: 1, firefox: 2, webkit: 2 },
+    density3d: { chromium: 1, firefox: 2, webkit: 2 },
+    density3dByType: { chromium: 7, firefox: 14, webkit: 17 },
     ladder: { chromium: 24, firefox: 26, webkit: 22 },
     cutSearch: { chromium: 5, firefox: 9, webkit: 7 },
     cutStep: { chromium: 5, firefox: 4, webkit: 4 },
@@ -227,7 +246,6 @@ const BUDGETS = {
     enrichment: { chromium: 11, firefox: 13, webkit: 16 },
     saveInPlace: { chromium: 5, firefox: null, webkit: null },
     ingest: { chromium: 63, firefox: 68, webkit: 52 },
-    countedBytes: 5 * GIB,
   },
 };
 
@@ -247,9 +265,9 @@ const RECORD_BYTES = 64 * 1024;
 // And Chromium draws on the machine's GPU, as a person's browser does (`scripts/lib/browser-launch.mjs`): a recoloring
 // of every cell (the scrub, a step shown) on the test browser's software WebGL leaves a quarter of a second between
 // frames with no script of the page in them, and its rasterizer takes the cores the workers are measured on (developer
-// doc 40). The other engines are launched on theirs by the suite.
+// doc 40, the page's frames). The other engines are launched on theirs by the suite.
 test.use({
-  device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelRuns: 'measured' },
+  device: { hardwareConcurrency: os.cpus().length, gangWorkers: 'measured', kernelRuns: 'measured', workerStartMs: 'measured' },
   persistentStorage: true,
   launchOptions: async ({ browserName, launchOptions }, use) => {
     await use(browserName === 'chromium' ? { ...launchOptions, ...browserLaunchOptions('chromium') } : launchOptions);
@@ -321,7 +339,7 @@ async function browserFootprint(browserName) {
  * pages freed for a while before it returns them to the system, and reuses
  * them for the next allocation meanwhile (WebKit's: a buffer of an arena's
  * size made at once after a gang's workers end takes the pages theirs left,
- * and the system counts them a while longer: developer doc 40, the
+ * and the system counts them a while longer: developer doc 40, the engine and the worker gang: the
  * gang's garbage). Null where macOS's `footprint` is not there.
  */
 async function settledFootprint(browserName) {
@@ -417,24 +435,30 @@ const peakMeasure = (browserName, stops, server, threads) => async run => {
 };
 
 /**
- * What the run measured against its price and the memory model: within a
- * factor of two in time and in the memory the model counted, no frame over
- * the bar, the model's count within this machine's bar, and on handed-over
- * buffers no more held by the gang's workers than the model counted for the
- * gang (on shared memory each worker's count holds the one arena: there is
- * nothing to add up).
+ * What the run measured against its price and the memory model: its time
+ * held to its price (`timeHeldToPrice`: an exact price within a factor of
+ * two both ways, a price "up to" a ceiling unless the run did its most
+ * work), its memory priced never under what the model counted, no frame
+ * over the bar, the model's count within the room the page planned the run
+ * in, and on handed-over buffers no more held by the gang's workers than
+ * the model counted for the gang (on shared memory each worker's count
+ * holds the one arena: there is nothing to add up).
  */
-function expectPriced(record, budget, { tookFewer = [] } = {}) {
+function expectPriced(record) {
   for (const [name, run] of Object.entries(record.runs)) {
     if (run.price === undefined) continue;
-    expect.soft(run.price.ms, `${name}: priced ${run.price.ms} ms, took ${run.ms} ms`).toBeGreaterThan(run.ms / 2);
-    // A price "up to" is of the most work the data may ask of the run: a run the data stopped sooner (`tookFewer`)
-    // is held under it, and a run of the most work to it.
-    if (!(run.price.upTo && tookFewer.includes(name))) expect.soft(run.price.ms, `${name}: priced ${run.price.ms} ms, took ${run.ms} ms`).toBeLessThan(run.ms * 2);
-    expect.soft(run.price.peakBytes, `${name}: priced ${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`).toBeLessThan(Math.max(run.countedBytes, 1) * 2);
-    expect.soft(run.price.peakBytes, `${name}: priced ${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`).toBeGreaterThan(run.countedBytes / 2);
+    const time = timeHeldToPrice({ ms: run.ms, priceMs: run.price.ms, upTo: run.price.upTo, outcome: run.outcome });
+    expect.soft(time.holds, `${name}: ${time.words}`).toBe(true);
+    // A price states the memory honestly: never under what the model counted. One priced at the most a part sized
+    // by its first can hold (`bounded`) is a ceiling, held to no factor over the count (it grows with the pool and
+    // the room, not the run); any other is the run's own, within twice the count.
+    const said = `${name}: priced ${run.price.bounded ? 'up to ' : ''}${run.price.peakBytes} bytes at its peak, the memory model counted ${run.countedBytes}`;
+    expect.soft(run.price.peakBytes, said).toBeGreaterThanOrEqual(run.countedBytes);
+    if (!run.price.bounded) expect.soft(run.price.peakBytes, said).toBeLessThan(Math.max(run.countedBytes, 1) * 2);
     expectFrames(name, run);
-    expect.soft(run.countedBytes, `${name}: the most the memory model counted for its computations`).toBeLessThanOrEqual(budget.countedBytes);
+    // A count is held to no fixed bar: one that follows from the data's size is reasonable, and it stays within the
+    // room the planner had for the run (developer doc 40, the scale budgets).
+    expect.soft(run.countedBytes, `${name}: the most the memory model counted for its computations, against the room it was planned in (${run.roomBytes} bytes)`).toBeLessThanOrEqual(run.roomBytes);
     if (record.transport === 'handed' && run.heldBytes !== null) {
       expect.soft(run.heldBytes, `${name}: what the gang's workers held, against what the model counted for the gang (${run.countedParts.compute ?? 0} bytes)`).toBeLessThanOrEqual(run.countedParts.compute ?? 0);
     }
@@ -472,8 +496,9 @@ function measuredLines(record, idleBytes) {
     `price against time: ${runs.map(([name, run]) => `${name} priced ${inSeconds(run.price.ms)} s${run.price.estimated ? ' (estimated)' : ''} on ${run.price.workers} workers, took ${inSeconds(run.ms)} s`).join('; ')}`,
     `longest frame: ${runs.map(([name, run]) => `${name} ${run.longestFrameMs.toFixed(0)} ms (${run.longestFrameWhile})`).join('; ')}`,
     `frames by what the run did: ${runs.map(([name, run]) => `${name} ${JSON.stringify(Object.fromEntries(Object.entries(run.frames).map(([doing, ms]) => [doing, Math.round(ms)])))}`).join(' ')}`,
+    `gaps between frames over 50 ms, by the clock (UTC): ${runs.map(([name, run]) => `${name} ${run.longGaps.length === 0 ? 'none' : run.longGaps.map(({ at, doing, ms }) => `${ms} ms at ${at.slice(11, 23)} (${doing})`).join(', ')}`).join('; ')}`,
     `main-thread frames over ${FRAME_BUDGET_MS} ms: ${runs.map(([name, run]) => `${name} ${run.longFrames === null ? 'not said by this engine' : run.longFrames.length === 0 ? 'none' : JSON.stringify(run.longFrames)}`).join('; ')}`,
-    `memory counted: ${runs.map(([name, run]) => `${name} priced ${inGiB(run.price.peakBytes)} GiB, counted ${inGiB(run.countedBytes)} GiB (the gang ${inGiB(run.countedParts.compute ?? 0)} GiB${run.heldBytes === null ? '' : `, its workers held ${inGiB(run.heldBytes)} GiB`})`).join('; ')}`,
+    `memory counted: ${runs.map(([name, run]) => `${name} priced ${inGiB(run.price.peakBytes)} GiB, counted ${inGiB(run.countedBytes)} GiB of a room of ${inGiB(run.roomBytes)} GiB (the gang ${inGiB(run.countedParts.compute ?? 0)} GiB${run.heldBytes === null ? '' : `, its workers held ${inGiB(run.heldBytes)} GiB`})`).join('; ')}`,
     `the browser resident (recorded, no bar): peak ${inGiB(Math.max(...runs.map(([, run]) => run.peakBytes)))} GiB, idle ${inGiB(idleBytes)} GiB; ${runs.map(([name, run]) => `${name} from ${inGiB(run.beforeBytes)} to ${inGiB(run.peakBytes)} GiB`).join('; ')}`,
     `the host: ${runs.filter(([, run]) => run.host !== null).map(([name, run]) => `${name} ${run.host.requests} requests, answer ${run.host.answerMs.median}/${run.host.answerMs.p90} ms, ${run.host.meanInFlight} at once, next request ${run.host.nextRequestMs.median} ms, this thread held up ${run.host.loopDelayMs.p99}/${run.host.loopDelayMs.most} ms`).join('; ')}`,
   ];
@@ -489,7 +514,7 @@ function expectSameDigests(record) {
 }
 
 for (const transport of ['shared', 'handed']) {
-  test(`Suo, ${transport}: neighbors and a UMAP in one run, then Leiden clusters, within this machine's budgets`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: neighbors and a UMAP in one run, then Leiden clusters, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     const server = await serveSuo();
     const stopMemory = [];
@@ -533,9 +558,9 @@ for (const transport of ['shared', 'handed']) {
       // The same recipe gives the same bytes: on the other transport, and in the other engines, where one has run this build.
       expectSameDigests(record);
 
-      // The price said before each run, against what it took and held: within a factor of two.
+      // The price said before each run, against what it took and held (`expectPriced`).
       const budget = BUDGETS[transport];
-      expectPriced(record, budget);
+      expectPriced(record);
       // A run on workers an earlier run was on is priced from that run's own times, and says so.
       expect.soft(third.steps.filter(step => !step.reused).map(step => step.method), 'the second UMAP computes nothing first').toEqual(['umap']);
       expect.soft(third.price.estimated, `the second UMAP, priced on ${third.price.workers} workers after a run on ${first.price.workers}`).toBe(third.price.workers !== first.price.workers);
@@ -555,91 +580,119 @@ for (const transport of ['shared', 'handed']) {
 /** The trajectory's root: the earliest of Suo's haematopoietic stem and multipotent progenitor cells, found by each method. */
 const ROOT = Object.freeze({ field: 'cell_type', category: 'HSC_MPP', cell: null });
 
-// On shared memory, where the distances of Palantir's waypoints are held. Handed over, every worker would hold them, so
-// the run keeps their 2.5 GB aside in a file of the browser's storage: the test's Chromium window keeps its files in
-// memory, at most 2 GB of one (an ordinary window writes them to the disk).
-test('Suo, shared: the trajectory on the graph the first run made (a diffusion map, DPT, PAGA, the spectral start, Palantir with its maps, gene trends) within this machine\'s budgets', { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
-  test.setTimeout(15 * 60_000);
-  const transport = 'shared';
-  const server = await serveSuo();
-  const stopMemory = [];
-  let threads = null;
-  try {
-    await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
-    threads = await watchThreads(page, browserName);
-    const before = loadNow();
-    const idleBytes = await browserBytes(browserName);
-    const peakOf = peakMeasure(browserName, stopMemory, server, threads);
-    await act(page, 'mapping.set', { knn: null });
-    const umap = await peakOf(() => runMeasured(page, 'compute.umap', {}));
-    const leiden = await peakOf(() => runMeasured(page, 'compute.leiden', {}));
-    const clusters = leiden.outcome.arrays.find(array => array.slot === 'obs').key;
-    const diffmap = await peakOf(() => runMeasured(page, 'compute.diffmap', {}));
-    const dpt = await peakOf(() => runMeasured(page, 'compute.dpt', { root: ROOT }));
-    const paga = await peakOf(() => runMeasured(page, 'compute.paga', { groups: clusters }));
-    // What the spectral start adds to a UMAP: one epoch from the default start, then one from the spectral start.
-    const pcaEpoch = await peakOf(() => runMeasured(page, 'compute.umap', { maxiter: 1 }));
-    const spectralEpoch = await peakOf(() => runMeasured(page, 'compute.umap', { maxiter: 1, init_pos: 'spectral' }));
-    // Its own diffusion maps first (`palantir-diffmap`), then the pseudotime, its fates found; gene trends along it, a lineage a fate.
-    const palantir = await peakOf(() => runMeasured(page, 'compute.palantir', { root: ROOT }));
-    const trends = await peakOf(() => runMeasured(page, 'compute.gene-trends', { use_mask: false }));
-    const record = {
-      kind: 'trajectory', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
-      build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
-      load: { before, after: loadNow() }, idleBytes,
-      runs: { umap, leiden, diffmap, dpt, paga, pcaEpoch, spectralEpoch, palantir, trends },
-      digests: await digests(page),
-      kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
-    };
-    mkdirSync(RECORDS, { recursive: true });
-    writeFileSync(path.join(RECORDS, `${browserName}-${transport}-trajectory.json`), `${JSON.stringify(record, null, 2)}\n`);
-    const stepMs = (run, method) => run.steps.find(step => step.method === method && !step.reused)?.ms ?? null;
-    const seconds = {
-      neighbors: stepMs(umap, 'neighbors') / 1000,
-      umap: stepMs(umap, 'umap') / 1000,
-      leiden: leiden.ms / 1000,
-      diffmap: diffmap.ms / 1000,
-      dpt: dpt.ms / 1000,
-      paga: paga.ms / 1000,
-      trajectoryChain: (umap.ms + leiden.ms + diffmap.ms + dpt.ms + paga.ms) / 1000,
-      spectralStart: (spectralEpoch.ms - pcaEpoch.ms) / 1000,
-      palantir: stepMs(palantir, 'palantir') / 1000,
-      palantirWithMaps: palantir.ms / 1000,
-      geneTrends: trends.ms / 1000,
-    };
-    console.log([
-      `[compute-scale] trajectory, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
-      `rows: ${Object.entries(seconds).map(([row, value]) => `${row} ${value.toFixed(2)} s`).join(', ')}`,
-      `Palantir: ${palantir.outcome.waypoints} waypoints, ${palantir.outcome.terminal_states} terminal states, D ${palantir.price.words}`,
-      ...measuredLines(record, idleBytes),
-    ].join('\n  '));
+for (const transport of ['shared', 'handed']) {
+  test(`Suo, ${transport}: the trajectory on the graph the first run made (a diffusion map, DPT, PAGA, the spectral start) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test.setTimeout(15 * 60_000);
+    const server = await serveSuo();
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
+      threads = await watchThreads(page, browserName);
+      const before = loadNow();
+      const idleBytes = await browserBytes(browserName);
+      const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+      await act(page, 'mapping.set', { knn: null });
+      const umap = await peakOf(() => runMeasured(page, 'compute.umap', {}));
+      const leiden = await peakOf(() => runMeasured(page, 'compute.leiden', {}));
+      const clusters = leiden.outcome.arrays.find(array => array.slot === 'obs').key;
+      const diffmap = await peakOf(() => runMeasured(page, 'compute.diffmap', {}));
+      const dpt = await peakOf(() => runMeasured(page, 'compute.dpt', { root: ROOT }));
+      const paga = await peakOf(() => runMeasured(page, 'compute.paga', { groups: clusters }));
+      // What the spectral start adds to a UMAP: one epoch from the default start, then one from the spectral start.
+      const pcaEpoch = await peakOf(() => runMeasured(page, 'compute.umap', { maxiter: 1 }));
+      const spectralEpoch = await peakOf(() => runMeasured(page, 'compute.umap', { maxiter: 1, init_pos: 'spectral' }));
+      const runs = { umap, leiden, diffmap, dpt, paga, pcaEpoch, spectralEpoch };
+      const record = await recordOf(page, 'trajectory', browserName, testInfo, transport, before, idleBytes, runs);
+      const seconds = {
+        neighbors: stepSeconds(umap, 'neighbors'),
+        umap: stepSeconds(umap, 'umap'),
+        leiden: leiden.ms / 1000,
+        diffmap: diffmap.ms / 1000,
+        dpt: dpt.ms / 1000,
+        paga: paga.ms / 1000,
+        trajectoryChain: (umap.ms + leiden.ms + diffmap.ms + dpt.ms + paga.ms) / 1000,
+        spectralStart: (spectralEpoch.ms - pcaEpoch.ms) / 1000,
+      };
+      writeRecord(record, 'trajectory', seconds);
 
-    // What the runs made: every cell, each run computing only its own steps, from the graph and the maps made before it.
-    const computedSteps = run => run.steps.filter(step => !step.reused).map(step => step.method);
-    expect(computedSteps(umap)).toEqual(['neighbors', 'umap']);
-    expect(computedSteps(leiden)).toEqual(['leiden']);
-    expect(computedSteps(diffmap)).toEqual(['diffmap']);
-    expect(computedSteps(dpt)).toEqual(['dpt']);
-    expect(computedSteps(paga)).toEqual(['paga']);
-    expect(computedSteps(pcaEpoch)).toEqual(['umap']);
-    expect(computedSteps(spectralEpoch)).toEqual(['umap']);
-    expect(computedSteps(palantir)).toEqual(['palantir-diffmap', 'palantir']);
-    expect(computedSteps(trends)).toEqual(['gene-trends']);
-    for (const run of Object.values(record.runs)) expect(run.outcome.cells).toBe(CELLS);
-    expect(dpt.outcome.reached + dpt.outcome.unreached).toBe(CELLS);
-    expect(paga.outcome.distances, 'PAGA counts the distances of the neighbors the first run made').toBe(true);
-    expect(palantir.outcome.reached).toBeGreaterThan(0);
-    expect(trends.outcome.lineages, 'a lineage a fate Palantir found').toBe(Math.max(1, palantir.outcome.terminal_states));
+      // What the runs made: every cell, each run computing only its own steps, from the graph and the maps made before it.
+      expect(computedSteps(umap)).toEqual(['neighbors', 'umap']);
+      expect(computedSteps(leiden)).toEqual(['leiden']);
+      expect(computedSteps(diffmap)).toEqual(['diffmap']);
+      expect(computedSteps(dpt)).toEqual(['dpt']);
+      expect(computedSteps(paga)).toEqual(['paga']);
+      expect(computedSteps(pcaEpoch)).toEqual(['umap']);
+      expect(computedSteps(spectralEpoch)).toEqual(['umap']);
+      for (const run of Object.values(runs)) expect(run.outcome.cells).toBe(CELLS);
+      expect(dpt.outcome.reached + dpt.outcome.unreached).toBe(CELLS);
+      expect(paga.outcome.distances, 'PAGA counts the distances of the neighbors the first run made').toBe(true);
 
-    // Each bar from here on is held softly, so one that fails hides none of those after it.
-    expectSameDigests(record);
-    const budget = BUDGETS[transport];
-    expectPriced(record, budget);
-    for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
-  } finally {
-    await Promise.all(stopMemory.map(stop => stop()));
-    await threads?.close();
-    await stopServing(server);
+      // Each bar from here on is held softly, so one that fails hides none of those after it.
+      expectSameDigests(record);
+      const budget = BUDGETS[transport];
+      expectPriced(record);
+      for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
+    } finally {
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
+      await stopServing(server);
+    }
+  });
+}
+
+// Palantir and the gene trends along it are tests of their own, in a window that keeps its files on the disk, as a
+// person's does: handed over, every worker would hold the distances of Palantir's waypoints, so the run keeps their
+// 2.5 GB aside in the browser's storage, and a test's own Chromium window keeps its files in memory, at most 2 GB of one.
+test.describe('Palantir at Suo', () => {
+  test.use({ persistentStorage: 'disk' });
+
+  for (const transport of ['shared', 'handed']) {
+    test(`Suo, ${transport}: Palantir on neighbors made first, with its maps, then gene trends along its fates, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+      test.setTimeout(15 * 60_000);
+      const server = await serveSuo();
+      const stopMemory = [];
+      let threads = null;
+      try {
+        await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
+        threads = await watchThreads(page, browserName);
+        const before = loadNow();
+        const idleBytes = await browserBytes(browserName);
+        const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+        await act(page, 'mapping.set', { knn: null });
+        const neighbors = await peakOf(() => runMeasured(page, 'compute.neighbors', {}));
+        // Its own diffusion maps first (`palantir-diffmap`), then the pseudotime, its fates found; gene trends along it, a lineage a fate.
+        const palantir = await peakOf(() => runMeasured(page, 'compute.palantir', { root: ROOT }));
+        const trends = await peakOf(() => runMeasured(page, 'compute.gene-trends', { use_mask: false }));
+        const runs = { neighbors, palantir, trends };
+        const record = await recordOf(page, 'palantir', browserName, testInfo, transport, before, idleBytes, runs);
+        const seconds = {
+          palantir: stepSeconds(palantir, 'palantir'),
+          palantirWithMaps: palantir.ms / 1000,
+          geneTrends: trends.ms / 1000,
+        };
+        writeRecord(record, 'palantir', seconds, [
+          `Palantir: ${palantir.outcome.waypoints} waypoints, ${palantir.outcome.terminal_states} terminal states, D ${palantir.price.words}`,
+        ]);
+
+        // What the runs made: every cell, each run computing only its own steps.
+        expect(computedSteps(neighbors)).toEqual(['neighbors']);
+        expect(computedSteps(palantir)).toEqual(['palantir-diffmap', 'palantir']);
+        expect(computedSteps(trends)).toEqual(['gene-trends']);
+        for (const run of Object.values(runs)) expect(run.outcome.cells).toBe(CELLS);
+        expect(palantir.outcome.reached).toBeGreaterThan(0);
+        expect(trends.outcome.lineages, 'a lineage a fate Palantir found').toBe(Math.max(1, palantir.outcome.terminal_states));
+
+        expectSameDigests(record);
+        const budget = BUDGETS[transport];
+        expectPriced(record);
+        for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
+      } finally {
+        await Promise.all(stopMemory.map(stop => stop()));
+        await threads?.close();
+        await stopServing(server);
+      }
+    });
   }
 });
 
@@ -647,86 +700,106 @@ test('Suo, shared: the trajectory on the graph the first run made (a diffusion m
 const SUO_UMAP = Object.freeze({ 2: 'X_umap_2d', 3: 'X_umap_3d' });
 const CELL_TYPE = 'cell_type';
 
-// On shared memory, where the page stays usable while each runs (the gate's bar of a frame).
-test('Suo, shared: the embeddings (t-SNE with its neighbors made first and again reading them, ForceAtlas2 in 2D and 3D, the density in 2D and 3D over every cell and by cell type) within this machine\'s budgets', { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
-  test.setTimeout(15 * 60_000);
-  const transport = 'shared';
-  const server = await serveSuo();
-  const stopMemory = [];
-  let threads = null;
-  try {
-    await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
-    threads = await watchThreads(page, browserName);
-    const before = loadNow();
-    const idleBytes = await browserBytes(browserName);
-    const peakOf = peakMeasure(browserName, stopMemory, server, threads);
-    // The file stores a graph with no record of the latent space it was made from: with none mapped, the neighbors
-    // ForceAtlas2 lays out are made here from the mapped latent space, which its start reads too.
-    await act(page, 'mapping.set', { knn: null });
-    // t-SNE computes its own neighbors first (⌊3 · perplexity⌋ + 1 of them), which never become the mapped graph; a
-    // second t-SNE under a name of its own reads them again, as only its layout is new.
-    const tsneFirst = await peakOf(() => runMeasured(page, 'compute.tsne', {}));
-    const tsneAgain = await peakOf(() => runMeasured(page, 'compute.tsne', { key_added: 'X_tsne_again' }));
-    const neighbors = await peakOf(() => runMeasured(page, 'compute.neighbors', {}));
-    const drawGraph = await peakOf(() => runMeasured(page, 'compute.draw-graph', {}));
-    const drawGraph3d = await peakOf(() => runMeasured(page, 'compute.draw-graph', { n_components: 3 }));
-    const density = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[2] }));
-    const densityByType = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[2], groupby: CELL_TYPE }));
-    const density3d = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[3] }));
-    const density3dByType = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[3], groupby: CELL_TYPE }));
-    const record = {
-      kind: 'embeddings', engine: browserName, version: testInfo.project.use.channel ?? null, transport, cells: CELLS,
-      build: await page.evaluate(() => document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? null),
-      load: { before, after: loadNow() }, idleBytes,
-      runs: { tsneFirst, tsneAgain, neighbors, drawGraph, drawGraph3d, density, densityByType, density3d, density3dByType },
-      digests: await digests(page),
-      kernelRuns: await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? 'null')?.runs ?? null, KERNEL_RUNS_STORAGE_KEY),
-    };
-    mkdirSync(RECORDS, { recursive: true });
-    writeFileSync(path.join(RECORDS, `${browserName}-${transport}-embeddings.json`), `${JSON.stringify(record, null, 2)}\n`);
-    const seconds = {
-      tsneWithNeighbors: tsneFirst.ms / 1000,
-      tsne: tsneAgain.ms / 1000,
-      drawGraph: drawGraph.ms / 1000,
-      drawGraph3d: drawGraph3d.ms / 1000,
-      density: density.ms / 1000,
-      densityByType: densityByType.ms / 1000,
-      density3d: density3d.ms / 1000,
-      density3dByType: density3dByType.ms / 1000,
-    };
-    console.log([
-      `[compute-scale] embeddings, ${browserName} ${transport} load ${before.join(' ')} -> ${record.load.after.join(' ')}`,
-      `rows: ${Object.entries(seconds).map(([row, value]) => `${row} ${value.toFixed(2)} s`).join(', ')}`,
-      `t-SNE: KL ${tsneFirst.outcome.kl}, kept share ${tsneFirst.outcome.kept_share}, grid ${tsneFirst.outcome.grid_boxes} boxes, made again ${tsneFirst.outcome.grid_remade}; ForceAtlas2's final movement ${drawGraph.outcome.movement} (2D), ${drawGraph3d.outcome.movement} (3D)`,
-      ...measuredLines(record, idleBytes),
-    ].join('\n  '));
+for (const transport of ['shared', 'handed']) {
+  // t-SNE is a test of its own: handed over, the memory holds few workers of it, and with the other embeddings its
+  // runs would pass the test's 15 minutes.
+  test(`Suo, ${transport}: t-SNE with its neighbors made first and again reading them, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    // Its limit is set by the slowest engine: handed over in Firefox, whose memory plans both runs on one worker, the
+    // two take about as long as the other tests' 15 minutes (developer doc 40, the scale budgets), which this limit
+    // leaves room for.
+    test.setTimeout(25 * 60_000);
+    const server = await serveSuo();
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
+      threads = await watchThreads(page, browserName);
+      const before = loadNow();
+      const idleBytes = await browserBytes(browserName);
+      const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+      // t-SNE computes its own neighbors first (⌊3 · perplexity⌋ + 1 of them), which never become the mapped graph; a
+      // second t-SNE under a name of its own reads them again, as only its layout is new.
+      await act(page, 'mapping.set', { knn: null });
+      const tsneFirst = await peakOf(() => runMeasured(page, 'compute.tsne', {}));
+      const tsneAgain = await peakOf(() => runMeasured(page, 'compute.tsne', { key_added: 'X_tsne_again' }));
+      const runs = { tsneFirst, tsneAgain };
+      const record = await recordOf(page, 'tsne', browserName, testInfo, transport, before, idleBytes, runs);
+      const seconds = { tsneWithNeighbors: tsneFirst.ms / 1000, tsne: tsneAgain.ms / 1000 };
+      writeRecord(record, 'tsne', seconds, [
+        `t-SNE: KL ${tsneFirst.outcome.kl}, kept share ${tsneFirst.outcome.kept_share}, grid ${tsneFirst.outcome.grid_boxes} boxes, made again ${tsneFirst.outcome.grid_remade}`,
+      ]);
 
-    // What the runs made: every cell, each run computing only its own steps, the second t-SNE from the first's neighbors.
-    const computedSteps = run => run.steps.filter(step => !step.reused).map(step => step.method);
-    expect(computedSteps(tsneFirst)).toEqual(['neighbors', 'tsne']);
-    expect(computedSteps(tsneAgain)).toEqual(['tsne']);
-    expect(computedSteps(neighbors)).toEqual(['neighbors']);
-    for (const run of [drawGraph, drawGraph3d]) {
-      expect(computedSteps(run)).toEqual(['draw-graph']);
-      expect(run.outcome.followed, 'the graph the data mapping names: the neighbors made here').toBe('knn');
+      // What the runs made: every cell, the second t-SNE from the first's neighbors.
+      expect(computedSteps(tsneFirst)).toEqual(['neighbors', 'tsne']);
+      expect(computedSteps(tsneAgain)).toEqual(['tsne']);
+      for (const run of Object.values(runs)) {
+        expect(run.outcome.cells).toBe(CELLS);
+        expect(run.outcome.non_finite).toBe(0);
+      }
+
+      expectSameDigests(record);
+      const budget = BUDGETS[transport];
+      expectPriced(record);
+      for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
+    } finally {
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
+      await stopServing(server);
     }
-    for (const run of [density, densityByType, density3d, density3dByType]) expect(computedSteps(run)).toEqual(['embedding-density']);
-    for (const run of Object.values(record.runs)) expect(run.outcome.cells).toBe(CELLS);
-    for (const run of [tsneFirst, tsneAgain, drawGraph, drawGraph3d]) expect(run.outcome.non_finite).toBe(0);
-    expect(densityByType.outcome.groups).toBe(density3dByType.outcome.groups);
-    expect(densityByType.outcome.groups).toBeGreaterThan(1);
+  });
 
-    // Each bar from here on is held softly, so one that fails hides none of those after it.
-    expectSameDigests(record);
-    const budget = BUDGETS[transport];
-    expectPriced(record, budget);
-    for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
-  } finally {
-    await Promise.all(stopMemory.map(stop => stop()));
-    await threads?.close();
-    await stopServing(server);
-  }
-});
+  test(`Suo, ${transport}: the embeddings (ForceAtlas2 in 2D and 3D, the density in 2D and 3D over every cell and by cell type) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+    test.setTimeout(15 * 60_000);
+    const server = await serveSuo();
+    const stopMemory = [];
+    let threads = null;
+    try {
+      await openSuo(page, server, { context, isolated: transport === 'shared', deployed: true });
+      threads = await watchThreads(page, browserName);
+      const before = loadNow();
+      const idleBytes = await browserBytes(browserName);
+      const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+      // The file stores a graph with no record of the latent space it was made from: with none mapped, the neighbors
+      // ForceAtlas2 lays out are made here from the mapped latent space, which its start reads too.
+      await act(page, 'mapping.set', { knn: null });
+      const neighbors = await peakOf(() => runMeasured(page, 'compute.neighbors', {}));
+      const drawGraph = await peakOf(() => runMeasured(page, 'compute.draw-graph', {}));
+      const drawGraph3d = await peakOf(() => runMeasured(page, 'compute.draw-graph', { n_components: 3 }));
+      const density = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[2] }));
+      const densityByType = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[2], groupby: CELL_TYPE }));
+      const density3d = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[3] }));
+      const density3dByType = await peakOf(() => runMeasured(page, 'compute.embedding-density', { basis: SUO_UMAP[3], groupby: CELL_TYPE }));
+      const runs = { neighbors, drawGraph, drawGraph3d, density, densityByType, density3d, density3dByType };
+      const record = await recordOf(page, 'embeddings', browserName, testInfo, transport, before, idleBytes, runs);
+      const seconds = Object.fromEntries(Object.entries(runs).filter(([name]) => name !== 'neighbors').map(([name, run]) => [name, run.ms / 1000]));
+      writeRecord(record, 'embeddings', seconds, [
+        `ForceAtlas2's final movement ${drawGraph.outcome.movement} (2D), ${drawGraph3d.outcome.movement} (3D)`,
+      ]);
+
+      // What the runs made: every cell, each run computing only its own steps.
+      expect(computedSteps(neighbors)).toEqual(['neighbors']);
+      for (const run of [drawGraph, drawGraph3d]) {
+        expect(computedSteps(run)).toEqual(['draw-graph']);
+        expect(run.outcome.followed, 'the graph the data mapping names: the neighbors made here').toBe('knn');
+        expect(run.outcome.non_finite).toBe(0);
+      }
+      for (const run of [density, densityByType, density3d, density3dByType]) expect(computedSteps(run)).toEqual(['embedding-density']);
+      for (const run of Object.values(runs)) expect(run.outcome.cells).toBe(CELLS);
+      expect(densityByType.outcome.groups).toBe(density3dByType.outcome.groups);
+      expect(densityByType.outcome.groups).toBeGreaterThan(1);
+
+      // Each bar from here on is held softly, so one that fails hides none of those after it.
+      expectSameDigests(record);
+      const budget = BUDGETS[transport];
+      expectPriced(record);
+      for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
+    } finally {
+      await Promise.all(stopMemory.map(stop => stop()));
+      await threads?.close();
+      await stopServing(server);
+    }
+  });
+}
 
 /**
  * What the memory model counts now: the working set (the room a run is
@@ -754,7 +827,7 @@ const storedBytesOf = (page, slot, key) => page.evaluate(([wantedSlot, wantedKey
 }, [slot, key]);
 
 for (const transport of ['shared', 'handed']) {
-  test(`Suo, ${transport}: Prepare from its matrix (QC metrics, QC flags per sample, gene selection twice, PCA, neighbors on its scores) within this machine's budgets`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+  test(`Suo, ${transport}: Prepare from its matrix (QC metrics, QC flags per sample, gene selection twice, PCA, neighbors on its scores) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
     test.setTimeout(15 * 60_000);
     const server = await serveSuo();
     const stopMemory = [];
@@ -833,7 +906,7 @@ for (const transport of ['shared', 'handed']) {
       const arena = pca.price.peakBytes / (transport === 'shared' ? 1 : pca.price.workers);
       // What the browser holds, where the system says it (macOS footprint): its resident memory also counts the pages
       // the allocator gave back, which the system keeps until it needs memory, so a run that asks the system for less
-      // leaves more of them resident (developer doc 40, the handed gang's memory).
+      // leaves more of them resident (developer doc 40, the engine and the worker gang: the handed gang's memory).
       const browserHeld = footprints.afterPca === null || footprints.beforePca === null
         ? { before: pca.beforeBytes, after: afterPca.browserBytes }
         : { before: footprints.beforePca.heldBytes, after: footprints.afterPca.heldBytes };
@@ -841,7 +914,7 @@ for (const transport of ['shared', 'handed']) {
 
       expectSameDigests(record);
       const budget = BUDGETS[transport];
-      expectPriced(record, budget);
+      expectPriced(record);
       for (const [name, run] of Object.entries(prepare)) expectWithin(run.ms / 1000, budget[name], browserName, `${name} on ${transport} memory`);
       expectWithin(Object.values(prepare).reduce((sum, run) => sum + run.ms, 0) / 1000, budget.prepareChain, browserName, `Prepare's chain on ${transport} memory`);
     } finally {
@@ -925,7 +998,7 @@ const cutSides = (page, field, category, basis) => page.evaluate(async ({ field:
 const SCANPY_SUO_ACCURACY = 0.7107;
 
 /** The reference's labeling the mapping carries, and its embedding it places the cells on. */
-const SUO_INGEST = Object.freeze({ labels: CELL_TYPE, embedding: 'X_umap_2d' });
+const SUO_INGEST = Object.freeze({ labels: [CELL_TYPE], embedding: 'X_umap_2d' });
 
 /** Suo split by donor (`helpers/dataset-halves.mjs`), written once for the tests of this file that map it. */
 let suoHalves = null;
@@ -1020,7 +1093,7 @@ for (const transport of ['shared', 'handed']) {
 
       expectSameDigests(record);
       const budget = BUDGETS[transport];
-      expectPriced(record, budget);
+      expectPriced(record);
       expectWithin(mapped.ms / 1000, budget.ingest, browserName, `the mapping on ${transport} memory`);
     } finally {
       await Promise.all(stopMemory.map(stop => stop()));
@@ -1063,7 +1136,7 @@ const computedSteps = run => run.steps.filter(step => !step.reused).map(step => 
 
 test.describe('clustering, scores, quality and a save into the folder at Suo', () => {
   for (const transport of ['shared', 'handed']) {
-    test(`Suo, ${transport}: clustering and scores (Leiden's ladder and its scrub, the cut's search and its step, a gene score in each flavour, the dendrogram of the cell types) within this machine's budgets`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: clustering and scores (Leiden's ladder and its scrub, the cut's search and its step, a gene score in each flavour, the dendrogram of the cell types) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();
       const stopMemory = [];
@@ -1140,7 +1213,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         // Each bar from here on is held softly, so one that fails hides none of those after it.
         expectSameDigests(record);
         const budget = BUDGETS[transport];
-        expectPriced(record, budget);
+        expectPriced(record);
         expectFrames('the scrub', scrub);
         for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
       } finally {
@@ -1151,9 +1224,11 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
     });
 
     // Doublets are a test of their own: the longest step of the quality rows, which with the others would pass the
-    // test's 15 minutes in an engine timed through its driver (developer doc 40, the quality rows).
-    test(`Suo, ${transport}: doublets by sample within this machine's budget`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
-      test.setTimeout(15 * 60_000);
+    // test's 15 minutes in an engine timed through its driver (developer doc 40, the scale budgets: the quality rows).
+    test(`Suo, ${transport}: doublets by sample within this machine's budget, then the same recipe computed again, priced at the genes the first run chose`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
+      // Two runs of it: through Firefox's driver the repeat takes longer than the first (the driver's cost a response
+      // grows with the page's: developer doc 40, the scale budgets), the two about 31 minutes in all, which this limit leaves room for.
+      test.setTimeout(40 * 60_000);
       const server = await serveSuo();
       const stopMemory = [];
       let threads = null;
@@ -1163,21 +1238,42 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         const before = loadNow();
         const idleBytes = await browserBytes(browserName);
         const peakOf = peakMeasure(browserName, stopMemory, server, threads);
+        const budget = BUDGETS[transport];
         const doublets = await peakOf(() => runMeasured(page, 'compute.scrublet', { batch_key: SUO_SAMPLES }));
-        const record = await recordOf(page, 'doublets', browserName, testInfo, transport, before, idleBytes, { doublets });
-        const seconds = { doublets: doublets.ms / 1000 };
-        writeRecord(record, 'doublets', seconds, [
+        // Recorded and judged as soon as it ends: a repeat that does not end keeps none of it from being read.
+        const first = await recordOf(page, 'doublets', browserName, testInfo, transport, before, idleBytes, { doublets });
+        writeRecord(first, 'doublets', { doublets: doublets.ms / 1000 }, [
           `doublets: ${doublets.outcome.predicted} of ${doublets.outcome.scored} cells predicted in ${doublets.outcome.samples} samples (${doublets.outcome.no_threshold} with no threshold); price "${doublets.price.words}"`,
         ]);
-
         expect(computedSteps(doublets)).toEqual(['scrublet']);
         expect(doublets.outcome.samples).toBe(SUO_SAMPLE_COUNT);
         expect(doublets.outcome.cells).toBe(CELLS);
+        // The genes each sample keeps size the run and are its own to find: its first price is the most it can take and hold.
+        // Its memory is a ceiling too, which `expectPriced` holds to "never under what is counted".
+        expect(doublets.price.upTo).toBe(true);
+        expect(doublets.price.bounded).toBe(true);
+        expectSameDigests(first);
+        expectPriced(first);
+        expectWithin(doublets.ms / 1000, budget.doublets, browserName, `doublets on ${transport} memory`);
 
-        expectSameDigests(record);
-        const budget = BUDGETS[transport];
-        expectPriced(record, budget);
-        expectWithin(seconds.doublets, budget.doublets, browserName, `doublets on ${transport} memory`);
+        // Its result gone from the dataset and its values from this browser, the same recipe is computed again: priced at
+        // the genes the first run found, and held to the same bars as any other run.
+        const [made] = doublets.outcome.arrays;
+        await act(page, 'compute.remove', { result: `${made.slot}/${made.key}` });
+        expect(await page.evaluate(async id => {
+          const [{ keptCatalog }, { removeComputedResults }] = await Promise.all([import('/assets/js/data/kept/catalog.js'), import('/assets/js/data/kept/computed-results.js')]);
+          const record = (await keptCatalog().list()).find(each => each.id === id);
+          return removeComputedResults([`result:${record.path}`]);
+        }, doublets.outcome.result)).toEqual({ removed: 1, held: 0 });
+        const doubletsAgain = await peakOf(() => runMeasured(page, 'compute.scrublet', { batch_key: SUO_SAMPLES }));
+        const again = await recordOf(page, 'doublets-again', browserName, testInfo, transport, before, idleBytes, { doubletsAgain });
+        writeRecord(again, 'doublets-again', { doubletsAgain: doubletsAgain.ms / 1000 }, [`price "${doubletsAgain.price.words}"`]);
+        expect(computedSteps(doubletsAgain)).toEqual(['scrublet']);
+        expect({ ...doubletsAgain.outcome, name: null }).toEqual({ ...doublets.outcome, name: null });
+        expect(again.digests).toEqual(first.digests);
+        expect(doubletsAgain.price.upTo).toBe(false);
+        expectPriced(again);
+        expectWithin(doubletsAgain.ms / 1000, budget.doublets, browserName, `doublets computed again on ${transport} memory`);
       } finally {
         await Promise.all(stopMemory.map(stop => stop()));
         await threads?.close();
@@ -1185,7 +1281,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
       }
     });
 
-    test(`Suo, ${transport}: quality (layout quality of one layout and of two, label purity, propagation, agreement, batch mixing and condition enrichment with their neighbors made first) within this machine's budgets`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: quality (layout quality of one layout and of two, label purity, propagation, agreement, batch mixing and condition enrichment with their neighbors made first) within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();
       const stopMemory = [];
@@ -1232,6 +1328,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
         expect(computedSteps(purity)).toEqual(['label-purity']);
         expect(propagation.outcome.converged, 'propagation at its usual alpha stops before its most steps').toBe(true);
         expect(propagationMost.outcome.steps, 'the run every price of propagation is of: its most steps').toBe(SPREADING.maxIter);
+        expect(propagationMost.outcome.converged, 'not settled at its most steps, so its price "up to" is held as an exact one').toBe(false);
         expect(computedSteps(agreement)).toEqual(['label-agreement']);
         expect(computedSteps(batchMixing)).toEqual(['neighbors', 'batch-mixing']);
         expect(computedSteps(enrichment)).toEqual(['neighbors', 'condition-enrichment']);
@@ -1239,7 +1336,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
 
         expectSameDigests(record);
         const budget = BUDGETS[transport];
-        expectPriced(record, budget, { tookFewer: ['propagation'] });
+        expectPriced(record);
         for (const [row, value] of Object.entries(seconds)) expectWithin(value, budget[row], browserName, `${row} on ${transport} memory`);
       } finally {
         await Promise.all(stopMemory.map(stop => stop()));
@@ -1248,7 +1345,7 @@ test.describe('clustering, scores, quality and a save into the folder at Suo', (
       }
     });
 
-    test(`Suo, ${transport}: a save into its folder of a graph, a layout and a column computed there within this machine's budget`, { tag: BROWSER_ALONE_TAG }, async ({ page, context, browserName }, testInfo) => {
+    test(`Suo, ${transport}: a save into its folder of a graph, a layout and a column computed there within this machine's budget`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {
       test.skip(browserName !== 'chromium', 'only Chromium writes into a folder of this computer (the Save dialog says so elsewhere)');
       test.setTimeout(15 * 60_000);
       const server = await serveSuo();

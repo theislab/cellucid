@@ -73,7 +73,7 @@
 /** Halvings of the box, by dimension: a code fills 32 bits at most (16 · 2, 10 · 3). A layout's recipe records them. */
 export const TREE_LEVELS = Object.freeze({ 2: 16, 3: 10 });
 
-/** Points of a leaf at most (measured: developer doc 40). A layout's recipe records it. */
+/** Points of a leaf at most (measured: developer doc 40, the numeric library). A layout's recipe records it. */
 export const TREE_LEAF_POINTS = 16;
 
 /** No node: the end of a walk, a leaf's first child, the root of a tree of no point. */
@@ -257,7 +257,7 @@ function nodeAt(first, q, placed, width, begins, at) {
  */
 export function nodesOfRange(codes, placedCount, dim, levels, leafPoints, rangeWidth, rangeIndex, first, nodes, links, points, masses, facts, boxAt, beginsAt) {
   // Counts that reach a unit as a call's arguments are doubles, and a loop indexed by a double runs about half as fast:
-  // each is made an integer once (measured: developer doc 40).
+  // each is made an integer once (measured: developer doc 40, the numeric library).
   const placed = placedCount | 0;
   const width = rangeWidth | 0;
   const unit = rangeIndex | 0;
@@ -403,7 +403,7 @@ export function barnesHutSums(nodes, links, rootNode, points, masses, dim, theta
   const three = dim === 3;
   const stride = nodeStride(dim);
   // A node's places written as numbers: the loop runs a fifth faster than with the names, which it reads through the
-  // module's scope (measured: developer doc 40). Values: 0 mass, 1 side squared, 2… centre; links: 0 skip, 1 down,
+  // module's scope (measured: developer doc 40, the numeric library). Values: 0 mass, 1 side squared, 2… centre; links: 0 skip, 1 down,
   // 2 start, 3 end; −1 no node.
   const theta2 = theta * theta;
   let work = 0;
@@ -530,7 +530,7 @@ export function boxTopNodes(links, boxes, slots, dim) {
   for (let id = slots - 1; id >= 0; id--) if (links[id * LINKS + END] > 0) boxChildren(boxes, links, id, dim);
 }
 
-/** The points of the order on each side of a point that a search offers first, as many times `k` (measured: developer doc 40). */
+/** The points of the order on each side of a point that a search offers first, as many times `k` (measured: developer doc 40, layout quality). */
 const NEAREST_WINDOW = 1;
 
 /**

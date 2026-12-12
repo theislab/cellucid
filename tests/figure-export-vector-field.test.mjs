@@ -51,6 +51,7 @@ function renderState() {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    ink: null,
     sizeAttenuation: 0,
     viewMatrix: new Float32Array(IDENTITY),
     viewportHeight: 300,

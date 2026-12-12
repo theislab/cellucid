@@ -4,6 +4,7 @@ import test from 'node:test';
 import { undoLater } from './helpers/teardown.mjs';
 
 import {
+  OVERLAY_INFO,
   initVelocityOverlayControls,
 } from '../assets/js/app/ui/modules/velocity-overlay-controls.js';
 import {
@@ -13,6 +14,7 @@ import {
   validateVelocityOverlayConfig,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
 import { representationName } from '../assets/js/data/representation-names.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const NUMERIC_VALUES = Object.freeze({
   velocityDensityInput: '15',
@@ -77,6 +79,7 @@ function makeElement(value = '') {
   const listeners = new Map();
   return {
     checked: false,
+    dataset: {},
     disabled: false,
     innerHTML: '',
     style: {},
@@ -162,34 +165,34 @@ test('velocity controls accept the exact current HTML values', () => {
 });
 
 test('renderer accepts every endpoint exposed by the visible velocity sliders', async () => {
-  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  const page = parsePage(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
   const endpoints = Object.freeze([
     Object.freeze({
-      html: /id="velocity-speed"[^>]*min="5"[^>]*max="500"/,
+      slider: ['velocity-speed', '5', '500'],
       key: 'speedMultiplier',
       minimum: 0.05,
       maximum: 5,
     }),
     Object.freeze({
-      html: /id="velocity-lifetime"[^>]*min="10"[^>]*max="1500"/,
+      slider: ['velocity-lifetime', '10', '1500'],
       key: 'lifetime',
       minimum: 0.1,
       maximum: 15,
     }),
     Object.freeze({
-      html: /id="velocity-size"[^>]*min="0\.5"[^>]*max="30"/,
+      slider: ['velocity-size', '0.5', '30'],
       key: 'particleSize',
       minimum: 0.5,
       maximum: 30,
     }),
     Object.freeze({
-      html: /id="velocity-intensity"[^>]*min="0\.05"[^>]*max="1\.5"/,
+      slider: ['velocity-intensity', '0.05', '1.5'],
       key: 'intensity',
       minimum: 0.05,
       maximum: 1.5,
     }),
     Object.freeze({
-      html: /id="velocity-exposure"[^>]*min="0\.1"[^>]*max="2"/,
+      slider: ['velocity-exposure', '0.1', '2'],
       key: 'exposure',
       minimum: 0.1,
       maximum: 2,
@@ -197,7 +200,9 @@ test('renderer accepts every endpoint exposed by the visible velocity sliders', 
   ]);
 
   for (const endpoint of endpoints) {
-    assert.match(html, endpoint.html);
+    const [id, min, max] = endpoint.slider;
+    const slider = page.getElementById(id);
+    assert.deepEqual([slider.type, slider.min, slider.max], ['range', min, max], `#${id}`);
     assert.deepEqual(
       validateVelocityOverlayConfig(endpoint.key, endpoint.minimum, 500_000),
       { key: endpoint.key, value: endpoint.minimum },
@@ -334,7 +339,7 @@ test('multiple vector fields require an explicit sidebar selection', () => {
     assert.equal(dom.velocityFieldSelect.value, '');
     assert.equal(dom.velocityEnabledCheckbox.disabled, true);
     assert.equal(dom.velocitySettings.hidden, false);
-    assert.match(dom.velocityInfo.textContent, /select a vector field/i);
+    assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.selectField);
 
     dom.velocityFieldSelect.value = 'velocity_umap';
     dom.velocityFieldSelect.dispatch('change');
@@ -491,7 +496,7 @@ test('a field that cannot be shown says so, draws nothing and leaves the switch 
   assert.equal(fieldSelect.value, 'velocity_umap');
   assert.equal(enabledCheckbox.disabled, false, 'on, it can be turned off');
   assert.equal(dom.velocitySettings.hidden, false);
-  assert.ok(dom.velocityInfo.textContent.startsWith('Not drawn'), dom.velocityInfo.textContent);
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.failed, dom.velocityInfo.textContent);
   assert.deepEqual(notificationEvents, [[
     `The vector field could not be shown: ${initializationFailure.message}`,
     { category: 'render' },
@@ -705,7 +710,7 @@ test('a runtime velocity failure draws nothing and says why, the switch left on 
   assert.equal(dom.velocityEnabledCheckbox.checked, true, 'the setting stays as it is set');
   assert.equal(dom.velocityFieldSelect.value, 'velocity');
   assert.equal(dom.velocitySettings.hidden, false);
-  assert.ok(dom.velocityInfo.textContent.startsWith('Not drawn'), dom.velocityInfo.textContent);
+  assert.equal(dom.velocityInfo.dataset.reason, OVERLAY_INFO.failed, dom.velocityInfo.textContent);
   assert.deepEqual(notificationEvents, [[
     'Velocity rendering stopped: Velocity rendering failed and shutdown was incomplete.',
     { category: 'render' },

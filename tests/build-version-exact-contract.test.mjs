@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import { publishWebBuildVersion } from '../assets/js/app/ui/core/build-version.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const INDEX_URL = new URL('../index.html', import.meta.url);
 
@@ -67,23 +68,21 @@ test('web build publication rejects missing, duplicate, and malformed identities
 });
 
 test('HTML owns visible build output and collapsed optional network/camera sections', async () => {
-  const html = await readFile(INDEX_URL, 'utf8');
-  assert.match(
-    html,
-    /<span id="web-version" aria-label="Cellucid version"><\/span> · Build <span id="web-build-version" aria-label="Website build version"><\/span>/,
-  );
-  // The page declares the release version once, marked for the bump sweep,
-  // and the citation file declares the same one.
-  const metaVersion = html.match(/<meta name="cellucid-version" content="([^"]+)" \/> <!-- CELLUCID_VERSION -->/);
-  assert.ok(metaVersion, 'the page declares the shared release version');
+  const page = parsePage(await readFile(INDEX_URL, 'utf8'));
+  // Empty in the page: `publishWebBuildVersion` writes both.
+  for (const [id, label] of [['web-version', 'Cellucid version'], ['web-build-version', 'Website build version']]) {
+    const output = page.getElementById(id);
+    assert.deepEqual([output.tagName, output.getAttribute('aria-label'), output.textContent], ['span', label, ''], `#${id}`);
+  }
+  // The page declares the release version once, and the citation file declares the same one.
+  const metas = page.querySelectorAll('meta[name="cellucid-version"]');
+  assert.equal(metas.length, 1, 'the page declares the shared release version once');
   const citation = await readFile(new URL('../CITATION.cff', import.meta.url), 'utf8');
-  assert.match(citation, new RegExp(`^version: ${metaVersion[1].replace(/\./g, '\\.')}  # CELLUCID_VERSION$`, 'm'));
-  assert.match(
-    html,
-    /<details class="accordion-section" id="community-annotation-section" data-state-serializer-skip="true">/,
-  );
-  assert.match(
-    html,
-    /<details class="accordion-section" id="cinematic-camera-section" data-state-serializer-skip="true">/,
-  );
+  const cited = citation.split('\n').find(line => line.startsWith('version:'))?.split(/\s+/)[1];
+  assert.equal(metas[0].getAttribute('content'), cited);
+  // Collapsed, and kept out of a session's state.
+  for (const id of ['community-annotation-section', 'cinematic-camera-section']) {
+    const section = page.getElementById(id);
+    assert.ok(section.matches('details.accordion-section[data-state-serializer-skip="true"]') && !section.open, `#${id}`);
+  }
 });

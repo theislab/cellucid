@@ -43,6 +43,7 @@ import { DeleteRegistry } from '../assets/js/app/registries/delete-registry.js';
 import { heldCategoriesOf, pendingCategoryState, holdPendingCategoryState } from '../assets/js/app/state/managers/field/pending-categories.js';
 import { heldCategoriesNotice } from '../assets/js/app/session/session-serializer.js';
 import { createDefaultCameraPose } from '../assets/js/rendering/camera-state-contract.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const INDEX_HTML = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 
@@ -685,7 +686,7 @@ test('one map splits the control inventory: each control\'s value is held by one
     ['toggle-centroid-points', 'checkbox', 'views'],
     ['toggle-centroid-labels', 'checkbox', 'views'],
   ]) {
-    assert.match(INDEX_HTML, new RegExp(`id="${id}"`), `#${id} is still in the markup`);
+    assert.notEqual(parsePage(INDEX_HTML).getElementById(id), null, `#${id} is still in the markup`);
     assert.equal(controlDomainOf(id, type), domain, `#${id} is held by ${domain}`);
   }
   assert.equal(controlDomainOf('accordion:visualization-section', 'details'), 'layout');

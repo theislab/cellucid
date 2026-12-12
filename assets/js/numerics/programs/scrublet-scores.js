@@ -596,7 +596,7 @@ export const SCRUBLET_SCORES = defineProgram({
   },
 
   // One worker's nanoseconds for one count of each phase, as one of a gang of every worker the pool runs takes it:
-  // measured in Chromium at Suo's 25 samples by sample_ID, alone, on each transport (developer doc 40). The first run's
+  // measured in Chromium at Suo's 25 samples by sample_ID, alone, on each transport (developer doc 40, doublets). The first run's
   // own rates take their place.
   rates: {
     shared: { census: 7, pairs: 130, points: 10, search: 0.26, threshold: 90, place: 57 },

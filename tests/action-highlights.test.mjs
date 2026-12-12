@@ -8,7 +8,6 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 
 import { createDataState } from '../assets/js/app/state/core/data-state.js';
 import { createDimensionManager } from '../assets/js/data/dimension-manager.js';
@@ -282,9 +281,7 @@ test('a category is named by its label as the legend shows it: a boolean or nume
   // A raw number or boolean is refused by the schema, in words an agent can act on.
   const { actions } = await scene();
   await assert.rejects(actions.dispatch('highlight.category', { field: { source: 'obs', key: 'cluster' }, categories: [true] }), /categories\[0\] must be string, not true/);
-  // The legend's button names the category by its shown label, as every other legend action does.
-  const legend = readFileSync(new URL('../assets/js/app/ui/modules/legend/categorical-legend.js', import.meta.url), 'utf8');
-  assert.match(legend, /'highlight\.category', \{[\s\S]{0,200}categories: \[formatCategoryLabel\(currentField\.categories\[catIdx\]\)\]/);
+  // The legend's button names the category by its shown label: actions-highlights-views.spec.mjs presses it.
 });
 
 test('asked again (Run again of a stale step): a category or range group takes the cells the view shows now, in its place', async () => {

@@ -9,6 +9,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
+import { parsePage } from './helpers/parsed-page.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = readFileSync(path.join(ROOT, 'assets/js/app/ui/core/press-guard.js'), 'utf8');
 
@@ -105,17 +107,18 @@ test('a held Enter presses a single-press button once; other keys and other butt
 });
 
 test('every button that turns into its own Stop, Cancel or Run again is single-press', () => {
-  const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8');
-  assert.match(html, /<script src="assets\/js\/app\/ui\/core\/press-guard\.js(\?v=[0-9a-f]+)?"><\/script>/,
-    'the page loads the guard as a classic script, before the module graph');
+  const page = parsePage(readFileSync(path.join(ROOT, 'index.html'), 'utf8'));
+  // The page loads the guard as a classic script, before the module graph.
+  const scripts = page.querySelectorAll('script[src]');
+  const guard = scripts.findIndex(script => new URL(script.getAttribute('src'), 'https://app.test/').pathname === '/assets/js/app/ui/core/press-guard.js');
+  assert.ok(guard >= 0, 'the page loads the guard');
+  assert.equal(scripts[guard].getAttribute('type'), null, 'as a classic script');
+  assert.ok(scripts.slice(0, guard).every(script => script.getAttribute('type') !== 'module'), 'before the module graph');
   // Each also turns into its own Stop/Cancel, or starts a read that a second press would start over.
   for (const id of ['gene-read-action', 'outlier-filter-action', 'agent-chat-stop', 'subsample-apply', 'subsample-open-all', 'data-address-open-btn']) {
-    assert.match(html, new RegExp(`<button[^>]*id="${id}"[^>]*data-single-press`), `#${id}`);
+    assert.ok(page.getElementById(id).matches('button[data-single-press]'), `#${id}`);
   }
-  assert.match(html, /<button[^>]*id="agent-chat-send"[^>]*btn-primary/, 'Send (Stop takes its place)');
-  const js = file => readFileSync(path.join(ROOT, 'assets/js', file), 'utf8');
-  assert.match(js('app/ui/modules/figure-export/figure-export-ui.js'), /className: 'btn btn-primary', id: 'figure-export-btn'/,
-    'Export (Cancel export)');
-  assert.match(js('app/jobs/job-status-view.js'), /button\.dataset\.singlePress = ''/, 'Cancel (Run again)');
-  assert.match(js('app/agent/presence/index.js'), /stop\.dataset\.singlePress = ''/, 'an agent turn\'s Stop (Undo turn)');
+  assert.ok(page.getElementById('agent-chat-send').matches('button.btn-primary'), 'Send (Stop takes its place)');
+  // The buttons the modules make (Export, a job's Cancel, an agent turn's Stop) are double-clicked in the specs that
+  // walk them: compact-position-layout, analysis-cancel, agent-chat-features.
 });

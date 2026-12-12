@@ -22,6 +22,7 @@ import {
   SAMPLE_ORIGIN,
 } from './helpers/origins.mjs';
 import { expectWelcomeShown } from './helpers/welcome.mjs';
+import { openCollapsedPanels } from './helpers/panels.mjs';
 
 const fixturesDirectory = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -77,6 +78,25 @@ async function withHeldCatalog(page, run) {
   } finally {
     release();
   }
+}
+
+/**
+ * The controls wired late in startup (the renderer's, the benchmark's), each
+ * with whether it is offered and the reason it says, and the reason a
+ * control still waiting says (`ui/core/deferred-control-readiness.js`).
+ */
+function readDeferredControls(page) {
+  return page.evaluate(async () => {
+    const { DEFERRED_CONTROL_IDS, DEFERRED_CONTROL_SELECTORS, STARTING_REASON } = await import('/assets/js/app/ui/core/deferred-control-readiness.js');
+    const controls = [
+      ...DEFERRED_CONTROL_IDS.map(id => document.getElementById(id)),
+      ...document.querySelectorAll(DEFERRED_CONTROL_SELECTORS.join(', ')),
+    ];
+    return {
+      starting: STARTING_REASON,
+      controls: controls.map(control => ({ name: control.id || control.textContent.trim(), disabled: control.disabled, title: control.title })),
+    };
+  });
 }
 
 async function readControlStates(page) {
@@ -136,7 +156,36 @@ test(
       await expect(status).toBeInViewport();
       await expect(status).toContainText('Starting Cellucid');
 
+      // The renderer's and the benchmark's controls are wired late in
+      // startup: until then none is offered, each saying why.
+      const deferred = await readDeferredControls(page);
+      expect(deferred.controls.length).toBeGreaterThan(8);
+      expect(deferred.controls.filter(control => !control.disabled || control.title !== deferred.starting)).toEqual([]);
+      // A disclosure cannot be disabled: the benchmark's opens on its first
+      // click while startup runs, and that click counts once it is wired.
+      await page.locator('#benchmark-section > summary').click();
+      await expect(page.locator('#benchmark-section')).toHaveAttribute('open', '');
+
       releaseCatalog();
+    });
+
+    await test.step('the late controls are offered once wired, and work', async () => {
+      await expect(page.locator('#dataset-name')).toHaveText(GOOD_DATASET.name);
+      await expect.poll(async () => {
+        const { starting, controls: now } = await readDeferredControls(page);
+        return now.filter(control => control.title === starting).length;
+      }).toBe(0);
+      const { controls } = await readDeferredControls(page);
+      // Every one is offered, but the forced level of detail, which its own owner keeps out while LOD is off.
+      expect(controls.filter(control => control.disabled).map(control => control.name)).toEqual(['hp-lod-force']);
+      await openCollapsedPanels(page);
+      await page.locator('#hp-lod-enabled').check();
+      await expect(page.locator('#hp-lod-force')).toBeEnabled();
+      await page.locator('#hp-lod-enabled').uncheck();
+      await expect(page.locator('#hp-lod-force')).toBeDisabled();
+      // The benchmark section opened during startup shows its live statistics.
+      await expect(page.locator('#benchmark-stats')).toBeVisible();
+      await expect(page.locator('#bench-points')).toHaveText(String(GOOD_DATASET.cells));
     });
 
     // Once startup completes every control becomes usable and the change is

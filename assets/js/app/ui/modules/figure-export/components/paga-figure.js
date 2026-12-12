@@ -24,7 +24,14 @@
  * - **Shapes.** An edge runs from the rim of one node to the rim of the
  *   other, never thinner than one pixel of the pane, at the opacity the
  *   screen draws it with (its byte); a transition's head ends at its
- *   target's rim. A node is a disc of the shared disc program's bands
+ *   target's rim.
+ * - **The preview's lines.** A PNG or SVG draws every size as the exact
+ *   product, as it draws the cells. The preview shows the figure at a
+ *   fraction of its size, where the pane's 1.25-pixel outlines and thin
+ *   edges come to a fraction of a screen pixel and a node over its own
+ *   group's cells is seen nowhere; it asks for no line (an edge, a node's
+ *   outline, ring or halo) thinner than a CSS pixel of the screen
+ *   (`leastLine`), as it draws no cell smaller than 1.2. A node is a disc of the shared disc program's bands
  *   (`pagaNodeDisc`): its color inside an ink outline, or, hidden, a ring of
  *   its color between ink lines. Edges are drawn first, then the nodes back
  *   to front under the figure's camera (`orderPagaNodes`), as the screen
@@ -175,9 +182,13 @@ const cssOf = rgba => `rgb(${rgba[0]},${rgba[1]},${rgba[2]})`;
  * @param {object|null} [options.crop]
  * @param {string} options.background - the figure's background mode
  * @param {string} options.backgroundColor - its paper, #RRGGBB
+ * @param {number} [options.leastLine] - the least width of a line in plot units: the preview's CSS pixel; 0, the exact width
  * @returns {{ink: string, edges: PagaFigureEdge[], nodes: PagaFigureNode[], key: {label: string}}}
  */
-export function planPagaFigure({ graph, renderState, plotRect, crop = null, background, backgroundColor }) {
+export function planPagaFigure({ graph, renderState, plotRect, crop = null, background, backgroundColor, leastLine = 0 }) {
+  if (!(Number.isFinite(leastLine) && leastLine >= 0)) {
+    throw new TypeError('A figure\'s PAGA graph takes the least width of a line as plot units, 0 or more (leastLine).');
+  }
   const { plan } = graph;
   const { source, scale } = createPlotPlacement({ renderState, plotRect, crop });
   const pixelRatio = renderState.backdrop?.pixelRatio;
@@ -224,8 +235,8 @@ export function planPagaFigure({ graph, renderState, plotRect, crop = null, back
       y0: ay + uy * trimFrom,
       x1: bx - ux * end,
       y1: by - uy * end,
-      // Never thinner than a pixel of the pane, as the screen draws a line.
-      width: Math.max(edge.widthPx * pixelRatio, 1) * scale,
+      // Never thinner than a pixel of the pane, as the screen draws a line, nor than the least asked for.
+      width: Math.max(edge.widthPx * pixelRatio * scale, scale, leastLine),
       // The byte the screen draws the edge's opacity in.
       opacity: Math.round(edge.alpha * 255) / 255,
       head: edge.arrow
@@ -245,12 +256,14 @@ export function planPagaFigure({ graph, renderState, plotRect, crop = null, back
     if (!inFront[index]) continue;
     const node = plan.nodes[index];
     const look = pagaNodeDisc(node, inkBytes);
+    const stroke = Math.max(look.stroke * css, leastLine);
     nodes.push({
       x: placed[index * 2],
       y: placed[index * 2 + 1],
-      radius: look.radius * css,
-      stroke: look.stroke * css,
-      halo: look.halo * css,
+      // The rim holds its outline.
+      radius: Math.max(look.radius * css, stroke),
+      stroke,
+      halo: look.halo > 0 ? Math.max(look.halo * css, leastLine) : 0,
       fill: look.fill[3] === 0 ? null : cssOf(look.fill),
       strokeColor: cssOf(look.strokeColor),
       haloColor: look.halo > 0 && look.haloColor[3] > 0 ? cssOf(look.haloColor) : null,
@@ -428,12 +441,13 @@ export function drawCanvasPaga(ctx, figure, { plotRect, ink, fontFamily, fontSiz
  * calls with its own snapshot.
  *
  * @param {object} options - the view's `data` (its `paga`), render state,
- *   plot, crop, and the figure's background, ink, font and where its key goes
+ *   plot, crop, the figure's background, the preview's least line
+ *   (`leastLine`), ink, font and where its key goes
  * @returns {string}
  */
-export function pagaSvgOf({ data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily, fontSizePx, inPlotKey }) {
+export function pagaSvgOf({ data, renderState, plotRect, crop, background, backgroundColor, leastLine, ink, fontFamily, fontSizePx, inPlotKey }) {
   if (data.paga === null || data.paga === undefined) return '';
-  const figure = planPagaFigure({ graph: data.paga, renderState, plotRect, crop, background, backgroundColor });
+  const figure = planPagaFigure({ graph: data.paga, renderState, plotRect, crop, background, backgroundColor, leastLine });
   return renderSvgPaga(figure, { plotRect, ink, fontFamily, fontSizePx, inPlotKey });
 }
 
@@ -444,8 +458,8 @@ export function pagaSvgOf({ data, renderState, plotRect, crop, background, backg
  * @param {CanvasRenderingContext2D} ctx
  * @param {object} options - as `pagaSvgOf`
  */
-export function drawCanvasPagaOf(ctx, { data, renderState, plotRect, crop, background, backgroundColor, ink, fontFamily, fontSizePx, inPlotKey }) {
+export function drawCanvasPagaOf(ctx, { data, renderState, plotRect, crop, background, backgroundColor, leastLine, ink, fontFamily, fontSizePx, inPlotKey }) {
   if (data.paga === null || data.paga === undefined) return;
-  const figure = planPagaFigure({ graph: data.paga, renderState, plotRect, crop, background, backgroundColor });
+  const figure = planPagaFigure({ graph: data.paga, renderState, plotRect, crop, background, backgroundColor, leastLine });
   drawCanvasPaga(ctx, figure, { plotRect, ink, fontFamily, fontSizePx, inPlotKey });
 }

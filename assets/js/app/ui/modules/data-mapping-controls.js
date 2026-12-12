@@ -224,6 +224,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
   // staged mapping onto another counts matrix), priced once per staged
   // mapping and setting: the person's price before they act, as an agent's
   // `mapping.set` is asked with it (`mappingTotalsCost`).
+  /** @type {{key: string|null, text: [string, string]|null}} */
   let mappingCost = { key: null, text: null };
   const groupRoots = [...groupNodes.values(), vectorNode].map(node => node.root);
   groupRoots.splice(GROUP_SECTIONS.findIndex(section => section.id === 'genes') + 1, 0, expressionNode.root);
@@ -482,20 +483,35 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     );
   }
 
+  /**
+   * The status line: its words, and beside them the key of each thing it
+   * says (`data-reason`, space-separated in the order said), by which a
+   * reader tells its states apart.
+   *
+   * @param {ReadonlyArray<readonly [string, string]>} said - `[reason, words]` pairs
+   * @param {'muted'|'success'|'danger'} [tone]
+   */
+  function setStatus(said, tone = 'muted') {
+    panel.status.set(said.map(([, words]) => words).join(' '), tone);
+    panel.status.root.dataset.reason = said.map(([reason]) => reason).join(' ');
+  }
+
   /** The status after Apply, naming any gene a view lost. */
   function describeApplied(dropped) {
-    if (dropped.length === 0) return 'Applied.';
+    if (dropped.length === 0) return ['applied', 'Applied.'];
     const names = dropped.slice(0, 3).map(name => `'${name}'`).join(', ')
       + (dropped.length > 3 ? ` and ${dropped.length - 3} more` : '');
-    return `Applied. ${names} ${dropped.length === 1 ? 'is' : 'are'} not on the new gene list; `
-      + `${dropped.length === 1 ? 'its' : 'their'} coloring was removed.`;
+    return ['applied-genes-dropped', `Applied. ${names} ${dropped.length === 1 ? 'is' : 'are'} not on the new gene list; `
+      + `${dropped.length === 1 ? 'its' : 'their'} coloring was removed.`];
   }
 
   /**
    * What Apply reads for the cells' totals of normalized values, one
    * sentence ("Apply sums all 20,000 genes of layers['counts'] once for each
-   * cell's total (normalized values): ~74 MB, ~12 s."), or null: none, or
-   * not priced yet (the panel is drawn again once it is).
+   * cell's total (normalized values): ~74 MB, ~12 s.") under the reason
+   * `cost` (`setStatus`), or null: none, or not priced yet (the panel is
+   * drawn again once it is).
+   * @returns {[string, string]|null}
    */
   function describeMappingCost(next) {
     const key = JSON.stringify([next, state.getExpressionTransform()]);
@@ -507,37 +523,37 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
           cost.bytes === null ? null : `~${formatBytes(cost.bytes)}`,
           cost.ms === null ? null : formatRemaining(cost.ms),
         ].filter(Boolean).join(', ');
-        mappingCost = { key, text: `Apply ${lowerFirst(cost.what)}${reads === '' ? '' : `: ${reads}`}.` };
+        mappingCost = { key, text: ['cost', `Apply ${lowerFirst(cost.what)}${reads === '' ? '' : `: ${reads}`}.`] };
         render();
       }, () => {});
     }
     return mappingCost.text;
   }
 
-  /** What Apply changes in the other groups, in short sentences. */
+  /** What Apply changes in the other groups, in short sentences: `[reason, words]` pairs (`setStatus`). */
   function describeGroupConsequences(next, groupsChanged) {
     const parts = [];
     if (groupsChanged.includes('expression') || groupsChanged.includes('geneNames') || groupsChanged.includes('modality')) {
-      parts.push('Apply keeps each colored gene it finds and closes analysis windows.');
+      parts.push(['genes-kept', 'Apply keeps each colored gene it finds and closes analysis windows.']);
     } else if (groupsChanged.includes('log1p') || groupsChanged.includes('highlyVariable')) {
-      parts.push('Apply closes analysis windows, which read these.');
+      parts.push(['analyses-closed', 'Apply closes analysis windows, which read these.']);
     }
     if (groupsChanged.includes('knn')) {
       parts.push(next.knn === null
-        ? 'Apply removes the neighbor graph.'
-        : 'Apply replaces the neighbor graph.');
+        ? ['graph-removed', 'Apply removes the neighbor graph.']
+        : ['graph-replaced', 'Apply replaces the neighbor graph.']);
     }
     if (groupsChanged.includes('latent')) {
       parts.push(next.latent === null
-        ? 'Apply removes outlier filters.'
-        : 'Apply measures outliers in the new space.');
+        ? ['outliers-removed', 'Apply removes outlier filters.']
+        : ['outliers-measured', 'Apply measures outliers in the new space.']);
     }
     if (groupsChanged.includes('vectorFields')) {
       // The overlay keeps its settings while a field is left, and draws one only in a view of an embedding it is
       // bound to; with none left it is off (`velocity-overlay-controls.js` `listFields`).
       parts.push(next.vectorFields.length === 0
-        ? 'Apply removes the vector fields; the overlay turns off.'
-        : 'Apply rebinds vector fields; the overlay draws one only where its embedding is shown.');
+        ? ['vector-fields-removed', 'Apply removes the vector fields; the overlay turns off.']
+        : ['vector-fields-rebound', 'Apply rebinds vector fields; the overlay draws one only where its embedding is shown.']);
     }
     return parts;
   }
@@ -837,26 +853,26 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     let canApply = changed && problem === null && !busy;
     if (!busy) {
       if (!changed) {
-        panel.status.set(loadError ?? '', loadError === null ? 'muted' : 'danger');
+        setStatus(loadError === null ? [] : [['failed', loadError]], loadError === null ? 'muted' : 'danger');
       } else if (problem !== null) {
-        panel.status.set(problem, 'danger');
+        setStatus([['embeddings-unusable', problem]], 'danger');
       } else {
         const refusal = state.describeDataMappingRefusal(next);
         if (refusal !== null) {
           canApply = false;
-          panel.status.set(refusal, 'danger');
+          setStatus([['refused', refusal]], 'danger');
         } else {
           const parts = [];
           if (embeddingsChanged) {
             const moves = state.previewRepresentationMoves(next);
             parts.push(moves === 0
-              ? 'Apply offers these embeddings to every view.'
-              : `Apply also switches ${moves === 1 ? '1 view' : `${formatCountOf(moves, 'view')}`} to the new default.`);
+              ? ['embeddings-offered', 'Apply offers these embeddings to every view.']
+              : ['views-switched', `Apply also switches ${moves === 1 ? '1 view' : `${formatCountOf(moves, 'view')}`} to the new default.`]);
           }
           parts.push(...describeGroupConsequences(next, groupsChanged));
           const cost = groupsChanged.length > 0 ? describeMappingCost(next) : null;
           if (cost !== null) parts.push(cost);
-          panel.status.set(parts.join(' '), 'muted');
+          setStatus(parts, 'muted');
         }
       }
     }
@@ -1035,7 +1051,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     const superseded = () => destroyed || publications !== publication;
     droppedGenes = [];
     busy = true;
-    panel.status.set('Loading…', 'muted');
+    setStatus([['loading', 'Loading…']], 'muted');
     render();
     try {
       await getActions().dispatch('mapping.set', mappingParamsOf(mapping, next));
@@ -1044,7 +1060,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       stagedGroups.clear();
       groupErrors.clear();
       loadError = null;
-      panel.status.set(describeApplied(droppedGenes), 'success');
+      setStatus([describeApplied(droppedGenes)], 'success');
     } catch (error) {
       if (superseded()) return;
       loadError = error instanceof Error ? error.message : String(error);
@@ -1071,16 +1087,17 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
           section.disclosure.setExpanded(true);
         }
       }
-      panel.status.set(loadError, 'danger');
+      setStatus([['failed', loadError]], 'danger');
     } finally {
       busy = false;
       if (superseded()) {
         if (!destroyed) render();
       } else {
         const message = panel.status.root.textContent;
-        const tone = panel.status.root.dataset.tone;
+        const { tone, reason } = panel.status.root.dataset;
         render();
         panel.status.set(message, tone);
+        panel.status.root.dataset.reason = reason;
       }
     }
   }
@@ -1177,7 +1194,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     stagedGroups.clear();
     groupErrors.clear();
     loadError = null;
-    panel.status.set('');
+    setStatus([]);
     render();
     const mapping = state.getDataMapping();
     if (mapping !== null) announceBestGuess(mapping);

@@ -341,3 +341,65 @@ test('a step taken lays the page out twice in the graph\'s frame, its box and th
   assert.equal(where.hidden, false);
   assert.equal(where.textContent, 'Shown: step 14 ↓');
 });
+
+/** `KeyboardEvent.key` of a key as the shortcuts panel prints it. */
+const KEY_OF_LABEL = Object.freeze({
+  '↑': 'ArrowUp', '↓': 'ArrowDown', '→': 'ArrowRight', '←': 'ArrowLeft', PgUp: 'PageUp', PgDn: 'PageDown',
+  Space: ' ', Esc: 'Escape', Menu: 'ContextMenu', G: 'g', B: 'b',
+});
+
+test('a focused row answers every chord the shortcuts panel lists for the History list, and no other key', async t => {
+  standInGlobals(t);
+  const { createGraph } = await import('../assets/js/app/ui/modules/state/graph.js');
+  const { shortcutGroup } = await import('../assets/js/app/ui/onboarding/shortcut-table.js');
+  const start = Date.UTC(2026, 10, 4, 9, 12);
+  const b = trackerBuilder({ at: start });
+  for (const label of ['A', 'B', 'C', 'D']) b.step(label);
+  /** A History list of four steps, a middle row focused; `press(key, modifiers)` answers whether the row took it. */
+  const focusedList = () => {
+    const doc = standInDocument();
+    const container = doc.createElement('div');
+    container.id = 'history-graph';
+    const noop = () => {};
+    const graph = createGraph({
+      container,
+      where: doc.createElement('button'),
+      handlers: {
+        canOpenChat: () => false, details: () => doc.createElement('div'), show: noop, rename: noop, remove: noop,
+        menu: noop, group: noop, branchHere: noop, search: noop, selectionChanged: noop,
+      },
+      now: () => start + 3 * HOUR,
+    });
+    t.after(() => graph.destroy());
+    const layout = graph.render(createTrackerView(b.build()), { effectOf: () => 'state' });
+    const key = layout.rows[2].key;
+    const row = () => container.children[0].children.find(element => element.dataset.key === key);
+    return (pressed, modifiers = {}) => {
+      let taken = false;
+      container.listeners.get('keydown')({
+        key: pressed, target: row(), ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...modifiers,
+        preventDefault() { taken = true; },
+      });
+      return taken;
+    };
+  };
+
+  const chords = shortcutGroup('history').rows.filter(row => row.handles !== undefined).flatMap(row => row.combos);
+  assert.ok(chords.length >= 20, `the History list's chords (${chords.length})`);
+  for (const { keys } of chords) {
+    const pressed = KEY_OF_LABEL[keys.at(-1)] ?? keys.at(-1);
+    const modifiers = { ctrlKey: keys.includes('Ctrl'), shiftKey: keys.includes('Shift'), altKey: keys.includes('Alt') };
+    const press = focusedList();
+    // Esc closes what is open: the row's details, opened first.
+    if (pressed === 'Escape') assert.equal(press(' '), true);
+    assert.equal(press(pressed, modifiers), true, `${keys.join('+')} is answered`);
+  }
+  // A key no row of the panel lists is left to the page.
+  const press = focusedList();
+  for (const pressed of ['a', 'x', 'q', '1', 'Tab', 'Insert', 'F1', 'F3', 'F12', 'g', 'b', 'Escape', 'F10']) {
+    assert.equal(press(pressed), false, `${pressed} is not the list's`);
+  }
+  assert.equal(press('g', { ctrlKey: true, shiftKey: true }), false, 'Ctrl+Shift+G');
+  assert.equal(press('b', { ctrlKey: true }), false, 'Ctrl+B');
+  assert.equal(press('z', { ctrlKey: true }), false, 'Ctrl+Z is the page\'s undo');
+});

@@ -61,7 +61,7 @@ const revokeListeners = createListenerSet('a source access revoked');
 /**
  * Register one file's access; the descriptor goes into its resource.
  *
- * @param {{provider: string, target: (request: {refresh: boolean}) => Promise<{url: string,
+ * @param {{provider: string, target: (request: {refresh: boolean, claims: Array<Function>}) => Promise<{url: string,
  *   headers?: Object<string, string>, expiresAt?: number}>, stale?: number[], changed?: number[],
  *   unreadable?: {text: string, confirm: () => Promise<boolean>}|null, limited?: string|null,
  *   version?: {confirm: () => Promise<boolean>}|null}} options
@@ -69,7 +69,8 @@ const revokeListeners = createListenerSet('a source access revoked');
  *   provider; `unreadable.confirm()`: whether the provider's own evidence says
  *   the file is unreadable now; `limited`: a sentence saying what a rate
  *   limit means here; `version.confirm()`: whether the version the file was
- *   opened as still holds
+ *   opened as still holds; `target`'s `claims`: the asking reader's claims of a
+ *   wait on the person its sign-in asks (`utils/person-wait.js` `awaitPerson`)
  * @returns {Readonly<{provider: string, ref: string, stale: number[], changed: number[], unreadable: string|null,
  *   limited: string|null, versioned: boolean}>}
  */
@@ -111,18 +112,21 @@ export function registerSourceAccess({ provider, target, stale = [], changed = [
 }
 
 /**
- * The target one registered access answers now.
+ * The target one registered access answers now. `claims`: the claims of
+ * the waits on the person of the reader asking (`utils/person-wait.js`
+ * `createPersonWaitClaims`), so a sign-in its target asks for is the wait
+ * of the action reading through that reader.
  *
  * @param {string} ref
- * @param {{refresh?: boolean}} [options]
+ * @param {{refresh?: boolean, claims?: Array<Function>}} [options]
  * @returns {Promise<{url: string, headers?: Object<string, string>, expiresAt?: number}>}
  */
-export async function resolveSourceAccess(ref, { refresh = false } = {}) {
+export async function resolveSourceAccess(ref, { refresh = false, claims = [] } = {}) {
   const registration = registrations.get(ref);
   if (registration === undefined) {
     throw new Error('This file\'s access is no longer held by the page; open it again.');
   }
-  return registration.target({ refresh: refresh === true });
+  return registration.target({ refresh: refresh === true, claims });
 }
 
 /**

@@ -121,6 +121,9 @@ test('a labeling by a field: Leiden\'s clusters, a sub-clustering and a rung of 
   // A sub-clustering of one category: the others keep theirs, the refined one's cells are its clusters.
   await page.act('compute.leiden', { restrict_to: { field: 'cell_type', categories: ['alpha'] } });
   const refined = await page.act('compute.result', { result: 'obs/leiden_R', by: 'cell_type' });
+  // What its numbers are of, which the data guard holds to groups an agent shaped: the field its restriction names;
+  // the whole dataset's clusters are of none.
+  assert.deepEqual([read.of, refined.of], [{ fields: [], pages: [] }, { fields: ['cell_type'], pages: [] }]);
   const column = await storedColumn(page, 'obs/leiden_R', 'leiden_R');
   assert.deepEqual(refined.by[0].rows, crossedRows(column));
   const at = name => refined.by[0].columns.indexOf(`leiden_R_${name}`);

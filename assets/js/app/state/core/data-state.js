@@ -105,6 +105,9 @@ export class DataState extends EventEmitter {
     // releases inactive fields from these maps and from every field object.
     this._fieldDataCache = new Map(); // obs field key -> loaded arrays
     this._varFieldDataCache = new Map(); // gene key -> loaded arrays
+    // The recency clock both caches share: each entry's last use, by source and key.
+    this._fieldUseOrder = new Map();
+    this._fieldUseClock = 0;
 
     // Multi-dimensional embedding support
     // The layout registry, and the one owner of the representation each view

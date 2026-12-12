@@ -108,6 +108,24 @@ export const UMAP_KEYS = Object.freeze([
  */
 export const EMBEDDING_KEY_PREFIX = 'X_';
 
+/**
+ * A basis's name: its key without the prefix (`umap` of `X_umap`, `umap_2d`
+ * of `X_umap_2d`); a key without it is its own name.
+ *
+ * @param {string} key
+ * @returns {string}
+ */
+export const basisName = key => (key.startsWith(EMBEDDING_KEY_PREFIX) ? key.slice(EMBEDDING_KEY_PREFIX.length) : key);
+
+/**
+ * A basis's key: its name with the prefix, or the name itself where it
+ * already has it (`X_umap` of `umap` and of `X_umap`).
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export const basisKey = name => (name.startsWith(EMBEDDING_KEY_PREFIX) ? name : `${EMBEDDING_KEY_PREFIX}${name}`);
+
 const GENE_NAMES_COLUMN_PREFIX = 'column:';
 const LAYER_PREFIX = 'layer:';
 

@@ -15,6 +15,7 @@ import {
   createNeutralColors,
   createShownCellVisibilityMask,
   markSnapshotPublishedColors,
+  publishInkColoring,
   transparencyArrayWrites,
   writableTransparency,
 } from './per-cell-array-ownership.js';
@@ -196,6 +197,7 @@ export const viewContextViewerSyncMethods = {
       markSnapshotPublishedColors(this.colorsArray);
       this.viewer.updateSnapshotAttributes(this.activeViewId, { colors: this.colorsArray });
     }
+    publishInkColoring(this.viewer, String(this.activeViewId), this.colorsArray);
   },
 
   /** @this {import('../core/data-state.js').DataState} */
@@ -434,6 +436,7 @@ export const viewContextViewerSyncMethods = {
       pointCount
     });
     recordLiveViewerTransparency(this, this.categoryTransparency);
+    publishInkColoring(this.viewer, 'live', this.colorsArray);
 
     this.clearCentroids();
     this.viewer.setCentroids({
@@ -550,6 +553,7 @@ export const viewContextViewerSyncMethods = {
       }
       throw publicationError;
     }
+    publishInkColoring(viewer, 'live', exact.colors);
 
     this._datasetGeneration = (this._datasetGeneration ?? 0) + 1;
     this.retireOutlierJobs();

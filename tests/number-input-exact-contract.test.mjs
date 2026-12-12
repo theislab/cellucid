@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import * as numberUtils from '../assets/js/app/utils/number-utils.js';
@@ -53,17 +52,6 @@ test('removed fallback parser is absent from the current utility surface', () =>
   assert.equal(Object.hasOwn(numberUtils, 'parseNumberOr'), false);
 });
 
-test('figure export reads the muted opacity its decimal box holds, never substituting 0.15', async () => {
-  const source = await readFile(
-    new URL(
-      '../assets/js/app/ui/modules/figure-export/figure-export-ui.js',
-      import.meta.url,
-    ),
-    'utf8',
-  );
-  // A decimal box (`createDecimalInput`), read by its one rule, a point or a
-  // comma (`readDecimalInput`), and refused outside 0..1.
-  assert.match(source, /const selectionMutedOpacityInput = createDecimalInput\(/);
-  assert.match(source, /const mutedAlpha = readDecimalInput\(selectionMutedOpacityInput\);/);
-  assert.doesNotMatch(source, /parseNumberOr|selectionMutedOpacityInput\.value,\s*0\.15/);
-});
+// Figure export reads the muted opacity its decimal box holds, a point or a
+// comma, never a fallback: figure-export-agent-preview.spec.mjs draws the
+// preview at each.

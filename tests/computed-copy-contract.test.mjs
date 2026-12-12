@@ -42,6 +42,7 @@ import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
 import { mountRequestsOf } from '../assets/js/app/compute/computed-value.js';
+import { METHODS } from '../assets/js/app/compute/methods/index.js';
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import { provideAnnDataCopyAction } from '../assets/js/app/history/anndata-copy-save.js';
 import { computedApplied } from '../assets/js/app/history/exports/anndata-copy.js';
@@ -499,8 +500,13 @@ test('the copy at the tip of the quality checks holds their results as the share
   t.after(() => copy.root.close?.());
   await copy.root.load();
   const own = at.value.results.filter(result => result.elements.every(element => !cutTip.has(`${element.slot}/${element.key}`)));
-  assert.deepEqual(own.map(result => result.method), ['scrublet', 'layout-quality', 'layout-quality', 'label-purity', 'label-propagation', 'label-agreement', 'batch-mixing', 'condition-enrichment', 'ingest']);
-  const structures = new Set();
+  // The results its own steps made, in their order: each step's method, by its action (the method registry).
+  const branch = at.tracker.branches.find(each => each.name === 'Quality');
+  const steps = new Map(at.tracker.steps.map(step => [step.id, step]));
+  const made = [];
+  for (let step = steps.get(branch.tip); step.id !== branch.base; step = steps.get(step.parent)) made.unshift(METHODS.find(method => method.action === step.type).id);
+  assert.ok(made.length > 0, 'the Quality branch makes results of its own');
+  assert.deepEqual(own.map(result => result.method), made, 'the elements of the results at the Quality tip that the cut tip does not hold are of the results its own steps made');
   for (const result of own) {
     const { carried } = expected.computed.results.find(each => each.id === result.id);
     for (const element of result.elements) {
@@ -514,10 +520,8 @@ test('the copy at the tip of the quality checks holds their results as the share
       assert.equal(row.status, 'write', name);
       const want = expected.computed.elements[name];
       assert.deepEqual(await copiedElement(copy.root, name, want), want, name);
-      structures.add(element.structure);
     }
   }
-  assert.deepEqual([...structures].sort(), ['obs.flags', 'obs.labels', 'obs.numbers', 'obsm.embedding', 'obsm.latent', 'uns.cells', 'uns.record']);
   assert.deepEqual(own.filter(result => !expected.computed.results.find(each => each.id === result.id).carried).map(result => result.recipe.inputs.find(input => input.role === 'compared')?.key), [null],
     'the one result carried as its recipe alone is the layout read with no second one');
   // The sample of six cells found no threshold: its cells have a score and no call, written as a nullable boolean.

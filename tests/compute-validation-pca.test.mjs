@@ -14,7 +14,7 @@
  *   (cellucid-datasets, stored by genes) and the synthetic Cell Ranger file
  *   (stored by cells), each read by the app's reader as a pass and run in
  *   one thread, as stored and read the other way, which give the same bytes.
- *   The bars are the decision record's (developer doc 40): subspace overlap
+ *   The bars are the decision record's (developer doc 40, the Prepare methods): subspace overlap
  *   `‖V_refᵀV‖²_F / 50` at least 0.9999; each variance within 1e-6 of
  *   scanpy's where the gap to the next component is 1 % or more, else
  *   within 1e-3; `|cos|` of each such component at least 0.9999, with

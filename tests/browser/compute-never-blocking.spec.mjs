@@ -51,7 +51,7 @@ import { skipWithoutSample } from './helpers/datasets-host.mjs';
 import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { SUO_CELLS as CELLS, openSuo, serveSuo, stopServing } from './helpers/suo-sample.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from '../../scripts/lib/browser-launch.mjs';
-import { BROWSER_ALONE_TAG } from '../../scripts/test-suites.mjs';
+import { BROWSER_ALONE_TAG, SUO_TAG } from '../../scripts/test-suites.mjs';
 
 /** What the frames of the walk's own looks are counted under: its pictures, and a button's name read by the test. */
 const WALK = 'the walk\'s own looks';
@@ -84,7 +84,7 @@ const shownNow = page => page.evaluate(() => ({
   field: window._cellucidState.getActiveField?.()?.key ?? null,
 }));
 
-test('with a UMAP of Suo under way the page answers, a second method waits and is cancelled, and the results land as asked', { tag: BROWSER_ALONE_TAG }, async ({ page, context }, testInfo) => {
+test('with a UMAP of Suo under way the page answers, a second method waits and is cancelled, and the results land as asked', { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context }, testInfo) => {
   test.setTimeout(14 * 60_000);
   const server = await serveSuo();
   try {
@@ -306,7 +306,7 @@ test('with a UMAP of Suo under way the page answers, a second method waits and i
   }
 });
 
-test('a QC metrics result of every Suo cell opens its diagnostics, draws each and changes its picks within a frame, and a result landing beside it draws none of it again', { tag: BROWSER_ALONE_TAG }, async ({ page, context }) => {
+test('a QC metrics result of every Suo cell opens its diagnostics, draws each and changes its picks within a frame, and a result landing beside it draws none of it again', { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context }) => {
   test.setTimeout(10 * 60_000);
   const server = await serveSuo();
   try {

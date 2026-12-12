@@ -2,14 +2,12 @@
 // GPU-Accelerated Density Volume Splatting (WebGL2)
 // ============================================================================
 
-import { glStateOf } from '../gl-state-shadow.js';
 import {
   LIGHT_VOLUME_FS,
   NORMALIZE_FS,
   OCCUPANCY_BLOCK,
   OCCUPANCY_FS,
   NORMALIZE_VS,
-  REDUCE_MAX_FS,
   SPLAT_COLOR_FS,
   SPLAT_COLOR_VS,
   SPLAT_FS,
@@ -25,6 +23,9 @@ import {
   deleteTextureTracked,
   restorableTexture,
 } from '../gl-utils.js';
+import { FullPaneTriangle } from '../density/full-pane.js';
+import { capturePipelineState, restorePipelineState } from '../density/pipeline-state.js';
+import { ReductionChain, ReductionLevels } from '../density/reduce.js';
 import {
   MAX_SMOKE_GRID_SIZE,
   SmokeUnsupportedError,
@@ -43,12 +44,10 @@ export const SMOKE_SLAB_HALF_THICKNESS = 0.06;
 function deleteCachedGPUSplatResources(gl, resources) {
   const failures = [];
   resources.retiring = true;
-  for (const key of ['cornerBuffer', 'quadBuffer']) {
-    const buffer = resources[key];
-    if (!buffer) continue;
+  if (resources.cornerBuffer) {
     try {
-      gl.deleteBuffer(buffer);
-      resources[key] = null;
+      gl.deleteBuffer(resources.cornerBuffer);
+      resources.cornerBuffer = null;
     } catch (error) {
       failures.push(asError(
         error,
@@ -56,10 +55,23 @@ function deleteCachedGPUSplatResources(gl, resources) {
       ));
     }
   }
+  // The reduction's program, then the triangle it borrows.
+  for (const key of ['maxReduction', 'fullPane']) {
+    const owner = resources[key];
+    if (!owner) continue;
+    try {
+      owner.delete();
+      resources[key] = null;
+    } catch (error) {
+      failures.push(asError(
+        error,
+        'Smoke density cached-pass cleanup failed with a non-Error value.'
+      ));
+    }
+  }
   for (const key of [
     'splatProgram',
     'colorSplatProgram',
-    'reduceMaxProgram',
     'normalizeProgram',
     'lightProgram',
     'occupancyProgram',
@@ -93,12 +105,12 @@ function cachedGPUSplatResourcesAreCurrent(gl, resources) {
     resources.retiring !== true
     && gl.isProgram(resources.splatProgram)
     && gl.isProgram(resources.colorSplatProgram)
-    && gl.isProgram(resources.reduceMaxProgram)
+    && resources.maxReduction.isLive()
     && gl.isProgram(resources.normalizeProgram)
     && gl.isProgram(resources.lightProgram)
     && gl.isProgram(resources.occupancyProgram)
     && gl.isBuffer(resources.cornerBuffer)
-    && gl.isBuffer(resources.quadBuffer)
+    && resources.fullPane.isLive()
   );
 }
 
@@ -139,6 +151,7 @@ function getOrCreateGPUSplatResources(gl) {
   }
   const createdPrograms = [];
   const createdBuffers = [];
+  const createdPasses = [];
 
   function createProgramFromSources(vsSource, fsSource) {
     const program = createProgram(gl, vsSource, fsSource);
@@ -194,10 +207,6 @@ function getOrCreateGPUSplatResources(gl) {
       u_zeroColor: requireUniform(colorSplatProgram, 'u_zeroColor'),
       u_unreadColor: requireUniform(colorSplatProgram, 'u_unreadColor'),
     };
-    const reduceMaxProgram = createProgramFromSources(
-      NORMALIZE_VS,
-      REDUCE_MAX_FS
-    );
     const normalizeProgram = createProgramFromSources(
       NORMALIZE_VS,
       NORMALIZE_FS
@@ -212,13 +221,7 @@ function getOrCreateGPUSplatResources(gl) {
       u_atlasHeight: requireUniform(splatProgram, 'u_atlasHeight'),
       u_slicesPerRow: requireUniform(splatProgram, 'u_slicesPerRow'),
     };
-    const reduceMaxLocs = {
-      a_position: requireAttribute(reduceMaxProgram, 'a_position'),
-      u_input: requireUniform(reduceMaxProgram, 'u_input'),
-      u_inputSize: requireUniform(reduceMaxProgram, 'u_inputSize'),
-    };
     const normalizeLocs = {
-      a_position: requireAttribute(normalizeProgram, 'a_position'),
       u_atlas: requireUniform(normalizeProgram, 'u_atlas'),
       u_maxAtlas: requireUniform(normalizeProgram, 'u_maxAtlas'),
       u_gamma: requireUniform(normalizeProgram, 'u_gamma'),
@@ -231,7 +234,6 @@ function getOrCreateGPUSplatResources(gl) {
       LIGHT_VOLUME_FS
     );
     const lightLocs = {
-      a_position: requireAttribute(lightProgram, 'a_position'),
       u_density: requireUniform(lightProgram, 'u_density'),
       u_gridSize: requireUniform(lightProgram, 'u_gridSize'),
       u_lightGridSize: requireUniform(lightProgram, 'u_lightGridSize'),
@@ -243,7 +245,6 @@ function getOrCreateGPUSplatResources(gl) {
       OCCUPANCY_FS
     );
     const occupancyLocs = {
-      a_position: requireAttribute(occupancyProgram, 'a_position'),
       u_density: requireUniform(occupancyProgram, 'u_density'),
       u_gridSize: requireUniform(occupancyProgram, 'u_gridSize'),
       u_layer: requireUniform(occupancyProgram, 'u_layer'),
@@ -265,21 +266,12 @@ function getOrCreateGPUSplatResources(gl) {
       'corner buffer'
     );
 
-    const quadBuffer = gl.createBuffer();
-    if (!quadBuffer) {
-      throw new Error('Smoke density quad-buffer allocation failed.');
-    }
-    createdBuffers.push(quadBuffer);
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-      gl.STATIC_DRAW
-    );
-    requireCurrentBufferStore(
-      8 * Float32Array.BYTES_PER_ELEMENT,
-      'quad buffer'
-    );
+    // The build's per-texel passes draw one full-pane triangle; the
+    // atlas's largest density is folded to one texel on the GPU.
+    const fullPane = new FullPaneTriangle(gl);
+    createdPasses.push(fullPane);
+    const maxReduction = new ReductionChain(gl, 'max', fullPane);
+    createdPasses.unshift(maxReduction);
 
     requireCleanWebGLState(gl, 'Smoke density pipeline initialization');
 
@@ -287,18 +279,17 @@ function getOrCreateGPUSplatResources(gl) {
       gl,
       splatProgram,
       colorSplatProgram,
-      reduceMaxProgram,
       normalizeProgram,
       lightProgram,
       occupancyProgram,
       splatLocs,
       colorSplatLocs,
-      reduceMaxLocs,
       normalizeLocs,
       lightLocs,
       occupancyLocs,
       cornerBuffer,
-      quadBuffer,
+      fullPane,
+      maxReduction,
       retiring: false,
     };
     gpuSplatResourcesByContext.set(gl, resources);
@@ -308,6 +299,13 @@ function getOrCreateGPUSplatResources(gl) {
       error,
       'Smoke density pipeline initialization failed with a non-Error value.'
     )];
+    deleteResources(
+      gl,
+      createdPasses,
+      'delete',
+      failures,
+      'cached pass'
+    );
     deleteResources(
       gl,
       createdBuffers,
@@ -333,101 +331,6 @@ function getOrCreateGPUSplatResources(gl) {
       'Smoke density pipeline initialization and cleanup failed.'
     );
   }
-}
-
-function captureTextureBindings(gl) {
-  const activeTexture = glStateOf(gl).activeTexture;
-  const units = [gl.TEXTURE0, gl.TEXTURE1, gl.TEXTURE2];
-  if (!units.includes(activeTexture)) units.push(activeTexture);
-  const bindings = [];
-  for (const unit of units) {
-    gl.activeTexture(unit);
-    bindings.push({
-      unit,
-      sampler: gl.getParameter(gl.SAMPLER_BINDING),
-      texture2D: gl.getParameter(gl.TEXTURE_BINDING_2D),
-      texture3D: gl.getParameter(gl.TEXTURE_BINDING_3D),
-    });
-  }
-  gl.activeTexture(activeTexture);
-  return { activeTexture, bindings };
-}
-
-// Bindings are read from the context (every engine answers them on the
-// page); the rest from its state shadow (`gl-state-shadow.js`), since asking
-// the context for them waits for every queued command in Firefox and WebKit.
-function capturePipelineState(gl) {
-  const textures = captureTextureBindings(gl);
-  const shadow = glStateOf(gl);
-  const blendFunc = shadow.blendFunc;
-  const blendEquation = shadow.blendEquation;
-  return {
-    activeTexture: textures.activeTexture,
-    arrayBuffer: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
-    blend: shadow.isEnabled(gl.BLEND),
-    blendDstAlpha: blendFunc.dstAlpha,
-    blendDstRgb: blendFunc.dstRgb,
-    blendEquationAlpha: blendEquation.alpha,
-    blendEquationRgb: blendEquation.rgb,
-    blendSrcAlpha: blendFunc.srcAlpha,
-    blendSrcRgb: blendFunc.srcRgb,
-    clearColor: shadow.clearColor,
-    colorMask: shadow.colorMask,
-    cullFace: shadow.isEnabled(gl.CULL_FACE),
-    depthTest: shadow.isEnabled(gl.DEPTH_TEST),
-    dither: shadow.isEnabled(gl.DITHER),
-    drawFramebuffer: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING),
-    program: gl.getParameter(gl.CURRENT_PROGRAM),
-    rasterizerDiscard: shadow.isEnabled(gl.RASTERIZER_DISCARD),
-    readFramebuffer: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
-    scissorTest: shadow.isEnabled(gl.SCISSOR_TEST),
-    stencilTest: shadow.isEnabled(gl.STENCIL_TEST),
-    textureBindings: textures.bindings,
-    vertexArray: gl.getParameter(gl.VERTEX_ARRAY_BINDING),
-    viewport: Array.from(shadow.viewport),
-  };
-}
-
-function restoreCapability(gl, capability, enabled) {
-  if (enabled) gl.enable(capability);
-  else gl.disable(capability);
-}
-
-function restorePipelineState(gl, state) {
-  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, state.drawFramebuffer);
-  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, state.readFramebuffer);
-  gl.viewport(...state.viewport);
-  gl.clearColor(...state.clearColor);
-  gl.colorMask(...state.colorMask);
-  gl.blendFuncSeparate(
-    state.blendSrcRgb,
-    state.blendDstRgb,
-    state.blendSrcAlpha,
-    state.blendDstAlpha
-  );
-  gl.blendEquationSeparate(
-    state.blendEquationRgb,
-    state.blendEquationAlpha
-  );
-  restoreCapability(gl, gl.BLEND, state.blend);
-  restoreCapability(gl, gl.CULL_FACE, state.cullFace);
-  restoreCapability(gl, gl.DEPTH_TEST, state.depthTest);
-  restoreCapability(gl, gl.DITHER, state.dither);
-  restoreCapability(gl, gl.RASTERIZER_DISCARD, state.rasterizerDiscard);
-  restoreCapability(gl, gl.SCISSOR_TEST, state.scissorTest);
-  restoreCapability(gl, gl.STENCIL_TEST, state.stencilTest);
-  gl.useProgram(state.program);
-  gl.bindVertexArray(state.vertexArray);
-  gl.bindBuffer(gl.ARRAY_BUFFER, state.arrayBuffer);
-  for (const binding of state.textureBindings) {
-    gl.activeTexture(binding.unit);
-    // A binding saved before the build may name a texture deleted since:
-    // it is not restored (gl-utils.js `restorableTexture`).
-    gl.bindTexture(gl.TEXTURE_2D, restorableTexture(binding.texture2D));
-    gl.bindTexture(gl.TEXTURE_3D, restorableTexture(binding.texture3D));
-    gl.bindSampler(binding.unit - gl.TEXTURE0, binding.sampler);
-  }
-  gl.activeTexture(state.activeTexture);
 }
 
 function createAtlasTexture(gl, internalFormat, width, height, format, type) {
@@ -470,26 +373,6 @@ function attachColorTarget(gl, framebuffer, texture, label) {
   );
   if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
     throw new Error(`GPU smoke density ${label} framebuffer is incomplete.`);
-  }
-}
-
-function createQuadVertexArray(gl, buffer, attributeLocation, label) {
-  if (!Number.isInteger(attributeLocation) || attributeLocation < 0) {
-    throw new Error(`GPU smoke density ${label} position attribute is unavailable.`);
-  }
-  const vertexArray = gl.createVertexArray();
-  if (!vertexArray) {
-    throw new Error(`GPU smoke density ${label} VAO allocation failed.`);
-  }
-  try {
-    gl.bindVertexArray(vertexArray);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.enableVertexAttribArray(attributeLocation);
-    gl.vertexAttribPointer(attributeLocation, 2, gl.FLOAT, false, 0, 0);
-    return vertexArray;
-  } catch (error) {
-    gl.deleteVertexArray(vertexArray);
-    throw error;
   }
 }
 
@@ -870,6 +753,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
   const transientBuffers = [];
   const transientVertexArrays = [];
   const transientFramebuffers = [];
+  const transientReductions = [];
   let candidateTexture = null;
   let result = null;
   let primaryFailure = null;
@@ -1130,62 +1014,14 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     gl.disable(gl.BLEND);
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
 
-    const reductionVertexArray = createQuadVertexArray(
-      gl,
-      resources.quadBuffer,
-      resources.reduceMaxLocs.a_position,
-      'max-reduction'
+    const reductionLevels = new ReductionLevels(gl, atlasWidth, atlasHeight, 'R32F');
+    transientReductions.push(reductionLevels);
+    const maximumTexture = resources.maxReduction.reduce(
+      reductionLevels,
+      accumulationAtlas,
+      atlasWidth,
+      atlasHeight
     );
-    transientVertexArrays.push(reductionVertexArray);
-    let reductionInput = accumulationAtlas;
-    let reductionWidth = atlasWidth;
-    let reductionHeight = atlasHeight;
-    while (reductionWidth > 1 || reductionHeight > 1) {
-      const previousReductionInput = reductionInput;
-      const nextWidth = Math.ceil(reductionWidth / 2);
-      const nextHeight = Math.ceil(reductionHeight / 2);
-      gl.activeTexture(gl.TEXTURE0);
-      const nextTexture = createAtlasTexture(
-        gl,
-        gl.R32F,
-        nextWidth,
-        nextHeight,
-        gl.RED,
-        gl.FLOAT
-      );
-      transientTextures.push(nextTexture);
-      attachColorTarget(
-        gl,
-        framebuffer,
-        nextTexture,
-        'max-reduction'
-      );
-      gl.viewport(0, 0, nextWidth, nextHeight);
-      gl.useProgram(resources.reduceMaxProgram);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, reductionInput);
-      gl.uniform1i(resources.reduceMaxLocs.u_input, 0);
-      gl.uniform2i(
-        resources.reduceMaxLocs.u_inputSize,
-        reductionWidth,
-        reductionHeight
-      );
-      gl.bindVertexArray(reductionVertexArray);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      reductionInput = nextTexture;
-      reductionWidth = nextWidth;
-      reductionHeight = nextHeight;
-      if (previousReductionInput !== accumulationAtlas) {
-        releaseTrackedResource(
-          gl,
-          transientTextures,
-          previousReductionInput,
-          'deleteTexture',
-          'completed max-reduction texture'
-        );
-      }
-    }
-    const maximumTexture = reductionInput;
 
     gl.activeTexture(gl.TEXTURE0);
     const normalizedAtlas = createAtlasTexture(
@@ -1204,13 +1040,6 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
       'normalized-atlas'
     );
     gl.viewport(0, 0, atlasWidth, atlasHeight);
-    const normalizationVertexArray = createQuadVertexArray(
-      gl,
-      resources.quadBuffer,
-      resources.normalizeLocs.a_position,
-      'normalization'
-    );
-    transientVertexArrays.push(normalizationVertexArray);
     gl.useProgram(resources.normalizeProgram);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, accumulationAtlas);
@@ -1224,8 +1053,7 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     gl.uniform1f(resources.normalizeLocs.u_gamma, gammaFloat32);
     gl.uniform1i(resources.normalizeLocs.u_gridSize, gridSize);
     gl.uniform1i(resources.normalizeLocs.u_slicesPerRow, slicesPerRow);
-    gl.bindVertexArray(normalizationVertexArray);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    resources.fullPane.draw();
     gl.bindTexture(gl.TEXTURE_2D, null);
     releaseTrackedResource(
       gl,
@@ -1243,10 +1071,10 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
     );
     releaseTrackedResource(
       gl,
-      transientTextures,
-      maximumTexture,
-      'deleteTexture',
-      'completed maximum texture'
+      transientReductions,
+      reductionLevels,
+      'delete',
+      'completed max-reduction levels'
     );
 
     candidateTexture = gl.createTexture();
@@ -1310,6 +1138,13 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
   }
 
   const settlementFailures = [];
+  deleteResources(
+    gl,
+    transientReductions,
+    'delete',
+    settlementFailures,
+    'max-reduction'
+  );
   deleteResources(
     gl,
     transientVertexArrays,
@@ -1580,7 +1415,7 @@ function allocateVolumeTexture(gl, internalFormat, format, type, size, filter) {
   return texture;
 }
 
-function drawVolumeLayers(gl, framebuffer, texture, size, drawLayer, label) {
+function drawVolumeLayers(gl, fullPane, framebuffer, texture, size, drawLayer, label) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   gl.viewport(0, 0, size, size);
   for (let layer = 0; layer < size; layer++) {
@@ -1598,7 +1433,7 @@ function drawVolumeLayers(gl, framebuffer, texture, size, drawLayer, label) {
       throw new Error(`Smoke ${label} framebuffer is incomplete.`);
     }
     drawLayer(layer);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    fullPane.draw();
   }
   gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, null, 0, 0);
 }
@@ -1670,7 +1505,6 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
   const lightGridSize = smokeLightGridSize(gridSize);
   const occupancyGridSize = smokeOccupancyGridSize(gridSize);
   const previousState = capturePipelineState(gl);
-  const transientVertexArrays = [];
   const transientFramebuffers = [];
   const candidates = [];
   let lightTexture = null;
@@ -1711,13 +1545,6 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_3D, densityTexture);
 
-    const lightVertexArray = createQuadVertexArray(
-      gl,
-      resources.quadBuffer,
-      resources.lightLocs.a_position,
-      'light-volume'
-    );
-    transientVertexArrays.push(lightVertexArray);
     gl.useProgram(resources.lightProgram);
     gl.uniform1i(resources.lightLocs.u_density, 0);
     gl.uniform1f(resources.lightLocs.u_gridSize, gridSize);
@@ -1729,23 +1556,14 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
       lightDir[1] / length,
       lightDir[2] / length
     );
-    gl.bindVertexArray(lightVertexArray);
-    drawVolumeLayers(gl, framebuffer, lightTexture, lightGridSize, layer => {
+    drawVolumeLayers(gl, resources.fullPane, framebuffer, lightTexture, lightGridSize, layer => {
       gl.uniform1f(resources.lightLocs.u_layer, (layer + 0.5) / lightGridSize);
     }, 'light-volume');
 
-    const occupancyVertexArray = createQuadVertexArray(
-      gl,
-      resources.quadBuffer,
-      resources.occupancyLocs.a_position,
-      'occupancy'
-    );
-    transientVertexArrays.push(occupancyVertexArray);
     gl.useProgram(resources.occupancyProgram);
     gl.uniform1i(resources.occupancyLocs.u_density, 0);
     gl.uniform1i(resources.occupancyLocs.u_gridSize, gridSize);
-    gl.bindVertexArray(occupancyVertexArray);
-    drawVolumeLayers(gl, framebuffer, occupancyTexture, occupancyGridSize, layer => {
+    drawVolumeLayers(gl, resources.fullPane, framebuffer, occupancyTexture, occupancyGridSize, layer => {
       gl.uniform1i(resources.occupancyLocs.u_layer, layer);
     }, 'occupancy');
     requireCleanWebGLState(gl, 'Smoke derived-volume publication');
@@ -1757,13 +1575,6 @@ export function buildDerivedVolumesGPU(gl, densityTexture, options) {
   }
 
   const failures = primaryFailure === null ? [] : [primaryFailure];
-  deleteResources(
-    gl,
-    transientVertexArrays,
-    'deleteVertexArray',
-    failures,
-    'derived-volume vertex-array'
-  );
   deleteResources(
     gl,
     transientFramebuffers,

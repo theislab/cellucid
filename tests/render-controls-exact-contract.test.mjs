@@ -7,6 +7,7 @@ import {
   SmokeDensityBuildError,
 } from '../assets/js/rendering/smoke-cloud/smoke-density-contract.js';
 import { POINT_SPRITE_MAX_PX } from '../assets/js/rendering/point-sprite.js';
+import { inkViewerMethods, renderControlsDom, renderControlsState } from './helpers/render-controls-harness.mjs';
 import {
   MAXIMUM_POINT_SIZE,
   MINIMUM_POINT_SIZE,
@@ -78,89 +79,13 @@ class FakeElement {
   }
 }
 
-const INPUT_DEFAULTS = Object.freeze({
-  pointSizeInput: ['16.5', '0.5', String(POINT_SIZE_SLIDER_MINIMUM)],
-  lightingInput: ['60', '1'],
-  fogInput: ['50', '1'],
-  sizeAttenuationInput: ['80', '1'],
-  smokeGridInput: ['80', '1'],
-  smokeStepsInput: ['75', '1'],
-  smokeDensityInput: ['56', '1'],
-  smokeSpeedInput: ['40', '1'],
-  smokeDetailInput: ['60', '1'],
-  smokeWarpInput: ['10', '1'],
-  smokeAbsorptionInput: ['65', '1'],
-  smokeScatterInput: ['0', '1'],
-  smokeEdgeInput: ['0', '1'],
-  smokeDirectLightInput: ['3', '1'],
-  cloudResolutionInput: ['15', '1'],
-  noiseResolutionInput: ['58', '1'],
-});
-
-const DISPLAY_KEYS = Object.freeze([
-  'pointSizeDisplay',
-  'lightingDisplay',
-  'fogDisplay',
-  'sizeAttenuationDisplay',
-  'smokeGridDisplay',
-  'smokeStepsDisplay',
-  'smokeDensityDisplay',
-  'smokeSpeedDisplay',
-  'smokeDetailDisplay',
-  'smokeWarpDisplay',
-  'smokeAbsorptionDisplay',
-  'smokeScatterDisplay',
-  'smokeEdgeDisplay',
-  'smokeDirectLightDisplay',
-  'cloudResolutionDisplay',
-  'noiseResolutionDisplay',
-]);
-
 /** A measured frame time as the viewer reports it: bounds, exact for a number. */
 function boundsOf(milliseconds) {
   return typeof milliseconds === 'number' ? { lo: milliseconds, hi: milliseconds } : milliseconds;
 }
 
 function makeDom() {
-  const dom = {
-    backgroundSelect: new FakeElement({ value: 'grid' }),
-    renderModeSelect: new FakeElement({ value: 'points' }),
-    renderModeMaturityTag: new FakeElement({ hidden: true }),
-    depthControls: new FakeElement(),
-    rendererControls: new FakeElement(),
-    pointsControls: new FakeElement(),
-    pointsPerformanceControls: new FakeElement(),
-    smokeControls: new FakeElement(),
-    hpShaderQualitySelect: new FakeElement({ value: 'full' }),
-    hpLodEnabledCheckbox: new FakeElement({ checked: false }),
-    hpFrustumCullingCheckbox: new FakeElement({ checked: false }),
-    hpLodForceInput: new FakeElement({
-      value: '-1',
-      min: '-1',
-      max: '17',
-      step: '1',
-    }),
-    hpLodForceContainer: new FakeElement(),
-    hpLodForceDisplay: new FakeElement(),
-    // Antialiasing is owned here too. It publishes to storage rather than to
-    // the viewer because it is a context-creation attribute; its own behavior
-    // is held by `antialias-setting-contract.test.mjs`.
-    hpAntialiasCheckbox: new FakeElement({ checked: true }),
-    hpAntialiasStatus: new FakeElement(),
-    hpPerformanceStatus: new FakeElement(),
-  };
-  for (const [key, [value, step, min = '0']] of Object.entries(INPUT_DEFAULTS)) {
-    dom[key] = new FakeElement({
-      value,
-      min,
-      max: '100',
-      step,
-    });
-  }
-  for (const key of DISPLAY_KEYS) {
-    dom[key] = new FakeElement();
-  }
-  return dom;
+  return renderControlsDom(spec => new FakeElement(spec));
 }
 
 function makeViewer({
@@ -206,6 +131,7 @@ function makeViewer({
     setShaderQuality(value) {
       calls.push(['setShaderQuality', value]);
     },
+    ...inkViewerMethods(calls),
     setAdaptiveLOD(value) {
       calls.push(['setAdaptiveLOD', value]);
       viewer.emitPerformanceSettings();
@@ -348,13 +274,13 @@ function makeOptions(viewerOptions, rebuild = null) {
       if (rebuild !== null) return rebuild(gridSize);
     },
   };
-  return { viewer, dom, smoke, smokeCalls };
+  return { viewer, dom, smoke, state: renderControlsState(), smokeCalls };
 }
 
 test('render controls reject obsolete or open initialization options before mutation', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
+  const { viewer, dom, smoke, state } = makeOptions();
 
   assert.throws(
     () => initRenderControls({
@@ -371,11 +297,11 @@ test('render controls reject obsolete or open initialization options before muta
 test('render controls preflight every range before any viewer mutation', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
+  const { viewer, dom, smoke, state } = makeOptions();
   dom.smokeDirectLightInput.value = '12px';
 
   assert.throws(
-    () => initRenderControls({ viewer, dom, smoke }),
+    () => initRenderControls({ viewer, dom, smoke, state }),
     /direct light.*exact finite decimal/i,
   );
   assert.deepEqual(viewer.calls, []);
@@ -384,10 +310,10 @@ test('render controls preflight every range before any viewer mutation', t => {
 test('render controls require the validated bootstrap background exactly', t => {
   const restore = installDocument('sepia');
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
+  const { viewer, dom, smoke, state } = makeOptions();
 
   assert.throws(
-    () => initRenderControls({ viewer, dom, smoke }),
+    () => initRenderControls({ viewer, dom, smoke, state }),
     /viewer background must be exactly one of "white", "grid", "studio", "atelier", "abyss", "aurora", "black", "grid-dark", "studio-dark", "nebula", "abyss-dark", "aurora-dark"/i,
   );
   assert.deepEqual(viewer.calls, []);
@@ -396,11 +322,11 @@ test('render controls require the validated bootstrap background exactly', t => 
 test('render controls reject unknown initial render mode instead of choosing points', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
+  const { viewer, dom, smoke, state } = makeOptions();
   dom.renderModeSelect.value = 'legacy-points';
 
   assert.throws(
-    () => initRenderControls({ viewer, dom, smoke }),
+    () => initRenderControls({ viewer, dom, smoke, state }),
     /render mode.*points.*smoke/i,
   );
   assert.deepEqual(viewer.calls, []);
@@ -409,8 +335,8 @@ test('render controls reject unknown initial render mode instead of choosing poi
 test('range event failures propagate without publishing substituted values', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  initRenderControls({ viewer, dom, smoke, state });
   const callsBefore = viewer.calls.length;
 
   dom.fogInput.value = '101';
@@ -437,8 +363,8 @@ test('a background the browser does not keep is still chosen for this page', t =
     },
   });
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  initRenderControls({ viewer, dom, smoke, state });
   const callsBefore = viewer.calls.length;
 
   dom.backgroundSelect.value = 'black';
@@ -451,8 +377,8 @@ test('a background the browser does not keep is still chosen for this page', t =
 test('public point-size conversion rejects out-of-contract values', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
 
   assert.throws(
     () => controls.pointSizeToSlider(0),
@@ -492,8 +418,8 @@ test('public point-size conversion rejects out-of-contract values', t => {
 test('a dataset opens at the point size its cell count wants', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
 
   // Total drawn area is cellCount * diameter^2, so four times the cells is half
   // the dot. One shipped constant cannot serve a 3,696-cell trajectory and an
@@ -545,8 +471,8 @@ test('a dataset opens at the point size its cell count wants', t => {
 test('level of detail and culling turn on when a full-detail frame is measured too slow; a person\'s choice stands; the next dataset is measured afresh', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
 
   viewer.calls.length = 0;
@@ -585,8 +511,8 @@ test('level of detail and culling turn on when a full-detail frame is measured t
 test('an automatic choice measured no faster is turned off again, and the next framing is measured afresh', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
   // A 2D view at full framing: level of detail stays at every cell and
   // culling only costs (721 ms against 438 ms).
@@ -621,8 +547,8 @@ test('an automatic choice measured no faster is turned off again, and the next f
 test('a caller that sets level of detail or culling itself makes its opening\'s choice; the next opening is measured as any', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
   // Turned on by this page, then a caller (a benchmark configuration, a
   // test) sets culling while the choice is being verified: the verdict of
@@ -658,8 +584,8 @@ test('a caller that sets level of detail or culling itself makes its opening\'s 
 test('every new measurement re-verifies this page\'s own choice as at an opening (a restored context, another representation); a person\'s choice is left alone', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
   viewer.reportFullDetailFrameCost(120);
   viewer.reportVerified('faster', 40, 120);
@@ -697,8 +623,8 @@ test('every new measurement re-verifies this page\'s own choice as at an opening
 test('below the ladder\'s first count a slow frame turns culling on, not level of detail (every level is every cell)', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
   viewer.lodLevelCount = 1;
   viewer.calls.length = 0;
@@ -727,8 +653,8 @@ test('below the ladder\'s first count a slow frame turns culling on, not level o
 test('a renderer setting the viewer refuses goes back to what the viewer holds, and the person is told why', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  initRenderControls({ viewer, dom, smoke, state });
   const notificationCenter = getNotificationCenter();
   const originalError = notificationCenter.error;
   const errors = [];
@@ -783,8 +709,8 @@ test('a renderer setting the viewer refuses goes back to what the viewer holds, 
 test('smoke conflicts notify and roll back the selector while the public owner rejects', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke, smokeCalls } = makeOptions({ hasSnapshots: true });
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state, smokeCalls } = makeOptions({ hasSnapshots: true });
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const notificationCenter = getNotificationCenter();
   const originalWarning = notificationCenter.warning;
   const warnings = [];
@@ -825,8 +751,8 @@ test('choosing smoke on a device that cannot run it says why and stays in Points
       + 'the cells. Points rendering works as usual.',
     detail: 'WebGL2 extension EXT_float_blend is unavailable.',
   });
-  const { viewer, dom, smoke, smokeCalls } = makeOptions({ smokeSupport: support });
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state, smokeCalls } = makeOptions({ smokeSupport: support });
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const notificationCenter = getNotificationCenter();
   const originalWarning = notificationCenter.warning;
   const originalError = notificationCenter.error;
@@ -870,8 +796,8 @@ test('choosing smoke on a device that cannot run it says why and stays in Points
 test('public smoke rebuild requires one explicit exact grid size', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke, smokeCalls } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state, smokeCalls } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
 
   assert.throws(
     () => controls.rebuildSmokeDensity(),
@@ -892,8 +818,8 @@ test('public smoke rebuild requires one explicit exact grid size', t => {
 test('smoke grid defaults to bounded 128³ and exposes no oversized UI choice', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  initRenderControls({ viewer, dom, smoke, state });
 
   assert.equal(dom.smokeGridDisplay.textContent, '128³');
 });
@@ -901,8 +827,8 @@ test('smoke grid defaults to bounded 128³ and exposes no oversized UI choice', 
 test('smoke render resolution steps by 0.05 from 0.25× to native, never above', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  initRenderControls({ viewer, dom, smoke, state });
 
   const expectations = [
     ['0', 0.25, '0.25×'],
@@ -927,8 +853,8 @@ test('smoke render resolution steps by 0.05 from 0.25× to native, never above',
 test('late-bound render-mode observer covers programmatic and DOM publications exactly', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const observed = [];
 
   assert.throws(
@@ -952,8 +878,8 @@ test('late-bound render-mode observer covers programmatic and DOM publications e
 test('render-mode observer failure cannot veto the committed viewer and DOM mode', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const failure = new Error('synthetic render-mode observer failure');
   const priorQueueMicrotask = Object.getOwnPropertyDescriptor(
     globalThis,
@@ -1002,13 +928,13 @@ test('failed smoke entry rolls every visible control back to points', t => {
     'synthetic unavailable smoke renderer',
     new Error('synthetic GPU capability failure'),
   );
-  const { viewer, dom, smoke } = makeOptions(
+  const { viewer, dom, smoke, state } = makeOptions(
     undefined,
     () => {
       throw failure;
     },
   );
-  initRenderControls({ viewer, dom, smoke });
+  initRenderControls({ viewer, dom, smoke, state });
 
   dom.renderModeSelect.value = 'smoke';
   assert.doesNotThrow(() => dom.renderModeSelect.dispatch('change'));
@@ -1033,8 +959,8 @@ test('failed smoke entry rolls every visible control back to points', t => {
 test('runtime smoke failure settlement synchronizes UI without republishing viewer state', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const observedModes = [];
   controls.setRenderModeChangeHandler(mode => {
     observedModes.push(mode);
@@ -1083,8 +1009,8 @@ test('runtime smoke failure settlement synchronizes UI without republishing view
 test('committed smoke changes coalesce and rebuild after one paint generation', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke, smokeCalls } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state, smokeCalls } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
 
   controls.applyRenderMode('smoke');
   smokeCalls.length = 0;
@@ -1204,8 +1130,8 @@ test('render-control destroy cancels and fences debounce and first-frame owners'
     }
   });
 
-  const { viewer, dom, smoke, smokeCalls } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state, smokeCalls } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   controls.applyRenderMode('smoke');
   smokeCalls.length = 0;
 
@@ -1285,8 +1211,8 @@ test('render-control destroy cancels and fences the nested rebuild frame', t => 
     }
   });
 
-  const { viewer, dom, smoke, smokeCalls } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state, smokeCalls } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   controls.applyRenderMode('smoke');
   smokeCalls.length = 0;
   controls.markSmokeDirty();
@@ -1305,7 +1231,7 @@ test('a failed committed smoke rebuild settles inside its frame owner', t => {
   const restore = installDocument();
   t.after(restore);
   let failRebuild = false;
-  const { viewer, dom, smoke } = makeOptions(
+  const { viewer, dom, smoke, state } = makeOptions(
     undefined,
     () => {
       if (failRebuild) {
@@ -1316,7 +1242,7 @@ test('a failed committed smoke rebuild settles inside its frame owner', t => {
       }
     },
   );
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   controls.applyRenderMode('smoke');
   failRebuild = true;
 
@@ -1358,8 +1284,8 @@ test('a failed committed smoke rebuild settles inside its frame owner', t => {
 test('the maturity tag names the selected mode, not the control', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
 
   // `Points` is finished; `Volumetric smoke cloud` is not. A tag next to the
   // label would otherwise read as a property of the whole control.
@@ -1385,8 +1311,8 @@ test('the maturity tag names the selected mode, not the control', t => {
 test('culling is tried only where a cell may lie outside the view, and a framing where nothing could be drawn fewer is not measured', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   const toggles = () => viewer.calls.filter(([method]) => method === 'setAdaptiveLOD' || method === 'setFrustumCulling');
   const measured = () => viewer.calls.filter(([method]) => method === 'measureFullDetailFrameCost');
 
@@ -1412,8 +1338,8 @@ test('culling is tried only where a cell may lie outside the view, and a framing
 test('frames the browser cannot time apart are not kept, and the tip says so, with the bounds measured', t => {
   const restore = installDocument();
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  const controls = initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
   // A fence polled late on a busy page: the frame of every cell lies
   // between 174 and 324 ms, and the frame with the choice on between 150
   // and 174 ms, so the bounds overlap.
@@ -1441,10 +1367,10 @@ test('a background never chosen follows the theme to its twin; a chosen one stay
     },
   });
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
+  const { viewer, dom, smoke, state } = makeOptions();
   const page = new FakeElement();
   dom.backgroundSelect.ownerDocument = { defaultView: page };
-  initRenderControls({ viewer, dom, smoke });
+  initRenderControls({ viewer, dom, smoke, state });
   const themeChange = theme => {
     for (const listener of page.listeners.get('cellucid:theme-change') ?? []) {
       listener({ detail: { theme } });
@@ -1476,8 +1402,8 @@ test('a background put back by a restore or an action is shown, not kept as the 
     removeItem() {},
   });
   t.after(restore);
-  const { viewer, dom, smoke } = makeOptions();
-  initRenderControls({ viewer, dom, smoke });
+  const { viewer, dom, smoke, state } = makeOptions();
+  initRenderControls({ viewer, dom, smoke, state });
   dom.backgroundSelect.value = 'studio-dark';
   dom.backgroundSelect.dispatch('change', { isTrusted: false });
   assert.deepEqual(viewer.calls.at(-1), ['setBackground', 'studio-dark']);
@@ -1486,4 +1412,58 @@ test('a background put back by a restore or an action is shown, not kept as the 
   dom.backgroundSelect.value = 'nebula';
   dom.backgroundSelect.dispatch('change');
   assert.equal(stored, 'nebula', 'a person\'s own pick is kept');
+});
+
+test('density ink: its rows show only in that look, the mix only for a continuous field, and both reach the viewer', t => {
+  const restore = installDocument();
+  t.after(restore);
+  const { viewer, dom, smoke, state } = makeOptions();
+  const controls = initRenderControls({ viewer, dom, smoke, state });
+  // The markup's values are the viewer's: published once, read back as shown.
+  assert.deepEqual(
+    viewer.calls.filter(([method]) => method === 'setInkStrength' || method === 'setInkMix'),
+    [['setInkStrength', 1], ['setInkMix', 'values']],
+  );
+  assert.equal(dom.hpInkStrengthDisplay.textContent, '1.00×');
+  assert.equal(dom.inkControls.hidden, true, 'hidden in another look');
+  assert.equal(dom.inkMixRow.hidden, true);
+
+  dom.hpShaderQualitySelect.value = 'ink';
+  dom.hpShaderQualitySelect.dispatch('change');
+  assert.equal(dom.inkControls.hidden, false, 'the strength shows in the look');
+  assert.equal(dom.inkMixRow.hidden, true, 'a categorical field always mixes colors');
+
+  // A continuous field colors the focused view: the state says so after
+  // publishing its coloring.
+  viewer.inkColorings.set('live', { field: 'continuous' });
+  state.emit('visibility:changed');
+  assert.equal(dom.inkMixRow.hidden, false, 'the mix shows for a continuous field');
+  // Another view is focused, colored by categories.
+  viewer.focusedViewId = 'kept';
+  state.emit('visibility:changed');
+  assert.equal(dom.inkMixRow.hidden, true, 'the focused view decides');
+  viewer.focusedViewId = 'live';
+  state.emit('visibility:changed');
+  assert.equal(dom.inkMixRow.hidden, false);
+
+  // ×0.25 to ×4 on a log scale, ×1 in the middle, both ends exact.
+  for (const [position, strength, shown] of [['0', 0.25, '0.25×'], ['25', 0.5, '0.50×'], ['75', 2, '2.00×'], ['100', 4, '4.00×'], ['50', 1, '1.00×']]) {
+    dom.hpInkStrengthInput.value = position;
+    dom.hpInkStrengthInput.dispatch('input');
+    assert.deepEqual(viewer.calls.at(-1), ['setInkStrength', strength]);
+    assert.equal(dom.hpInkStrengthDisplay.textContent, shown);
+  }
+  dom.hpInkMixSelect.value = 'colors';
+  dom.hpInkMixSelect.dispatch('change');
+  assert.deepEqual(viewer.calls.at(-1), ['setInkMix', 'colors']);
+
+  // Another look hides both rows and keeps their values.
+  dom.hpShaderQualitySelect.value = 'light';
+  dom.hpShaderQualitySelect.dispatch('change');
+  assert.equal(dom.inkControls.hidden, true);
+  assert.equal(dom.inkMixRow.hidden, true);
+  assert.equal(dom.hpInkMixSelect.value, 'colors');
+
+  controls.destroy();
+  assert.equal(state.listenerCount('visibility:changed'), 0, 'destroy stops following the state');
 });

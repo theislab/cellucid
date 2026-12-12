@@ -20,7 +20,9 @@
  * - The watch is a classic script in the head, which runs before the boot
  *   script imports anything; the boot script reports every failure of the
  *   import to it.
- * - `main.js` marks `data-code-started` before anything else it runs.
+ * - `main.js` marks `data-code-started` in the task its graph ran in: the
+ *   page shows it in tests/browser/page-bundle.spec.mjs and
+ *   tests/browser/style-gate.spec.mjs.
  */
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -79,15 +81,4 @@ test('no module of the application awaits at its top level', () => {
     .map(file => topLevelAwait(readFileSync(file, 'utf8'), file))
     .filter(location => location !== null);
   assert.deepEqual(found, [], 'a top-level await can hold the module graph without an error');
-});
-
-test('main.js marks that its code started before anything else it runs', () => {
-  const source = readFileSync(path.join(ROOT, 'assets', 'js', 'app', 'main.js'), 'utf8');
-  const body = source
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^\s*\/\/.*$/gm, '')
-    .replace(/^\s*import\s[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
-    .replace(/^\s*import\s+['"][^'"]+['"];?\s*$/gm, '')
-    .trim();
-  assert.match(body, /^document\.documentElement\.dataset\.codeStarted = 'true';/);
 });

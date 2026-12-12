@@ -3,7 +3,7 @@
 The diffusion map, DPT, the root rule and UMAP's spectral start (the
 programs ``graph-eigen``, ``root-of-category``, ``diffusion-pseudotime``,
 ``spectral-start`` and the methods ``diffmap``, ``dpt``, ``umap``) are held
-to what scanpy 1.11.5 and umap-learn 0.6.0 compute on two real graphs. This
+to what scanpy 1.11.5 and umap-learn 0.5.12 compute on two real graphs. This
 script makes those references, in ``tests/fixtures/compute/trajectory-reference/``:
 ``trajectory.json`` (the index: every number, and every array's file, type
 and shape) and the arrays it names, little-endian, row-major, one row a cell

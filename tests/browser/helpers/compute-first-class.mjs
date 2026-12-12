@@ -29,8 +29,8 @@ export const FIRST_CLASS_CELLS = 300;
 
 /**
  * The fixture of the Prepare rows: the counts of 600 cells and 300 genes
- * with scanpy's stored twin of every structure QC metrics, QC flags, gene
- * selection and PCA write (`scripts/generate-counts-fixtures.py`
+ * with scanpy's stored twin of every structure QC metrics, QC flags, size
+ * factors, gene selection and PCA write (`scripts/generate-counts-fixtures.py`
  * `first_class_anndata`).
  */
 export const PREPARE_FIXTURE = 'compute-counts-first-class.h5ad';
@@ -62,6 +62,7 @@ export const FIRST_CLASS_RUNS = Object.freeze([
 export const PREPARE_RUNS = Object.freeze([
   { type: 'compute.qc-metrics', params: {} },
   { type: 'compute.qc-flags', params: {} },
+  { type: 'compute.normalize-total', params: {} },
   { type: 'compute.highly-variable-genes', params: { flavor: 'seurat', n_top_genes: 100, batch_key: 'sample' } },
   // The file stores scanpy's PCA under `pca`: the set takes `pca_2`, the key scanpy writes all three under
   // (`key_added`: obsm, varm and uns alike).
@@ -237,7 +238,7 @@ export const REFERENCE_LINK = `${SAMPLE_ORIGIN}/tests/browser/fixtures/compute-r
  * beside the mapping (the walk `markers`).
  */
 export const REFERENCE_RUNS = Object.freeze([
-  { type: 'compute.ingest', params: { reference: REFERENCE_LINK, labels: 'cell_type', embedding: 'X_umap' } },
+  { type: 'compute.ingest', params: { reference: REFERENCE_LINK, labels: ['cell_type'], embedding: 'X_umap' } },
   { type: 'compute.qc-metrics', params: {} },
 ]);
 
@@ -403,6 +404,19 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'color-continuous', says: 'the view is colored by it, every cell given a value' },
       { id: 'range-filter', says: 'a visible range of it shows only the cells whose value lies in the range, as many as a summary within the range counts, and its reset shows every cell again' },
       { id: 'summarized', says: 'it is summarized by the categories of another field, every cell counted once' },
+      { id: 'session', says: 'a saved session reopens it, with its values and from its recipe alone' },
+      { id: 'anndata', says: 'Save AnnData writes it and anndata reads it' },
+    ],
+  },
+  {
+    fixture: PREPARE_FIXTURE,
+    structure: 'obs.numbers',
+    run: 'compute.normalize-total',
+    stored: { slot: 'obs', key: 'size_factor' },
+    computed: { slot: 'obs', key: 'size_factor_2' },
+    walks: [
+      { id: 'listed-continuous', says: 'it is a continuous field of the dataset' },
+      { id: 'color-continuous', says: 'the view is colored by it, every cell given a value' },
       { id: 'session', says: 'a saved session reopens it, with its values and from its recipe alone' },
       { id: 'anndata', says: 'Save AnnData writes it and anndata reads it' },
     ],
@@ -707,6 +721,7 @@ export const FIRST_CLASS_MATRIX = Object.freeze([
       { id: 'merge', says: 'two of its categories are made one from its legend, every cell of both in it, and Undo takes it back' },
       { id: 'summary', says: 'another field is summarized by its categories' },
       { id: 'markers', says: 'Marker genes run on it: every one of its categories has its genes, and the run is out of date once other clusters are computed under its key, not when another result lands' },
+      { id: 'differential', says: 'Differential expression runs between two of its sub-clusters: each side its cells, every gene tested, and the run is out of date once other sub-clusters are computed under its key, up to date again when that is undone' },
       { id: 'composition', says: 'Composition runs on it as the field of cell types' },
       ...KEPT_WALKS,
     ],

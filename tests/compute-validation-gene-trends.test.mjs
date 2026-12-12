@@ -498,7 +498,7 @@ function pancreasTrends(read, pseudotime, weights, lineages) {
  * Pancreas' trends along a pseudotime and its fates of the endocrine lineages (`lineages`, Palantir's order),
  * held to what a pancreas development is known to do: each lineage ends where its own cells do, its own hormone
  * leading there; Neurog3 peaks before Ins2 in the Beta lineage and before Gcg in the Alpha lineage. Each
- * lineage's 20 strongest genes beside Palantir's 20 widest trends are said, not held (developer doc 40, gene
+ * lineage's 20 strongest genes beside Palantir's 20 widest trends are said, not held (developer doc 40, the trajectory's numerics: gene
  * trends).
  */
 function assertEndocrineTrends(t, read, pseudotime, fates, lineages, what) {

@@ -30,9 +30,11 @@ import { METHODS, RESULT_METHODS, methodOf, methodSentence } from '../../compute
 import { isToolOption, pythonLiteral, readsAnotherDataset, resolvedParams } from '../../compute/methods/define-method.js';
 import { ELEMENT_SLOT_NAMES } from '../../../data/anndata/element-slots.js';
 import { STRUCTURES } from '../../compute/structures.js';
+import { STATES } from '../../compute/results.js';
 import { OPTION_KINDS, sameOptionValue } from '../../analysis/options/option-schema.js';
-import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, COMPUTED_RESULT, GENE_SET, optionParamSchema } from './analysis.js';
+import { CATEGORIES_OF_FIELD, CELL_OF_CATEGORY, COMPUTED_RESULT, GENE_SET, RESULT_GROUPS, optionParamSchema } from './analysis.js';
 import { VISIBLE_CELLS_READS, arraysOfVisibleCells } from './params.js';
+import { ContractError } from '../../../utils/errors.js';
 
 const GROUP = 'Compute';
 
@@ -131,7 +133,7 @@ export function anySummarySchema(methods) {
   for (const method of methods) {
     for (const { key, type } of method.summary) {
       const held = types.get(key);
-      if (held !== undefined && held.type !== type) throw new TypeError(`The summary number '${key}' is a ${held.type} of '${held.id}' and a ${type} of '${method.id}': one key has one type in every method.`);
+      if (held !== undefined && held.type !== type) throw new ContractError('summary-number-type', `The summary number '${key}' is a ${held.type} of '${held.id}' and a ${type} of '${method.id}': one key has one type in every method.`);
       types.set(key, { type, id: method.id });
     }
   }
@@ -373,11 +375,8 @@ const RESULT_METHOD = Object.freeze({
   description: 'Its method, by its id; pushed for an embedding or a graph a notebook pushed.',
 });
 
-/** The states a computed result is in. */
-const RESULT_STATES = Object.freeze(['ready', 'not-made', 'out-of-date', 'values-changed', 'input-changed']);
-
 const STATE = Object.freeze({
-  type: 'string', enum: [...RESULT_STATES],
+  type: 'string', enum: Object.values(STATES),
   description: 'ready; not-made (its values are computed when first needed); out-of-date (an input it recorded changed since); values-changed (other code made it again with other values); input-changed (a result it was computed from is one of the last two).',
 });
 
@@ -515,7 +514,7 @@ export const computeActions = Object.freeze([
     effect: 'read',
     result: {
       type: 'object', additionalProperties: false,
-      required: ['result', 'method', 'state', 'recipe', 'elements', 'summary', 'notes', 'reference', 'reference_line', 'differs_from_reference', 'cite', 'stale', 'stale_reasons'],
+      required: ['result', 'method', 'state', 'recipe', 'elements', 'summary', 'of', 'notes', 'reference', 'reference_line', 'differs_from_reference', 'cite', 'stale', 'stale_reasons'],
       properties: {
         result: { type: 'string' },
         method: RESULT_METHOD,
@@ -583,6 +582,7 @@ export const computeActions = Object.freeze([
             },
           },
         },
+        of: { ...RESULT_GROUPS, description: 'The groups of cells its numbers are of.' },
         notes: { type: 'array', items: { type: 'string' }, description: 'What to know before relying on it.' },
         reference: { type: ['string', 'null'], description: 'What it stands for, by name: the package whose function its lines call, as its authors write it, or the paper whose code they follow; null for an array a notebook pushed, which stands for nothing.' },
         reference_line: { type: 'string', description: 'The lines that ask for the same in what it stands for, at its recipe; empty where it stands for nothing.' },

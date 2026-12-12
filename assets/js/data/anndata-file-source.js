@@ -99,7 +99,6 @@ export function folderSourceFromFileList(fileList) {
   return { files, rootName };
 }
 
-/** The adapter of an AnnData file source (`BaseAnnDataAdapter`). */
 /**
  * What names a dataset's content for its default id (`defaultDatasetIdOf`):
  * the file's cell count (every cell, whichever are open), its gene count
@@ -108,11 +107,12 @@ export function folderSourceFromFileList(fileList) {
  * @param {import('./anndata-reader-client.js').AnnDataReaderClient} reader
  * @returns {Promise<{nObs: number, nVars: number, varNames: string[]}>}
  */
-async function structureOf(reader) {
+export async function structureOf(reader) {
   const { index } = await reader.readVarNames('X', null);
   return { nObs: reader.cellSubset?.nObs ?? reader.nObs, nVars: index.length, varNames: index };
 }
 
+/** The adapter of an AnnData file source (`BaseAnnDataAdapter`). */
 class AnnDataFileAdapter extends BaseAnnDataAdapter {
   static sourceType = ANNDATA_SOURCE_TYPE;
 }

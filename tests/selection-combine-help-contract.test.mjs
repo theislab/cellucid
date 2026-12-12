@@ -2,16 +2,16 @@
  * With Select mode on, each tool's step line follows the switch's Intersect /
  * Add / Subtract and never says "Alt to intersect, Shift+Alt to add, Ctrl+Alt
  * to subtract" while the switch has chosen the combine. The sentence is one
- * helper, not typed in each tool, and the line shown follows the switch at
- * once (CSS on the section's switch, no new gesture).
+ * helper, not typed in each tool: every tool's step line carries the help it
+ * writes, and the key sentence nowhere else. Which of its two lines shows
+ * follows the switch at once, with no new gesture (CSS on the section's
+ * switch): `touch-selection.spec.mjs` walks that in each engine.
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { combineHelpHtml, COMBINE_KEYS_COPY, COMBINE_SELECT_MODE_COPY } from '../assets/js/app/ui/modules/highlight/mode-copy.js';
-
-const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
+import { annotationStep, buildAnnotationTool, buildSpatialTool } from './helpers/highlight-tools.mjs';
 
 test('the help holds both lines: the keys and Select mode', () => {
   assert.equal(
@@ -21,22 +21,31 @@ test('the help holds both lines: the keys and Select mode', () => {
   assert.match(combineHelpHtml({ categorical: true }), /Alt to replace/);
 });
 
-test('no selection tool types the key sentence itself', async () => {
-  for (const tool of ['knn', 'proximity', 'lasso', 'annotation']) {
-    const source = await read(`assets/js/app/ui/modules/highlight/${tool}-selection.js`);
-    assert.doesNotMatch(source, /Shift\+Alt to add/, tool);
-    assert.match(source, /combineHelpHtml\(/, tool);
-  }
-});
+/** Each key sentence and the Select mode line, wherever they stand outside the one help `help`. */
+function copiesOutside(line, help) {
+  const rest = line.split(help).join('');
+  return [COMBINE_KEYS_COPY.range, COMBINE_KEYS_COPY.categorical, COMBINE_SELECT_MODE_COPY, 'Shift+Alt', 'Ctrl+Alt']
+    .filter(copy => rest.includes(copy));
+}
 
-test('the line shown follows the Select mode switch', async () => {
-  const css = await read('assets/css/components/_filters.css');
-  assert.match(css, /\.combine-help-select\s*\{\s*display: none;/);
-  assert.match(css, /#highlighted-cells-section:has\(#highlight-select-mode\[aria-checked="true"\]\) \.combine-help-keys\s*\{\s*display: none;/);
-  assert.match(css, /#highlighted-cells-section:has\(#highlight-select-mode\[aria-checked="true"\]\) \.combine-help-select\s*\{\s*display: inline;/);
-  const html = await read('index.html');
-  // Both inside the section the rule is written on.
-  const section = html.slice(html.indexOf('id="highlighted-cells-section"'), html.indexOf('id="page-analysis-section"'));
-  assert.match(section, /id="highlight-mode-description"/);
-  assert.match(section, /id="highlight-select-mode"/);
+test('every tool\'s step line carries the one combine help, and the key sentence nowhere else', () => {
+  for (const tool of ['knn', 'proximity', 'lasso']) {
+    const owner = buildSpatialTool(tool);
+    owner.step([0, 1, 2], 1);
+    const line = owner.modeDescription.innerHTML;
+    assert.equal(line.split(combineHelpHtml()).length - 1, 1, `${tool}: a step says the help once`);
+    assert.deepEqual(copiesOutside(line, combineHelpHtml()), [], tool);
+    // Undone to nothing, the line says so with the same help.
+    owner.dom.elements.get(`${tool}-undo-btn`).dispatch('click');
+    const undone = owner.modeDescription.innerHTML;
+    assert.notEqual(undone, line, `${tool}: the undo redraws the line`);
+    assert.equal(undone.split(combineHelpHtml()).length - 1, 1, `${tool}: an undone step says the help once`);
+    assert.deepEqual(copiesOutside(undone, combineHelpHtml()), [], `${tool} undone`);
+  }
+  // An annotation step on a category replaces with plain Alt; on a range it intersects.
+  const categorical = buildAnnotationTool();
+  categorical.run(() => categorical.annotationStep(annotationStep({ cellIndex: 0 })));
+  const help = combineHelpHtml({ categorical: true });
+  assert.equal(categorical.modeDescription.innerHTML.split(help).length - 1, 1, 'annotation: a step says the help once');
+  assert.deepEqual(copiesOutside(categorical.modeDescription.innerHTML, help), []);
 });

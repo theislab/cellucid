@@ -273,6 +273,12 @@ test('every control of the area dispatches the action it stands for, naming what
   await expect.poll(async () => (await shown(page)).active).toEqual({ source: 'var', key: 'CD3E' });
   expect(await takeDispatched(page)).toEqual([{ type: 'color.by', params: { field: { source: 'var', key: 'CD3E' } }, origin: 'user' }]);
 
+  // The gene's Duplicate: field.duplicate of that gene, and the copy colors the view.
+  await page.locator('#copy-gene-expression').click();
+  await expect.poll(async () => (await shown(page)).active?.key ?? null).not.toBe('CD3E');
+  await whenActionsDone(page);
+  expect(await takeDispatched(page)).toEqual([{ type: 'field.duplicate', params: { field: { source: 'var', key: 'CD3E' } }, origin: 'user' }]);
+
   expect(productErrors).toEqual([]);
 });
 
@@ -334,6 +340,33 @@ test('each action dispatched directly changes exactly what it names, and the con
   expect((await shown(page)).fields).toEqual(['quality', 'cell_type']);
   expect((await dispatch(page, 'field.revert-name', { field: { source: 'obs', key: 'quality' } })).outcome).toEqual({ name: 'score' });
   expect((await shown(page)).fields).toEqual(['score', 'cell_type']);
+  // A copy stopped while its source field is read makes nothing: the action hands its signal to the state's copy
+  // (`action-stop-reaches-work-contract` holds that the copy's read ends with it).
+  expect(await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const { cancelled } = await import('/assets/js/utils/abort.js');
+    const state = window._cellucidState;
+    const copy = state.duplicateField;
+    let given;
+    state.duplicateField = (_source, _index, options) => {
+      given = options?.signal ?? null;
+      if (given === null) return Promise.reject(new Error('the copy is given no signal'));
+      return new Promise((_resolve, reject) => given.addEventListener('abort', () => reject(given.reason), { once: true }));
+    };
+    try {
+      const fields = state.getFields().length;
+      const stop = new AbortController();
+      const acting = getActions().dispatch('field.duplicate', { field: { source: 'obs', key: 'score' }, name: 'score_stopped' }, { signal: stop.signal })
+        .then(() => 'made', error => error.name);
+      let ended = false;
+      void acting.then(() => { ended = true; });
+      while (given === undefined && !ended) await new Promise(resolve => setTimeout(resolve, 0));
+      stop.abort(cancelled('user', 'The person stopped Claude.'));
+      return { given: given instanceof AbortSignal, ended: await acting, made: state.getFields().length - fields };
+    } finally {
+      state.duplicateField = copy;
+    }
+  })).toEqual({ given: true, ended: 'AbortError', made: 0 });
   expect((await dispatch(page, 'field.duplicate', { field: CELL_TYPE, name: 'cell_type_v2' })).outcome).toEqual({ name: 'cell_type_v2' });
   expect((await shown(page)).active).toEqual({ source: 'obs', key: 'cell_type_v2' });
   await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type_v2');

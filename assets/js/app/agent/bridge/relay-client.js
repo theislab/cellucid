@@ -50,6 +50,8 @@ import {
   VIEW_APP,
 } from './relay-protocol.js';
 import { ensureTabSecret, forgetTabSecret, readTabSecret } from './tab-secret.js';
+import { stepOfReader } from '../../history/describe.js';
+import { stepName } from '../../history/model.js';
 
 /**
  * The deployed relay (`wrangler.relay.jsonc`), on its custom domain. It answers
@@ -98,6 +100,26 @@ export function relayOriginForPage(win = globalThis.window) {
   return origin;
 }
 
+/**
+ * The step a view card's picture is after, as its result carries it
+ * (`_meta[VIEW_APP.meta].step`): named as the State panel and the chat's
+ * figure cards name it (`history/model.js` `stepName`: "step 12", "the
+ * opening"), and labeled as the result's reader is sent it: under the
+ * dataset's switch "names and summaries only" (`summariesOnly`, the call's),
+ * without what the data guard withholds (`history/describe.js`
+ * `stepOfReader`), since `_meta` leaves the browser with the result. Null
+ * when no history records.
+ *
+ * @param {{id: string, type: string|null, label: string, params: object|null, outcome: object|null}|null} step
+ * @param {{has: (type: string) => boolean, get: (type: string) => object}} catalog
+ * @param {{summariesOnly: boolean}} reader
+ * @returns {{name: string, label: string}|null}
+ */
+export function viewCardStep(step, catalog, { summariesOnly }) {
+  if (step === null || step === undefined) return null;
+  return { name: stepName(step.id), label: (summariesOnly ? stepOfReader(step, catalog) : step).label };
+}
+
 function relayError(message, code) {
   const error = new Error(message);
   error.code = code;
@@ -116,7 +138,7 @@ function relayError(message, code) {
  *   version?: string,
  *   datasetName?: () => string|null,
  *   datasetLink?: () => string|null,
- *   currentStep?: () => ({id: string, label: string}|null),
+ *   currentStep?: () => ({id: string, type: string|null, label: string, params: object|null, outcome: object|null}|null),
  *   permissionFor?: (question: {kind: string, connection: {id: string, kind: string}}) => ('ask'|'allow'|'deny'|null),
  *   onApproval?: (approval: object) => void,
  *   onStatus?: (status: object) => void,
@@ -124,8 +146,8 @@ function relayError(message, code) {
  *   clock?: {now: () => number, random: () => number, setTimeout: Function, clearTimeout: Function},
  * }} options - `datasetLink`: the public link that opens the dataset shown in
  *   Cellucid, or null (what the view card's Open in Cellucid opens);
- *   `currentStep`: the history step shown now (what the view card says the
- *   picture is after);
+ *   `currentStep`: the history step shown now, which the view card says the
+ *   picture is after (`viewCardStep`);
  *   `permissionFor({kind, connection})`: what the person's settings make
  *   of a kind of action (`change`, or a `confirm` kind) for a connection:
  *   `ask`, `allow`, `deny`, or null (the default); its agent is told it after its results
@@ -185,11 +207,12 @@ export function createRelayClient({
     kind: 'connector',
     permissionFor,
     now: () => clock.now(),
-    // The view card (an MCP App) shows what dataset this is and opens it in Cellucid.
-    decorate: (tool, result) => {
+    // The view card (an MCP App) shows what dataset this is and opens it in Cellucid, and the step its picture is
+    // after, said as the result it rides on was made: under the dataset's switch, as the data guard lets it out.
+    decorate: (tool, result, { summariesOnly }) => {
       if (!VIEW_APP.tools.includes(tool)) return;
       result._meta = {
-        [VIEW_APP.meta]: { dataset: datasetName() ?? null, link: datasetLink() ?? null, step: currentStep() ?? null, version },
+        [VIEW_APP.meta]: { dataset: datasetName() ?? null, link: datasetLink() ?? null, step: viewCardStep(currentStep(), actions.catalog, { summariesOnly }), version },
       };
     },
     onResult: (id, result) => send({ type: 'result', id, result }),
@@ -676,7 +699,7 @@ export function createRelayClient({
  *   onConnectionsChanged?: () => void,
  *   datasetName?: () => string|null,
  *   datasetLink?: () => string|null,
- *   currentStep?: () => ({id: string, label: string}|null),
+ *   currentStep?: () => ({id: string, type: string|null, label: string, params: object|null, outcome: object|null}|null),
  *   permissionFor?: (question: {kind: string, connection: {id: string, kind: string}}) => ('ask'|'allow'|'deny'|null),
  * }} options - Each but `actions` and `onApprovalError` as `createRelayClient` takes it
  */

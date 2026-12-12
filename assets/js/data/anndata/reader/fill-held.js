@@ -19,10 +19,9 @@
  *   one coming, each `SLAB_BYTES` of decoded values (a row at least), the
  *   two never more than the element holds whole; the one handed out a
  *   second time as numbers where the element stores 64-bit integers
- *   (`values.js` `asNumbers`); and where the scope's rows are gathered from
- *   among the element's others (`views/cell-subset.js` `gatheredArray`),
- *   the rows gathered as well: a slab of them, or all of them where the
- *   gather reads them row by row and hands them out whole.
+ *   (`values.js` `asNumbers`). A share of the cells reads the stretches
+ *   of the element that hold its rows in the same slabs and keeps its rows
+ *   in place in them (`values.js` `readKeptRows`): no more than every cell.
  * - **The pieces under way** to the computation: as many as the receiver
  *   grants credit for (`HANDOFF_WINDOW`) and the one being made, each whole
  *   rows of about `HANDOFF_PIECE_BYTES` (`numerics/engine/handoff.js`
@@ -43,7 +42,8 @@
  * @module data/anndata/reader/fill-held
  */
 
-import { HANDOFF_PIECE_BYTES, HANDOFF_WINDOW, READ_AHEAD } from '../../../numerics/engine/handoff.js';
+import { HANDOFF_PIECE_BYTES, HANDOFF_WINDOW, READ_AHEAD, pieceLength } from '../../../numerics/engine/handoff.js';
+import { directedCsrBytes, symmetricCsrBytes } from '../../connectivity-edges.js';
 import { elementBytes } from '../elements.js';
 import { SLAB_BYTES, stores64BitIntegers } from '../values.js';
 
@@ -55,8 +55,6 @@ const SCOPE_ROW_BYTES = Uint32Array.BYTES_PER_ELEMENT;
  * @property {number} bytes - What the element holds whole, decoded: its stored rows of the columns read
  * @property {number} rowBytes - What one of its rows holds, decoded
  * @property {boolean} [wide] - It stores 64-bit integers, each slab handed out read as numbers too
- * @property {{rows: number, whole: boolean}|null} [gathered] - Where the scope's rows are gathered from among its
- *   others: how many, and whether the gather hands them out whole (read row by row)
  * @property {number} [window] - The most one read of it holds at once (absent: two slabs, the one handed out and the
  *   next)
  * @property {number} [reads] - Its reads under way at once (absent: one)
@@ -84,11 +82,10 @@ export function fillHeldBytes({ rows = 0, mask = 0, whole = 0, read = null, hand
 }
 
 /** What the reads of an element hold (`FillRead`): each at most its window, never more than the element holds whole. */
-function readsBytes({ bytes, rowBytes, wide = false, gathered = null, window = null, reads = 1 }) {
+function readsBytes({ bytes, rowBytes, wide = false, window = null, reads = 1 }) {
   const slab = Math.max(SLAB_BYTES, rowBytes);
   const asNumbers = wide ? Math.min(slab, bytes) : 0;
-  const scopeRows = gathered === null ? 0 : gathered.rows * rowBytes;
-  return reads * Math.min(window ?? 2 * slab, bytes) + asNumbers + (gathered === null || gathered.whole ? scopeRows : Math.min(slab, scopeRows));
+  return reads * Math.min(window ?? 2 * slab, bytes) + asNumbers;
 }
 
 /** The pieces under way of an array handed over (`FillHanded`). */
@@ -102,24 +99,103 @@ const VALUE_BYTES_MOST = 8;
 
 /**
  * The most the scope's rows and their lookups hold, a scope row
- * (`CellRows`, as `compute-reads.js` makes and reads them): a file in
- * another order than its cells' holds the file row of each scope row, those
- * rows ascending and the scope row of each in file order; a scope of some
- * of the cells holds the runs of its ascending rows as well (a start, an
- * end and an offset each, one more offset), at most one a row.
+ * (`CellRows`, as `compute-reads.js` and a matrix pass make and read them):
+ * a file in another order than its cells' holds the file row of each scope
+ * row, those rows ascending and the scope row of each in file order, for
+ * every cell or some (a share is read at its rows ascending,
+ * `values.js` `readKeptRows`, with no runs of them).
  */
-const SCOPE_ROWS_EVERY_MOST = 3 * SCOPE_ROW_BYTES;
-const SCOPE_ROWS_SOME_MOST = 6 * SCOPE_ROW_BYTES;
+const SCOPE_ROWS_MOST = 3 * SCOPE_ROW_BYTES;
 
 /**
  * The most the scope's rows the fills of one scope share hold
  * (`compute-reads.js` `scopeRows`, and a computed element's rows among its
- * result's, `elementRows`): of `cells` scope cells, every cell of the
- * dataset or some.
+ * result's, `elementRows`), of `cells` scope cells.
  *
- * @param {{cells: number, every: boolean}} scope
+ * @param {number} cells
  */
-export const scopeRowsMostBytes = ({ cells, every }) => (every ? cells * SCOPE_ROWS_EVERY_MOST : cells * SCOPE_ROWS_SOME_MOST + SCOPE_ROW_BYTES);
+export const scopeRowsMostBytes = cells => cells * SCOPE_ROWS_MOST;
+
+/**
+ * The most a graph fill's scope rows hold, of `cells` scope cells: the
+ * lookups of the scope's rows (`scopeRowsMostBytes`) and the runs of them a
+ * graph's lines are read by where the scope's rows are not the stored rows
+ * in order (`graph-lines.js` `inducedGraphLines`, `readInducedDenseGraph`:
+ * a start, an end and an offset each, at most one a row, and one more
+ * offset).
+ *
+ * @param {number} cells
+ */
+export const graphRowsMostBytes = cells => scopeRowsMostBytes(cells) + cells * 3 * SCOPE_ROW_BYTES + SCOPE_ROW_BYTES;
+
+/** Elements of one piece of a graph's rows as a fill writes them (`numerics/engine/handoff.js` `pieceLength`). */
+export const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
+
+/**
+ * How a graph is stored, as a fill of it reads its lines (`compute-reads.js`
+ * `scopedGraph`): its stored lines (the rows of a CSR or a dense matrix, the
+ * columns of a CSC one) and, of a sparse one, the bytes of an index and of a
+ * weight as stored and of a weight as it is decoded; of a dense one, the
+ * bytes of a value.
+ *
+ * @typedef {{lines: number, dense: boolean, indexBytes: number, valueBytes: number, decodedValueBytes: number}} StoredGraph
+ */
+
+/**
+ * What a fill of a graph holds of its lines, beside the scope's rows and
+ * its check (`compute-reads.js` `scopedGraph`): nothing before its lines
+ * are read (`entries` null), then the stored lines' row pointers (read
+ * whole, a number a line and one more), the entries its reads under way
+ * asked for (`reader/graphs.js` `_graphLineOptions`: an index, as stored and
+ * as the `i32` a wider one is made, and a weight as it is decoded; never
+ * more than the lines read hold, as its slabs are of those lines alone,
+ * `graph-lines.js` `slabs`, whatever the link could keep asked for), and the
+ * slabs of its entries (`SLAB_BYTES` of entries as stored, never more than
+ * the lines read hold; a dense graph's rows whole).
+ *
+ * @param {StoredGraph} stored
+ * @param {number|null} entries - The entries of the lines read (the scope's), null before they are read
+ * @param {number} inFlightEntries - What its reads keep asked for at once (`AnnDataReader._graphReadAhead`)
+ */
+export function graphLinesHeldBytes(stored, entries, inFlightEntries) {
+  if (entries === null) return 0;
+  const { lines, dense, indexBytes, valueBytes, decodedValueBytes } = stored;
+  const entryBytes = dense ? lines * valueBytes : indexBytes + valueBytes;
+  const askedBytes = dense ? 0 : indexBytes + (indexBytes > Int32Array.BYTES_PER_ELEMENT ? Int32Array.BYTES_PER_ELEMENT : 0) + decodedValueBytes;
+  const pointerBytes = dense ? 0 : Float64Array.BYTES_PER_ELEMENT * (lines + 1);
+  return fillHeldBytes({ whole: pointerBytes + askedBytes * Math.min(inFlightEntries, entries), read: { bytes: (dense ? lines : entries) * entryBytes, rowBytes: entryBytes } });
+}
+
+/**
+ * The most a fill of a graph holds at once, at its peak: the scope's rows
+ * it reads at (`rowsBytes`), what it holds of the graph's lines
+ * (`graphLinesHeldBytes`) and the check beside them, of a graph read
+ * directed (`connectivity-edges.js` `directedCsrBytes`: a neighbors result's
+ * distances) or symmetric (`symmetricCsrBytes`, its self-weights kept). The
+ * one rule of a graph's read: the reader's size of a stored graph
+ * (`compute-reads.js` `graphShape`), and a price's of a graph a run makes
+ * before a later chain reads it stored (`app/compute/price.js`), from the
+ * entries its maker declares.
+ *
+ * @param {Object} read
+ * @param {StoredGraph} read.stored
+ * @param {number} read.cells - The scope's cells, what the computation is handed a row of each
+ * @param {number} read.entries - The entries of the lines read
+ * @param {number} [read.rowsBytes] - The scope's rows the fill reads at
+ * @param {number} [read.inFlightEntries]
+ * @param {{lines: number, cells: number}|null} [read.relabel] - Where the stored lines are of other cells than the
+ *   scope's (a modality's, a mounted view's): the lines checked and the cells they are placed on
+ * @param {boolean} read.directed
+ * @param {boolean} [read.byColumns] - Its lines are the graph's columns (CSC)
+ * @param {boolean} [read.float32] - It stores float32 weights
+ * @returns {number}
+ */
+export function graphFillMostBytes({ stored, cells, entries, rowsBytes = 0, inFlightEntries = 0, relabel = null, directed, byColumns = false, float32 = true }) {
+  const check = directed
+    ? directedCsrBytes({ nCells: cells, lines: relabel === null ? cells : relabel.lines, nnz: entries, byColumns, relabelled: relabel !== null, pieceElements: GRAPH_PIECE_ELEMENTS })
+    : symmetricCsrBytes({ nCells: relabel === null ? cells : relabel.lines, nnz: entries, float32, relabelCells: relabel?.cells ?? null, pieceElements: GRAPH_PIECE_ELEMENTS, diagonal: true });
+  return rowsBytes + graphLinesHeldBytes(stored, entries, inFlightEntries) + check;
+}
 
 /**
  * The most a matrix pass's rows of its own hold, a pass row, beside the
@@ -131,31 +207,57 @@ export const scopeRowsMostBytes = ({ cells, every }) => (every ? cells * SCOPE_R
 const MODALITY_PASS_ROWS_MOST = 3 * SCOPE_ROW_BYTES;
 
 /**
- * The most each part of a fill can be (`fillHeldBytes`' parts), for a fill
- * of an element a price knows only the size of: the scope's cells, whether
- * they are every cell of the dataset, the element's stored rows (the
- * dataset's cells), its columns read and how the array is handed over, and
- * where it is read. Each part is the most its read makes of an element of
- * that size: its values of the widest kind, stored in another order than
- * the scope's. A computed result's element read on its own rows (`ownRows`,
- * `compute-reads.js` `elementRows`) looks up none and is in the scope's
- * order; one of a result stores no 64-bit integers (`fromResult`).
+ * What the reader says of a share's read of a file's element
+ * (`compute-reads.js` `storedReadBytes`): `span`, the most stored rows a
+ * kept row brings into its read (`values.js` `keptRowSpan`); and the rows
+ * the read of the share it was asked of, `cells` cells, reads
+ * (`values.js` `keptRowsReadOf`).
  *
- * @param {{cells: number, every: boolean, storedRows: number, columns: number, rowBytes: number, numbers?: boolean, mask?: boolean,
- *   ownRows?: boolean, fromResult?: boolean}} fill - `rowBytes`: one row of the array handed over; `numbers`: its slabs
- *   are read as numbers (not a labeling's codes); `mask`: the element may be a nullable column
+ * @typedef {{span: number, cells: number, rows: number}} KeptRead
+ */
+
+/**
+ * The most stored rows a read of `cells` of an element's `storedRows` reads
+ * (`values.js` `readKeptRows`): every row where they are all of them; for
+ * the share the reader was asked of, the rows its stretches read (`kept`);
+ * for another, the stretches that would hold them, each kept row bringing in
+ * at most `kept.span` rows; never more than the element holds.
+ *
+ * @param {number} cells
+ * @param {number} storedRows
+ * @param {KeptRead} kept
+ */
+const keptRowsRead = (cells, storedRows, kept) => (
+  cells >= storedRows ? storedRows : cells === kept.cells ? Math.min(storedRows, kept.rows) : Math.min(storedRows, cells * kept.span)
+);
+
+/**
+ * The most each part of a fill can be (`fillHeldBytes`' parts), for a fill
+ * of an element a price knows only the size of: the scope's cells, the
+ * element's stored rows (the dataset's cells), its columns read and how the
+ * array is handed over, and where it is read. Each part is the most its
+ * read makes of an element of that size: its values of the widest kind,
+ * stored in another order than the scope's. A computed result's element
+ * read on its own rows (`ownRows`, `compute-reads.js` `elementRows`) looks
+ * up none and is in the scope's order; one of a result stores no 64-bit
+ * integers (`fromResult`). A share read at the store's rows reads the
+ * stretches that hold its rows (`keptRowsRead`, where the reader said what
+ * they are, `kept`), else the element's every row. No part grows as the share of the cells falls: a share's fill holds
+ * no more than every cell's.
+ *
+ * @param {{cells: number, storedRows: number, columns: number, rowBytes: number, numbers?: boolean, mask?: boolean,
+ *   ownRows?: boolean, fromResult?: boolean, kept?: KeptRead|null}} fill - `rowBytes`: one row of the array handed
+ *   over; `numbers`: its slabs are read as numbers (not a labeling's codes); `mask`: the element may be a nullable
+ *   column; `kept`: what the reader says of a share's read of it (null: not known)
  * @returns {{rows: number, mask: number, read: FillRead, handed: FillHanded}}
  */
-export function fillPartsMost({ cells, every, storedRows, columns, rowBytes, numbers = true, mask = false, ownRows = false, fromResult = false }) {
+export function fillPartsMost({ cells, storedRows, columns, rowBytes, numbers = true, mask = false, ownRows = false, fromResult = false, kept = null }) {
   const valueBytes = columns * VALUE_BYTES_MOST;
-  const gathered = !ownRows && !every;
+  const readRows = ownRows ? cells : kept === null ? storedRows : keptRowsRead(cells, storedRows, kept);
   return {
-    rows: ownRows ? 0 : scopeRowsMostBytes({ cells, every }),
+    rows: ownRows ? 0 : scopeRowsMostBytes(cells),
     mask: mask ? cells : 0,
-    read: {
-      bytes: (ownRows ? cells : storedRows) * valueBytes, rowBytes: valueBytes, wide: numbers && !fromResult,
-      gathered: gathered ? { rows: cells, whole: true } : null,
-    },
+    read: { bytes: readRows * valueBytes, rowBytes: valueBytes, wide: numbers && !fromResult },
     handed: { rows: cells, rowBytes, carriesRows: !ownRows },
   };
 }

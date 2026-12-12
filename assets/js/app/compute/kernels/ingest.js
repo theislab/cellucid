@@ -38,11 +38,12 @@
  *   (`neighborProgramFor` with queries: exact under `EXACT_BELOW_QUERIES`,
  *   else the walk of `querySearchParams`), umap-learn's transform weights
  *   (`query-weights`), each query cell's vote of its neighbours' labels
- *   (`label-vote`), and the transform of the query onto the reference's
+ *   (`label-vote`, one step a labeling carried, each over the same lists
+ *   and weights), and the transform of the query onto the reference's
  *   embedding (`umap-layout` `transform`, `TRANSFORM_EPOCHS` at
  *   `TRANSFORM_ALPHA`).
- * - **`elements`**: the labels under the reference's key and their
- *   confidence, the projection as `X_pca`, the placement under the reference
+ * - **`elements`**: each labeling's labels under the reference's key and
+ *   their confidence, the projection as `X_pca`, the placement under the reference
  *   embedding's key, and the record `uns['ingest']`, with the density grids
  *   of the reference and of the query on the embedding.
  *
@@ -62,6 +63,24 @@ import { TRANSFORM_ALPHA, TRANSFORM_EPOCHS, UMAP_LAYOUT, umapCurve } from '../..
 import { KernelRefusal } from '../../../numerics/refusal.js';
 import { notCountsOf } from './counts.js';
 
+/**
+ * The labelings of the reference a run carries, in the order carried, each
+ * with the role its plan read it under (`labels.<i>`: the instances of the
+ * list of labelings `labels`) and its key and categories as read.
+ *
+ * @param {{labelings?: Record<string, {key: string, categories: number|null}|null>}} reference
+ * @returns {Array<{role: string, key: string, categories: number|null}>}
+ */
+function labelingsOf(reference) {
+  const carried = [];
+  for (let at = 0; reference.labelings?.[`labels.${at}`] !== undefined; at++) {
+    const labeling = reference.labelings[`labels.${at}`];
+    if (labeling === null) throw new TypeError(`Ingest carries the labelings its plan read, and labels.${at} read none.`);
+    carried.push({ role: `labels.${at}`, key: labeling.key, categories: labeling.categories });
+  }
+  return carried;
+}
+
 /** The values a side is projected from, as PCA names them. */
 const LOG1P = 'log1p';
 const NORM = 'norm';
@@ -77,6 +96,12 @@ const DENSITY_GRID = 64;
 /** umap-learn's transform: its repulsion's weight and the pushes a firing draws (`negative_sample_rate`). */
 const TRANSFORM_GAMMA = 1;
 const TRANSFORM_NEGATIVES = 5;
+
+/**
+ * How many neighbours a query cell is mapped by where neither the options nor the reference's graph says: scanpy's
+ * ingest takes the `n_neighbors` of the reference's graph, whose own default is 15.
+ */
+export const INGEST_NEIGHBORS = 15;
 
 /** The curve of a reference embedding whose own the plan read none of: umap-learn's defaults (spread 1, min_dist 0.5). */
 const DEFAULT_CURVE = Object.freeze({ spread: 1, min_dist: 0.5 });
@@ -229,7 +254,8 @@ function stepsOf(params) {
   at.stack = next++;
   at.search = next++;
   if (params.embedding !== false || params.weigh === 'membership') at.weights = next++;
-  if (params.labels !== false) at.vote = next++;
+  // One vote a labeling carried, over the same lists and weights.
+  at.votes = params.labels.map(() => next++);
   if (params.embedding !== false) at.layout = next++;
   return at;
 }
@@ -299,29 +325,31 @@ export const INGEST_KERNEL = Object.freeze({
 
   /**
    * @param {{reference: string|null, reference_kind: string, reference_cells: number|null, reference_modality: string|null,
-   *   n_pcs: number|null, n_neighbors: number, center: string, weigh: string, n_epochs: number|null,
+   *   n_pcs: number|null, n_neighbors: number|null, center: string, weigh: string, n_epochs: number|null,
    *   random_state: number}} params - The method's options
    * @param {{cells: number, target_sum: number, totals: {source: string, key?: string}, expression: {genes: number,
    *   holdsCounts: boolean|null}, genes: {ids: ArrayLike<string>, names: ArrayLike<string>|null},
    *   reference: {cells: number, target_sum?: number, totals?: {source: string, key?: string},
    *   expression: {genes: number, holdsCounts: boolean|null}|null, genes: {ids: ArrayLike<string>, names: ArrayLike<string>|null},
-   *   labelings: {labels: {key: string, categories: number|null}|null}, embeddings: {embedding: {key: string, dims: number}|null},
+   *   labelings: {[instance: string]: {key: string, categories: number|null}}, embeddings: {embedding: {key: string, dims: number}|null},
    *   decompositions: {basis: {key: string, origin: 'stored'|'computed', components: number, zeroCenter: boolean, scale: boolean,
    *   values: string|null, genes: {ids: ArrayLike<string>, names: ArrayLike<string>|null}, rows: ArrayLike<number>|null}|null},
-   *   curve?: {a: number, b: number}|null}}} shape - The query's cells, matrix and genes; the reference's matrix
-   *   and the genes of the axis it is read on, its labeling and embedding read, and what its plan read of the
-   *   basis: its loadings' key and columns, its record's centring, scale and values (null: not recorded), the
-   *   genes of the axis its loadings are stored on (a row a gene) and the positions there of the genes it is of
-   *   (null: every gene)
+   *   curve?: {a: number, b: number}|null, graphNeighbors?: number|null}}} shape - The query's cells, matrix and
+   *   genes; the reference's matrix and the genes of the axis it is read on, its labelings (`labels.<i>`, in the
+   *   order carried) and embedding read, and
+   *   what its plan read of the basis: its loadings' key and columns, its record's centring, scale and values (null:
+   *   not recorded), the genes of the axis its loadings are stored on (a row a gene) and the positions there of the
+   *   genes it is of (null: every gene); the curve of the UMAP its embedding is and the `n_neighbors` its graph
+   *   records (null: none recorded)
    * @returns {{params: Object, seed: number|null, columns: {}}}
    */
   resolve(params, shape) {
     const reference = referenceOf(shape);
     const { basis } = reference;
     if (basis.values === PEARSON) throw new KernelRefusal('pearson');
-    const labels = reference.labelings?.labels ?? null;
+    const labelings = labelingsOf(reference);
     const embedding = reference.embeddings?.embedding ?? null;
-    if (labels === null && embedding === null) throw new KernelRefusal('no-labels-no-embedding');
+    if (labelings.length === 0 && embedding === null) throw new KernelRefusal('no-labels-no-embedding');
     // A transform places cells in two or three dimensions: the embedding's own.
     if (embedding !== null && embedding.dims !== 2 && embedding.dims !== 3) throw new KernelRefusal('embedding-dims', { key: embedding.key, dims: embedding.dims });
     if (!INGEST_CENTRES.includes(params.center)) throw new TypeError(`Ingest centres by the query's means or the reference's, not ${String(params.center)}.`);
@@ -350,7 +378,8 @@ export const INGEST_KERNEL = Object.freeze({
     if (!centred && scale) throw new KernelRefusal('no-basis', { std: false });
 
     const components = Math.min(params.n_pcs ?? basis.components, basis.components);
-    const k = Math.min(params.n_neighbors, references);
+    // Left to Automatic, as many as the reference's graph was made with (scanpy's ingest reads its record so).
+    const k = Math.min(params.n_neighbors ?? reference.graphNeighbors ?? INGEST_NEIGHBORS, references);
     const exact = neighborProgramFor(references, n) === NEIGHBOR_EXACT;
     const curve = reference.curve ?? umapCurve(DEFAULT_CURVE.spread, DEFAULT_CURVE.min_dist);
     const targetSum = shape.target_sum;
@@ -362,7 +391,7 @@ export const INGEST_KERNEL = Object.freeze({
       reference_modality: params.reference_modality,
       reference_id: reference.identity?.id ?? null,
       reference_version: reference.identity?.version ?? null,
-      labels: labels?.key ?? false,
+      labels: labelings.map(labeling => labeling.key),
       embedding: embedding?.key ?? false,
       dims: embedding?.dims ?? null,
       basis: basis.key,
@@ -393,8 +422,8 @@ export const INGEST_KERNEL = Object.freeze({
     // The programs' own checks of their parameters and of a run of this size, before anything is read.
     const search = searchOf(said, resolved.seed ?? 0, references, n);
     shapeOf(search.program, search.params, { latent: (references + n) * components });
-    if (labels !== null) {
-      shapeOf(LABEL_VOTE, { k, classes: labels.categories ?? 0, weigh: params.weigh }, { knnIndices: n * k, weights: params.weigh === 'membership' ? n * k : 0, codes: references });
+    for (const labeling of labelings) {
+      shapeOf(LABEL_VOTE, { k, classes: labeling.categories ?? 0, weigh: params.weigh }, { knnIndices: n * k, weights: params.weigh === 'membership' ? n * k : 0, codes: references });
     }
     if (embedding !== null) {
       shapeOf(UMAP_LAYOUT, layoutOf(said, resolved.seed, references), { start: references * embedding.dims, indptr: references + n + 1, indices: n * k, data: n * k });
@@ -482,16 +511,16 @@ export const INGEST_KERNEL = Object.freeze({
     if (at.weights !== undefined) {
       steps.push({ program: QUERY_WEIGHTS, params: { k, references }, inputLengths: {}, links: { knnIndices: lists, knnDistances: { step: at.search, output: 'knnDistances' } } });
     }
-    if (at.vote !== undefined) {
-      const weighed = params.weigh === 'membership';
-      const classes = reference.labelings.labels.categories ?? 0;
+    // Each labeling voted over the same lists and weights: one search and one weighing for every labeling carried.
+    const weighed = params.weigh === 'membership';
+    labelingsOf(reference).forEach((labeling, i) => {
       steps.push({
-        program: LABEL_VOTE, params: { k, classes, weigh: params.weigh },
+        program: LABEL_VOTE, params: { k, classes: labeling.categories ?? 0, weigh: params.weigh },
         inputLengths: { codes: references, ...(weighed ? {} : { weights: 0 }) },
         links: { knnIndices: lists, ...(weighed ? { weights: { step: at.weights, output: 'weights' } } : {}) },
       });
-      take('labels', at.vote, { codes: 'codes' });
-    }
+      take(labeling.role, at.votes[i], { codes: 'codes' });
+    });
     if (at.layout !== undefined) {
       const graph = output => ({ step: at.weights, output });
       steps.push({
@@ -506,7 +535,7 @@ export const INGEST_KERNEL = Object.freeze({
       takes,
       gives: { projection: { step: at.project, parts: { values: 'scores' } } },
       reads: {
-        ...(at.vote === undefined ? {} : { code: { step: at.vote, output: 'code' }, confidence: { step: at.vote, output: 'confidence' } }),
+        ...Object.fromEntries(at.votes.flatMap((step, i) => [[`code_${i}`, { step, output: 'code' }], [`confidence_${i}`, { step, output: 'confidence' }]])),
         ...(at.layout === undefined ? {} : { positions: { step: at.layout, output: 'positions' } }),
       },
     };
@@ -538,11 +567,11 @@ export const INGEST_KERNEL = Object.freeze({
       if (step !== undefined && summaries[step].givenUnusable > 0) throw new KernelRefusal('no-basis', { unusable: summaries[step].givenUnusable });
     }
     const out = { projection: { array: { values: arrays.projection.values, shape: [n, params.n_pcs] } } };
-    if (params.labels !== false) {
-      const categories = filled.labels.codes.categories.map(String);
-      out.labels = { column: { kind: 'categorical', codes: Int32Array.from(read.code), categories, ordered: false } };
-      out.confidence = { column: { kind: 'numbers', values: Float32Array.from(read.confidence) } };
-    }
+    params.labels.forEach((_, i) => {
+      const categories = filled[`labels.${i}`].codes.categories.map(String);
+      out[`labels.${i}`] = { column: { kind: 'categorical', codes: Int32Array.from(read[`code_${i}`]), categories, ordered: false } };
+      out[`confidence.${i}`] = { column: { kind: 'numbers', values: Float32Array.from(read[`confidence_${i}`]) } };
+    });
     let density = null;
     if (params.embedding !== false) {
       const positions = /** @type {Float32Array} */ (read.positions);
@@ -561,7 +590,8 @@ export const INGEST_KERNEL = Object.freeze({
       },
       search: { exact: params.exact, k: params.n_neighbors, recall_mean: search.recallMean, recall_p01: search.recallP1 },
     };
-    if (params.labels !== false) record.labels = { [keys.labels]: params.labels };
+    // Each labeling carried: the key it is written under, and the reference's key it carries.
+    if (params.labels.length > 0) record.labels = Object.fromEntries(params.labels.map((key, i) => [keys[`labels.${i}`], key]));
     if (params.embedding !== false) {
       record.embedding = { reference: params.embedding, key: keys.placement, a: params.a, b: params.b, epochs: params.n_epochs };
       // Each grid a matrix of rows of the second axis's bins, as `uns` keeps an array of two dimensions.
@@ -595,21 +625,28 @@ export const INGEST_KERNEL = Object.freeze({
       recall_under_bar: search.recallMean < RECALL_BAR.mean || search.recallP1 < RECALL_BAR.firstPercentile,
       unplaced: search.nonFinite,
     };
-    if (at.vote !== undefined) {
-      const vote = summaries[at.vote];
-      let sum = 0;
-      let under = 0;
-      let voted = 0;
-      for (const value of read.confidence) {
-        if (!(value === value)) continue;
-        voted++;
-        sum += value;
-        if (value < 0.5) under++;
-      }
-      Object.assign(answer, {
-        labelled: vote.voted, unlabelled: vote.unvoted, tied: vote.tied,
-        confidence_mean: voted === 0 ? null : sum / voted, share_under_half: voted === 0 ? null : under / voted,
+    // One number a labeling carried, in its order. A labeling no cell was given a label of has no confidence to
+    // average: its mean and share are 0 beside its 0 cells labelled.
+    if (at.votes.length > 0) {
+      const each = { voted: [], unlabelled: [], votes_tied: [], confidence_mean: [], share_under_half: [] };
+      at.votes.forEach((step, i) => {
+        const vote = summaries[step];
+        let sum = 0;
+        let under = 0;
+        let voted = 0;
+        for (const value of read[`confidence_${i}`]) {
+          if (!(value === value)) continue;
+          voted++;
+          sum += value;
+          if (value < 0.5) under++;
+        }
+        each.voted.push(vote.voted);
+        each.unlabelled.push(vote.unvoted);
+        each.votes_tied.push(vote.tied);
+        each.confidence_mean.push(voted === 0 ? 0 : sum / voted);
+        each.share_under_half.push(voted === 0 ? 0 : under / voted);
       });
+      Object.assign(answer, each);
     }
     if (at.layout !== undefined) {
       const layout = summaries[at.layout];
@@ -652,6 +689,11 @@ export const INGEST_KERNEL = Object.freeze({
       params: { n_neighbors: 7, random_state: 2 },
       run: rng => exampleRun(rng, { references: 150, queries: 0, genes: 30, components: 4, classes: 3, embedding: 3 }),
     },
+    {
+      name: 'two labelings carried by one search, each voted on its own, weighed by membership, and no placement',
+      params: { labels: ['cell_type', 'cell_type_coarse'], weigh: 'membership', embedding: false, n_neighbors: 6 },
+      run: rng => exampleRun(rng, { references: 150, queries: 64, genes: 34, components: 5, classes: 5, embedding: 0, coarse: 2 }),
+    },
   ]),
 });
 
@@ -663,9 +705,10 @@ export const INGEST_KERNEL = Object.freeze({
  * lower case, `renamed` of them under ids of another species (so matched by
  * name, upper-cased, where more genes share a name than an id); with `queries` 0,
  * the query is the reference. `embedding`: the reference embedding's
- * columns (0: none).
+ * columns (0: none). `coarse`: the categories of a second labeling carried,
+ * a coarse level of the first (0: one labeling).
  */
-function exampleRun(rng, { references, queries, genes, components, classes, embedding = 2, renamed = 0 }) {
+function exampleRun(rng, { references, queries, genes, components, classes, embedding = 2, renamed = 0, coarse = 0 }) {
   const same = queries === 0;
   const reference = exampleCounts(rng, { rows: references, genes, density: 0.35 });
   const query = same ? reference : exampleCounts(rng, { rows: queries, genes, density: 0.35 });
@@ -677,6 +720,9 @@ function exampleRun(rng, { references, queries, genes, components, classes, embe
   const names = Array.from({ length: genes }, (_, gene) => `Gene${gene}`);
   const codes = Int32Array.from({ length: references }, (_, row) => (row % 17 === 3 ? -1 : row % classes));
   const categories = Array.from({ length: classes }, (_, code) => `type ${code}`);
+  // The coarse level: each category's group, a cell of no category of none.
+  const coarseCodes = Int32Array.from(codes, code => (code < 0 ? -1 : code % Math.max(1, coarse)));
+  const coarseCategories = Array.from({ length: coarse }, (_, code) => `group ${code}`);
   const shape = {
     cells: n, target_sum: 1e4, totals: { source: 'summed' },
     expression: { genes, selected: genes, entries: query.byRows.indices.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
@@ -685,7 +731,10 @@ function exampleRun(rng, { references, queries, genes, components, classes, embe
       cells: references, target_sum: 1e4, totals: { source: 'summed' },
       expression: { genes, holdsCounts: true },
       genes: { ids, names },
-      labelings: { labels: { key: 'cell_type', categories: classes } },
+      labelings: {
+        'labels.0': { key: 'cell_type', categories: classes },
+        ...(coarse === 0 ? {} : { 'labels.1': { key: 'cell_type_coarse', categories: coarse } }),
+      },
       embeddings: { embedding: embedding === 0 ? null : { key: 'X_umap', dims: embedding } },
       decompositions: { basis: { key: 'PCs', origin: 'stored', components, zeroCenter: true, scale: false, values: null, genes: { ids, names }, rows } },
       identity: { title: 'example reference', id: 'example', version: null, modality: null },
@@ -697,7 +746,8 @@ function exampleRun(rng, { references, queries, genes, components, classes, embe
       matrix: { key: null, parts: { matrix: query } },
       reference_matrix: { key: null, parts: { matrix: reference } },
       basis: { key: 'X_pca', parts: { loadings } },
-      labels: { key: 'cell_type', parts: { codes }, answers: { codes: { categories } } },
+      'labels.0': { key: 'cell_type', parts: { codes }, answers: { codes: { categories } } },
+      ...(coarse === 0 ? {} : { 'labels.1': { key: 'cell_type_coarse', parts: { codes: coarseCodes }, answers: { codes: { categories: coarseCategories } } } }),
       ...(embedding === 0 ? {} : { embedding: { key: 'X_umap', parts: { values: exampleLatent(rng, references, embedding) } } }),
     },
   };

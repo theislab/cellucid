@@ -16,7 +16,7 @@
 import { FOG_GLSL } from './fog-shaders.js';
 import { LINEAR_TEXEL_GLSL } from '../linear-texture.js';
 import { UNPLACED_GLSL } from '../unplaced-positions.js';
-import { POINT_SPRITE_GLSL, pointScaleFor } from '../point-sprite.js';
+import { POINT_RIM_GLSL, POINT_SPRITE_GLSL, pointScaleFor } from '../point-sprite.js';
 
 // ============================================================================
 // WEBGL2 SHADERS (GLSL ES 3.0)
@@ -244,18 +244,8 @@ void main() {
  * 2-D view. No discard: see HP_FS_LIGHT_NO_DEPTH for why a zero-alpha fragment
  * is the same pixel and cheaper.
  *
- * The rim is antialiased. Coverage is 1 inside the disc, falls across one
- * pixel centered on the edge, and is 0 beyond it. MSAA cannot smooth this edge
- * itself, because a fragment shader runs once per pixel and a discard (or a
- * zero alpha) removes every sample of it, so a hard-edged disc is a jagged
- * staircase on a DPR-1 screen, antialiasing on or off. `(1 - r^2) / 2`
- * is the distance from the edge in sprite units to first order, exact at the
- * rim where it matters. The ramp is one pixel wide from a radius of four pixels
- * up and narrows below that (`rimSharpness`): a disc of a few pixels has no
- * edge to smooth, and softening it would only fade the smallest points of a
- * dense embedding. The radius comes from the vertex shader rather than from
- * screen-space derivatives, which are undefined along a sprite's edge, where
- * a 2x2 quad straddles pixels the point does not cover.
+ * The rim is antialiased (`discCoverage`, `POINT_RIM_GLSL` in
+ * `rendering/point-sprite.js`, which says why it is computed so).
  */
 export const HP_FS_FULL_NO_DEPTH = `#version 300 es
 precision mediump float;
@@ -270,17 +260,11 @@ uniform vec3 u_lightDir;
 uniform vec3 u_halfDir;
 
 out vec4 fragColor;
-
-// Pixels per unit of (1 - r^2) / 2 across the disc rim: one pixel wide from a
-// radius of four pixels, narrower below so the smallest points stay crisp.
-float rimSharpness(float radiusPx) {
-  return 0.5 * max(radiusPx, 8.0 - radiusPx);
-}
-
+${POINT_RIM_GLSL}
 void main() {
   vec2 coord = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(coord, coord);
-  float coverage = clamp((1.0 - r2) * rimSharpness(v_radiusPx) + 0.5, 0.0, 1.0);
+  float coverage = discCoverage(r2, v_radiusPx);
   // The cases in which HP_FS_FULL discards, as a fragment that blends to
   // nothing: a hidden point and the sprite corners outside the disc.
   bool covered = v_alpha >= 0.01 && coverage > 0.0;
@@ -464,22 +448,16 @@ flat in float v_alpha;
 flat in float v_radiusPx;
 
 out vec4 fragColor;
-
-// Pixels per unit of (1 - r^2) / 2 across the disc rim: one pixel wide from a
-// radius of four pixels, narrower below so the smallest points stay crisp.
-float rimSharpness(float radiusPx) {
-  return 0.5 * max(radiusPx, 8.0 - radiusPx);
-}
-
+${POINT_RIM_GLSL}
 void main() {
   vec2 coord = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(coord, coord);
-  float coverage = clamp((1.0 - r2) * rimSharpness(v_radiusPx) + 0.5, 0.0, 1.0);
+  float coverage = discCoverage(r2, v_radiusPx);
   // The cases in which HP_FS_LIGHT discards, as a fragment that blends to
   // nothing: a hidden point (the vertex shader has already moved it out of
   // the clip volume, so this is the second line of defence), and the sprite
-  // corners outside the disc. The rim between is antialiased; see
-  // HP_FS_FULL_NO_DEPTH.
+  // corners outside the disc. The rim between is antialiased
+  // (discCoverage, rendering/point-sprite.js).
   bool covered = v_alpha >= 0.01 && coverage > 0.0;
   fragColor = covered ? vec4(v_color, v_alpha * coverage) : vec4(0.0);
 }
@@ -538,13 +516,7 @@ const GLSL_FLOAT = value => {
   return text.includes('.') || text.includes('e') ? text : `${text}.0`;
 };
 
-const SCULPTED_SHADING_GLSL = `
-// Pixels per unit of (1 - r^2) / 2 across the disc rim; see
-// HP_FS_FULL_NO_DEPTH.
-float rimSharpness(float radiusPx) {
-  return 0.5 * max(radiusPx, 8.0 - radiusPx);
-}
-
+const SCULPTED_SHADING_GLSL = `${POINT_RIM_GLSL}
 // Sculpted lighting of one sphere normal, in linear light, before the
 // centre normalisation. Mirrors sculptedCenterShade() in JavaScript.
 float sculptedShade(vec3 normal, out float sky) {
@@ -618,7 +590,7 @@ ${SCULPTED_SHADING_GLSL}
 void main() {
   vec2 coord = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(coord, coord);
-  float coverage = clamp((1.0 - r2) * rimSharpness(v_radiusPx) + 0.5, 0.0, 1.0);
+  float coverage = discCoverage(r2, v_radiusPx);
   // One discard: a hidden point (second line of defence behind HP_VS_FULL's
   // clip-volume rejection) and a fragment outside the disc's coverage.
   if (v_alpha < 0.01 || coverage <= u_coverageFloor) discard;
@@ -653,7 +625,7 @@ ${SCULPTED_SHADING_GLSL}
 void main() {
   vec2 coord = gl_PointCoord * 2.0 - 1.0;
   float r2 = dot(coord, coord);
-  float coverage = clamp((1.0 - r2) * rimSharpness(v_radiusPx) + 0.5, 0.0, 1.0);
+  float coverage = discCoverage(r2, v_radiusPx);
   bool covered = v_alpha >= 0.01 && coverage > 0.0;
   fragColor = covered ? vec4(sculptedColor(coord, r2), v_alpha * coverage) : vec4(0.0);
 }
@@ -743,13 +715,17 @@ export function writePointShaderFrame(
  * `animated` says whether the torus pulses and shimmers with time. Only an
  * animated style keeps the viewer redrawing while cells are highlighted;
  * `sculpted` draws the torus at its mid-pulse glow and holds still, so a
- * selection costs nothing while the view is idle.
+ * selection costs nothing while the view is idle. The density ink is drawn
+ * below the highlights and resolved once a frame, and its rings hold still:
+ * a highlight never makes the ink redraw.
  */
 export const HIGHLIGHT_STYLES_BY_QUALITY = Object.freeze({
   full: Object.freeze({ scale: 1.75, ringWidth: 0.42, haloStrength: 0.65, haloShape: 0.0, ringStyle: 0.0, animated: true }),
   sculpted: Object.freeze({ scale: 1.75, ringWidth: 0.42, haloStrength: 0.65, haloShape: 0.0, ringStyle: 0.0, animated: false }),
   light: Object.freeze({ scale: 1.70, ringWidth: 0.44, haloStrength: 0.60, haloShape: 0.0, ringStyle: 1.0, animated: false }),
   ultralight: Object.freeze({ scale: 1.65, ringWidth: 0.46, haloStrength: 0.55, haloShape: 0.35, ringStyle: 2.0, animated: false }),
+  // The density ink has no lighting: the flat circle of `light`, still.
+  ink: Object.freeze({ scale: 1.70, ringWidth: 0.44, haloStrength: 0.60, haloShape: 0.0, ringStyle: 1.0, animated: false }),
 });
 
 /**

@@ -7,7 +7,7 @@
  * in an analysis window; with such an anchor above it, each addition would
  * restyle every element of the anchor a rule after any `:has()` names, and a
  * plot of fifty labels would hold the page for a frame on that alone
- * (developer doc 40). Chromium counts the elements a style recalculation
+ * (developer doc 40, the Compute rows' diagnostics). Chromium counts the elements a style recalculation
  * visits in its trace (`UpdateLayoutTree`'s `elementCount`), read through the
  * DevTools protocol; the stylesheets are the same in every engine.
  */

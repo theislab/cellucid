@@ -82,8 +82,9 @@ let visits = 0;
  * its own coloring and filters still restored), and an apply awaits field
  * reads, so a frame can come in between. What redraws the view list and the
  * sidebar from the focused view waits for the visit's end
- * (`ui-coordinator.js`, `view-controls.js`): a frame in a visit of a hidden
- * live view would throw "A hidden live view cannot be the active view".
+ * (`ui/core/focused-view-frame.js`, `view-controls.js`): a frame in a visit
+ * of a hidden live view would throw "A hidden live view cannot be the active
+ * view".
  */
 export function visitingViews() {
   return visits > 0;

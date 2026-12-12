@@ -14,8 +14,16 @@
  * through `ctx.waitOnPerson`. What code below it asks (an opening's question
  * which object to open, a sign-in window, the browser's leave to read a kept
  * file) knows no dispatch: it asks through `awaitPerson`, and the action
- * whose work it is claims it (`claimWaitsOnPerson`), so the wait is its
- * dispatch's; one nobody claims is the page's alone.
+ * whose work it is claims it, so the wait is its dispatch's; one nobody
+ * claims is the page's alone.
+ *
+ * A claim is of the page (`claimWaitsOnPerson`: an opening, whose every
+ * question is its own) or of one reader (`createPersonWaitClaims`, held by a
+ * reader client: a computation or an analysis reading through it). A sign-in
+ * a reader's read meets is asked with that reader's claims
+ * (`sources/access.js` `resolveSourceAccess`), which answer before the
+ * page's: the wait is the action's whose read it is, not that of another
+ * action claiming the page meanwhile.
  *
  * @module utils/person-wait
  */
@@ -64,38 +72,61 @@ export function onWaitingOnPerson(listener) {
   return stop;
 }
 
-/** Each action claiming the page's waits on the person now (`claimWaitsOnPerson`), the newest first. */
-const claims = [];
+/**
+ * A list of claims of the waits on the person, the newest first: the page's
+ * (`claimWaitsOnPerson`), or one reader's. A claim answers its wait for one:
+ * an action's `ctx.waitOnPerson`, or null for a wait that is not its work's
+ * (an opening someone else started).
+ *
+ * @returns {{claim: (claim: () => (<T>(answer: Promise<T>) => Promise<T>)|null) => () => void,
+ *   list: () => Array<() => (<T>(answer: Promise<T>) => Promise<T>)|null>}}
+ *   `claim` adds one and returns its remover (which removes only it); `list`
+ *   is the claims now, the newest first.
+ */
+export function createPersonWaitClaims() {
+  const claims = [];
+  return {
+    claim(claim) {
+      if (typeof claim !== 'function') throw new TypeError('A claim of the waits on the person is a function.');
+      claims.unshift(claim);
+      return () => {
+        const at = claims.indexOf(claim);
+        if (at !== -1) claims.splice(at, 1);
+      };
+    },
+    list: () => [...claims],
+  };
+}
+
+/** Each action claiming the page's waits on the person now. */
+const pageClaims = createPersonWaitClaims();
 
 /**
- * Claim the waits on the person asked through `awaitPerson` while `claim`
- * answers its wait for one: the action's `ctx.waitOnPerson`, or null for a
- * wait that is not its work's (an opening someone else started). The newest
- * claim is asked first. Returns the remover, which removes only this claim.
+ * Claim the page's waits on the person asked through `awaitPerson` while
+ * `claim` answers its wait for one (`createPersonWaitClaims`). The newest
+ * claim is asked first. Returns the remover.
  *
  * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
  * @returns {() => void}
  */
 export function claimWaitsOnPerson(claim) {
-  if (typeof claim !== 'function') throw new TypeError('A claim of the waits on the person is a function.');
-  claims.unshift(claim);
-  return () => {
-    const at = claims.indexOf(claim);
-    if (at !== -1) claims.splice(at, 1);
-  };
+  return pageClaims.claim(claim);
 }
 
 /**
  * Wait on the person for `answer`, asked by code no action's
- * `ctx.waitOnPerson` holds: as the wait of the action claiming it, else as
- * the page's alone (`whileWaitingOnPerson`). Settles as `answer` does.
+ * `ctx.waitOnPerson` holds: as the wait of the first claim answering it,
+ * `claims` (a reader's, for what one of its reads asks) before the page's,
+ * else as the page's alone (`whileWaitingOnPerson`). Settles as `answer`
+ * does.
  *
  * @template T
  * @param {Promise<T>} answer
+ * @param {{claims?: Array<() => (<U>(answer: Promise<U>) => Promise<U>)|null>|null}} [options]
  * @returns {Promise<T>}
  */
-export function awaitPerson(answer) {
-  for (const claim of claims) {
+export function awaitPerson(answer, { claims = null } = {}) {
+  for (const claim of [...(claims ?? []), ...pageClaims.list()]) {
     const wait = claim();
     if (wait !== null) return wait(answer);
   }

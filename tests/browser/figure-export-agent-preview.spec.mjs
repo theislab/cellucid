@@ -29,6 +29,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
+import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=figure-export-agent-preview`;
@@ -92,6 +93,8 @@ test('an "export" picture is the figure Export writes: its settings, every view,
   // A size an agent sets is a size its control holds: nothing in the panel is left invalid.
   expect(await page.locator('#figure-export-section :invalid').count()).toBe(0);
 
+  // A picture is drawn by the download's renderer, and is neither downloaded nor announced.
+  const beforePictures = await notificationsMark(page);
   const { outcome: picture } = await dispatch(page, 'view.picture', { source: 'export', width: 5000, height: 5000 });
   expect(picture.view).toBeNull();
   expect(picture.plot).toBeNull();
@@ -114,11 +117,14 @@ test('an "export" picture is the figure Export writes: its settings, every view,
   expect(small.height).toBeLessThanOrEqual(800);
   expect(small.width / small.height).toBeCloseTo(picture.width / picture.height, 1);
   expect(small.notes[2]).toMatch(/shown at \d+% \(\d+ × \d+\)\.$/);
+  expect(await notificationsShown(page, { since: beforePictures })).toEqual([]);
 
   // The download at 300 dpi is the same figure: 300 / 96 times its pixels, 423 mm wide.
   const downloaded = page.waitForEvent('download');
   expect((await dispatch(page, 'figure.export')).refused).toBeUndefined();
   const file = await downloaded;
+  // The download is announced: the same render, then the file and its card.
+  await expect.poll(async () => (await notificationsShown(page, { since: beforePictures })).length).toBeGreaterThan(0);
   const written = decodePng(readFileSync(await file.path()));
   expect(Math.abs(written.width - picture.width * 300 / 96)).toBeLessThanOrEqual(2);
   expect(Math.abs(written.height - picture.height * 300 / 96)).toBeLessThanOrEqual(2);
@@ -200,5 +206,60 @@ test('Fit the cells frames every cell drawn: a narrow pane gives a plot of the c
   expect((await dispatch(page, 'figure-export.set', { frame: 'cells' })).refused).toBeUndefined();
   expect((await dispatch(page, 'figure-export.get')).outcome.frame).toEqual(fitted.frame);
   await expect(note).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test('the preview mutes the cells outside a selection by the opacity its box holds, a comma read as a point', async ({ page }) => {
+  const errors = observeProductErrors(page);
+  await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
+  await dismissWelcome(page);
+  await openCollapsedPanels(page);
+  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  await waitForHistory(page);
+  expect((await dispatch(page, 'highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['alpha'] })).refused).toBeUndefined();
+  await openFraming(page);
+  await page.getByLabel('Show preview').check();
+  // Its sample of the cells is read: what it draws from here on.
+  await expect(page.locator('.figure-export-preview-status')).toHaveText(/^Preview sample: 120 cells/);
+  const canvas = page.locator('canvas.figure-export-preview');
+  /** The preview's pixels, as one string. */
+  const drawn = () => canvas.evaluate(element => {
+    const { data } = element.getContext('2d').getImageData(0, 0, element.width, element.height);
+    let hash = 0;
+    for (let index = 0; index < data.length; index += 1) hash = (Math.imul(hash, 31) + data[index]) | 0;
+    return `${element.width}x${element.height}:${hash}`;
+  });
+  // Each picture the preview draws starts by clearing its canvas: counted, so a read follows the draw it waits for.
+  await canvas.evaluate(element => {
+    const context = element.getContext('2d');
+    const clear = context.clearRect;
+    window.__previewDraws = 0;
+    context.clearRect = function clearRect(...args) {
+      window.__previewDraws += 1;
+      return clear.apply(this, args);
+    };
+  });
+  const draws = () => page.evaluate(() => window.__previewDraws);
+  /** What the preview draws once `act` has asked it to draw again. */
+  const redrawn = async act => {
+    const before = await draws();
+    await act();
+    await expect.poll(draws).toBeGreaterThan(before);
+    return drawn();
+  };
+  // The emphasis and its opacity are under Labels and annotations; the
+  // preview draws on whichever section is open.
+  const labels = page.getByRole('button', { name: /^Labels and annotations\b/ });
+  await labels.click();
+  await expect(labels).toHaveAttribute('aria-expanded', 'true');
+  await redrawn(() => page.locator('#figure-export-selection-emphasis').check());
+  const box = page.locator('#figure-export-muted-opacity');
+  const at = alpha => redrawn(() => box.fill(alpha));
+  const atDefault = await at('0.15');
+  const atHalf = await at('0.5');
+  expect(atHalf, 'the muted cells drawn at 0.5, not 0.15').not.toBe(atDefault);
+  expect(await at('0.9')).not.toBe(atHalf);
+  expect(await at('0,5'), '0,5 is 0.5').toBe(atHalf);
+  expect(await at('0.15')).toBe(atDefault);
   expect(errors).toEqual([]);
 });

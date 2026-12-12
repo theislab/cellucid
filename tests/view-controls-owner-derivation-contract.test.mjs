@@ -27,13 +27,16 @@ import test from 'node:test';
 
 import { viewContextCoreMethods } from
   '../assets/js/app/state/managers/view-context-core.js';
+import { inEachView } from '../assets/js/app/state/domains/view-list.js';
 import { initViewControls, SMOKE_NEEDS_ONE_VIEW } from
   '../assets/js/app/ui/modules/view-controls.js';
 import { clearPublishedSnapshotViews } from
   '../assets/js/app/view-snapshot-publication.js';
 import { createViewsDomain } from
   '../assets/js/app/state/domains/views.js';
-import { getActions } from '../assets/js/app/actions/index.js';
+import { getActions, getStateDomains } from '../assets/js/app/actions/index.js';
+import { setCurrentHistory } from '../assets/js/app/history/current.js';
+import { PER_VIEW_DOMAINS } from '../assets/js/app/actions/domains.js';
 import { unavailableReasonOf } from '../assets/js/app/utils/control-availability.js';
 import { noDatasetOpenTo, openADatasetTo } from '../assets/js/words/no-dataset.js';
 import { noEmbeddingTo } from '../assets/js/app/compute/no-embedding.js';
@@ -168,6 +171,8 @@ function installDom(t) {
     createElement(tagName) {
       return new FakeHTMLElement(ownerDocument, tagName.toUpperCase());
     },
+    // Frames run as the page's do, after the task that asked for them.
+    defaultView: { requestAnimationFrame: callback => setTimeout(callback, 0) },
   };
   const element = () => new FakeHTMLElement(ownerDocument, 'DIV');
   const button = () => new FakeHTMLButtonElement(ownerDocument, 'BUTTON');
@@ -688,6 +693,35 @@ test('a cleared inventory leaves no hidden live view in the badge renderer', asy
   );
 });
 
+test('the view list waits for a restore visiting the views, and draws the person\'s focus once it ends', async t => {
+  const owners = createOwners();
+  const { controls, dom, frameErrors } = mountViewControls(t, owners);
+  await keepView(dom);
+  // The live view is removed: the kept view is the person's focus.
+  dom.badgesList.children[0].children.find(child => child.className === 'split-badge-remove').fire('click');
+  await settle();
+  assert.equal(owners.viewer.getLiveViewHidden(), true);
+  assert.equal(owners.state.getActiveViewId(), 'snap_1');
+
+  // A restore visits each view, the removed live view among them, and awaits a
+  // field read in each: frames come in between.
+  // What it puts back (a name) is drawn once it ends.
+  const drawnMidVisit = [];
+  await inEachView(owners.state, ['live', 'snap_1'], [0, 1], async viewId => {
+    if (viewId === 'snap_1') owners.viewer.setViewName('snap_1', 'Restored');
+    drawnMidVisit.push(controls.renderSplitViewBadges());
+    await settle();
+    await settle();
+  });
+  assert.deepEqual(drawnMidVisit, [false, false], 'nothing is drawn from the visit\'s cursor');
+  await settle();
+  await settle();
+  assert.deepEqual(frameErrors.map(error => error.message), [], 'no frame drew a hidden live view');
+  assert.equal(owners.state.getActiveViewId(), 'snap_1');
+  assert.deepEqual(rowsOf(dom).map(row => row.name), ['Restored'], 'drawn once the visit ends: the kept view, as restored');
+  assert.doesNotThrow(() => controls.renderSplitViewBadges());
+});
+
 /** The removable rows: each row's number, name and whether it has a ×. */
 function rowsOf(dom) {
   return dom.badgesList.children.map(badge => {
@@ -891,6 +925,43 @@ test('a view given a name shows it in its row, on its pane chip and to the picke
   assert.equal(owners.viewer.getSnapshotViews().length, 2, 'a refused name keeps no view');
   const removed = await actions.dispatch('view.remove', { view: 'View 3' });
   assert.deepEqual(removed.outcome, { view: 'View 3', label: 'Early' });
+});
+
+test('a view kept with a branch\'s state is given it under the action\'s signal: stopped while a domain is put back, it ends as the stop says', async t => {
+  const owners = createOwners();
+  mountViewControls(t, owners);
+  // A history whose branch "Alt" ends at a step showing one view, and a fake owner of each per-view domain: each
+  // put back is given what stops it, and the first holds until stopped.
+  setCurrentHistory({
+    subscribe: () => () => {},
+    undo: () => {},
+    active: { id: 't1' },
+    tipNamed: branch => (branch === 'Alt' ? 's9' : null),
+    shapeAt: () => ({ focus: 0 }),
+    valueAt: async () => ({ views: ['the branch\'s value'] }),
+  });
+  t.after(() => setCurrentHistory(null));
+  const restored = [];
+  for (const id of PER_VIEW_DOMAINS) {
+    const withdraw = getStateDomains().provide(id, {
+      capture: () => ({ views: owners.viewer.getSnapshotViews().map(() => 'now').concat('now') }),
+      restore: (_value, { signal = null } = {}) => {
+        restored.push([id, signal]);
+        if (signal === null) return Promise.reject(new Error(`${id} is put back with no signal`));
+        return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      },
+    });
+    t.after(withdraw);
+  }
+  const stop = new AbortController();
+  const keeping = getActions().dispatch('view.keep', { branch: 'Alt' }, { signal: stop.signal }).then(() => null, error => error);
+  while (restored.length === 0) await settle();
+  assert.equal(restored[0][0], PER_VIEW_DOMAINS[0]);
+  assert.ok(restored[0][1] instanceof AbortSignal && !restored[0][1].aborted, 'the put back is given a signal');
+  const reason = new DOMException('Stopped.', 'AbortError');
+  stop.abort(reason);
+  assert.equal(await keeping, reason, 'the keep ends as the stop says');
+  assert.equal(restored.length, 1, 'no other domain is put back after the stop');
 });
 
 test('Link cameras is offered only between views that show one representation', async t => {

@@ -169,7 +169,8 @@ test('differential expression: Cancel stops the run, keeps nothing, and Run agai
   await expect(status.locator('.job-status-detail')).toContainText('Testing genes');
   await expect.poll(() => hold.held).toBeGreaterThan(0);
 
-  await status.getByRole('button', { name: 'Cancel' }).click();
+  // A double click is one press: its second click never presses Run again, which takes Cancel's place.
+  await status.getByRole('button', { name: 'Cancel' }).dblclick();
   await expect(status.locator('.job-status-title')).toHaveText('Differential expression canceled');
   await expect(status.locator('.job-status-detail')).toContainText('Nothing was kept');
   await expect(run).toHaveText(runLabel);

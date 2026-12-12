@@ -75,6 +75,7 @@ import { countNoun, formatCount, formatCountOf, formatSignificant } from '../../
 import { upperFirst } from '../../../utils/text-case.js';
 import { markCell } from '../../ui/modules/cell-pick.js';
 import { resultsMadeBy } from '../computed-value.js';
+import { STATES } from '../results.js';
 import { diagnosticFileName, tableCsv } from '../diagnostics.js';
 import { STRUCTURES } from '../structures.js';
 import { dispatchShowAction } from '../landing.js';
@@ -100,11 +101,11 @@ const TABLE_CHUNK_ROWS = 250;
 
 /** A result's state as a person reads it. */
 const STATE_WORDS = Object.freeze({
-  ready: 'ready',
-  'not-made': 'not made yet',
-  'out-of-date': 'out of date',
-  'values-changed': 'values changed',
-  'input-changed': 'input changed',
+  [STATES.ready]: 'ready',
+  [STATES.notMade]: 'not made yet',
+  [STATES.outOfDate]: 'out of date',
+  [STATES.valuesChanged]: 'values changed',
+  [STATES.inputChanged]: 'input changed',
 });
 
 /** What a pushed array is, by what landing does with it (`structures.js` `LANDINGS`). */
@@ -692,7 +693,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           }, { signal: abort.signal });
           buttons.append(use);
         }
-        if (row.state === 'not-made') {
+        if (row.state === STATES.notMade) {
           // Its values are not in this browser: Make computes them from its recipe, where Run again would record a step.
           buttons.append(createButton({
             label: 'Make', variant: 'quiet', ariaLabel: `Make ${row.result}`,

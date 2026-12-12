@@ -132,3 +132,27 @@ test('an event that moves nothing while the tour\'s own jump is under way (an ag
   await run;
   assert.deepEqual(h.jumps, ['s0', 's3'], 'back at the step shown before');
 });
+
+test('a plain Escape that is the page\'s stops the tour; a modified one, or one a field keeps, leaves it playing', async () => {
+  const h = fakeHistory();
+  const keys = [];
+  const ownerDocument = { ...fakeDocument(), addEventListener: (type, listener) => { if (type === 'keydown') keys.push(listener); } };
+  const tour = createTour({ ownerDocument, view: () => h.tracker, jump: h.jump, camera: null, subscribe: h.subscribe });
+  const run = tour.play();
+  while (h.jumps.length === 0) await new Promise(resolve => setImmediate(resolve));
+  const press = async given => {
+    const event = { key: 'Escape', target: null, defaultPrevented: false, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() { this.defaultPrevented = true; }, ...given };
+    for (const listener of keys) listener(event);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  for (const modifier of ['shiftKey', 'altKey', 'ctrlKey', 'metaKey']) {
+    await press({ [modifier]: true });
+    assert.equal(tour.playing, true, `Escape with ${modifier} held is not the page's`);
+  }
+  await press({ target: { tagName: 'INPUT', getAttribute: () => 'text' } });
+  assert.equal(tour.playing, true, 'an Escape in a field is the field\'s');
+  await press({});
+  await run;
+  assert.equal(tour.playing, false, 'a plain Escape stops it');
+  assert.deepEqual(h.jumps, ['s0', 's3'], 'back at the step shown before');
+});

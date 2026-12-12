@@ -206,11 +206,14 @@ test('a still picture is traced again when what it shows changes, and only then'
   assert.equal(traced(), 7);
   // Any setting (Flow speed, Trail persistence, a bloom dial…): each can
   // change the trace or its bloom.
-  fixture.overlay._configGeneration += 1;
+  fixture.overlay.config.particleCapacity = 1000;
+  fixture.overlay.setConfig('trailFade', 0.9);
   fixture.render(ctx);
   assert.equal(traced(), 8);
-  const source = readFileSync(repositoryPath('assets/js/rendering/overlays/velocity/velocity-overlay.js'), 'utf8');
-  assert.match(source, /cfg\[validated\.key\] = validated\.value;\n\s*this\._configGeneration \+= 1;/);
+  // The same value again changes nothing.
+  fixture.overlay.setConfig('trailFade', 0.9);
+  fixture.render(ctx);
+  assert.equal(traced(), 8);
 });
 
 test('the moving flow fades and draws every frame at full light, and holds no still picture', () => {
@@ -384,19 +387,6 @@ test('a still picture has no respawn epochs: it is drawn from the table that beg
   assert.equal(build.start, 30);
   const source = readFileSync(repositoryPath('assets/js/rendering/overlays/velocity/velocity-overlay.js'), 'utf8');
   assert.match(source, /state\.tableStart = build\.start;\n\s*state\.tableEpoch \+= 1;/);
-});
-
-test('the viewer hands the overlay the preference each frame and redraws when it changes', () => {
-  const viewer = readFileSync(repositoryPath('assets/js/rendering/viewer.js'), 'utf8');
-  assert.match(viewer, /import \{ onReducedMotionChange, prefersReducedMotion \} from '\.\.\/utils\/reduced-motion\.js';/);
-  assert.equal(viewer.match(/reducedMotion: prefersReducedMotion\(\),/g)?.length, 1);
-  assert.equal(viewer.match(/overlayOpts\.reducedMotion = prefersReducedMotion\(\);/g)?.length, 1);
-  assert.match(
-    viewer,
-    /eventCleanupFns\.push\(onReducedMotionChange\(\(\) => \{\n\s*if \(disposed \|\| webglContextLost\) return;\n\s*invalidateFrame\(\);\n\s*\}\)\);/,
-  );
-  const context = readFileSync(repositoryPath('assets/js/rendering/overlays/overlay-context.js'), 'utf8');
-  assert.match(context, /ctx\.reducedMotion = reducedMotion;/);
 });
 
 test('the app reads the reduced-motion preference in one place', () => {

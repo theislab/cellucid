@@ -360,16 +360,22 @@ test('once a gene was served, cancelling a later one never discards the build: p
     }, { once: true });
   });
   const readIndices = slow(fixture.indices);
+  // Pass 2 has begun, said by the index as it starts it. A wait that polled the phase on a real timer would let the
+  // clock run meanwhile: pass 2 could be further on, or over, by the time the poll looked.
+  let secondPass;
+  const secondPassBegun = new Promise(resolve => { secondPass = resolve; });
   const { index } = sparseIndex(fixture, createColumnStoreFactory({ memoryBudgetBytes: 1 << 30 }), {
     readIndices: (start, end, options) => {
       reads.indices++;
       return readIndices(start, end, options);
     },
     readValues: slow(fixture.data),
+    onSecondPass: () => secondPass(),
   });
   // The first gene is served at the end of pass 1.
   assert.deepEqual(await index.column(3), denseColumn(fixture, 3));
-  await until(() => index.phase === 'indexing', 'pass 2 to begin');
+  await secondPassBegun;
+  assert.equal(index.phase, 'indexing');
   const pass1Reads = reads.indices;
   const controller = new AbortController();
   const second = index.column(5, { signal: controller.signal });

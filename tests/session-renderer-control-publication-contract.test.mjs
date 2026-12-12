@@ -6,13 +6,13 @@
  * publication mechanism: a dispatched event with no listener does nothing, so a
  * control whose listener does not yet exist restores into the DOM and stops
  * there. `main.js` restores the advertised dataset state in the middle of its
- * linear bootstrap, so the four renderer controls — shader quality, adaptive
- * LOD, forced LOD level, frustum culling — must not be wired inline at the far
- * end of it: their saved values would be written into the panel and never
- * published to the viewer, and the panel would claim a setting the renderer
- * was never told about.
+ * linear bootstrap, so the renderer controls — shader quality, the density
+ * ink's strength and mix, adaptive LOD, forced LOD level, frustum culling —
+ * must not be wired inline at the far end of it: their saved values would be
+ * written into the panel and never published to the viewer, and the panel
+ * would claim a setting the renderer was never told about.
  *
- * Those four controls have the owner every other control in the same
+ * Those controls have the owner every other control in the same
  * accordion has: `ui/modules/render-controls.js`, initialized by `initUI`
  * before the bootstrap restores anything. These tests hold both halves
  * — that the wiring exists there and publishes, and that nothing publishes them
@@ -26,9 +26,7 @@ import { createUiControlSerializer } from '../assets/js/app/state-serializer/ui-
 import { initRenderControls } from '../assets/js/app/ui/modules/render-controls.js';
 import { SHADER_QUALITIES } from '../assets/js/rendering/shader-quality.js';
 import { recordNotices } from './helpers/recorded-notices.mjs';
-import {
-  POINT_SIZE_SLIDER_MINIMUM,
-} from '../assets/js/rendering/point-size-scale.js';
+import { inkViewerMethods, renderControlsDom, renderControlsState } from './helpers/render-controls-harness.mjs';
 
 /** What the controls tell the person. */
 const said = recordNotices();
@@ -104,106 +102,6 @@ class FakeElement {
   }
 }
 
-const SLIDER_DEFAULTS = Object.freeze({
-  pointSizeInput: ['16.5', '0.5', String(POINT_SIZE_SLIDER_MINIMUM)],
-  lightingInput: ['60', '1'],
-  fogInput: ['50', '1'],
-  sizeAttenuationInput: ['80', '1'],
-  smokeGridInput: ['80', '1'],
-  smokeStepsInput: ['75', '1'],
-  smokeDensityInput: ['56', '1'],
-  smokeSpeedInput: ['40', '1'],
-  smokeDetailInput: ['60', '1'],
-  smokeWarpInput: ['10', '1'],
-  smokeAbsorptionInput: ['65', '1'],
-  smokeScatterInput: ['0', '1'],
-  smokeEdgeInput: ['0', '1'],
-  smokeDirectLightInput: ['3', '1'],
-  cloudResolutionInput: ['15', '1'],
-  noiseResolutionInput: ['58', '1'],
-});
-
-const DISPLAY_KEYS = Object.freeze([
-  'pointSizeDisplay',
-  'lightingDisplay',
-  'fogDisplay',
-  'sizeAttenuationDisplay',
-  'smokeGridDisplay',
-  'smokeStepsDisplay',
-  'smokeDensityDisplay',
-  'smokeSpeedDisplay',
-  'smokeDetailDisplay',
-  'smokeWarpDisplay',
-  'smokeAbsorptionDisplay',
-  'smokeScatterDisplay',
-  'smokeEdgeDisplay',
-  'smokeDirectLightDisplay',
-  'cloudResolutionDisplay',
-  'noiseResolutionDisplay',
-]);
-
-/** The four session-serialized renderer controls, in `index.html` order. */
-function makeRendererControls() {
-  return {
-    hpLodEnabledCheckbox: new FakeElement({
-      id: 'hp-lod-enabled',
-      type: 'checkbox',
-      checked: false,
-    }),
-    hpFrustumCullingCheckbox: new FakeElement({
-      id: 'hp-frustum-culling',
-      type: 'checkbox',
-      checked: false,
-    }),
-    hpShaderQualitySelect: new FakeElement({
-      id: 'hp-shader-quality',
-      tagName: 'SELECT',
-      value: 'full',
-      options: [...SHADER_QUALITIES],
-    }),
-    hpLodForceInput: new FakeElement({
-      id: 'hp-lod-force',
-      type: 'range',
-      value: '-1',
-      min: '-1',
-      max: '0',
-      step: '1',
-    }),
-    hpLodForceContainer: new FakeElement({ id: 'lod-force-container' }),
-    hpLodForceDisplay: new FakeElement({ id: 'hp-lod-force-label' }),
-    // Antialiasing belongs to the same module but publishes to storage rather
-    // than to the viewer, because it is a context-creation attribute. It is
-    // here so this fake DOM stays the module's real inventory; its own
-    // behavior is held by `antialias-setting-contract.test.mjs`.
-    hpAntialiasCheckbox: new FakeElement({
-      id: 'hp-antialias',
-      type: 'checkbox',
-      checked: true,
-    }),
-    hpAntialiasStatus: new FakeElement({ id: 'hp-antialias-status' }),
-    hpPerformanceStatus: new FakeElement({ id: 'hp-performance-status' }),
-  };
-}
-
-function makeDom(renderer) {
-  const dom = {
-    backgroundSelect: new FakeElement({ tagName: 'SELECT', value: 'grid' }),
-    renderModeSelect: new FakeElement({ tagName: 'SELECT', value: 'points' }),
-    renderModeMaturityTag: new FakeElement({ hidden: true }),
-    depthControls: new FakeElement(),
-    rendererControls: new FakeElement(),
-    pointsControls: new FakeElement(),
-    pointsPerformanceControls: new FakeElement(),
-    smokeControls: new FakeElement(),
-    ...renderer,
-  };
-  for (const [key, [value, step, min = '0']] of Object.entries(SLIDER_DEFAULTS)) {
-    dom[key] = new FakeElement({ value, min, max: '100', step });
-  }
-  for (const key of DISPLAY_KEYS) dom[key] = new FakeElement();
-  return dom;
-}
-
 function makeViewer(overrides = {}) {
   const calls = [];
   return {
@@ -220,6 +118,7 @@ function makeViewer(overrides = {}) {
     getSmokeSupport: () => ({ supported: true, reason: null, message: null, detail: null }),
     hasSnapshots: () => false,
     setShaderQuality: value => calls.push(['setShaderQuality', value]),
+    ...inkViewerMethods(calls),
     setAdaptiveLOD: value => calls.push(['setAdaptiveLOD', value]),
     setForceLOD: value => calls.push(['setForceLOD', value]),
     getLODLevelCount: () => 18,
@@ -271,14 +170,16 @@ function installDocument() {
   };
 }
 
-/** A sidebar holding exactly the four session-serialized renderer controls. */
-function makeSidebar(renderer) {
+/** A sidebar holding the session-serialized renderer controls. */
+function makeSidebar(dom) {
   const controls = [
-    renderer.hpLodEnabledCheckbox,
-    renderer.hpFrustumCullingCheckbox,
-    renderer.hpAntialiasCheckbox,
-    renderer.hpShaderQualitySelect,
-    renderer.hpLodForceInput,
+    dom.hpLodEnabledCheckbox,
+    dom.hpFrustumCullingCheckbox,
+    dom.hpAntialiasCheckbox,
+    dom.hpShaderQualitySelect,
+    dom.hpLodForceInput,
+    dom.hpInkStrengthInput,
+    dom.hpInkMixSelect,
   ];
   return {
     querySelectorAll(selector) {
@@ -299,27 +200,29 @@ function makeSidebar(renderer) {
  * restore a saved session over the same elements.
  */
 function bootstrapAndRestore(savedControls, { viewer: viewerOverrides } = {}) {
-  const renderer = makeRendererControls();
-  const dom = makeDom(renderer);
+  const dom = renderControlsDom(spec => new FakeElement(spec));
   const viewer = makeViewer(viewerOverrides);
   const renderControls = initRenderControls({
     viewer,
     dom,
     smoke: { rebuildSmokeDensity: () => {} },
+    state: renderControlsState(),
   });
   const publishedBeforeRestore = viewer.calls.length;
   const serializer = createUiControlSerializer({
-    sidebar: makeSidebar(renderer),
+    sidebar: makeSidebar(dom),
   });
   serializer.restoreUIControls(savedControls);
   return {
-    renderer,
+    renderer: dom,
     renderControls,
     viewer,
     rendererCalls: viewer.calls
       .slice(publishedBeforeRestore)
       .filter(([method]) => method.startsWith('set') && [
         'setShaderQuality',
+        'setInkStrength',
+        'setInkMix',
         'setAdaptiveLOD',
         'setForceLOD',
         'setFrustumCulling',
@@ -333,6 +236,8 @@ const SAVED_SESSION = Object.freeze({
   // No 'hp-antialias': a device capability, which a session never carries.
   'hp-shader-quality': { type: 'select', value: 'light' },
   'hp-lod-force': { type: 'range', value: '5' },
+  'hp-ink-strength': { type: 'range', value: '75' },
+  'hp-ink-mix': { type: 'select', value: 'colors' },
 });
 
 test('a restored session publishes every renderer setting to the viewer', t => {
@@ -361,6 +266,18 @@ test('a restored session publishes every renderer setting to the viewer', t => {
   assert.ok(
     rendererCalls.some(([method]) => method === 'setForceLOD'),
     'the restored forced LOD level must reach the viewer'
+  );
+  // The ink's settings are the viewer's in any look: restored with a light
+  // look, they are there when the ink is chosen.
+  assert.deepEqual(
+    rendererCalls.filter(([method]) => method === 'setInkStrength'),
+    [['setInkStrength', 2]],
+    'the restored ink strength (×2 at 75) must reach the viewer'
+  );
+  assert.deepEqual(
+    rendererCalls.filter(([method]) => method === 'setInkMix'),
+    [['setInkMix', 'colors']],
+    'the restored ink mix must reach the viewer'
   );
 });
 
@@ -450,6 +367,8 @@ test('restoring the values a control already holds publishes nothing', t => {
     'hp-frustum-culling': { type: 'checkbox', checked: false },
     'hp-shader-quality': { type: 'select', value: 'full' },
     'hp-lod-force': { type: 'range', value: '-1' },
+    'hp-ink-strength': { type: 'range', value: '50' },
+    'hp-ink-mix': { type: 'select', value: 'values' },
   });
 
   assert.deepEqual(

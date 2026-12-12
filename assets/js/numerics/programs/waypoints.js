@@ -96,7 +96,7 @@ const WAYPOINTS_FEWEST = 3;
  * call's own time (the gang's ring, each unit's least distances handed back)
  * does not shrink with the cells. Fitted with the pick's rates to the rounds
  * of a sample of 561,947 cells and one of 3,696 on handed-over buffers
- * (developer doc 40); a sample of one unit makes a call a column instead
+ * (developer doc 40, the trajectory's numerics); a sample of one unit makes a call a column instead
  * (`sample`).
  */
 const ROUND_CELLS = 18_000;
@@ -553,7 +553,7 @@ export const WAYPOINTS = defineProgram({
   // machine has run the program: what 120,000 cells of 8 columns measured through the page's pool; `scaling` and
   // `terminals` a one-unit call's cost of the same measurement spread over their counts; the pick's, with its rounds'
   // calls, what a sample of 3,696 cells and one of 561,947 measured on either transport; the sample's, what a sample of
-  // 3,696 cells measured on either transport (developer doc 40). The first run's own rates take their place.
+  // 3,696 cells measured on either transport (developer doc 40, the trajectory's numerics). The first run's own rates take their place.
   rates: {
     shared: { bounds: 3.5, scaling: 715, scale: 7, terminals: 1550, start: 1610, first: 84900, pick: 13.7, sample: 2.8, list: 5 },
     handed: { bounds: 6.2, scaling: 943, scale: 6.7, terminals: 1240, start: 2110, first: 337000, pick: 22.7, sample: 3.4, list: 10.2 },

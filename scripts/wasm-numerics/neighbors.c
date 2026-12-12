@@ -624,46 +624,32 @@ static inline void heap_pop(float *hD, i32 *hI, i32 size, const i32 *pi) {
   }
 }
 
-// The k nearest reference cells of the query rows [a, b) of x (rows past the
-// reference's), each searched on its own: the query follows the recorded
-// splits of the reference's order tree (`record_split`; the cells of a
-// split are found at inverse[cell], the reference's rows being in the
-// tree's order, finite ones first, [0, m)) to the leaf it lies in, whose
-// cells are its first candidates; then, nearest first, the reference's own
-// lists (`lists`, `cap` columns a position, the first kg walked) bring their
-// cells, and a cell is kept, and its list walked in turn, while it is nearer
-// than `scale` times the kappa-th nearest held (the distance's (1 + epsilon),
-// squared). The walk ends at the first cell of the frontier past that bound.
-// pynndescent's query, by its behaviour (McInnes, BSD-2-Clause); no code of
-// it is used.
-//
-// Query i's row of the outputs is i - q0: its kept cells nearest first (ties
-// to the smaller cell, `before`), as cells (pi), with their squared
-// distances, the first k of `kappa`; the rest empty (-1, infinity). A query
-// row with a value that is not finite, or a reference of no cell, has an
-// empty row. stamp[p] is the row (plus one) of the last query that met
-// reference position p: it holds no other mark when a unit starts.
-// scratch: stamp i32[m], heapD f32[m], heapI i32[m] (a position enters the
-// frontier at most once), rowD f32[kappa], rowI i32[kappa], normal f32[d];
-// result f64[2]: the finite query rows, the distances evaluated.
-EXPORT(query_walk)
-void query_walk(const float *x, i32 d, i32 m, i32 leafSize, const i32 *pi, const i32 *inverse, const i32 *splits,
-                const i32 *lists, i32 cap, i32 kg, i32 k, i32 kappa, float scale, i32 a, i32 b, i32 q0, i32 *oI, float *oD,
-                i32 *stamp, float *heapD, i32 *heapI, float *rowD, i32 *rowI, float *normal, double *result) {
-  double finite = 0, evaluations = 0;
+// The leaf of the reference's order tree each query row [a, b) of x (rows
+// past the reference's) lies in: the query follows the recorded splits of
+// the tree (`record_split`; the cells of a split are found at inverse[cell],
+// the reference's rows being in the tree's order, finite ones first,
+// [0, m)), by the same arithmetic the cells were split by, to its leaf,
+// positions [lo, hi). Query row i's leaf is leaves[2 (i - q0)] and
+// leaves[2 (i - q0) + 1]: -1 and -1 for a row with a value that is not
+// finite, or a reference of no cell. Answers the finite query rows.
+// scratch: normal f32[d].
+EXPORT(query_leaves)
+i32 query_leaves(const float *x, i32 d, i32 m, i32 leafSize, const i32 *inverse, const i32 *splits, i32 a, i32 b, i32 q0,
+                 i32 *leaves, float *normal) {
+  i32 finite = 0;
   for (i32 i = a; i < b; i++) {
     const float *xi = x + (size_t)i * d;
-    i32 count = 0;
     u8 ok = 1;
     for (i32 t = 0; t < d; t++) {
       float v = xi[t];
       if (!(v - v == 0.0f)) ok = 0;
     }
     finite += ok;
+    i32 lo = -1, hi = -1;
     if (ok && m > 0) {
-      i32 mark = i + 1;
-      // The leaf the query lies in.
-      i32 lo = 0, hi = m, mid = splits[3];
+      i32 mid = splits[3];
+      lo = 0;
+      hi = m;
       while (hi - lo > leafSize) {
         const i32 *record = splits + (size_t)4 * mid;
         float offset = plane_of(x + (size_t)inverse[record[0]] * d, x + (size_t)inverse[record[1]] * d, d, normal);
@@ -675,13 +661,56 @@ void query_walk(const float *x, i32 d, i32 m, i32 leafSize, const i32 *pi, const
           mid = record[2];
         }
       }
+    }
+    leaves[(size_t)2 * (i - q0)] = lo;
+    leaves[(size_t)2 * (i - q0) + 1] = hi;
+  }
+  return finite;
+}
+
+// The k nearest reference cells of the queries at positions [a, b) of
+// `order`, each searched on its own: query order[p] (counted from the first
+// query row, q0) starts from the cells of its leaf (`leaves`,
+// `query_leaves`), its first candidates; then, nearest first, the
+// reference's own lists (`lists`, `cap` columns a position, the first kg
+// walked) bring their cells, and a cell is kept, and its list walked in
+// turn, while it is nearer than `scale` times the kappa-th nearest held (the
+// distance's (1 + epsilon), squared). The walk ends at the first cell of the
+// frontier past that bound. pynndescent's query, by its behaviour (McInnes,
+// BSD-2-Clause); no code of it is used. A query's walk reads nothing another
+// query's writes, so the order they are walked in changes no byte of a
+// query's row; walked in the order of their leaves, queries walked one after
+// another read the same reference rows and lists while they are cached.
+//
+// Position p's row of the outputs is its query's kept cells nearest first
+// (ties to the smaller cell, `before`), as cells (pi), with their squared
+// distances, the first k of `kappa`; the rest empty (-1, infinity). A query
+// in no leaf has an empty row. stamp[c] is the position (plus one) of the
+// last query that met reference position c: it holds no other mark when a
+// unit starts.
+// scratch: stamp i32[m], heapD f32[m], heapI i32[m] (a position enters the
+// frontier at most once), rowD f32[kappa], rowI i32[kappa]. Answers the
+// distances evaluated.
+EXPORT(query_walk)
+double query_walk(const float *x, i32 d, const i32 *pi, const i32 *order, const i32 *leaves, const i32 *lists, i32 cap,
+                  i32 kg, i32 k, i32 kappa, float scale, i32 a, i32 b, i32 q0, i32 *oI, float *oD, i32 *stamp,
+                  float *heapD, i32 *heapI, float *rowD, i32 *rowI) {
+  double evaluations = 0;
+  for (i32 p = a; p < b; p++) {
+    i32 query = order[p];
+    const float *xi = x + (size_t)(q0 + query) * d;
+    i32 lo = leaves[(size_t)2 * query];
+    i32 hi = leaves[(size_t)2 * query + 1];
+    i32 count = 0;
+    if (lo >= 0) {
+      i32 mark = p + 1;
       i32 size = 0;
-      for (i32 p = lo; p < hi; p++) {
-        stamp[p] = mark;
-        float dd = squared_distance(xi, x + (size_t)p * d, d);
+      for (i32 c = lo; c < hi; c++) {
+        stamp[c] = mark;
+        float dd = squared_distance(xi, x + (size_t)c * d, d);
         evaluations++;
-        count = insert(rowD, rowI, 0, count, kappa, dd, p, 0, pi);
-        heap_push(heapD, heapI, size++, dd, p, pi);
+        count = insert(rowD, rowI, 0, count, kappa, dd, c, 0, pi);
+        heap_push(heapD, heapI, size++, dd, c, pi);
       }
       while (size > 0) {
         float dc = heapD[0];
@@ -690,25 +719,24 @@ void query_walk(const float *x, i32 d, i32 m, i32 leafSize, const i32 *pi, const
         if (count == kappa && dc > rowD[kappa - 1] * scale) break;
         const i32 *list = lists + (size_t)c * cap;
         for (i32 e = 0; e < kg; e++) {
-          i32 p = list[e];
-          if (p < 0) break;
-          if (stamp[p] == mark) continue;
-          stamp[p] = mark;
-          float dd = squared_distance(xi, x + (size_t)p * d, d);
+          i32 j = list[e];
+          if (j < 0) break;
+          if (stamp[j] == mark) continue;
+          stamp[j] = mark;
+          float dd = squared_distance(xi, x + (size_t)j * d, d);
           evaluations++;
           if (count == kappa && !(dd < rowD[kappa - 1] * scale)) continue;
-          heap_push(heapD, heapI, size++, dd, p, pi);
-          count = insert(rowD, rowI, 0, count, kappa, dd, p, 0, pi);
+          heap_push(heapD, heapI, size++, dd, j, pi);
+          count = insert(rowD, rowI, 0, count, kappa, dd, j, 0, pi);
         }
       }
     }
-    i32 *outI = oI + (size_t)(i - q0) * k;
-    float *outD = oD + (size_t)(i - q0) * k;
+    i32 *outI = oI + (size_t)p * k;
+    float *outD = oD + (size_t)p * k;
     for (i32 e = 0; e < k; e++) {
       outI[e] = e < count ? pi[rowI[e]] : -1;
       outD[e] = e < count ? rowD[e] : __builtin_inff();
     }
   }
-  result[0] = finite;
-  result[1] = evaluations;
+  return evaluations;
 }

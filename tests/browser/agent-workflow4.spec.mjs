@@ -11,8 +11,9 @@
  *   the clustering's column, the PAGA result's name, the figure ids the chat
  *   gave), so nothing a result gives is written into it: neighbors of `scvi`
  *   → UMAP → Leiden → Marker genes by the clusters → PAGA → the PAGA graph
- *   drawn on the view → a picture of the view and one of PAGA's connectivity
- *   diagnostic → a reply that shows both as figures;
+ *   drawn on the view → a picture of the view → PAGA's result read for the
+ *   plots it lists, and a picture of its diagnostic, as the instructions say
+ *   to show a computed result → a reply that shows both as figures;
  * - every change is one step, the agent's; the result's numbers say what it
  *   made; both cards are drawn, each "After step N";
  * - the person recolors: the view's card is "changed since" and Show step
@@ -108,8 +109,11 @@ function installWorkflowModel() {
       if (answered('setting_set') === null) return call('setting_set', { setting: 'paga-overlay-enabled', value: true });
       const view = answered('view_picture');
       if (view === null) return call('view_picture', {});
+      // PAGA's own plot, as the instructions say to find one: among the diagnostics its result lists.
+      const read = answered('compute_result');
+      if (read === null) return call('compute_result', { result: `${pagaResult.slot}/${pagaResult.key}` });
       const diagnostic = answered('analysis_picture');
-      if (diagnostic === null) return call('analysis_picture', { result: `${pagaResult.slot}/${pagaResult.key}`, diagnostic: 'connectivity' });
+      if (diagnostic === null) return call('analysis_picture', { result: dataOf(read).result, diagnostic: dataOf(read).diagnostics[0].id });
       return {
         text: `The atlas has ${dataOf(leiden).result.clusters} Leiden clusters of the scVI graph, drawn here with PAGA's graph over them:\n\n`
           + `![The UMAP colored by the clusters, PAGA's graph drawn over it](figure:${figureOf(view)})\n\n`
@@ -245,7 +249,7 @@ test.describe('workflow 4: an agent clusters an atlas and shows it', () => {
       const calls = await callsOfChat(page);
       expect(calls.filter(call => call.isError), 'no call was refused').toEqual([]);
       expect(calls.map(call => call.name)).toEqual([
-        'compute_neighbors', 'compute_umap', 'compute_leiden', 'analysis_markers_set', 'analysis_run', 'compute_paga', 'setting_set', 'view_picture', 'analysis_picture',
+        'compute_neighbors', 'compute_umap', 'compute_leiden', 'analysis_markers_set', 'analysis_run', 'compute_paga', 'setting_set', 'view_picture', 'compute_result', 'analysis_picture',
       ]);
       const answer = name => calls.find(call => call.name === name).data;
       const neighbors = answer('compute_neighbors').result;

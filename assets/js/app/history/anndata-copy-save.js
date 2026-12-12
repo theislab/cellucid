@@ -29,7 +29,11 @@
  *      yes), then the reader worker writes it (`BaseAnnDataAdapter.writeInPlace`),
  *      and the page follows the file as the save left it (`computed-data.js`
  *      `fileChanged`: what was written is the file's own). Once written, the
- *      folder's handle is kept again with what it holds now.
+ *      folder's handle is kept again with what it holds now. Where the
+ *      question lists what only a copy saves, the person may take the copy
+ *      instead, saved inside that click. A cancel is the writer's to answer:
+ *      one that comes past the save's commit is not taken, and the save is
+ *      done.
  *    - **Waiting on the person.** Every answer it awaits of the person (the
  *      Save dialog's two questions, the browser's file dialog, its leave to
  *      write) is its dispatch's wait on the person (`ctx.waitOnPerson`): the
@@ -49,9 +53,14 @@
  *    (`AnnDataReader.storedRoot`: never held whole in the page), and recorded
  *    in `uns['cellucid']['computed']`. One whose values are not in this
  *    browser is left out and said so (its row tells how to get them): a copy
- *    computes nothing. A save into the folder writes what the copy writes but
- *    a change to an element the folder holds of its own (renamed, relabeled,
- *    recolored): listed in its question, a copy makes those.
+ *    computes nothing. What an earlier apply or copy wrote with other values
+ *    (a computed element of another result, a field, a gene set, a Marker
+ *    genes result) a copy replaces with `overwrite`, as Python's and R's apply
+ *    do: a person's own Save takes it (what is shown is what is saved), an
+ *    agent or a host says it (false when left out). A save into the folder
+ *    writes what the copy writes but a change to an element the folder holds
+ *    of its own (renamed, relabeled, recolored): listed in its question, a
+ *    copy makes those.
  * 3. **How far it is.** One cancellable job (`app/jobs/cancellable-job.js`):
  *    its notification shows the copy's reads (kind `cells`, owned by the
  *    job) with Cancel; the outcome is told once, with what was left out in
@@ -76,10 +85,10 @@ import { requireElementKey } from '../../data/anndata/write/names.js';
 import { findField, loadField } from '../state/domains/fields.js';
 import { geneIdentities } from '../analysis/shared/gene-sets.js';
 import { keepWrittenFolder, localHandlesAvailable, writePermission } from '../library/local-file-handles.js';
-import { cancelled, isCancellation, onAbort } from '../../utils/abort.js';
+import { cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { formatBytes, formatCountOf } from '../../utils/format-units.js';
 import { pageVersion } from '../utils/page-version.js';
-import { failureSentence } from '../../utils/errors.js';
+import { failureSentence, joinFailure, sayFailure } from '../../utils/errors.js';
 import { fileFormatOfName, inputFormat } from '../../data/input-formats.js';
 import { sha256Hex } from '../../utils/sha256.js';
 import { safeFileName } from '../utils/download.js';
@@ -88,6 +97,8 @@ import { openFileWritable } from '../../utils/file-writable.js';
 /** The ending every copy's file has (`.zarr.zip` only: a Zarr writer is small, an HDF5 one is not; 33_decisions_actions_domains_and_history.md). */
 const ANNDATA_COPY_SUFFIX = '.zarr.zip';
 const TITLE = 'Save AnnData with this state';
+/** What a save into the folder answers when the person took the copy instead. */
+const COPY_INSTEAD = Symbol('copy instead');
 
 /**
  * Why a save into the folder is not offered, a case each: the Save
@@ -302,20 +313,27 @@ export function provideAnnDataCopyAction({
     }
     const own = await sourceHandle().catch(() => null);
     const offer = folderOffer(source, own, { here: openedHere() });
+    // A person's own Save writes what is shown, over what an earlier apply or copy wrote; an agent or a host says it,
+    // as Python's and R's apply take `overwrite`.
+    const overwrite = params.overwrite ?? meta.origin === 'user';
     let intoFolder = params.in_place === true;
     // A person's save asks where, the folder first where it is offered; its Save is the click the dialogs below need.
     if (params.in_place === undefined && meta.origin === 'user' && ask !== null) {
       intoFolder = await waitOnPerson(ask.where({ folder: offer.name, line: offer.reason?.line ?? null, interrupted: offer.interrupted })) === 'folder';
     }
     if (intoFolder && offer.reason !== null) throw new ActionRefused(offer.reason.sentence, { code: 'unavailable', type: 'history.anndata.save' });
-    return intoFolder ? saveIntoFolder(params, context, { history, source, offer }) : saveCopy(params, context, { history, source, own });
+    if (!intoFolder) return saveCopy(params, context, { history, source, own, overwrite });
+    // The person may take the copy instead once told what the folder cannot hold: it is saved inside that click.
+    const saved = await saveIntoFolder(params, context, { history, source, offer });
+    return saved === COPY_INSTEAD ? saveCopy(params, context, { history, source, own, overwrite }) : saved;
   }
 
   /**
    * The state at the head planned against the dataset as stored (`planAnnDataCopy`), in `job`: what the
-   * copy or the save into the folder writes.
+   * copy or the save into the folder writes; a copy replaces what an earlier apply or copy wrote with `overwrite`
+   * (a save into the folder replaces what earlier saves into it wrote, and nothing else, whatever it says).
    */
-  async function planHead(history, source, job, { inPlace }) {
+  async function planHead(history, source, job, { inPlace, overwrite = false }) {
     job.step(inPlace ? 'Planning the save' : 'Planning the copy');
     // What is shown is what is saved; the "Current state only" file names it.
     const { blob: stateFile } = await serializer.writeShare({ choice: STATE_DEFAULTS, signal: job.signal });
@@ -397,7 +415,7 @@ export function provideAnnDataCopyAction({
       if (identity !== null && identity !== undefined && identity.nOriginal !== stored.nObs) {
         throw new ActionRefused(`The dataset's file holds ${formatCountOf(stored.nObs, 'cell')} and the open dataset ${formatCountOf(identity.nOriginal, 'cell')}; open it again to save a copy.`, { code: 'refused' });
       }
-      const made = await planAnnDataCopy({ choice, valueOf, target, sessionSha256, version: version() ?? 'unknown', inPlace, mountedOnPath });
+      const made = await planAnnDataCopy({ choice, valueOf, target, sessionSha256, version: version() ?? 'unknown', inPlace, mountedOnPath, overwrite });
       const refusal = unwritableName(made.plan, requireElementKey);
       if (refusal !== null) throw new ActionRefused(refusal, { code: 'refused' });
       return { ...made, nObs: stored.nObs };
@@ -421,18 +439,41 @@ export function provideAnnDataCopyAction({
     };
   }
 
-  /** A failure or a cancel of `job`, told once; rethrown as the action's. */
-  function failed(error, job, signal) {
-    if (signal?.aborted || job.signal.aborted || isCancellation(error)) {
-      job.cancel();
-      return isCancellation(error) ? error : cancelled('user', `${TITLE} was canceled.`, error);
+  /**
+   * A failure or a cancel of `job`, told once; rethrown as the action's. Past the save's commit (`committed`) a
+   * cancel no longer stops it: what fails then is a failure.
+   */
+  function failed(error, job, signal, { committed = false, action = null } = {}) {
+    if (isCancellation(error) || (!committed && (signal?.aborted || job.signal.aborted))) {
+      const reason = isCancellation(error) ? error : cancelled('user', `${TITLE} was canceled.`, error);
+      job.fail(reason);
+      return reason;
     }
-    if (error instanceof ActionRefused) job.cancel();
-    else job.fail(error);
+    // A refusal is told once, by the action: its job ends without a word of its own.
+    job.fail(error instanceof ActionRefused ? cancelled('user', error.message, error) : error, undefined, { action });
     return error;
   }
 
-  async function saveCopy(params, { signal, meta, confirm, waitOnPerson }, { history, source, own }) {
+  /**
+   * What the person can do about a save into the folder that failed: where the save an earlier one left cannot be
+   * finished (the folder changed since), remove its record, so the next save writes into the folder as it is now.
+   */
+  function remedyOf(error, source, { folder, name }) {
+    if (error?.code !== 'INTERRUPTED_CHANGED') return null;
+    return {
+      label: 'Remove the record',
+      run: async () => {
+        try {
+          await source.removeInterruptedRecord(folder);
+          notifications.success(`The record is removed from ${name}: Save writes into it as it is now.`, { category: 'download', reason: 'record-removed' });
+        } catch (failure) {
+          notifications.error(joinFailure(`The record could not be removed from ${name}`, sayFailure(failure)), { category: 'download' });
+        }
+      },
+    };
+  }
+
+  async function saveCopy(params, { signal, meta, confirm, waitOnPerson }, { history, source, own, overwrite }) {
     // An agent is asked first (`writes-file`); a person's own click needs no question.
     await confirm(null);
     // The dialog first, while the person's click still lets the page open it.
@@ -441,18 +482,20 @@ export function provideAnnDataCopyAction({
     const destination = await openDestination({
       name, useDialog: meta.origin === 'user' && userActivated, own, createSpool, download, waitOnPerson,
     });
-    const job = new CancellableJob({ title: TITLE, category: 'download', readKind: 'cells', successNotice: true, notifications });
+    const job = newJob();
     running = job;
     const stop = onAbort(signal, () => job.cancel());
     let written = false;
     try {
-      const made = await planHead(history, source, job, { inPlace: false });
+      const made = await planHead(history, source, job, { inPlace: false, overwrite });
       job.step('Writing the copy');
       const result = await source.writeAnnDataCopy(made.changes, {
         sink: destination.sink, signal: job.signal, owner: job.id,
         // What the plan does not write of the computed elements the reader presents (their values are not here).
         without: made.computed.left,
       });
+      // The copy's commit: a cancel before it discards the file; one while it closes the file is not taken.
+      throwIfAborted(job.signal);
       await destination.finish();
       written = true;
       const leftOut = leftOutLines(made.plan, [...made.leftOut, ...result.notes]);
@@ -471,7 +514,7 @@ export function provideAnnDataCopyAction({
       };
     } catch (error) {
       if (!written) await destination.discard();
-      throw failed(error, job, signal);
+      throw failed(error, job, signal, { committed: written });
     } finally {
       stop();
       running = null;
@@ -480,24 +523,34 @@ export function provideAnnDataCopyAction({
 
   async function saveIntoFolder(params, { signal, meta, confirmDatasetWrite, waitOnPerson }, { history, source, offer }) {
     const { folder, name } = offer;
-    const job = new CancellableJob({ title: TITLE, category: 'download', readKind: 'cells', successNotice: true, notifications });
+    const job = newJob();
     running = job;
     const stop = onAbort(signal, () => job.cancel());
+    let committed = false;
     try {
       const made = await planHead(history, source, job, { inPlace: true });
       const summary = inPlaceSummary(made);
       // Asked with what it does, then leave to write inside the click that said yes.
-      if (meta.origin === 'user' && ask !== null) await waitOnPerson(ask.intoFolder({ folder: name, summary }));
-      else await confirmDatasetWrite(inPlaceSentence(name, summary));
+      if (meta.origin === 'user' && ask !== null) {
+        if (await waitOnPerson(ask.intoFolder({ folder: name, summary })) === 'copy') {
+          job.fail(cancelled('user', 'A copy is saved instead.'));
+          return COPY_INSTEAD;
+        }
+      } else {
+        await confirmDatasetWrite(inPlaceSentence(name, summary));
+      }
       if (!await writePermission(folder, { waitOnPerson })) throw new ActionRefused(refusedWriteLine(name), { code: 'refused', type: 'history.anndata.save' });
       job.step('Writing into the folder');
+      // A cancel is the writer's to answer: past its commit it finishes, and resolves.
       const result = await source.writeInPlace(folder, made.save, {
         signal: job.signal, owner: job.id,
         // What the plan does not write of the computed elements the reader presents (their values are not here).
         without: made.computed.left,
       });
-      // What was written is the file's own now: the page follows the reader, which took it in with the save.
-      await computed?.fileChanged(result.mount, { signal: job.signal });
+      committed = true;
+      // What was written is the file's own now: the page follows the reader, which took it in with the save, whatever
+      // a cancel asked since.
+      await computed?.fileChanged(result.mount, { signal: null });
       const leftOut = leftOutLines(made.plan, [...made.leftOut, ...result.notes]);
       const datasetId = datasetFacts()?.id ?? null;
       // The folder changed: its kept handle is kept with what it holds now before the save is said done, so a reopen
@@ -520,10 +573,15 @@ export function provideAnnDataCopyAction({
         ...outcome(history, made, leftOut),
       };
     } catch (error) {
-      throw failed(error, job, signal);
+      throw failed(error, job, signal, { committed, action: remedyOf(error, source, offer) });
     } finally {
       stop();
       running = null;
     }
+  }
+
+  /** A save's job: its work answers a cancel (a save past its commit is done, and said so). */
+  function newJob() {
+    return new CancellableJob({ title: TITLE, category: 'download', readKind: 'cells', successNotice: true, answersCancel: true, notifications });
   }
 }

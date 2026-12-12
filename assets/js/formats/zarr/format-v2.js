@@ -64,6 +64,20 @@ export function jsonBytes(value, indent = 2) {
 // Data types.
 
 /**
+ * The dtype of a numeric typed array: always one.
+ *
+ * @overload
+ * @param {ArrayBufferView} of
+ * @returns {string}
+ */
+/**
+ * The dtype of a store dtype, or null where no Zarr v2 dtype here holds it.
+ *
+ * @overload
+ * @param {{kind: string, bytes: number|null, base?: Object}} of
+ * @returns {string|Array|null}
+ */
+/**
  * The Zarr v2 dtype of values held as `values` (a typed array, host order),
  * or of a store dtype (`formats/store.js`): a float16 array is `<f2` (the
  * store reads its values as float32; `float16Bits` writes them back, every
@@ -134,9 +148,10 @@ export function recordDtype(dtype, widths) {
 }
 
 /**
- * Bytes of one value of a Zarr v2 dtype (`<f4` → 4); null for `|O`.
+ * Bytes of one value of a Zarr v2 dtype (`<f4` → 4); null for `|O`. A
+ * structured dtype (its field list) is its fields' bytes, each times its shape.
  *
- * @param {string} dtype
+ * @param {string|Array<[string, string, number[]?]>} dtype
  * @returns {number|null}
  */
 export function itemSizeOf(dtype) {

@@ -153,6 +153,10 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
   const listeners = new Map();
   const calls = [];
   const state = {
+    /** The signal each change was given, in call order. */
+    signals: [],
+    /** Set: every change waits until its signal stops it (a change given no signal refuses). */
+    holdUntilStopped: false,
     pointCount,
     activeViewId: 'snap_1',
     layouts: new Map([['live', 'X_umap_3d'], ['snap_1', layoutKey]]),
@@ -174,8 +178,9 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
       listeners.set(name, listener);
       return () => listeners.delete(name);
     },
-    async setViewEmbeddingRef(viewId, ref) {
+    async setViewEmbeddingRef(viewId, ref, { signal = null } = {}) {
       calls.push(['setViewEmbeddingRef', viewId, ref]);
+      await this.held(signal);
       if (this.pending !== null) await this.pending;
       const shown = this.representations.find(item => (
         item.ref.key === ref.key && item.ref.columns.join() === ref.columns.join()
@@ -184,14 +189,16 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
       this.layouts.set(viewId, shown.layoutKey);
       return shown.layoutKey;
     },
-    async showDefaultRepresentation(viewId, dimension) {
+    async showDefaultRepresentation(viewId, dimension, { signal = null } = {}) {
       calls.push(['showDefaultRepresentation', viewId, dimension]);
+      await this.held(signal);
       const shown = this.representations.find(item => item.dimension === dimension && item.isDefault);
       this.layouts.set(viewId, shown.layoutKey);
       return shown.layoutKey;
     },
-    async cycleRepresentation(viewId, dimension) {
+    async cycleRepresentation(viewId, dimension, { signal = null } = {}) {
       calls.push(['cycleRepresentation', viewId, dimension]);
+      await this.held(signal);
       if (this.pending !== null) await this.pending;
       const choices = this.representations
         .filter(item => item.dimension === dimension)
@@ -202,6 +209,13 @@ function createState({ layoutKey = 'X_umap_2d', representations = REPRESENTATION
         : this.representations.find(item => item.dimension === dimension && item.isDefault).layoutKey;
       this.layouts.set(viewId, next);
       return { layoutKey: next, position: choices.indexOf(next) + 1, count: choices.length };
+    },
+    /** A change's coordinates, read until the change's signal stops it (`holdUntilStopped`). */
+    held(signal) {
+      this.signals.push(signal);
+      if (!this.holdUntilStopped) return Promise.resolve();
+      if (signal === null) return Promise.reject(new Error('the change was given no signal'));
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
     },
   };
   return { calls, listeners, state };
@@ -391,6 +405,35 @@ test('agents and replays name the view and the embedding; unknown names are refu
     { name: 'ActionRefused', message: 'No 1D embedding is on. Turn one on in Session › Data mapping.' }
   );
   assert.equal(calls.length, 4, 'only the refused embedding reached the state');
+});
+
+test('each embedding action gives the view\'s change its signal: stopped while the coordinates are read, it ends as the stop says', async t => {
+  const { dom } = installDom(t);
+  captureNotifications(t);
+  const { state } = createState();
+  const controls = initRepresentationControls({
+    state,
+    viewer: VIEWER,
+    dom,
+    callbacks: { viewLabel: () => 'View 2', onViewBadgesMaybeChanged() {} },
+  });
+  t.after(() => controls.destroy());
+  state.holdUntilStopped = true;
+  for (const [type, params] of [
+    ['view.embedding.set', { view: 'View 2', embedding: { key: 'X_tsne', columns: [0, 1] } }],
+    ['view.embedding.default', { view: 'View 2', dimension: 3 }],
+    ['view.embedding.cycle', { view: 'View 2', dimension: 2 }],
+  ]) {
+    const stop = new AbortController();
+    const acting = getActions().dispatch(type, params, { signal: stop.signal }).then(() => null, error => error);
+    while (state.signals.length === 0) await settle();
+    const [given] = state.signals.splice(0);
+    assert.ok(given instanceof AbortSignal && !given.aborted, `${type}: the change is given a signal`);
+    const reason = new DOMException('Stopped.', 'AbortError');
+    stop.abort(reason);
+    assert.equal(given.aborted, true, `${type}: the stop reaches the change`);
+    assert.equal(await acting, reason, `${type} ends as the stop says`);
+  }
 });
 
 test('one enabled representation is named, not offered as a choice', t => {

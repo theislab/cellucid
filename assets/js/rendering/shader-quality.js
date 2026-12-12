@@ -15,6 +15,7 @@ export const SHADER_QUALITIES = Object.freeze([
   'sculpted',
   'light',
   'ultralight',
+  'ink',
 ]);
 
 /** The quality a new viewer starts in. */
@@ -29,13 +30,17 @@ export const DEFAULT_SHADER_QUALITY = 'full';
  * - `fogAlpha`: fog also thins the point, by `(0.1 + 0.9 * transmittance)`;
  *   a sculpted point is opaque and fog only recolors it;
  * - `sphere`: points are shaded as lit spheres (the orbit anchor draws its 3-D
- *   compass to match).
+ *   compass to match);
+ * - `ink`: points are not drawn one over another but summed into a density
+ *   and resolved as ink (`rendering/ink/`): no depth, no lighting, and no
+ *   per-point form a vector figure could draw; fog weighs a point's ink.
  */
 export const SHADER_QUALITY_TRAITS = Object.freeze({
-  full: Object.freeze({ fog: true, fogAlpha: true, sphere: true }),
-  sculpted: Object.freeze({ fog: true, fogAlpha: false, sphere: true }),
-  light: Object.freeze({ fog: false, fogAlpha: false, sphere: false }),
-  ultralight: Object.freeze({ fog: false, fogAlpha: false, sphere: false }),
+  full: Object.freeze({ fog: true, fogAlpha: true, sphere: true, ink: false }),
+  sculpted: Object.freeze({ fog: true, fogAlpha: false, sphere: true, ink: false }),
+  light: Object.freeze({ fog: false, fogAlpha: false, sphere: false, ink: false }),
+  ultralight: Object.freeze({ fog: false, fogAlpha: false, sphere: false, ink: false }),
+  ink: Object.freeze({ fog: true, fogAlpha: true, sphere: false, ink: true }),
 });
 
 const DESCRIBED_QUALITIES = `${SHADER_QUALITIES.slice(0, -1)
@@ -48,8 +53,8 @@ export function isShaderQuality(value) {
 }
 
 /**
- * The quality list as prose, for refusals: `"full", "sculpted", "light", or
- * "ultralight"`.
+ * The quality list as prose, for refusals: `"full", "sculpted", "light",
+ * "ultralight", or "ink"`.
  */
 export function describeShaderQualities() {
   return DESCRIBED_QUALITIES;

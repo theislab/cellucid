@@ -13,6 +13,8 @@
  * recorded, the queue's events, the results this browser keeps and a
  * result's elements. Counts to plant are `compute-counts.mjs`'s.
  */
+import assert from 'node:assert/strict';
+
 import { computeActions } from '../../assets/js/app/actions/definitions/compute.js';
 import { installCompute } from '../../assets/js/app/compute/actions.js';
 import { CancellableJob } from '../../assets/js/app/jobs/cancellable-job.js';
@@ -28,6 +30,7 @@ import { AnnDataReaderClient } from '../../assets/js/data/anndata-reader-client.
 import { BaseAnnDataAdapter } from '../../assets/js/data/base-anndata-adapter.js';
 import { categoricalStorageForCount } from '../../assets/js/data/categorical-storage-contract.js';
 import { createCellIdentity } from '../../assets/js/data/cell-identity.js';
+import { removeComputedResults } from '../../assets/js/data/kept/computed-results.js';
 import { keptCatalog } from '../../assets/js/data/kept/catalog.js';
 import { memoryReport, resetMemoryModel, setWorkingSet } from '../../assets/js/data/memory-budget.js';
 import { holdMachine } from '../../assets/js/utils/machine.js';
@@ -388,6 +391,19 @@ export function heard(compute) {
     if (event.kind !== 'progress' || events[events.length - 1] !== words) events.push(words);
   });
   return events;
+}
+
+/**
+ * What a run answered (`ran`) gone from the page's state and from this browser: asked again, it is computed again.
+ * (`compute.remove` alone keeps its values, for Undo, and the same recipe is then answered from them.)
+ *
+ * @param {Awaited<ReturnType<typeof openComputePage>>} page
+ * @param {{result: string, arrays: Array<{slot: string, key: string}>}} ran
+ */
+export async function removeForGood(page, ran) {
+  await page.act('compute.remove', { result: `${ran.arrays[0].slot}/${ran.arrays[0].key}` });
+  const record = (await keptCatalog(page.disk.environment).list()).find(each => each.id === ran.result);
+  assert.deepEqual(await removeComputedResults([`result:${record.path}`], page.disk.environment), { removed: 1, held: 0 });
 }
 
 /** The computed results this browser keeps of the open dataset, by id. */

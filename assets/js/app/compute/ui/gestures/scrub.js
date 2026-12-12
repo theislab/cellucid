@@ -231,8 +231,19 @@ export function createScrub(ctx) {
     slider.root.classList.add('compute-draw-slider');
     slider.input.setAttribute('aria-valuetext', rungWords(rungs[start].value, rungs[start].clusters));
     setControlAvailability(slider.input, ready ? null : READING);
-    slider.input.addEventListener('pointerdown', () => { dragging = true; }, { signal: abort.signal });
-    slider.input.addEventListener('blur', () => { void letGo(); }, { signal: abort.signal });
+    // A press lets go the keys' scrub first, at the rung the keys left (their move no frame has run yet included;
+    // the press's own move comes after its `pointerdown` in every engine), so a drag started while they settle is
+    // a step of its own.
+    slider.input.addEventListener('pointerdown', () => {
+      if (!dragging) {
+        slider.flush();
+        void letGo();
+      }
+      dragging = true;
+    }, { signal: abort.signal });
+    // Leaving the slider lets go, but not during a drag: WebKit blurs a focused slider at the press, after the
+    // press's own move, and the release ends the drag.
+    slider.input.addEventListener('blur', () => { if (!dragging) void letGo(); }, { signal: abort.signal });
     root.replaceChildren(slider.root);
   }
 
@@ -263,8 +274,7 @@ export function createScrub(ctx) {
   // A drag is let go where the pointer is released, on the slider or not (a press that moved nothing lets go nothing).
   // The release comes before the slider's `change`, and a drag's input and release can all land before a frame: the
   // move no frame has run yet runs first, while `dragging` still says it is the drag's, so the let-go sees the last
-  // one. Only the release runs it: WebKit blurs a focused slider at the press, after the press's own move, and that
-  // blur's let-go must not take the drag's first move for its end.
+  // one.
   const released = () => {
     if (!dragging) return;
     slider.flush();

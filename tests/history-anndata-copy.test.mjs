@@ -39,7 +39,7 @@ import {
 import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { pathTo, valuesAt } from '../assets/js/app/history/tree.js';
 import {
-  COLORS_NOTE, COMPUTED_KEY, GENE_SETS_UNS_ONLY_NOTE, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, RECIPE_ONLY_NOTES, REMOVED_IN_PLACE_NOTE,
+  COLORS_NOTE, COMPUTED_KEY, COPY_NOTES, GENE_SETS_UNS_ONLY_NOTE, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, RECIPE_ONLY_NOTES, REMOVED_IN_PLACE_NOTE,
   REPLACED_IN_PLACE_NOTE, chooseStep, computedApplied, geneSetColumns, highlightColumn, historyApplied, inPlaceSummary, planAnnDataCopy, unwritableName,
 } from '../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../assets/js/data/anndata/write/names.js';
@@ -52,6 +52,7 @@ import { analysesValue, f32, f64, markersEnvelope as markersOf } from './helpers
 import { requireUnsValue } from '../assets/js/data/anndata/write/changes.js';
 import { goldenCopyValues } from './helpers/golden-copies.mjs';
 import { COMPUTE_AGAIN, pagaAligned } from '../assets/js/data/anndata/paga-record.js';
+import { movedGroupingKey, renamedGrouping } from '../assets/js/data/anndata/structure-homes.js';
 
 const expected = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
 
@@ -151,6 +152,9 @@ function copyTarget(state, computed = null) {
  * Apply a copy's changes to `state` as the copy places them (`copy.js`
  * `copyFrame`), after the computed elements it writes (`written`: the
  * reader presents them as the file's own: a column after the stored ones).
+ * scanpy's records name the columns as `changes.groupingNames` says, and one
+ * keyed by its column moves, as `copy.js` `copyUns` writes them (which
+ * `anndata-copy-contract.test.mjs` holds to the golden's chains).
  */
 function applyChanges(state, changes, written = [], computed = null) {
   for (const { slot, key } of written) {
@@ -181,6 +185,15 @@ function applyChanges(state, changes, written = [], computed = null) {
   }
   state.order = order;
   state.columns = columns;
+  const names = new Map(Object.entries(changes.groupingNames ?? {}));
+  const uns = new Map();
+  for (const [key, value] of state.uns) {
+    if (Object.hasOwn(changes.uns ?? {}, key)) continue;
+    const to = movedGroupingKey(key, names) ?? key;
+    if (to === key && uns.has(key)) continue;
+    uns.set(to, renamedGrouping(value, names));
+  }
+  state.uns = uns;
   // The gene-set columns, on the frame of the gene axis the copy names (`varAxis`: `var`, or `raw` for raw.var).
   for (const change of changes.var) geneFrameOf(state, changes.varAxis === 'raw' ? 'raw.var' : 'var').set(change.name, change.column);
   for (const [key, value] of Object.entries(changes.uns ?? {})) {
@@ -250,11 +263,12 @@ test('the golden apply sequence: every plan row for row, one after another on th
 
 test('the golden chains: on a fresh object, each tip\'s computed and renamed-column rows one after another, and the record of computed results the last apply leaves', async () => {
   const { session, valueOf } = await golden();
-  assert.deepEqual(expected.apply.chains.map(chain => chain.name), ['held', 'renamed']);
+  assert.deepEqual(expected.apply.chains.map(chain => chain.name), ['held', 'renamed', 'followed']);
   for (const chain of expected.apply.chains) {
     const state = goldenTarget();
     // The object's own records (what the copy renames is the writer's: `anndata-copy-contract.test.mjs`).
     if (chain.seed !== null) state.cellucid = structuredClone(chain.seed);
+    for (const [key, value] of Object.entries(chain.seed_uns ?? {})) state.uns.set(key, structuredClone(value));
     for (const entry of chain.steps) {
       const where = `${chain.name}, ${entry.name}`;
       const choice = chooseStep(session.trackers, { activeTracker: session.activeTracker, tracker: entry.tracker, branch: entry.branch, step: entry.step });
@@ -268,6 +282,15 @@ test('the golden chains: on a fresh object, each tip\'s computed and renamed-col
       applyChanges(state, made.changes, made.computed.written, valueOf(choice, 'computed'));
     }
     assert.deepEqual(computedApplied(state.cellucid), chain.computed, `${chain.name}: the record of computed results`);
+    // scanpy's records name each column as the object holds it; one keyed by a column is under its new key.
+    for (const [key, members] of Object.entries(chain.uns)) {
+      assert.ok(state.uns.has(key), `${chain.name}: uns['${key}']`);
+      for (const [path, value] of Object.entries(members)) {
+        const held = path === '' ? state.uns.get(key) : path.split('/').reduce((at, member) => at?.[member], state.uns.get(key));
+        assert.deepEqual(ArrayBuffer.isView(held) ? Array.from(held) : held, value, `${chain.name}: uns['${key}'] ${path}`);
+      }
+    }
+    for (const key of chain.uns_absent) assert.ok(!state.uns.has(key), `${chain.name}: no uns['${key}']`);
   }
 });
 
@@ -444,8 +467,8 @@ test('computed elements: written where the dataset lacks the key, never over a k
     const made = await plan(own, { overwrite });
     const rows = rowsOf(made);
     assert.equal(rows['obs/leiden_2'].status, 'not-applied');
-    assert.equal(rows['obs/leiden_2'].note, "The object already has obs['leiden_2'] that Cellucid did not write; it is never replaced.");
-    assert.equal(rows['obsm/X_umap_2'].note, "The object already has obsm['X_umap_2'] that Cellucid did not write; it is never replaced.");
+    assert.equal(rows['obs/leiden_2'].note, COPY_NOTES.takenElement({ slot: 'obs', key: 'leiden_2' }));
+    assert.equal(rows['obsm/X_umap_2'].note, COPY_NOTES.takenElement({ slot: 'obsm', key: 'X_umap_2' }));
     assert.equal(rows['uns/leiden_2'].status, 'write', 'the rest of its result is written');
     // The record names what the dataset holds of each result, and nothing it does not.
     const [, clustering] = JSON.parse(made.changes.cellucid[COMPUTED_KEY]);
@@ -458,7 +481,7 @@ test('computed elements: written where the dataset lacks the key, never over a k
   earlier.cellucid = { [COMPUTED_KEY]: JSON.stringify([other]) };
   const kept = rowsOf(await plan(earlier));
   assert.equal(kept['obsm/X_umap_2'].status, 'not-applied');
-  assert.equal(kept['obsm/X_umap_2'].note, "An earlier apply wrote obsm['X_umap_2'] from another computation; overwrite replaces it.");
+  assert.equal(kept['obsm/X_umap_2'].note, COPY_NOTES.ownedElement({ slot: 'obsm', key: 'X_umap_2' }));
   const replaced = await plan(earlier, { overwrite: true });
   assert.equal(rowsOf(replaced)['obsm/X_umap_2'].status, 'replace');
   const record = JSON.parse(replaced.changes.cellucid[COMPUTED_KEY]);
@@ -504,6 +527,25 @@ test('the head written: labels, user fields, highlights and gene sets as the exp
   });
   assert.deepEqual([...state.var.get(`${GENE_SET_PREFIX}T_cell_markers`).values], dataset.var_names.map(gene => (['CD3E', 'NKG7'].includes(gene) ? 1 : 0)));
   assert.deepEqual(made.leftOut, []);
+  // An R object holds every float as a double: the score read back at that width holds the same values;
+  // one value other than the session's is another column.
+  const scoreAgain = async () => (await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7' }))
+    .plan.rows.find(row => row.kind === 'user-field' && row.name === 'score').status;
+  const wide = Float64Array.from(score.values);
+  state.columns.set('score', { ...score, values: wide });
+  assert.equal(await scoreAgain(), 'unchanged');
+  wide[wide.findIndex(value => !Number.isNaN(value))] += 1;
+  assert.equal(await scoreAgain(), 'not-applied');
+  // Integers are the same numbers at any width and sign, a 64-bit one (read as BigInts) by its value too: the
+  // highlight's membership read back at 64 bits is the one planned, at 32 bits as well.
+  const doubletsAgain = async () => (await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7' }))
+    .plan.rows.find(row => row.kind === 'highlight' && row.name === 'cellucid_highlight__QC__Doublets').status;
+  const membership = state.columns.get('cellucid_highlight__QC__Doublets');
+  assert.equal(await doubletsAgain(), 'unchanged');
+  for (const values of [BigInt64Array.from(membership.values, BigInt), Int32Array.from(membership.values)]) {
+    state.columns.set('cellucid_highlight__QC__Doublets', { ...membership, values });
+    assert.equal(await doubletsAgain(), 'unchanged', values.constructor.name);
+  }
 });
 
 test('a subsample: the cells not open are unknown, missing in a field and <NA> in a highlight', async () => {
@@ -534,11 +576,11 @@ test('a column the dataset holds of its own is never replaced, and an unwritable
   const made = await planAnnDataCopy({ choice, valueOf: domain => valueOf(choice, domain), target: copyTarget(state), sessionSha256: expected.sha256, version: '0.9.7' });
   const score = made.plan.rows.find(entry => entry.name === 'score');
   assert.equal(score.status, 'not-applied');
-  assert.equal(score.note, 'The object already has an obs column "score" that Cellucid did not write; it is never replaced.');
+  assert.equal(score.note, COPY_NOTES.takenColumn('score'));
   assert.ok(!made.changes.obs.some(change => change.name === 'score'));
   assert.equal(unwritableName(made.plan, requireElementKey), null);
   const slash = { rows: [{ kind: 'gene-set', name: 'CD4+/CD8+ T', status: 'write' }] };
-  assert.match(unwritableName(slash, requireElementKey), /^The gene set "CD4\+\/CD8\+ T" cannot be saved in a file under that name/);
+  assert.equal(unwritableName(slash, requireElementKey), COPY_NOTES.unwritableName('gene-set', 'CD4+/CD8+ T'));
 });
 
 test('the provenance records the step\'s expression values, never applied; null for a session without them; another shape refused', async () => {
@@ -635,6 +677,19 @@ test('a column\'s colors go with it as the packages write them: a field\'s palet
     { source: 'obs', field: 'cell_type', category: 'NK cell', name: 'T cell' }, { source: 'obs', field: 'leiden', category: '0', name: 'zero' },
   ] }));
   assert.deepEqual(colorsIn(merged.changes.uns), { cell_type_colors: null });
+
+  // A rename or a relabel of a column the dataset does not hold is not applied, saying so.
+  const lacking = await plan(goldenTarget(), overlays({
+    renamedFields: [{ source: 'obs', key: 'ghost', name: 'spirit' }],
+    renamedCategories: [{ source: 'obs', field: 'phantom', category: 'a', name: 'b' }],
+  }));
+  const notApplied = lacking.plan.rows
+    .filter(row => row.status === 'not-applied' && row.kind !== 'presentation')
+    .map(row => [row.kind, row.name, row.note]);
+  assert.deepEqual(notApplied, [
+    ['column-renamed', 'spirit', COPY_NOTES.absentColumn('ghost')],
+    ['categories-renamed', 'b', COPY_NOTES.absentColumn('phantom')],
+  ]);
 });
 
 test('a field\'s colors are the ones the view in focus shows, as the packages write them', async () => {
@@ -747,8 +802,8 @@ test('a recolored dataset column is written with the colors it is shown in, as t
   assert.deepEqual(made.plan.rows.filter(row => row.domain === 'colors').map(row => [row.kind, row.name, row.status, row.note]), [
     ['column-colors', 'cell_type', 'write', null],
     ['column-colors', 'leiden', 'write', null],
-    ['column-colors', 'label', 'not-applied', 'The obs column "label" is not categorical; Scanpy keeps colors for a categorical column only.'],
-    ['column-colors', 'count', 'not-applied', 'The obs column "count" is not categorical; Scanpy keeps colors for a categorical column only.'],
+    ['column-colors', 'label', 'not-applied', COPY_NOTES.notCategoricalColors('label')],
+    ['column-colors', 'count', 'not-applied', COPY_NOTES.notCategoricalColors('count')],
     ['presentation', 'Colors', 'not-applied', COLORS_NOTE],
   ]);
   assert.deepEqual(colorsIn(made.changes.uns), {
@@ -764,10 +819,10 @@ test('a recolored dataset column is written with the colors it is shown in, as t
   assert.deepEqual(again.plan.rows.filter(row => row.kind === 'column-colors').map(row => row.status), ['unchanged', 'unchanged', 'not-applied', 'not-applied']);
   // A column the dataset lacks, or a MuData modality's, says why.
   const lacking = await smallPlan(smallTarget(), { colors: { views: [[datasetRecolor('ghost', ['a', '#ffffff'])]] } });
-  assert.deepEqual(lacking.plan.rows.find(row => row.kind === 'column-colors').note, 'The object has no obs column "ghost".');
+  assert.deepEqual(lacking.plan.rows.find(row => row.kind === 'column-colors').note, COPY_NOTES.absentColumn('ghost'));
   const modality = await smallPlan(smallTarget(), { colors: { views: [[datasetRecolor('rna:leiden', ['0', '#ffffff'])]] } },
     { modalityColumns: new Set(['rna:leiden']) });
-  assert.equal(modality.plan.rows.find(row => row.kind === 'column-colors').note, '"rna:leiden" is a column of a MuData modality; colors apply to the global obs.');
+  assert.equal(modality.plan.rows.find(row => row.kind === 'column-colors').note, COPY_NOTES.modalityColors('rna:leiden'));
 });
 
 test('a recolored dataset column renamed in the session takes its colors by its new labels, as the packages write it', async () => {
@@ -791,11 +846,11 @@ test('a recolored dataset column renamed in the session takes its colors by its 
   assert.deepEqual(state.uns.get('kind_colors'), ['#101010', '#00aa00', '#0000aa']);
   assert.equal(state.uns.has('cell_type_colors'), false);
   const [row] = made.plan.rows.filter(entry => entry.kind === 'column-colors');
-  assert.deepEqual([row.name, row.status, row.note], ['kind', 'write', 'Not written: the color of "ghost", which the obs column "kind" does not have.']);
+  assert.deepEqual([row.name, row.status, row.note], ['kind', 'write', COPY_NOTES.missingCategories('kind', ['ghost'])]);
   // Only labels the column lacks: nothing to write.
   const only = await smallPlan(smallTarget(), { colors: { views: [[datasetRecolor('leiden', ['9', '#202020'], ['8', '#303030'])]] } });
   const [lone] = only.plan.rows.filter(entry => entry.kind === 'column-colors');
-  assert.deepEqual([lone.status, lone.note], ['not-applied', 'Not written: the colors of "9", "8", which the obs column "leiden" does not have.']);
+  assert.deepEqual([lone.status, lone.note], ['not-applied', COPY_NOTES.missingCategories('leiden', ['9', '8'])]);
   // A merge by the same apply: the category takes its first source's opening color.
   const merged = smallTarget();
   merged.uns.set('cell_type_colors', ['#aa0000', '#00aa00', '#0000aa']);
@@ -919,8 +974,8 @@ test('computed elements: a key held in another letter case is never written over
   const modal = goldenTarget();
   modal.elements.add('rna:obsm/X_pca');
   const ofModality = rowsOf(await planComputedValue([decomposition('b'.repeat(64), 'rna')], modal));
-  assert.equal(ofModality['rna:obsm/X_pca'].note, "The object already has mod['rna'].obsm['X_pca'] that Cellucid did not write; it is never replaced.");
-  assert.equal(ofModality['rna:varm/PCs'].note, "Written with mod['rna'].obsm['X_pca'], which is not applied.");
+  assert.equal(ofModality['rna:obsm/X_pca'].note, COPY_NOTES.takenElement({ slot: 'obsm', key: 'X_pca', modality: 'rna' }));
+  assert.equal(ofModality['rna:varm/PCs'].note, COPY_NOTES.writtenWith({ slot: 'obsm', key: 'X_pca', modality: 'rna' }));
   const root = goldenTarget();
   root.elements.add('obsm/X_pca');
   assert.equal(rowsOf(await planComputedValue([decomposition('b'.repeat(64), 'rna')], root))['rna:obsm/X_pca'].status, 'write');
@@ -983,9 +1038,17 @@ test('the follows rule: a graph of groups and its sizes are written only where t
     both('not-applied', staleNote(['0', '1', '2'], ['0', '1', '2', '3'])));
   assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['1', '0', '2'])], fresh())).rows,
     both('not-applied', staleNote(['1', '0', '2'], ['0', '1', '2'])));
-  // The column renamed away by the session, or one the object does not have; a column of numbers holds no categories.
-  const absent = "Computed by the groups of obs['leiden'], which this object does not have.";
-  assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays([{ source: 'obs', key: 'leiden', name: 'clusters' }]))).rows, both('not-applied', absent));
+  // The column renamed by the session takes them along: written, scanpy's records and the record of computed
+  // results naming it by its new name, the sizes under the key of that name.
+  const followed = await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays([{ source: 'obs', key: 'leiden', name: 'clusters' }]));
+  assert.deepEqual(followed.rows, both('write'));
+  assert.deepEqual(followed.made.changes.groupingNames, { leiden: 'clusters' });
+  assert.deepEqual(JSON.parse(followed.made.changes.cellucid[COMPUTED_KEY])[0], {
+    id: PAGA, method: 'paga', recipe: { method: 'paga', scope: { cells: null, n: 6 } }, keys: ['uns/paga', 'uns/clusters_sizes'],
+    follows: [{ key: 'uns/paga', groups: 'clusters', categories: ['0', '1', '2'] }, { key: 'uns/clusters_sizes', groups: 'clusters', categories: ['0', '1', '2'] }],
+  });
+  // A column the object does not have; a column of numbers holds no categories.
+  const absent = COPY_NOTES.groupingAbsent({ slot: 'obs', key: 'leiden' });
   const without = fresh();
   without.order = without.order.filter(name => name !== 'leiden');
   without.columns.delete('leiden');
@@ -1000,15 +1063,15 @@ test('the follows rule: a graph of groups and its sizes are written only where t
   assert.deepEqual((await rowsOf([clustering(LEIDEN, 'leiden'), abstraction(PAGA, 'leiden', ['0', '1', '2'])], without, overlays(), computedLeiden)).rows,
     [['obs/leiden', 'write', null], ...both('write')]);
   assert.deepEqual((await rowsOf([clustering(LEIDEN, 'leiden'), abstraction(PAGA, 'leiden', ['0', '1', '2'])], fresh(), overlays(), computedLeiden)).rows, [
-    ['obs/leiden', 'not-applied', "The object already has obs['leiden'] that Cellucid did not write; it is never replaced."],
-    ...both('not-applied', "Computed by the groups of obs['leiden'], which is not applied."),
+    ['obs/leiden', 'not-applied', COPY_NOTES.takenElement({ slot: 'obs', key: 'leiden' })],
+    ...both('not-applied', COPY_NOTES.groupingNotApplied({ slot: 'obs', key: 'leiden' })),
   ]);
   // A modality's own: by its modality's column (read as the page presents it, rna:leiden), which an apply never
   // relabels; written where the modality has it with the categories recorded, in order.
   const ofModality = (status, note = null) => [['rna:uns/paga', status, note], ['rna:uns/leiden_sizes', status, note]];
   const modal = fresh();
   assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modal)).rows,
-    ofModality('not-applied', "Computed by the groups of mod['rna'].obs['leiden'], which this object does not have."));
+    ofModality('not-applied', COPY_NOTES.groupingAbsent({ slot: 'obs', key: 'leiden', modality: 'rna' })));
   modal.elements.add('rna:obs/leiden');
   modal.columns.set('rna:leiden', { ...modal.columns.get('leiden') });
   assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'], 'rna')], modal, overlays([], [renamed('1', '0')]))).rows, ofModality('write'));
@@ -1036,7 +1099,7 @@ test('the follows rule: a graph of groups and its sizes are written only where t
   const mergedNote = staleNote(['0', '1', '2'], ['0', '2']);
   assert.deepEqual((await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], holding())).rows, both('unchanged'));
   assert.deepEqual((await rowsOf([clustering(LEIDEN, 'leiden'), abstraction(PAGA, 'leiden', ['0', '1', '2'])], holding(), overlays(), computedLeiden)).rows, [
-    ['obs/leiden', 'not-applied', "The object already has obs['leiden'] that Cellucid did not write; it is never replaced."], ...both('unchanged'),
+    ['obs/leiden', 'not-applied', COPY_NOTES.takenElement({ slot: 'obs', key: 'leiden' })], ...both('unchanged'),
   ]);
   const stale = await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], holding(), merge);
   assert.deepEqual(stale.rows, both('remove', mergedNote));
@@ -1071,7 +1134,7 @@ test('the follows rule: a graph of groups and its sizes are written only where t
   // Another result of the step under the key, not applied over the earlier one's: the earlier one held to its column.
   const OTHER = 'e'.repeat(64);
   assert.deepEqual((await rowsOf([abstraction(OTHER, 'leiden', ['0', '1', '2'])], holding(), merge)).rows, [
-    ...both('not-applied', "An earlier apply wrote uns['paga'] from another computation; overwrite replaces it.").map(([name, status, note]) => [name, status, name === 'uns/paga' ? note : note.replace("uns['paga']", "uns['leiden_sizes']")]),
+    ['uns/paga', 'not-applied', COPY_NOTES.ownedElement({ slot: 'uns', key: 'paga' })], ['uns/leiden_sizes', 'not-applied', COPY_NOTES.ownedElement({ slot: 'uns', key: 'leiden_sizes' })],
     ...both('remove', mergedNote),
   ]);
   // Its grouping a clustering an earlier apply wrote, replaced with overwrite by one of other categories: removed.
@@ -1099,7 +1162,7 @@ test('the follows rule: a graph of groups and its sizes are written only where t
   const inFolder = await rowsOf([abstraction(PAGA, 'leiden', ['0', '1', '2'])], folder, merge, {}, { inPlace: true });
   assert.deepEqual(inFolder.rows, [
     ['uns/paga', 'remove', mergedNote],
-    ['uns/leiden_sizes', 'not-applied', `A save into the folder never removes its own uns['leiden_sizes']; a copy does. ${mergedNote}`],
+    ['uns/leiden_sizes', 'not-applied', COPY_NOTES.folderOwnFollower({ slot: 'uns', key: 'leiden_sizes' }, mergedNote)],
   ]);
   assert.deepEqual(inFolder.made.save.remove, [{ slot: 'uns', key: 'paga', modality: null, id: PAGA }]);
   assert.equal(inFolder.made.changes.uns?.paga, undefined);
@@ -1150,7 +1213,7 @@ test('a Marker genes result is written as scanpy keeps it: each tested group\'s 
   const [row, presentation] = analysisRows(made);
   assert.deepEqual(row, {
     kind: 'analysis-result', domain: 'analysis', name: 'uns/rank_genes_groups', column: null, from: [], cells: 350, status: 'write',
-    note: 'Computed on 350 of the 600 cells.',
+    note: COPY_NOTES.computedOn(350, 600, false),
   });
   assert.equal(presentation.note, ANALYSIS_NOTE);
   const [g0, g1, g2] = GENES;
@@ -1186,7 +1249,7 @@ test('a Marker genes result is written as scanpy keeps it: each tested group\'s 
   assert.equal(raw.changes.uns.rank_genes_groups.params.use_raw, true);
   // On a subsample, over the cells genes were read for: said, and the open cells named by their digest.
   const sampled = await planAnalysesValue(analysesValue(markersEnvelope({ cells: { digest: 'subsample', open: 400, of: 600 }, metadata: { geneSample: { cells: 400, of: 400, groups: [] } } })), goldenTarget());
-  assert.equal(analysisRows(sampled)[0].note, 'Computed on 350 of the 600 cells (the cells genes were read for).');
+  assert.equal(analysisRows(sampled)[0].note, COPY_NOTES.computedOn(350, 600, true));
   assert.deepEqual(analysesApplied(sampled.changes.cellucid)[0].provenance, { cells: 350, scope: 'subsample', gene_sample: true });
 });
 
@@ -1201,19 +1264,24 @@ test('Marker genes results are numbered past keys the object holds, written once
   ]);
   assert.ok(!Object.hasOwn(first.changes.uns, 'Rank_Genes_Groups'));
   applyChanges(state, first.changes);
-  // The same state again: what the object holds of it is the same values, so nothing is written.
+  // The same state again: what the object holds of it is the same values, so nothing is written;
+  // so too when its float32 statistics read back at double width, as an R object holds them.
   const again = await planAnalysesValue(value, state);
   assert.deepEqual(analysisRows(again).slice(0, 2).map(row => row.status), ['unchanged', 'unchanged']);
+  const widened = item => (item instanceof Float32Array ? Float64Array.from(item) : ArrayBuffer.isView(item) || item === null || typeof item !== 'object' ? item
+    : Array.isArray(item) ? item.map(widened) : Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, widened(entry)])));
+  state.uns.set('rank_genes_groups_2', widened(state.uns.get('rank_genes_groups_2')));
+  assert.deepEqual(analysisRows(await planAnalysesValue(value, state)).slice(0, 2).map(row => row.status), ['unchanged', 'unchanged']);
   assert.equal(again.changes.uns?.rank_genes_groups_2, undefined);
   assert.equal(again.changes.cellucid?.[ANALYSES_KEY], undefined);
   // A result run again with other values: kept without overwrite, replaced with it, its record updated.
   const rerun = analysesValue(markersEnvelope({ scores: [f32([9, 3, 0]), f32([2, 2, 5]), f32([0, 0, 0])] }), markersEnvelope({ reference: 'B' }));
   const kept = analysisRows(await planAnalysesValue(rerun, state));
-  assert.deepEqual([kept[0].status, kept[0].note], ['not-applied', "An earlier apply wrote uns['rank_genes_groups_2'] from another result; overwrite replaces it."]);
+  assert.deepEqual([kept[0].status, kept[0].note], ['not-applied', COPY_NOTES.ownedAnalysis('rank_genes_groups_2')]);
   assert.equal(kept[1].status, 'unchanged');
   const replaced = await planAnalysesValue(rerun, state, { overwrite: true });
   assert.deepEqual(analysisRows(replaced).slice(0, 2).map(row => [row.status, row.note]), [
-    ['replace', 'Written by an earlier apply from another result; replaced.'], ['unchanged', 'Computed on 300 of the 600 cells.'],
+    ['replace', COPY_NOTES.replacedAnalysis], ['unchanged', COPY_NOTES.computedOn(300, 600, false)],
   ]);
   assert.deepEqual(analysesApplied(replaced.changes.cellucid).map(entry => entry.key), ['rank_genes_groups_2', 'rank_genes_groups_3']);
   // A record that is not as an apply writes it is refused, never read loosely.
@@ -1232,12 +1300,12 @@ test('a Marker genes result left out of the session, of another layout, or with 
   assert.equal(made.changes.cellucid[ANALYSES_KEY], undefined);
   // A group whose name is no file's column of `pts`.
   const slashed = await planAnalysesValue(analysesValue(markersEnvelope({ groups: ['A/1', 'B', 'C'] })), goldenTarget());
-  assert.match(analysisRows(slashed)[0].note, /^The group "A\/1" cannot be a column name in a file/);
+  assert.equal(analysisRows(slashed)[0].note, COPY_NOTES.unwritableGroup('A/1'));
   const cased = await planAnalysesValue(analysesValue(markersEnvelope({ groups: ['T', 't', 'C'] })), goldenTarget());
-  assert.match(analysisRows(cased)[0].note, /^The group "t" cannot be a column name in a file/);
+  assert.equal(analysisRows(cased)[0].note, COPY_NOTES.unwritableGroup('t'));
   // Two genes under one var name: a data frame names each gene once.
   const twice = await planAnalysesValue(analysesValue(markersEnvelope()), goldenTarget(), { idOf: () => 'same' });
-  assert.equal(analysisRows(twice)[0].note, 'The gene "same" is named twice in the var names of the matrix it read; scanpy\'s record names each gene once.');
+  assert.equal(analysisRows(twice)[0].note, COPY_NOTES.geneTwice('same'));
 });
 
 test('a record array and a data frame in uns are checked whole before a copy begins', () => {
@@ -1307,7 +1375,7 @@ test('a save into the folder: what it lacks is written, an element an earlier sa
   computedRecord(rewritten, [E, ['obsm/X_pca']]);
   for (const target of [rewritten, (() => { const own = goldenTarget(); own.elements.add('obsm/X_pca'); return own; })()]) {
     const made = await planComputedValue([decomposition(R)], target, { inPlace: true, overwrite: true });
-    assert.deepEqual(rowsOf(made)[0], ['obsm/X_pca', 'not-applied', "The folder's own obsm['X_pca'] (no save into it wrote it) is never replaced."]);
+    assert.deepEqual(rowsOf(made)[0], ['obsm/X_pca', 'not-applied', COPY_NOTES.folderOwnElement({ slot: 'obsm', key: 'X_pca' })]);
     assert.ok(!ids(made.save.write).some(name => name.startsWith('obsm/X_pca')));
     assert.deepEqual(made.save.replace, []);
   }
@@ -1349,9 +1417,9 @@ test('a save into the folder never renames, relabels or recolors the folder\'s o
   }, {}, inPlace);
   const labelRows = own.plan.rows.filter(row => row.domain === 'field-overlays').map(row => [row.kind, row.status, row.note]);
   assert.deepEqual(labelRows, [
-    ['column-renamed', 'not-applied', 'A save into the folder never renames its own column "cell_type"; a copy does.'],
-    ['categories-merged', 'not-applied', 'A save into the folder never relabels its own column "leiden"; a copy does.'],
-    ['categories-merged', 'not-applied', 'A save into the folder never relabels its own column "leiden"; a copy does.'],
+    ['column-renamed', 'not-applied', COPY_NOTES.inPlaceRename('cell_type')],
+    ['categories-merged', 'not-applied', COPY_NOTES.inPlaceRelabel('leiden')],
+    ['categories-merged', 'not-applied', COPY_NOTES.inPlaceRelabel('leiden')],
   ]);
   assert.deepEqual(own.changes.obs, []);
   assert.deepEqual(inPlaceSummary(own).copyOnly, ['renaming cell_type to celltype', 'merging 1 into one in leiden', 'merging 2 into one in leiden']);
@@ -1369,7 +1437,7 @@ test('a save into the folder never renames, relabels or recolors the folder\'s o
   held.uns.set('cell_type_colors', ['#111111', '#222222', '#333333']);
   const recolorRow = made => made.plan.rows.find(row => row.kind === 'column-colors');
   const kept = await smallPlan(held, { colors }, {}, inPlace);
-  assert.deepEqual([recolorRow(kept).status, recolorRow(kept).note], ['not-applied', "A save into the folder never rewrites its own uns['cell_type_colors']; a copy does."]);
+  assert.deepEqual([recolorRow(kept).status, recolorRow(kept).note], ['not-applied', COPY_NOTES.inPlaceRecolor('cell_type')]);
   assert.equal(kept.changes.uns?.cell_type_colors, undefined);
   assert.ok(!kept.save.write.some(element => element.key === 'cell_type_colors'));
   assert.deepEqual(inPlaceSummary(kept).copyOnly, ['recoloring cell_type']);
@@ -1399,7 +1467,7 @@ test('a save into the folder never renames, relabels or recolors the folder\'s o
   assert.deepEqual(strayMade.kept, ['picked_colors']);
   assert.deepEqual(inPlaceSummary(strayMade).copyOnly, ["uns['picked_colors']"]);
   assert.ok(!inPlaceSummary(strayMade).leftOut.some(line => line.includes('picked_colors')));
-  assert.ok(strayMade.leftOut.includes("A save into the folder never rewrites its own uns['picked_colors']; a copy does."));
+  assert.ok(strayMade.leftOut.includes(COPY_NOTES.folderOwnColors('picked_colors')));
   // A copy of the same folder renames and recolors as ever, and never carries the folder's record of saves into it.
   const copied = smallTarget();
   copied.cellucid = { in_place: '[{"key":"obs/leiden","id":"field:obs:f1"}]' };
@@ -1446,8 +1514,13 @@ test('saves into the folder at the golden\'s tips: the clusterings\' tip saved, 
   assert.deepEqual(inPlaceSummary(made).removes, [...gone]);
   // Every element of the quality checks the session carries is written, marked by the result that made it.
   const tip = valueOf(chooseStep(session.trackers, { activeTracker: session.activeTracker, tracker: null, branch: 'Quality', step: null }), 'computed');
-  const quality = expected.computed.results.filter(result => result.carried && ['scrublet', 'layout-quality', 'label-purity', 'label-propagation', 'label-agreement', 'batch-mixing', 'condition-enrichment'].includes(result.method));
+  // The branch's own results: those at its tip that the step it starts from does not hold.
+  const { base } = session.trackers.find(each => each.id === session.activeTracker).branches.find(each => each.name === 'Quality');
+  const before = valueOf(chooseStep(session.trackers, { activeTracker: session.activeTracker, step: base }), 'computed');
+  const own = tip.results.filter(result => !before.results.some(each => each.id === result.id));
+  assert.ok(own.length > 0, 'the Quality branch makes results of its own');
+  for (const result of own) assert.ok(expected.computed.results.some(each => each.id === result.id), `the shared expected values hold ${result.method}'s result`);
+  const quality = expected.computed.results.filter(result => result.carried && own.some(each => each.id === result.id));
   const written = new Set(made.save.write.map(element => `${element.slot}/${element.key}:${element.id}`));
   for (const result of quality) for (const name of result.keys) assert.ok(written.has(`${name}:${result.id}`), name);
-  assert.ok(quality.every(result => tip.results.some(each => each.id === result.id)));
 });

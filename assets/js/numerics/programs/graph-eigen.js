@@ -144,7 +144,7 @@ const UPPER = 1;
  * The most a filter amplifies the top of the spectrum over its cut: a
  * filter's degree stops below the degree whose value at the cut would fall
  * under this share of its value at the top, so the block keeps its rank and
- * the iteration its accuracy (measured: developer doc 40).
+ * the iteration its accuracy (measured: developer doc 40, the trajectory's numerics).
  */
 const AMPLIFICATION_MOST = 2 ** 24;
 
@@ -1059,11 +1059,14 @@ export const GRAPH_EIGEN = defineProgram({
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of eight (a phase of one unit: one
   // worker), for a price before this machine has run the program: what Suo's stored graph measured in Chromium, and
   // the small segments on a graph of many small parts, shared memory's taken for both transports (each solves in its
-  // own scratch; developer doc 40); the right vectors' norms (`rightNorm`) as Palantir's kernel graph at Suo measured
-  // them, handed over in `place`'s proportion. The first run's own rates take their place.
+  // own scratch; developer doc 40, the trajectory's numerics); the right vectors' norms (`rightNorm`) as Palantir's kernel graph at Suo measured
+  // them, handed over in `place`'s proportion. Handed over, the phases of the most work (the products, their Gram
+  // matrices, the rotations and the combinations) and the count are what the page measured on gangs of 2 and 8,
+  // each worker slowed by the others it is delivered beside (`StatedRate`'s `perOther`). The first run's own rates
+  // take their place.
   rates: {
     shared: { count: 2.39, strength: 4.53, offsets: 34.7, permute: 15.3, scales: 11.8, segment: 45000, trivialNorm: 33.1, trivialScale: 46.5, fold: 1.32, start: 6.23, project: 2.72, deflate: 1.87, gram: 1.11, ritz: 19.4, svqb: 16.2, rotate: 0.583, product: 1.4, combine: 2.81, largest: 5.26, pairs: 24100, keep: 13.4, choose: 0.365, rightNorm: 20.7, place: 19.9, smallCuts: 3750, small: 376 },
-    handed: { count: 90.8, strength: 7.99, offsets: 42.7, permute: 67, scales: 28, segment: 100000, trivialNorm: 51.3, trivialScale: 35.6, fold: 3.1, start: 89.2, project: 3.81, deflate: 13.9, gram: 1.61, ritz: 47.5, svqb: 31.7, rotate: 2.1, product: 2.82, combine: 75.1, largest: 10.8, pairs: 148000, keep: 82, choose: 11.4, rightNorm: 61.3, place: 58.9, smallCuts: 3750, small: 376 },
+    handed: { count: 131, strength: 7.99, offsets: 42.7, permute: 67, scales: 28, segment: 100000, trivialNorm: 51.3, trivialScale: 35.6, fold: 3.1, start: 89.2, project: 3.81, deflate: 13.9, gram: { alone: 0.89, perOther: 0.094 }, ritz: 47.5, svqb: 31.7, rotate: { alone: 0.39, perOther: 0.109 }, product: { alone: 0.8, perOther: 0.138 }, combine: { alone: 0.3, perOther: 1.55 }, largest: 10.8, pairs: 148000, keep: 82, choose: 11.4, rightNorm: 61.3, place: 58.9, smallCuts: 3750, small: 376 },
   },
 
   examples: [

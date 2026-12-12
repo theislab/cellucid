@@ -24,6 +24,7 @@ import path from 'node:path';
 import { webkit } from '@playwright/test';
 
 import { runChild } from '../../helpers/sync-child.mjs';
+import { webkitEnvironment } from './run-results.mjs';
 
 /** Stop the browser and every process it started (the launcher script's MiniBrowser among them). */
 function stop(child) {
@@ -75,6 +76,7 @@ export async function reportFromUnattachedWebKit(pageUrl, { timeoutMs }) {
     const args = ['--headless', `--user-data-dir=${profile}`];
     if (process.platform === 'win32') args.push('--disable-accelerated-compositing');
     child = spawn(webkit.executablePath(), [...args, pageUrl(reportUrl)], {
+      env: webkitEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
     });

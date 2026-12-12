@@ -138,7 +138,8 @@ test.describe('agent chat features', () => {
       await page.locator('#agent-chat-collapse').click();
       const line = page.locator('#agent-presence .agent-activity[data-agent="Claude"]');
       await expect(line).toHaveAttribute('data-state', 'acting');
-      await line.locator('.agent-activity-stop').click();
+      // A double click is one press: its second click never presses Undo turn, which takes Stop's place.
+      await line.locator('.agent-activity-stop').dblclick();
       await expect(card).toHaveCount(0);
       await expect(line).toHaveAttribute('data-state', 'stopped');
       await page.locator('#agent-chat-toggle').click();

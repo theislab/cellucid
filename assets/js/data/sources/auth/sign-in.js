@@ -72,14 +72,18 @@ export class SignInSteps {
    * Ask the person for a step and wait until its action succeeds.
    *
    * @param {{account: string, kind: string, subject?: string|null, text: string, action: string,
-   *   act: (attempt: SignInAttempt) => Promise<unknown>, signal?: AbortSignal|null}} request
+   *   act: (attempt: SignInAttempt) => Promise<unknown>, signal?: AbortSignal|null,
+   *   claims?: Array<Function>|null}} request
    *   `act` runs inside the button's click; it must open any window before
    *   its first `await`. `subject`: what the step is about beyond its account
    *   and kind (the file a Google step grants): a request joins a step of
    *   the same subject only, because what `act` resolves with is about it.
+   *   `claims`: the claims of the reader whose read asks (`utils/person-wait.js`
+   *   `awaitPerson`), so the wait is the action's reading through it; each
+   *   request joining a step waits as its own reader's.
    * @returns {Promise<unknown>} What `act` resolved with
    */
-  request({ account, kind, subject = null, text, action, act, signal = null }) {
+  request({ account, kind, subject = null, text, action, act, signal = null, claims = null }) {
     if (typeof act !== 'function') throw new TypeError('A sign-in step needs act().');
     if (signal?.aborted) return Promise.reject(abortReason(signal));
     let step = [...this._steps.values()]
@@ -121,7 +125,7 @@ export class SignInSteps {
       });
     });
     this._publish();
-    return awaitPerson(promise);
+    return awaitPerson(promise, { claims });
   }
 
   /**

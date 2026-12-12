@@ -72,7 +72,7 @@ import { elementOf } from './helpers/compute-run.mjs';
 import { datasetReader, readRows, readVelocityInputs } from './helpers/dataset-folder.mjs';
 import { exampleEntry } from './helpers/kernel-examples.mjs';
 import { VELOCITY_BARS, velocityCheck } from './helpers/velocity-check.mjs';
-import { GROUPS, openComputePage, readElement } from './helpers/compute-page.mjs';
+import { GROUPS, openComputePage, readElement, removeForGood } from './helpers/compute-page.mjs';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { diffusionOf, palantirFrom } from './helpers/palantir-inline.mjs';
@@ -583,6 +583,30 @@ test('palantir through the page\'s run: its diffusion maps made first, its chain
   }
 });
 
+test('palantir priced again on the page: its refinements up to their most until its result\'s recipe ran, then at those that run made; on other cells, with another seed or other waypoints, up to their most again', async t => {
+  const page = await openComputePage(t);
+  const field = page.state.obsData.fields.find(each => (each._originalKey ?? each.key) === 'cell_type');
+  Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: page.n }, (_, cell) => cell % GROUPS.length), loaded: true });
+  const asked = { root: { field: 'cell_type', category: GROUPS[0], cell: null }, num_waypoints: 40, knn: 10, terminal_states: { field: 'cell_type', categories: [GROUPS[1]] } };
+  const priced = async (params = asked) => {
+    const price = await page.compute.priceRun('compute.palantir', params);
+    assert.equal(price.steps.find(step => step.method === 'palantir')?.reuse, false, 'Palantir is computed');
+    return price.upTo;
+  };
+  assert.equal(await priced(), true, 'a first run is priced up to its most');
+  const ran = await page.act('compute.palantir', asked);
+  await page.compute.queue.whenIdle();
+  // Another result is another run of it, whose refinements its data decide: another seed, other waypoints, other cells.
+  assert.equal(await priced({ ...asked, random_state: 1 }), true, 'another seed');
+  assert.equal(await priced({ ...asked, num_waypoints: 50 }), true, 'other waypoints');
+  page.state.categoryTransparency = Uint8Array.from({ length: page.n }, (_, cell) => (cell < page.n / 2 ? 1 : 0));
+  assert.equal(await priced({ ...asked, cells: 'visible' }), true, 'other cells');
+  page.state.categoryTransparency = new Uint8Array(page.n).fill(1);
+  // The same recipe, its result gone from the page and the browser, computed again: priced at the refinements its run made.
+  await removeForGood(page, ran);
+  assert.equal(await priced(), false, 'the same recipe');
+});
+
 test('palantir through the page\'s run, of categories no store names a column by: computed and stored, each fate a column a store holds, said; gene trends along it keyed so; maps with no diffusion component refused in words after they are made', async t => {
   const groups = ['alpha', 'NK/T', 'CD14: mono', 'delta'];
   const page = await openComputePage(t, { dataset: { groups } });
@@ -663,6 +687,8 @@ test('palantir priced in a room that does not hold its distances at the most way
   }
   const tight = await priceIn(low);
   assert.deepEqual([tight.workers, tight.limit], [held.workers, null]);
+  // Planned beside the reader's fills: what its price says it holds at its peak is within the room.
+  assert.ok(tight.peakBytes <= low, `${tight.peakBytes} bytes at its peak in ${low}`);
   // The run plans its second part at the waypoints its first made, which may be fewer: held in this room, then.
   assert.equal(tight.words.match(aside)?.[1], 'may keep up to', tight.words);
 });

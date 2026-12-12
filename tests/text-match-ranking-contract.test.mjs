@@ -4,14 +4,16 @@
  * names starting with the query, then names containing it, each in list
  * order. A gene search taking the first substring match in file order would
  * color `TNF` + Enter by whichever of `C1QTNF1`, `TNFAIP3` or `TNF` came
- * first in the file.
+ * first in the file. Each search box is driven as a person types in it.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { rankedMatchIndices } from '../assets/js/app/utils/text-match.js';
 import { createGeneIndex } from '../assets/js/app/analysis/shared/gene-sets.js';
+import { createGeneExpressionSelector } from '../assets/js/app/analysis/ui/components/selectors.js';
+import { createGeneSetEditor } from '../assets/js/app/analysis/ui/components/gene-set-editor.js';
+import { createFakeDocument, exportedGenes, mountGeneSelector, search } from './helpers/gene-selector-harness.mjs';
 
 test('the name itself first, then prefixes, then substrings, each in list order', () => {
   const keys = ['c1qtnf1', 'tnfaip3', 'litaf', 'tnf', 'tnfrsf1a', 'atnf'];
@@ -27,17 +29,44 @@ test('the gene index keeps the names in file order with their lower case', () =>
   assert.deepEqual(index.lowered, ['cd3e', 'cd3e', 'ms4a1']);
 });
 
-test('every gene search box ranks its matches through the gene lookup, which ranks with it', () => {
-  const lookup = readFileSync(new URL('../assets/js/app/utils/gene-lookup.js', import.meta.url), 'utf8');
-  assert.match(lookup, /rankedMatchIndices\(/);
-  for (const file of [
-    '../assets/js/app/ui/modules/field-selector-gene-expression.js',
-    '../assets/js/app/analysis/ui/components/gene-set-editor.js',
-    '../assets/js/app/analysis/ui/components/selectors.js',
-  ]) {
-    const source = readFileSync(new URL(file, import.meta.url), 'utf8');
-    assert.match(source, /rankGeneMatches\(/, file);
-    assert.doesNotMatch(source, /rankedMatchIndices\(/, file);
-    assert.doesNotMatch(source, /\.includes\((normalizedQuery|query|lowerFilter|filter)\)/, file);
-  }
+// The genes in file order, the name itself last among those holding the query.
+const FILE_ORDER = ['C1QTNF1', 'TNFAIP3', 'LITAF', 'TNF', 'TNFRSF1A', 'ATNF'];
+const RANKED = ['TNF', 'TNFAIP3', 'TNFRSF1A', 'C1QTNF1', 'ATNF'];
+
+test('every gene search box lists the name itself first, then prefixes, then substrings, and Enter takes the first', async t => {
+  // The sidebar's gene search.
+  const listed = list => list.children.filter(child => child.classList.contains('dropdown-item')).map(item => item.textContent);
+  const sidebar = mountGeneSelector(exportedGenes(...FILE_ORDER)).dom;
+  search(sidebar, 'tnf');
+  assert.deepEqual(listed(sidebar.geneDropdown), RANKED, 'the sidebar gene search');
+
+  const previous = globalThis.document;
+  globalThis.document = createFakeDocument();
+  t.after(() => { globalThis.document = previous; });
+  const type = (input, text) => {
+    input.dispatch('focus');
+    input.value = text;
+    input.dispatch('input');
+  };
+  const enter = input => input.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+
+  // An analysis's gene picker: None, then the matches.
+  const chosen = [];
+  const picker = createGeneExpressionSelector({ genes: FILE_ORDER.map(key => ({ key })), onChange: gene => chosen.push(gene), label: '' });
+  const [input, dropdown] = picker.children[0].children;
+  type(input, 'tnf');
+  assert.deepEqual(listed(dropdown), ['None', ...RANKED], 'the analysis gene picker');
+  enter(input);
+  assert.deepEqual(chosen, ['TNF']);
+
+  // A gene set's box: Enter adds the first match.
+  const sets = [];
+  const editor = createGeneSetEditor({ value: [{ name: 'Set 1', genes: [] }], getGenes: () => FILE_ORDER, onChange: value => sets.push(value) });
+  t.after(() => editor.destroy());
+  const box = editor.root.querySelector('.gene-set-input').children[0];
+  const suggestions = editor.root.querySelector('.gene-set-input').children[1];
+  type(box, 'tnf');
+  assert.deepEqual(listed(suggestions), RANKED, 'a gene set\'s suggestions');
+  enter(box);
+  assert.deepEqual(sets.at(-1)[0].genes, ['TNF']);
 });

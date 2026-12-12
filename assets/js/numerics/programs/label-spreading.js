@@ -74,7 +74,7 @@
 
 import { formatCountOf } from '../../utils/format-units.js';
 import { defineProgram } from '../program.js';
-import { exampleGraph, graphBuffers, graphShapeOf } from './graph-input.js';
+import { exampleGraph, graphByRows, graphShapeOf } from './graph-input.js';
 
 /** Rows one unit reads: a cut of the data, not of the workers, so the changes' sums are the same bits on any gang. */
 const ROWS_A_UNIT = 1024;
@@ -147,16 +147,18 @@ export const LABEL_SPREADING = defineProgram({
   },
 
   buffers: S => ({
-    ...graphBuffers(S),
+    // The graph, read by rows: on handed-over buffers each worker holds its own rows' entries.
+    ...graphByRows(S),
     codes: { type: 'i32', length: S.n, role: 'input' },
     unlabeled: { type: 'i32', length: S.unlabeled, role: 'input' },
     // Each cell's class where it is labelled, else −1: its code, a code read as no label made −1.
     seed: { type: 'i32', length: S.n, role: 'state' },
     // Each cell's √d, 1 for a cell with no edge.
     scale: { type: 'f64', length: S.n, role: 'state' },
-    // The two snapshots of a block's F, a cell's classes together; a step reads one and writes the other.
-    F0: { type: 'f64', length: S.n * S.block, role: 'state' },
-    F1: { type: 'f64', length: S.n * S.block, role: 'state' },
+    // The two snapshots of a block's F, a cell's classes together; a step reads one and writes the other, a unit's rows
+    // a part (on handed-over buffers a worker holds the one written last and its own rows of the other).
+    F0: { type: 'f64', length: S.n * S.block, role: 'state', pair: { with: 'F1', part: ROWS_A_UNIT * S.block } },
+    F1: { type: 'f64', length: S.n * S.block, role: 'state', pair: { with: 'F0', part: ROWS_A_UNIT * S.block } },
     // Each unit's change of each of the block's classes in the last step: `changes[u × block + class]`.
     changes: { type: 'f64', length: S.units * S.block, role: 'state' },
     // Each class's change after each step, summed over the units in their order: `classChange[t × classes + class]`.
@@ -207,6 +209,7 @@ export const LABEL_SPREADING = defineProgram({
     // A range of rows: each cell's √d, its weights summed in their stored order.
     degrees: {
       units: S => S.units,
+      rows: (S, u) => [unitFirst(u), unitEnd(S, u)],
       scratch: [],
       sends: (S, b) => b.scale,
       writes: (S, a, u, P, into) => into.write('scale', unitFirst(u), unitEnd(S, u)),
@@ -214,7 +217,7 @@ export const LABEL_SPREADING = defineProgram({
         const { indptr, indices, data, scale } = c.v;
         for (let i = unitFirst(u), end = unitEnd(c.S, u); i < end; i++) {
           let degree = 0;
-          for (let e = indptr[i], to = indptr[i + 1]; e < to; e++) if (indices[e] !== i) degree += data[e];
+          for (let e = indptr[i] - c.from.indices, to = indptr[i + 1] - c.from.indices; e < to; e++) if (indices[e] !== i) degree += data[e];
           scale[i] = degree > 0 ? Math.sqrt(degree) : 1;
         }
       },
@@ -230,9 +233,11 @@ export const LABEL_SPREADING = defineProgram({
         const { seed, F0 } = c.v;
         const { block: B } = c.S;
         const first = blockFirst(c.S, a[0] | 0);
+        const base = c.from.F0 | 0;
         for (let i = unitFirst(u), end = unitEnd(c.S, u); i < end; i++) {
           const own = seed[i] - first;
-          for (let k = 0; k < B; k++) F0[i * B + k] = k === own ? 1 : 0;
+          const row = i * B - base;
+          for (let k = 0; k < B; k++) F0[row + k] = k === own ? 1 : 0;
         }
       },
     },
@@ -240,6 +245,7 @@ export const LABEL_SPREADING = defineProgram({
     // A range of rows, step a[0] of block a[1]: the next snapshot from the one before, and each class's change.
     step: {
       units: S => S.units,
+      rows: (S, u) => [unitFirst(u), unitEnd(S, u)],
       scratch: ['acc'],
       sends: (S, b) => b.F0 + b.changes,
       writes(S, a, u, P, into) {
@@ -253,6 +259,9 @@ export const LABEL_SPREADING = defineProgram({
         const block = a[1] | 0;
         const from = t % 2 === 0 ? F0 : F1;
         const into = t % 2 === 0 ? F1 : F0;
+        // Where each view starts (`c.from`): the one read is whole, the one written this worker's rows of it.
+        const fromBase = (t % 2 === 0 ? c.from.F0 : c.from.F1) | 0;
+        const intoBase = (t % 2 === 0 ? c.from.F1 : c.from.F0) | 0;
         const first = blockFirst(c.S, block);
         const width = blockWidth(c.S, block);
         const { alpha } = c.params;
@@ -263,20 +272,21 @@ export const LABEL_SPREADING = defineProgram({
         for (let i = unitFirst(u), end = unitEnd(c.S, u); i < end; i++) {
           for (let k = 0; k < width; k++) acc[k] = 0;
           const own = scale[i];
-          for (let e = indptr[i], to = indptr[i + 1]; e < to; e++) {
+          for (let e = indptr[i] - c.from.indices, to = indptr[i + 1] - c.from.indices; e < to; e++) {
             const j = indices[e];
             if (j === i) continue;
             const s = data[e] / own / scale[j];
-            const at = j * B;
+            const at = j * B - fromBase;
             for (let k = 0; k < width; k++) acc[k] += s * from[at + k];
           }
           const labelled = seed[i] - first;
-          const row = i * B;
+          const row = i * B - fromBase;
+          const written = i * B - intoBase;
           for (let k = 0; k < width; k++) {
             let value = alpha * acc[k];
             if (k === labelled) value += held;
             changes[changed + k] += Math.abs(value - from[row + k]);
-            into[row + k] = value;
+            into[written + k] = value;
           }
         }
       },
@@ -334,6 +344,7 @@ export const LABEL_SPREADING = defineProgram({
         const { F0, F1, seed, best, bestClass, rowSum, ownValue, spread } = c.v;
         const { block: B, classes, dist, own } = c.S;
         const snapshot = (a[0] | 0) % 2 === 0 ? F0 : F1;
+        const base = ((a[0] | 0) % 2 === 0 ? c.from.F0 : c.from.F1) | 0;
         const block = a[1] | 0;
         const first = blockFirst(c.S, block);
         const width = blockWidth(c.S, block);
@@ -342,8 +353,9 @@ export const LABEL_SPREADING = defineProgram({
           let top = block === 0 ? 0 : best[i];
           let topClass = block === 0 ? -1 : bestClass[i];
           let sum = block === 0 ? 0 : rowSum[i];
+          const row = i * B - base;
           for (let k = 0; k < width; k++) {
-            const value = snapshot[i * B + k];
+            const value = snapshot[row + k];
             sum += value;
             if (value > top) {
               top = value;
@@ -356,7 +368,7 @@ export const LABEL_SPREADING = defineProgram({
           rowSum[i] = sum;
           // A labelled cell's own class is in exactly one block: its value is taken there.
           const at = seed[i] - first;
-          if (own === 1 && at >= 0 && at < width) ownValue[i] = snapshot[i * B + at];
+          if (own === 1 && at >= 0 && at < width) ownValue[i] = snapshot[row + at];
         }
       },
     },
@@ -473,7 +485,7 @@ export const LABEL_SPREADING = defineProgram({
 
   // One worker's nanoseconds for one count of each phase, for a price before this machine has run the program:
   // measured at Suo with a tenth of its cells labelled in its 69 cell types, in Node, on 10 workers sharing memory and
-  // 4 handed over (developer doc 40, label propagation). The steps' and the tallies' are of a run of the most steps
+  // 4 handed over (developer doc 40, label tools: label propagation). The steps' and the tallies' are of a run of the most steps
   // (tol 0: all 30), so a price, which is of the most steps, holds against one; a run that stops sooner takes the
   // share of it its steps are. The first run's own rates take their place, each run measured at the steps it took.
   rates: {

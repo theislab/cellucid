@@ -79,6 +79,9 @@
  *     frames taught: null, not lowered (every worker of the pool).
  *   - `kernelRuns`: the runs of a kernel program's phases measured: null,
  *     none measured (a price uses each program's own stated rates).
+ *   - `workerStartMs`: what starting a worker of the pool took on this
+ *     machine: null, none measured (a page's first start priced as the
+ *     engine states one, a later one as the page's own latest).
  *   - `passEntryNs`: what the reader spends on an entry of a pass: null,
  *     none measured (a pass is priced by its downloads, its decoding and
  *     the reader's work an entry as the price states it).
@@ -119,7 +122,7 @@ import { addInitScriptOnce } from './init-scripts.mjs';
  *   link?: HeldLink|'measured', decodeBytesPerMs?: number|'measured', orderMadeMs?: number|'measured',
  *   keptReadBytesPerMs?: number|null|'measured', keptWriteBytesPerMs?: number|null|'measured',
  *   indexPassMs?: {index?: number, view?: number, placeWhole?: number, placeOwn?: number}|null|'measured',
- *   gangWorkers?: number|null|'measured', kernelRuns?: Object<string, Array<[number, number, number]>>|null|'measured',
+ *   gangWorkers?: number|null|'measured', kernelRuns?: Object<string, Array<[number, number, number]>>|null|'measured', workerStartMs?: number|null|'measured',
  *   passEntryNs?: number|null|'measured', passIntakeNs?: number|null|'measured'}} Device
  */
 
@@ -136,6 +139,7 @@ export const DEVICE_DEFAULTS = Object.freeze({
   indexPassMs: null,
   gangWorkers: null,
   kernelRuns: null,
+  workerStartMs: null,
   passEntryNs: null,
   passIntakeNs: null,
 });
@@ -153,6 +157,7 @@ const MACHINE_MEASURE_OF = Object.freeze({
   indexPassMs: 'indexPassMs',
   gangWorkers: 'gangWorkers',
   kernelRuns: 'kernelRuns',
+  workerStartMs: 'workerStartMs',
   passEntryNs: 'passEntryNs',
   passIntakeNs: 'passIntakeNs',
   openingMsPerCell: 'shownCellMs',

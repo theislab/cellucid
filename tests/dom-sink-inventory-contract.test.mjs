@@ -129,7 +129,7 @@ const ALLOWED = Object.freeze({
     'b.innerHTML = icon;',
     'session.ui.pause.innerHTML = session.paused ? STATE_ICONS.play : STATE_ICONS.pause;'],
   'app/utils/download.js': [why('a blob address this page made'), 'anchor.href = url;'],
-  'app/viewer-host/host-view.js': [why('a picture of the app\'s own canvas'), 'still.src = canvas.toDataURL(\'image/png\');'],
+  'app/viewer-host/host-view.js': [why('a blob address this page made of its own canvas\'s picture'), 'still.src = url;'],
   'data/sources/auth/google-window-page.js': [why('Google\'s sign-in scripts (GIS_SCRIPT_URL, GAPI_SCRIPT_URL constants), in the one page that runs them'),
     'script.src = url;'],
   'data/sources/auth/google.js': [why('the site\'s own sign-in page (GOOGLE_WINDOW_PATH, a constant, on this origin) with a nonce this page made, in a window of its own'),

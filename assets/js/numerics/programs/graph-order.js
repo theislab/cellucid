@@ -23,7 +23,7 @@
  *    order. A breadth-first order keeps each vertex's neighbours in its own
  *    level or the next: Cuthill & McKee's order (1969) without its
  *    peripheral start and degree sort, which cost several more searches of
- *    the graph for a product barely faster (developer doc 40).
+ *    the graph for a product barely faster (developer doc 40, the trajectory's numerics).
  * 2. **Their rank.** Components by size, largest first; equal sizes by
  *    their smallest vertex (the one their search started from).
  * 3. **Their place.** Each component's list copied to its segment's rows.
@@ -292,11 +292,12 @@ export const GRAPH_ORDER = defineProgram({
   ],
 
   // One worker's nanoseconds for one count of each phase's work (each phase is one unit, so one worker runs it), for a
-  // price before this machine has run the program: what Suo's stored graph measured in Chromium (developer doc 40).
+  // price before this machine has run the program: what Suo's stored graph measured in Chromium, the components' as
+  // the page measured them on t-SNE's graph at Suo, the engine's parts a run and a call taken out (developer doc 40, the neighbor search).
   // A phase of one unit computes the same way on either transport. The first run's own rates take their place.
   rates: {
-    shared: { components: 9.8, rank: 0.65, place: 5.4 },
-    handed: { components: 9.8, rank: 0.65, place: 5.4 },
+    shared: { components: 2.2, rank: 0.65, place: 5.4 },
+    handed: { components: 2.2, rank: 0.65, place: 5.4 },
   },
 
   examples: [

@@ -30,7 +30,11 @@
  *             its name, else the first categorical field; on a `required`
  *             labeling, which has no `automatic`, null is none chosen yet;
  *             and `false` where it declares `explicitNone`, no labeling
- *             chosen in so many words) | 'genes' (a boolean column of
+ *             chosen in so many words) | 'labelings' (several labelings
+ *             at once: a list of distinct categorical `obs` keys, null
+ *             for the one labeling its `automatic` reads, as a
+ *             labeling's, and `false` where it declares `explicitNone`)
+ *             | 'genes' (a boolean column of
  *             the genes the method reads, or null for the newest gene
  *             selection) | 'result' (a computed result by an element it
  *             wrote, `slot/key`, or null for the newest one) | 'cell' (one
@@ -85,6 +89,8 @@
  *             (`app/compute/resolve.js`)
  *   automatic labeling: what null means, `'none'`, `'sample'` or `'cluster'`;
  *             left out of a `required` labeling, whose field a person names.
+ *             labelings: what null reads, `'sample'` or `'cluster'`, one
+ *             labeling found as a labeling's is
  *             embedding: left out, the one the view in focus shows;
  *             `{otherDimensionOf: '<key>'}`, the layout of the same basis
  *             in the other of 2 and 3 dimensions of the embedding the
@@ -102,7 +108,7 @@
  *             while it is not open (its choices are then not known, and its
  *             values are held to their kind alone). Left out: the open
  *             dataset's
- *   explicitNone  labeling, embedding (`EXPLICIT_NONE_KINDS`): `{label,
+ *   explicitNone  labeling, labelings, embedding (`EXPLICIT_NONE_KINDS`): `{label,
  *             means}`, the choice of nothing, whose value is `false` (`'One
  *             sample'`, `'the cells are one sample'`; `'None'`, `'one
  *             layout alone'`): nothing chosen in so many words, apart from
@@ -166,6 +172,7 @@ import { expressionMatrixName } from '../../../data/data-mapping.js';
 import { isObjectRecord } from '../../../utils/exact-record.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
+import { ContractError } from '../../../utils/errors.js';
 
 
 /** A cell scope's values (Cells, Within) as an agent's action names them (`means`). */
@@ -181,7 +188,7 @@ const CELL_SCOPE = new RegExp(CELL_SCOPE_PATTERN, 'u');
 
 export const OPTION_KINDS = Object.freeze([
   'select', 'segmented', 'number', 'boolean', 'text', 'flags', 'groups', 'gene-sets', 'variable',
-  'cells', 'latent', 'embedding', 'graph', 'expression', 'labeling', 'genes', 'result', 'cell', 'categories', 'pseudotime', 'numbers',
+  'cells', 'latent', 'embedding', 'graph', 'expression', 'labeling', 'labelings', 'genes', 'result', 'cell', 'categories', 'pseudotime', 'numbers',
   'dataset',
 ]);
 
@@ -196,7 +203,7 @@ const OPTION_SOURCES = Object.freeze(['open', 'reference']);
  * those whose choices are a dataset's arrays, plus a select or flags that
  * `names` an array (`OPTION_ARRAY_SLOTS`).
  */
-const SOURCED_KINDS = Object.freeze(['labeling', 'embedding', 'latent', 'expression']);
+const SOURCED_KINDS = Object.freeze(['labeling', 'labelings', 'embedding', 'latent', 'expression']);
 
 /**
  * The kinds whose null means nothing is chosen yet, never a choice of the
@@ -218,10 +225,10 @@ const EXPLICIT_NONE_PARTS = Object.freeze(['label', 'means']);
 /**
  * The kinds an option may declare an explicit none of (`explicitNone`,
  * `false`): those whose input a plan can read nothing of
- * (`app/compute/resolve.js`): a labeling (every cell together) and an
- * embedding (no layout).
+ * (`app/compute/resolve.js`): a labeling (every cell together), several
+ * labelings (none read) and an embedding (no layout).
  */
-const EXPLICIT_NONE_KINDS = Object.freeze(['labeling', 'embedding']);
+const EXPLICIT_NONE_KINDS = Object.freeze(['labeling', 'labelings', 'embedding']);
 
 /** The part of an embedding's `automatic`: the option whose embedding's other dimension its null reads. */
 const EMBEDDING_AUTOMATIC_PARTS = Object.freeze(['otherDimensionOf']);
@@ -292,7 +299,7 @@ const ESSENTIALS = 'essentials';
 
 function requireText(value, what) {
   if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) {
-    throw new TypeError(`${what} must be exact non-empty text`);
+    throw new ContractError('exact-text', `${what} must be exact non-empty text`);
   }
   return value;
 }
@@ -328,115 +335,120 @@ function cloneValue(value) {
 }
 
 function validateEntry(entry, groupIds, keys) {
-  if (!isObjectRecord(entry)) throw new TypeError('An option entry must be an object');
+  if (!isObjectRecord(entry)) throw new ContractError('option-record', 'An option entry must be an object');
   const key = requireText(entry.key, 'Option key');
-  if (keys.has(key)) throw new Error(`Option "${key}" is declared twice`);
+  if (keys.has(key)) throw new ContractError('option-twice', `Option "${key}" is declared twice`);
   keys.add(key);
-  if (!OPTION_KINDS.includes(entry.kind)) throw new RangeError(`Option "${key}" has unknown kind ${entry.kind}`);
+  if (!OPTION_KINDS.includes(entry.kind)) throw new ContractError('option-kind', `Option "${key}" has unknown kind ${entry.kind}`);
   requireText(entry.label, `Option "${key}" label`);
-  if (!isSentenceCase(entry.label)) throw new TypeError(`Option "${key}" label "${entry.label}" must be sentence case`);
+  if (!isSentenceCase(entry.label)) throw new ContractError('option-label-case', `Option "${key}" label "${entry.label}" must be sentence case`);
   requireText(entry.tip, `Option "${key}" tip`);
   if (entry.group !== ESSENTIALS && !groupIds.has(entry.group)) {
-    throw new RangeError(`Option "${key}" names unknown group ${entry.group}`);
+    throw new ContractError('option-group', `Option "${key}" names unknown group ${entry.group}`);
   }
-  if (!Object.hasOwn(entry, 'default')) throw new TypeError(`Option "${key}" needs a default`);
+  if (!Object.hasOwn(entry, 'default')) throw new ContractError('option-default', `Option "${key}" needs a default`);
   if (['select', 'segmented', 'flags'].includes(entry.kind)) {
     if (!Array.isArray(entry.choices) && typeof entry.choices !== 'function') {
-      throw new TypeError(`Option "${key}" needs its choices`);
+      throw new ContractError('option-choices', `Option "${key}" needs its choices`);
     }
     if (Array.isArray(entry.choices)) {
       for (const choice of entry.choices) {
         if (!isObjectRecord(choice) || typeof choice.value !== 'string') {
-          throw new TypeError(`Option "${key}" choices are { value: string, label }`);
+          throw new ContractError('option-choice-shape', `Option "${key}" choices are { value: string, label }`);
         }
         requireText(choice.label, `Option "${key}" choice label`);
         requireAliases(choice, key);
         if (choice.reads !== undefined && (typeof choice.reads !== 'string' || choice.reads.length === 0)) {
-          throw new TypeError(`Option "${key}" choice "${choice.value}" reads names the state domain its meaning follows, or is left out`);
+          throw new ContractError('option-choice-reads', `Option "${key}" choice "${choice.value}" reads names the state domain its meaning follows, or is left out`);
         }
         if (choice.unusable !== undefined && typeof choice.unusable !== 'function') {
-          throw new TypeError(`Option "${key}" choice "${choice.value}" unusable is a function of the context, saying why the data rules it out`);
+          throw new ContractError('option-choice-unusable', `Option "${key}" choice "${choice.value}" unusable is a function of the context, saying why the data rules it out`);
         }
       }
     }
   }
   if (entry.pages !== undefined && (entry.pages !== true || entry.kind !== 'select')) {
-    throw new TypeError(`Option "${key}" pages is true on a select, or left out`);
+    throw new ContractError('option-pages', `Option "${key}" pages is true on a select, or left out`);
   }
   if (entry.names !== undefined && (!OPTION_ARRAY_SLOTS.includes(entry.names) || entry.kind !== 'select')) {
-    throw new TypeError(`Option "${key}" names the slot of the array its value is the key of (${OPTION_ARRAY_SLOTS.join(', ')}) on a select, or is left out`);
+    throw new ContractError('option-array-slot', `Option "${key}" names the slot of the array its value is the key of (${OPTION_ARRAY_SLOTS.join(', ')}) on a select, or is left out`);
   }
   if (entry.source !== undefined && (!OPTION_SOURCES.includes(entry.source) || entry.source === 'open'
     || !(SOURCED_KINDS.includes(entry.kind) || (['select', 'flags'].includes(entry.kind) && (entry.kind === 'flags' || entry.names !== undefined))))) {
-    throw new TypeError(`Option "${key}" source is 'reference' on an option of another dataset (a ${SOURCED_KINDS.join(', ')}, a select that names an array, or flags), or is left out for the open dataset's`);
+    throw new ContractError('option-source', `Option "${key}" source is 'reference' on an option of another dataset (a ${SOURCED_KINDS.join(', ')}, a select that names an array, or flags), or is left out for the open dataset's`);
   }
   if (entry.categoryOf !== undefined && (typeof entry.categoryOf !== 'string' || entry.kind !== 'select')) {
-    throw new TypeError(`Option "${key}" categoryOf is the key of the option that names its field, on a select, or is left out`);
+    throw new ContractError('option-category-of', `Option "${key}" categoryOf is the key of the option that names its field, on a select, or is left out`);
   }
   for (const name of ['when', 'check']) {
     if (entry[name] !== undefined && typeof entry[name] !== 'function') {
-      throw new TypeError(`Option "${key}" ${name} must be a function`);
+      throw new ContractError('option-function', `Option "${key}" ${name} must be a function`);
     }
   }
   if (entry.kind === 'number' || entry.kind === 'numbers') {
     for (const bound of ['min', 'max', 'above']) {
       if (entry[bound] !== undefined && !Number.isFinite(entry[bound])) {
-        throw new TypeError(`Option "${key}" ${bound} must be finite`);
+        throw new ContractError('option-bound-finite', `Option "${key}" ${bound} must be finite`);
       }
     }
   }
   if (entry.kind === 'number' && entry.values !== undefined && (!Array.isArray(entry.values) || entry.values.length === 0 ||
     entry.values.some(value => !Number.isFinite(value)) || new Set(entry.values).size !== entry.values.length)) {
-    throw new TypeError(`Option "${key}" values are the distinct numbers it may be`);
+    throw new ContractError('option-values', `Option "${key}" values are the distinct numbers it may be`);
   }
   if (entry.preset !== undefined && (entry.kind !== 'numbers' || !isObjectRecord(entry.preset) || Object.keys(entry.preset).length !== 2
     || !isSentenceCase(entry.preset.label) || refuseNumbers(entry, entry.preset.value) !== null)) {
-    throw new TypeError(`Option "${key}" preset is { label, value } on a numbers option: a sentence-case label and a list it takes, or left out`);
+    throw new ContractError('option-preset', `Option "${key}" preset is { label, value } on a numbers option: a sentence-case label and a list it takes, or left out`);
   }
   if (entry.nullable !== undefined && (entry.nullable !== true || !['number', 'numbers', 'text'].includes(entry.kind))) {
-    throw new TypeError(`Option "${key}" nullable is true on a number, a numbers or a text, or left out`);
+    throw new ContractError('option-nullable', `Option "${key}" nullable is true on a number, a numbers or a text, or left out`);
   }
   if (entry.single !== undefined && (entry.single !== true || entry.kind !== 'gene-sets')) {
-    throw new TypeError(`Option "${key}" single is true on a gene-sets option of one set, or left out`);
+    throw new ContractError('option-single', `Option "${key}" single is true on a gene-sets option of one set, or left out`);
   }
   if (entry.kind === 'gene-sets' && (entry.single === true ? entry.default !== null && refuseValue(entry, entry.default) !== null : !Array.isArray(entry.default))) {
-    throw new TypeError(`Option "${key}" has a default of its kind: ${entry.single === true ? 'one set { name, genes }, or null' : 'a list of sets'}`);
+    throw new ContractError('option-gene-sets-default', `Option "${key}" has a default of its kind: ${entry.single === true ? 'one set { name, genes }, or null' : 'a list of sets'}`);
   }
   if (entry.required !== undefined && (entry.required !== true || !Object.hasOwn(REQUIRABLE_KINDS, entry.kind) || entry.default !== null || (entry.kind === 'gene-sets' && entry.single !== true))) {
-    throw new TypeError(`Option "${key}" required is true on a ${Object.keys(REQUIRABLE_KINDS).join(' or ')} whose default is null (nothing chosen yet), or left out`);
+    throw new ContractError('option-required', `Option "${key}" required is true on a ${Object.keys(REQUIRABLE_KINDS).join(' or ')} whose default is null (nothing chosen yet), or left out`);
   }
   if (entry.kind === 'labeling') {
     // A labeling a person must name has no Automatic; every other says what its null reads.
     if (entry.required === true ? entry.automatic !== undefined : !LABELING_AUTOMATIC.includes(entry.automatic)) {
-      throw new TypeError(`Option "${key}" automatic says what a labeling left to Automatic is (${LABELING_AUTOMATIC.join(' or ')}), on a labeling a person need not name: a required one has none`);
+      throw new ContractError('option-automatic-labeling', `Option "${key}" automatic says what a labeling left to Automatic is (${LABELING_AUTOMATIC.join(' or ')}), on a labeling a person need not name: a required one has none`);
+    }
+  } else if (entry.kind === 'labelings') {
+    // Null reads one labeling found by its name; none read is its explicit none.
+    if (!LABELING_AUTOMATIC.includes(entry.automatic) || entry.automatic === 'none') {
+      throw new ContractError('option-automatic-labelings', `Option "${key}" automatic says which one labeling several labelings left to Automatic are (${LABELING_AUTOMATIC.filter(each => each !== 'none').join(' or ')}): none read is its explicitNone`);
     }
   } else if (entry.kind === 'gene-sets') {
     // What null reads: a set of genes, on an option of one set that holds it by default.
     if (entry.automatic !== undefined && (entry.single !== true || entry.default !== null || !isGeneSet(entry.automatic) || entry.automatic.genes.length === 0)) {
-      throw new TypeError(`Option "${key}" automatic is the gene set { name, genes } its null reads, on an option of one set whose default is null`);
+      throw new ContractError('option-automatic-gene-set', `Option "${key}" automatic is the gene set { name, genes } its null reads, on an option of one set whose default is null`);
     }
   } else if (entry.kind === 'expression') {
     if (entry.automatic !== undefined && !MATRIX_AUTOMATIC.includes(entry.automatic)) {
-      throw new TypeError(`Option "${key}" automatic says what a matrix left to Automatic is (${MATRIX_AUTOMATIC.join(' or ')}), or is left out for the counts`);
+      throw new ContractError('option-automatic-matrix', `Option "${key}" automatic says what a matrix left to Automatic is (${MATRIX_AUTOMATIC.join(' or ')}), or is left out for the counts`);
     }
   } else if (entry.kind === 'embedding') {
     // The other option is checked once every option is known (`defineOptions`).
     const automatic = entry.automatic;
     if (automatic !== undefined && (!isObjectRecord(automatic) || Object.keys(automatic).some(part => !EMBEDDING_AUTOMATIC_PARTS.includes(part))
       || typeof automatic.otherDimensionOf !== 'string' || automatic.otherDimensionOf === key)) {
-      throw new TypeError(`Option "${key}" automatic is { otherDimensionOf: '<another embedding option>' }, the layout of the other dimension of the embedding that option reads, or is left out for the one the view in focus shows`);
+      throw new ContractError('option-automatic-other-dimension', `Option "${key}" automatic is { otherDimensionOf: '<another embedding option>' }, the layout of the other dimension of the embedding that option reads, or is left out for the one the view in focus shows`);
     }
   } else if (entry.automatic !== undefined) {
-    throw new TypeError(`Option "${key}" automatic says what a labeling, an embedding or a matrix left to Automatic is, on those only`);
+    throw new ContractError('option-automatic-kind', `Option "${key}" automatic says what a labeling, an embedding or a matrix left to Automatic is, on those only (several labelings as a labeling)`);
   }
   if (entry.explicitNone !== undefined) {
     const none = entry.explicitNone;
     if (!EXPLICIT_NONE_KINDS.includes(entry.kind) || !isObjectRecord(none) || Object.keys(none).some(part => !EXPLICIT_NONE_PARTS.includes(part))
       || !isSentenceCase(none.label) || typeof none.means !== 'string' || none.means === '' || none.means.trim() !== none.means) {
-      throw new TypeError(`Option "${key}" explicitNone is { label, means } on a ${EXPLICIT_NONE_KINDS.join(' or ')}: the sentence-case words of its choice of nothing, and what that means`);
+      throw new ContractError('option-explicit-none', `Option "${key}" explicitNone is { label, means } on a ${EXPLICIT_NONE_KINDS.join(' or ')}: the sentence-case words of its choice of nothing, and what that means`);
     }
     // Two values for one meaning would be two recipes of one result.
-    if (entry.automatic === 'none') throw new TypeError(`Option "${key}" explicitNone says no field, which its null left to Automatic reads already`);
+    if (entry.automatic === 'none') throw new ContractError('option-explicit-none-automatic', `Option "${key}" explicitNone says no field, which its null left to Automatic reads already`);
   }
 }
 
@@ -463,7 +475,7 @@ function requireAliases(choice, key) {
   if (choice.aliases === undefined) return;
   if (!Array.isArray(choice.aliases) || choice.aliases.some(alias => typeof alias !== 'string' || alias.length === 0 || alias === choice.value) ||
     new Set(choice.aliases).size !== choice.aliases.length) {
-    throw new TypeError(`Option "${key}" choice "${choice.value}" aliases are distinct names other than its value`);
+    throw new ContractError('option-choice-aliases', `Option "${key}" choice "${choice.value}" aliases are distinct names other than its value`);
   }
 }
 
@@ -699,6 +711,18 @@ function refuseValue(entry, value, record, outer, draft = false) {
       if (reason !== null) return `${label}: ${reason}`;
       break;
     }
+    case 'labelings': {
+      if (value === null) break;
+      if (value === false && entry.explicitNone !== undefined) break;
+      if (!Array.isArray(value) || value.length === 0 || value.some(item => typeof item !== 'string' || item.length === 0) || new Set(value).size !== value.length) {
+        return `${label} must be ${optionValuesWords(entry, { none: 'null' })}`;
+      }
+      for (const item of value) {
+        const reason = context?.labelingRefusal?.(item) ?? null;
+        if (reason !== null) return `${label}: ${reason}`;
+      }
+      break;
+    }
     case 'dataset': {
       if (value === null) break;
       if (!isName(value) || value.trim() !== value) return `${label} must be a dataset by its name: a sample, a dataset of My datasets, or a link`;
@@ -775,31 +799,31 @@ function refuseValue(entry, value, record, outer, draft = false) {
  * @param {object[]} spec.options - The entries, in form order.
  */
 export function defineOptions(spec) {
-  if (!isObjectRecord(spec)) throw new TypeError('An options schema spec must be an object');
+  if (!isObjectRecord(spec)) throw new ContractError('schema-record', 'An options schema spec must be an object');
   const id = requireText(spec.id, 'Options schema id');
   if (!Array.isArray(spec.groups) || !Array.isArray(spec.options)) {
-    throw new TypeError(`Options schema "${id}" needs groups and options arrays`);
+    throw new ContractError('schema-parts', `Options schema "${id}" needs groups and options arrays`);
   }
   const groupIds = new Set();
   const groups = spec.groups.map(group => {
-    if (!isObjectRecord(group)) throw new TypeError('An option group must be an object');
+    if (!isObjectRecord(group)) throw new ContractError('group-record', 'An option group must be an object');
     const groupId = requireText(group.id, 'Option group id');
-    if (groupId === ESSENTIALS || groupIds.has(groupId)) throw new Error(`Option group "${groupId}" is reserved or duplicated`);
+    if (groupId === ESSENTIALS || groupIds.has(groupId)) throw new ContractError('group-id', `Option group "${groupId}" is reserved or duplicated`);
     groupIds.add(groupId);
     requireText(group.title, `Option group "${groupId}" title`);
-    if (!isSentenceCase(group.title)) throw new TypeError(`Option group title "${group.title}" must be sentence case`);
-    if (group.flat !== undefined && group.flat !== true) throw new TypeError(`Option group "${groupId}" flat is true, or left out`);
+    if (!isSentenceCase(group.title)) throw new ContractError('group-title-case', `Option group title "${group.title}" must be sentence case`);
+    if (group.flat !== undefined && group.flat !== true) throw new ContractError('group-flat', `Option group "${groupId}" flat is true, or left out`);
     return Object.freeze({ id: groupId, title: group.title, tip: group.tip ?? null, flat: group.flat === true });
   });
   const keys = new Set();
   for (const entry of spec.options) validateEntry(entry, groupIds, keys);
   for (const entry of spec.options) {
     if (entry.categoryOf !== undefined && !keys.has(entry.categoryOf)) {
-      throw new RangeError(`Option "${entry.key}" is a category of "${entry.categoryOf}", which options "${id}" do not have`);
+      throw new ContractError('option-category-of-missing', `Option "${entry.key}" is a category of "${entry.categoryOf}", which options "${id}" do not have`);
     }
     const of = entry.kind === 'embedding' ? entry.automatic?.otherDimensionOf : undefined;
     if (of !== undefined && spec.options.find(other => other.key === of)?.kind !== 'embedding') {
-      throw new RangeError(`Option "${entry.key}" reads the other dimension of the embedding "${of}" reads, which is no embedding option of "${id}"`);
+      throw new ContractError('option-other-dimension-missing', `Option "${entry.key}" reads the other dimension of the embedding "${of}" reads, which is no embedding option of "${id}"`);
     }
   }
   const entries = spec.options.map(entry => Object.freeze({ ...entry }));
@@ -945,7 +969,7 @@ export function defineOptions(spec) {
       const entry = schema.entry(key);
       if (typeof entry.defaultText === 'string') return entry.defaultText;
       if (typeof entry.default === 'function') {
-        throw new TypeError(`Option "${key}" has a data-dependent default and needs defaultText`);
+        throw new ContractError('option-default-text', `Option "${key}" has a data-dependent default and needs defaultText`);
       }
       return describeValue(entry, entry.default);
     },
@@ -1110,6 +1134,9 @@ export function describeValue(entry, value) {
       if (value !== null) return String(value);
       if (entry.required === true) return 'Not chosen';
       return entry.automatic === 'none' ? 'None' : 'Automatic';
+    case 'labelings':
+      if (value === false && entry.explicitNone !== undefined) return entry.explicitNone.label;
+      return value === null ? 'Automatic' : value.join(', ');
     default:
       return value === null ? 'None' : String(value);
   }
@@ -1163,6 +1190,11 @@ export function optionValuesWords(entry, { code = text => text, none = 'nothing'
       `A categorical ${code('obs')} key`,
       ...(entry.explicitNone === undefined ? [] : [explicitNoneValueWords(entry.explicitNone, code)]),
       ...(entry.required === true ? [] : [none]),
+    ]);
+    case 'labelings': return orList([
+      `A list of distinct categorical keys of ${code('obs')}`,
+      ...(entry.explicitNone === undefined ? [] : [explicitNoneValueWords(entry.explicitNone, code)]),
+      none,
     ]);
     case 'genes': return `A boolean ${code('var')} key of the genes read, or ${none}`;
     case 'result': return `A computed result as ${code('slot/key')}, or ${none}`;

@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -15,111 +16,27 @@ import { expectNoSplitClicks, forgetSplitClicks, watchSplitClicks } from './spli
 import { annotateMacWindowTransitions, annotateNonFinitePointerEvents, watchNonFinitePointerEvents } from './non-finite-pointer-events.mjs';
 import { nameWhatPagesSaid, watchWhatPagesSay } from './what-pages-said.mjs';
 import { addInitScriptOnce } from './init-scripts.mjs';
+import { webkitEnvironment } from './run-results.mjs';
+import { closeContextWithApplicationRetirement, holdPagesToRetirement, retireContextApplications } from './retirement.mjs';
 
-export async function retirePageApplication(page) {
-  if (page.isClosed()) return;
+export {
+  closeContextWithApplicationRetirement,
+  closePageAsCrash,
+  closePageWithApplicationRetirement,
+  newContextWithoutJavaScript,
+  retireContextApplications,
+  retirePageApplication,
+} from './retirement.mjs';
 
-  await page.evaluate(async () => {
-    const viewer = window._cellucidViewer ?? null;
-    const dispose = window._cellucidDispose;
+/**
+ * What the running test left unretired: each page it opened itself
+ * (`context.newPage`, `browser.newPage`) that closed before its application
+ * was retired, and each context it opened (`browser.newContext`) that it
+ * left open. A test that passed fails on it (`deviceForNewContexts`).
+ * @type {string[]}
+ */
+const leftUnretired = [];
 
-    // A document that stopped before viewer construction owns no application
-    // runtime. Once the viewer exists, however, the stable application
-    // disposer is mandatory: force-closing a Playwright page does not dispatch
-    // pagehide in Chromium, Firefox, or WebKit.
-    if (dispose === undefined && viewer === null) return;
-    if (typeof dispose !== 'function') {
-      throw new Error(
-        'A constructed Cellucid viewer has no application teardown owner.',
-      );
-    }
-
-    const firstTask = dispose();
-    const secondTask = dispose();
-    if (
-      firstTask === null ||
-      typeof firstTask !== 'object' ||
-      typeof firstTask.then !== 'function' ||
-      secondTask !== firstTask
-    ) {
-      throw new Error(
-        'Cellucid application teardown must publish one stable Promise.',
-      );
-    }
-    await firstTask;
-
-    if (viewer !== null) {
-      if (
-        typeof viewer.isDisposed !== 'function' ||
-        typeof viewer.isDisposalSettled !== 'function' ||
-        viewer.isDisposed() !== true ||
-        viewer.isDisposalSettled() !== true
-      ) {
-        throw new Error(
-          'Cellucid application teardown did not settle viewer disposal.',
-        );
-      }
-    }
-  });
-}
-
-export async function retireContextApplications(context) {
-  const outcomes = await Promise.allSettled(
-    context.pages().map(page => retirePageApplication(page)),
-  );
-  const failures = outcomes
-    .filter(outcome => outcome.status === 'rejected')
-    .map(outcome => outcome.reason);
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      'One or more browser applications could not be retired.',
-    );
-  }
-}
-
-export async function closePageWithApplicationRetirement(page) {
-  const failures = [];
-  try {
-    await retirePageApplication(page);
-  } catch (error) {
-    failures.push(error);
-  }
-  try {
-    await page.close();
-  } catch (error) {
-    failures.push(error);
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      'Application retirement and page closure both failed.',
-    );
-  }
-}
-
-export async function closeContextWithApplicationRetirement(context) {
-  const failures = [];
-  try {
-    await retireContextApplications(context);
-  } catch (error) {
-    failures.push(error);
-  }
-  try {
-    await context.close();
-  } catch (error) {
-    failures.push(error);
-  }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      'Application retirement and browser-context closure both failed.',
-    );
-  }
-}
 
 /** Contexts watched already (`watchContextsLostAtCreation`). */
 const contextsWatchedForLoss = new WeakSet();
@@ -249,7 +166,11 @@ export const test = playwrightTest.extend({
    * UnknownError, in the page and in workers, and IndexedDB fails with them,
    * as in a Safari private window), so there the context is a persistent
    * one in the test's own output folder, where Safari's sync access handles
-   * in workers work as in Safari itself.
+   * in workers work as in Safari itself. `'disk'` asks for files on this
+   * computer's disk, for a test whose page keeps more than a test context
+   * holds: Chromium's keeps them in memory, at most 2 GB of one file, so
+   * there the context is a persistent one too, its profile removed after the
+   * test.
    */
   persistentStorage: [false, { option: true }],
   /**
@@ -267,9 +188,13 @@ export const test = playwrightTest.extend({
     const newContext = browser.newContext;
     // The contexts the spec opens itself, whose pages' words a failure names too.
     const opened = [];
+    const closed = new WeakSet();
+    leftUnretired.length = 0;
     browser.newContext = async function newContextOnDevice({ device: own, ...options } = {}) {
       const context = await newContext.call(this, options);
       opened.push(context);
+      context.once('close', () => closed.add(context));
+      holdPagesToRetirement(context, leftUnretired);
       await guardFirefoxAriaReflection(context, browserName);
       await installDevice(context, own ?? device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
@@ -306,9 +231,20 @@ export const test = playwrightTest.extend({
       for (const context of opened) await nameWhatPagesSaid(context, testInfo);
     }
     if (splitClicks !== null) throw splitClicks;
+    // A context the spec opened and left open is retired and closed here; a test that passed fails on it, and on a
+    // page it closed with its application running.
+    const left = opened.filter(context => !closed.has(context));
+    for (const context of left) {
+      leftUnretired.push(`a context it opened (${context.pages().map(page => page.url()).join(', ') || 'no page'}) left open`);
+      await closeContextWithApplicationRetirement(context).catch(() => {});
+    }
+    if (leftUnretired.length > 0 && testInfo.status === testInfo.expectedStatus) {
+      throw new Error(`The test ended with ${leftUnretired.join('; ')}: close each through closePageWithApplicationRetirement or closeContextWithApplicationRetirement.`);
+    }
   }, { auto: true }],
-  context: async ({ context, browserName, persistentStorage, device, playwright }, use, testInfo) => {
-    if (!persistentStorage || browserName !== 'webkit') {
+  context: async ({ context, browserName, persistentStorage, device, launchOptions, playwright }, use, testInfo) => {
+    const onDisk = browserName === 'webkit' ? persistentStorage !== false : browserName === 'chromium' && persistentStorage === 'disk';
+    if (!onDisk) {
       await guardFirefoxAriaReflection(context, browserName);
       await installDevice(context, device);
       await ignoreEmulatedFileChooserCancel(context, browserName);
@@ -319,22 +255,27 @@ export const test = playwrightTest.extend({
       await watchContextsLostAtCreation(context);
       await watchNonFinitePointerEvents(context);
       await watchWhatPagesSay(context);
+      holdPagesToRetirement(context, leftUnretired);
       await use(context);
       await expectNoOutsideRequests();
+      // A page the test opened in it, the `page` fixture's or another, is retired before Playwright closes it.
+      await retireContextApplications(context);
       return;
     }
-    const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless, locale } = testInfo.project.use;
+    const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless, locale, serviceWorkers } = testInfo.project.use;
     // The profile folder is named by the test's id, not its title: WebKit on
     // Linux refuses a non-ASCII argument ("Cannot parse arguments: Invalid
     // byte sequence in conversion input"), and a title such as "Folder…"
     // puts one in the test's output folder.
-    const profile = path.join(testInfo.project.outputDir, 'webkit-storage', `${testInfo.testId}-${testInfo.repeatEachIndex}-${testInfo.retry}`);
-    const persistent = await playwright.webkit.launchPersistentContext(profile, {
+    const profile = path.join(testInfo.project.outputDir, `${browserName}-storage`, `${testInfo.testId}-${testInfo.repeatEachIndex}-${testInfo.retry}`);
+    const persistent = await playwright[browserName].launchPersistentContext(profile, {
       viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, baseURL, headless: headless ?? true, locale,
+      ...(browserName === 'webkit' ? { env: webkitEnvironment() } : { ...launchOptions, serviceWorkers }),
     });
     // WebKit keeps a persistent context's origin storage outside its
-    // profile folder, so one test's kept stores would be found by the next:
-    // every test starts and ends with the origin's storage empty.
+    // profile folder, in the run's scratch folder (`webkitEnvironment`) that
+    // every test of the run shares, so one test's kept stores would be found
+    // by the next: every test starts and ends with the origin's storage empty.
     try {
       await clearOriginStorage(persistent, baseURL);
       await installDevice(persistent, device);
@@ -346,11 +287,14 @@ export const test = playwrightTest.extend({
       await watchNonFinitePointerEvents(persistent);
       await watchWhatPagesSay(persistent);
       throttleCpu(persistent, browserName);
+      holdPagesToRetirement(persistent, leftUnretired);
       await use(persistent);
       await expectNoOutsideRequests();
+      await retireContextApplications(persistent);
     } finally {
       await clearOriginStorage(persistent, baseURL).catch(() => {});
       await persistent.close();
+      if (browserName === 'chromium') await rm(profile, { recursive: true, force: true });
     }
   },
   // Override the lazy page fixture instead of installing an auto context

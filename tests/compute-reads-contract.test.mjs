@@ -85,6 +85,9 @@ import { configureDecodePool, decodePoolStats } from '../assets/js/formats/io/de
 import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
 import { dense, mapping, minimalAnnData, openReader, sparse } from './helpers/anndata-store.mjs';
 import { pickedFolder } from './helpers/mounted-twins.mjs';
+import { adoptRangeCachePort } from '../assets/js/formats/io/range-cache.js';
+import { createByteRangeCache } from '../assets/js/data/byte-range-cache.js';
+import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
 import { createNodeDecodeWorker } from './helpers/node-decode-worker.mjs';
 import { EXPECTED, bitsOf, openFixture, readerOf, scopeOf, target, unpacked } from './helpers/compute-reads.mjs';
 import { blockMajors, cutOf, passMatrixOf, streamReader, wireOf } from './helpers/matrix-pass.mjs';
@@ -187,7 +190,7 @@ test('a fill the page no longer waits for stops, and what it held is counted no 
   await until(() => Object.keys(memoryReport().workingSet).every(part => !part.startsWith('compute read')), 'the stopped fill to let go of what it held');
 });
 
-test('a fill of a small column counts what it holds: its rows and mask, the column read, the pieces under way; never whole slabs', async t => {
+test('a fill of a small column counts what it holds: its rows and mask, the column read, the pieces under way; never whole slabs; a share no more than every cell', async t => {
   const counted = () => Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute read'));
   /** What a fill counts while it waits for credit for its first piece (none is granted), with the scope's rows it holds. */
   const heldBy = async ({ request, cancel }, method, key, { type, length, row = 1, ...options }) => {
@@ -211,10 +214,13 @@ test('a fill of a small column counts what it holds: its rows and mask, the colu
   for (const [file, rows, named] of [['own-order.h5ad', 0, 0], ['priority.zarr.zip', 12 * n, 4 * n]]) {
     const fixture = await openFixture(t, file);
     // What a price says of a fill of its size holds each (`fillPartsMost`).
-    const most = ({ cells = n, every = true, columns = 1, rowBytes, as = 'values' }) => fillHeldBytes(fillPartsMost({ cells, every, storedRows: n, columns, rowBytes, numbers: as !== 'codes', mask: as === 'values' }));
+    const most = ({ cells = n, columns = 1, rowBytes, as = 'values' }) => fillHeldBytes(fillPartsMost({ cells, storedRows: n, columns, rowBytes, numbers: as !== 'codes', mask: as === 'values' }));
+    /** What a fill of every cell holds, by column. */
+    const everyCell = {};
     const obs = async (key, as, type, bytes, want) => {
       const held = await heldBy(fixture, 'fillObsValues', key, { as, type, length: n });
       assert.equal(held, want, `${file}: ${key}`);
+      everyCell[key] = held;
       assert.ok(held <= most({ rowBytes: bytes, as }), `${file}: ${key} within what a price says`);
     };
     await obs('score', 'values', 'f32', 4, rows + 4 * n + (4 * n + named));
@@ -223,13 +229,16 @@ test('a fill of a small column counts what it holds: its rows and mask, the colu
     const latent = await heldBy(fixture, 'fillObsmRows', 'X_pca', { columns: [1, 4], type: 'f32', length: 3 * n, row: 3 });
     assert.equal(latent, rows + 3 * 8 * n + (3 * 4 * n + named), `${file}: X_pca`);
     assert.ok(latent <= most({ columns: 3, rowBytes: 12, as: 'numbers' }), `${file}: X_pca within what a price says`);
-    // A share of the cells is gathered from among the others.
+    // A share of the cells is read at its rows among the others: it holds no more than every cell, and is priced no
+    // higher.
     const scope = await scopeOf(fixture, 'share');
     const share = fixture.expected.scopes.share.length;
     for (const [column, as, type, bytes] of [['score', 'values', 'f32', 4], ['n_genes', 'values', 'f64', 8], ['cluster', 'codes', 'i32', 4]]) {
-      const bound = most({ cells: share, every: false, rowBytes: bytes, as });
+      const bound = most({ cells: share, rowBytes: bytes, as });
       const held = await heldBy(fixture, 'fillObsValues', column, { scope, as, type, length: share });
       assert.ok(held > 0 && held <= bound, `${file}, a share of ${share} cells: ${column} holds ${held} bytes, a fill of its size at most ${bound}`);
+      assert.ok(held <= everyCell[column], `${file}, a share of ${share} cells: ${column} holds ${held} bytes, every cell ${everyCell[column]}`);
+      assert.ok(bound <= most({ rowBytes: bytes, as }), `${file}, a share of ${share} cells: ${column} is priced at ${bound} bytes, every cell at ${most({ rowBytes: bytes, as })}`);
     }
   }
 });
@@ -571,6 +580,46 @@ test('a pass over a file of this machine prices the next pass of its matrix from
   const uniform = Math.ceil(matrix.indices.length * busiest.length / majors.genes);
   assert.ok(exact > uniform, `the busiest genes hold more than their share (${exact} > ${uniform})`);
   assert.equal((await matrixPassFacts(reader, 'X', { genes: busiest })).entries, exact, 'the selection\'s entries as the last traversal counted them');
+});
+
+test('a traversal the page\'s memory answered most of prices no fetching pass: the last one that fetched does, until another has', async t => {
+  const prefix = 'https://host.test/graph-csr/';
+  serveFixtureHost(t, { prefix, root: new URL('./fixtures/graph-csr/', import.meta.url) });
+  const memory = createByteRangeCache({ budgetBytes: 64 << 20 });
+  const { port1, port2 } = new MessageChannel();
+  t.after(memory.connect(port1));
+  adoptRangeCachePort(port2);
+  t.after(() => adoptRangeCachePort(null));
+  const opened = await openDatasetStore({ source: { url: `${prefix}priority.zarr/`, name: 'priority.zarr', version: 'census:1' } }, { decodedChunkCacheBytes: 0 });
+  const reader = new AnnDataReader();
+  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link });
+  t.after(() => reader.close());
+  reader.createActivity = what => new ReadActivity(what);
+  /** One traversal of every gene and cell, and what the next is priced from. */
+  const traversed = async () => {
+    const majors = await matrixPassMajors(reader, 'X', {});
+    const cut = cutOf(majors, 1 << 20);
+    const wire = wireOf(cut, 1, 'relay');
+    const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
+    const { fetchedBytes } = await streamMatrix(reader, 'X', { plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
+    // What it fetched has reached the page.
+    await settle();
+    return { fetchedBytes, readNs: (await matrixPassFacts(reader, 'X', {})).cost.readNs };
+  };
+  memory.clear();
+  const first = await traversed();
+  assert.ok(first.fetchedBytes > 0 && first.readNs?.fetching > 0, `the first fetches: ${JSON.stringify(first)}`);
+  // The page holds the matrix's values, not their genes.
+  memory.clear();
+  await child(opened.root, 'X/data').read();
+  await settle();
+  const mostHeld = await traversed();
+  assert.ok(mostHeld.fetchedBytes > 0 && mostHeld.fetchedBytes < first.fetchedBytes / 2, `the page holds most of it: ${mostHeld.fetchedBytes} of ${first.fetchedBytes} bytes fetched`);
+  assert.deepEqual(mostHeld.readNs, first.readNs, 'it measured no traversal that fetched, nor one that fetched nothing');
+  memory.clear();
+  const again = await traversed();
+  assert.ok(again.fetchedBytes > first.fetchedBytes / 2, 'fetched again');
+  assert.notEqual(again.readNs.fetching, first.readNs.fetching, 'measured again');
 });
 
 test('a row-major file\'s gene index, once its first pass has counted each gene\'s entries, tells a pass the genes that hold one and a selection\'s entries before any traversal: what a traversal then counts', async t => {

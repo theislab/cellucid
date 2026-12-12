@@ -1,7 +1,8 @@
 /**
  * The walk: `lookAt` holds a state of a piece of the interface to the
  * interface's rule (the piece is on the screen, a one-line part is neither
- * cut off nor wrapped, a select shows its chosen option whole, a row of
+ * cut off nor wrapped, a select shows its chosen option whole, an empty
+ * field its placeholder whole, a row of
  * controls stands on one row, nothing runs out of the box it stands in; a
  * part placed on the viewport, such as the notifications a dialog holds, is
  * not in the box) and,
@@ -110,6 +111,17 @@ export async function lookAt(page, testInfo, name, {
         if ('letterSpacing' in ink) ink.letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
         const room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
         if (ink.measureText(text).width > room + 1) out.push(`cut off: select ${select.getAttribute('aria-label') ?? select.name}: ${text}`);
+      }
+      // What an empty field says it stands for (its placeholder) is one line too, within the field's padding, in its
+      // own font: a field draws it unscrolled, so what does not fit is cut off.
+      for (const field of node.querySelectorAll('input[placeholder], textarea[placeholder]')) {
+        if (!shown(field) || field.value !== '' || field.placeholder === '') continue;
+        const style = getComputedStyle(field, '::placeholder');
+        ink.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        if ('letterSpacing' in ink) ink.letterSpacing = style.letterSpacing === 'normal' ? '0px' : style.letterSpacing;
+        const own = getComputedStyle(field);
+        const room = field.clientWidth - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight);
+        if (ink.measureText(field.placeholder).width > room + 1) out.push(`cut off: placeholder ${field.getAttribute('aria-label') ?? field.name}: ${field.placeholder}`);
       }
       for (const group of rows === '' ? [] : node.querySelectorAll(rows)) {
         if (!shown(group)) continue;

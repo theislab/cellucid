@@ -315,7 +315,7 @@ export const LEIDEN_SEARCH = defineProgram({
 
   // The clustering's phases are Leiden's, at its rates. The others were measured in one thread beside Leiden's
   // `finish` on a cut of Suo and are stated at Leiden's Chromium `finish` rate times their ratio to it (developer
-  // doc 40). A rung runs on one worker, so the transport changes nothing.
+  // doc 40, drawing on the plot). A rung runs on one worker, so the transport changes nothing.
   rates: {
     shared: { sides: 115, rungs: 7000, iterate: LEIDEN.rates.shared.iterate, finish: LEIDEN.rates.shared.finish, judge: 12, report: 2000 },
     handed: { sides: 115, rungs: 7000, iterate: LEIDEN.rates.handed.iterate, finish: LEIDEN.rates.handed.finish, judge: 12, report: 2000 },

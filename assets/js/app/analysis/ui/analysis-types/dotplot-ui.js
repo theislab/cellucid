@@ -26,7 +26,6 @@ import { OperationType } from '../../operations/operations.js';
 import { toCSVCell } from '../../operations/csv-export.js';
 import { categoryDisplayName } from '../../../actions/targets/names.js';
 import { groupSummaryValues, scaleByGene } from '../../operations/group-expression-summary.js';
-import { dendrogramLeafOrder, linkage, pairwiseDistanceRows } from '../../../../numerics/hierarchy.js';
 import { dendrogramOrderFact, dendrogramOrderOf, groupingOfField } from '../../shared/dendrogram-order.js';
 import { createRunTunerFor, runGeneStream, taskGenes } from '../../shared/gene-stream-runner.js';
 import { GeneRoute } from '../../data/gene-route.js';
@@ -36,6 +35,8 @@ import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { escapeHtml } from '../../../utils/dom-utils.js';
 import { PlotRegistry } from '../../shared/plot-registry-utils.js';
 import { createFieldGroups } from './field-groups.js';
+import { ClusteringEngine } from '../../genes-panel/clustering-engine.js';
+import { residencyBudgetBytes } from '../../../../data/memory-budget.js';
 import { missingCategoryCode } from '../../../../data/categorical-storage-contract.js';
 import { dotplotMinimumHeight, dotplotMinimumWidth } from '../../plots/types/dotplot.js';
 import { maskReadFor } from '../../shared/gene-sample-cells.js';
@@ -95,38 +96,46 @@ function geneSummaryOf(summary, k) {
 /** What the result line says orders the groups when their field's dendrogram does not. */
 const CLUSTERED_INSTEAD = 'The groups are clustered by the plotted genes\' means instead.';
 
+/** The groups in their field's order. */
+const fieldOrderOf = count => Array.from({ length: count }, (_, index) => index);
+
 /**
- * The order of the groups for the plot: by the dendrogram, the order its
- * field's dendrogram gives them when it gives one (`dendrogram`,
+ * The order of a summary's groups for the plot: by the dendrogram, the order
+ * its field's dendrogram gives them when it gives one (`dendrogram`,
  * `shared/dendrogram-order.js`), else a clustering of the plotted genes'
- * means.
+ * means: correlation distance between the groups' mean profiles, average
+ * linkage, on the analysis workers by the Genes panel's clustering
+ * (`genes-panel/clustering-engine.js`, its heatmap's arithmetic), never on
+ * this thread, which thousands of groups held for most of a second.
  *
- * @param {'field'|'size'|'dendrogram'} order
- * @param {number[]} sizes - Cells per group
- * @param {Float64Array} means - Gene-major means
- * @param {number} geneCount
+ * @param {{sizes: number[], genes: string[], sum: Float64Array, measured: Uint32Array}} summary
+ * @param {{groupOrder: 'field'|'size'|'dendrogram'}} display
  * @param {import('../../shared/dendrogram-order.js').DendrogramOrder|null} dendrogram
- * @returns {number[]}
+ * @param {AbortSignal|null} [signal] - Stops the clustering's worker tasks
+ * @returns {Promise<number[]>} Each plotted group's index in the summary, in plot order
  */
-function dotplotGroupOrder(order, sizes, means, geneCount, dendrogram) {
+export async function dotplotGroupOrder(summary, { groupOrder }, dendrogram, signal = null) {
+  const { sizes, genes, sum, measured } = summary;
   const groupCount = sizes.length;
-  const identity = Array.from({ length: groupCount }, (_, index) => index);
-  if (order === 'field' || groupCount < 2) return identity;
-  if (order === 'size') return identity.sort((a, b) => sizes[b] - sizes[a] || a - b);
-  if (order !== 'dendrogram') throw new RangeError(`Unknown group order "${order}"`);
+  const identity = fieldOrderOf(groupCount);
+  if (groupOrder === 'field' || groupCount < 2) return identity;
+  if (groupOrder === 'size') return identity.sort((a, b) => sizes[b] - sizes[a] || a - b);
+  if (groupOrder !== 'dendrogram') throw new RangeError(`Unknown group order "${groupOrder}"`);
   if (dendrogram !== null && dendrogram.problem === null) return Array.from(dendrogram.order);
-  // Correlation distance between the groups' mean profiles, average linkage, each update rounded twice: on this
-  // thread, at the cost of plain arithmetic (numerics/hierarchy.js).
-  const profiles = new Float64Array(groupCount * geneCount);
-  for (let group = 0; group < groupCount; group++) {
-    for (let gene = 0; gene < geneCount; gene++) {
-      const value = means[gene * groupCount + group];
-      profiles[group * geneCount + gene] = Number.isFinite(value) ? value : 0;
-    }
-  }
-  const distances = pairwiseDistanceRows(profiles, groupCount, geneCount, 'correlation', 0, groupCount - 1);
-  const { left, right } = linkage([distances], [[0, groupCount - 1]], groupCount, 'average', false);
-  return Array.from(dendrogramLeafOrder(left, right, groupCount));
+  // The means of `groupSummaryValues`, gene-major (a row a gene, a column a group), in one pass: a group none of whose
+  // cells has a value of a gene counts as 0 there.
+  const values = new Float64Array(sum.length);
+  for (let at = 0; at < values.length; at++) values[at] = measured[at] > 0 ? sum[at] / measured[at] : 0;
+  const { colOrder } = await new ClusteringEngine().clusterMatrix({
+    matrix: { values, nRows: genes.length, nCols: groupCount },
+    clusterRows: false,
+    clusterCols: true,
+    distance: 'correlation',
+    linkage: 'average',
+    memoryBudgetBytes: Math.max(1, Math.floor(residencyBudgetBytes('analysis'))),
+    signal
+  });
+  return colOrder;
 }
 
 /**
@@ -153,17 +162,15 @@ function figureOf(result, { width, height }) {
  * @param {Object} summary - `result.summary`
  * @param {Object} display - The options record
  * @param {number} cellSizePx
- * @param {import('../../shared/dendrogram-order.js').DendrogramOrder|null} [dendrogram] - The order the groups'
- *   field's dendrogram gives them (`DotplotUI._dendrogramOrder`), read when they are ordered by one
+ * @param {ReadonlyArray<number>} order - The summary's groups in plot order (`dotplotGroupOrder`)
  */
-export function dotplotPlotData(summary, display, cellSizePx, dendrogram = null) {
+export function dotplotPlotData(summary, display, cellSizePx, order) {
   const { genes, geneSets, groups, sizes, sum, expressing, sumExpressing, measured } = summary;
   const geneCount = genes.length;
   const groupCount = groups.length;
   const values = groupSummaryValues({ sum, expressing, sumExpressing, measured, geneCount, groupCount });
   const source = display.meanOnlyExpressing ? values.meanExpressing : values.mean;
   const color = scaleByGene(source, geneCount, groupCount, display.scale);
-  const order = dotplotGroupOrder(display.groupOrder, sizes, values.mean, geneCount, dendrogram);
   // Each gene's distribution per group, in plot order, as fractions of the
   // group's measured cells per bin.
   const bins = summary.bins;
@@ -321,7 +328,8 @@ export class DotplotUI extends FormBasedAnalysisUI {
     const result = this._lastResult;
     if (!result) return null;
     const dendrogram = await this._dendrogramOrder(result.summary, options, null);
-    return { ...result, dendrogram, data: dotplotPlotData(result.summary, options, this._cellSizePx(result.summary), dendrogram) };
+    const order = await dotplotGroupOrder(result.summary, options, dendrogram);
+    return { ...result, dendrogram, data: dotplotPlotData(result.summary, options, this._cellSizePx(result.summary), order) };
   }
 
   /**
@@ -567,6 +575,7 @@ export class DotplotUI extends FormBasedAnalysisUI {
       unmatched: [...new Set(unmatched)]
     };
     const dendrogram = await this._dendrogramOrder(summary, options, signal);
+    const order = await dotplotGroupOrder(summary, options, dendrogram, signal);
     if (!this._isCurrentAnalysisRequest(requestId)) return null;
     return {
       type: 'dotplot',
@@ -574,7 +583,7 @@ export class DotplotUI extends FormBasedAnalysisUI {
       title: 'Dot plot',
       subtitle: `${formatCountOf(genes.length, 'gene')} by ${options.groupBy}`,
       options: {},
-      data: dotplotPlotData(summary, options, this._cellSizePx(summary), dendrogram),
+      data: dotplotPlotData(summary, options, this._cellSizePx(summary), order),
       summary,
       dendrogram
     };
@@ -679,7 +688,7 @@ export class DotplotUI extends FormBasedAnalysisUI {
 
   /** The long table, unscaled: one row per group and gene (the CSV, the agent's read). */
   _longTable(result) {
-    const data = dotplotPlotData(result.summary, { ...this._requireOptions(), scale: 'none', meanOnlyExpressing: false, groupOrder: 'field' }, 1);
+    const data = dotplotPlotData(result.summary, { ...this._requireOptions(), scale: 'none', meanOnlyExpressing: false }, 1, fieldOrderOf(result.summary.groups.length));
     return PlotRegistry.get('dotplot').exportCSV(data);
   }
 

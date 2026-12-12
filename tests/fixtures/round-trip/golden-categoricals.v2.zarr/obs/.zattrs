@@ -1,0 +1,21 @@
+{
+  "column-order": [
+    "cell_type",
+    "stage",
+    "all_missing",
+    "one_category",
+    "unused_levels",
+    "with_missing",
+    "many",
+    "numeric_labels",
+    "case_unicode",
+    "integer_categories",
+    "merge_into",
+    "rename_me",
+    "onto_existing",
+    "taken"
+  ],
+  "_index": "_index",
+  "encoding-type": "dataframe",
+  "encoding-version": "0.2.0"
+}

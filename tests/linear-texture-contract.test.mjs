@@ -13,6 +13,7 @@ import {
   planLinearTexture,
   writeLinearTextureRows,
 } from '../assets/js/rendering/linear-texture.js';
+import { glslIntFunction } from './helpers/glsl-scalar.mjs';
 import { viewerInNode } from './helpers/viewer-in-node.mjs';
 
 /** The texel of item `index` under `plan`, as `[x, y, layer]`: rows of `width`, `rowsPerLayer` rows a layer. */
@@ -22,24 +23,10 @@ function linearTexelOf(plan, index) {
   return [index - row * plan.width, row - layer * plan.rowsPerLayer, layer];
 }
 
-/** The GLSL `linearTexel`, transcribed with the same integer operations. */
-function glslLinearTexel(index, widthShift, rowsPerLayer) {
-  const row = index >> widthShift;
-  const layer = Math.trunc(row / rowsPerLayer);
-  return [index & ((1 << widthShift) - 1), row - layer * rowsPerLayer, layer];
-}
-
-test('the GLSL addressing is the documented shift, mask and one division', () => {
-  assert.match(LINEAR_TEXEL_GLSL, /int row = index >> shape\.x;/);
-  assert.match(LINEAR_TEXEL_GLSL, /int layer = row \/ shape\.y;/);
-  assert.match(
-    LINEAR_TEXEL_GLSL,
-    /return ivec3\(index & \(\(1 << shape\.x\) - 1\), row - layer \* shape\.y, layer\);/,
-  );
-  // No GLSL keyword used as an identifier (Firefox rejects \`layout\`).
-  const code = LINEAR_TEXEL_GLSL.replace(/\/\/.*$/gm, '');
-  assert.doesNotMatch(code, /\blayout\b/);
-});
+/** The shader's own `linearTexel` of LINEAR_TEXEL_GLSL, run on 32-bit integers as the GPU runs it. */
+const linearTexel = glslIntFunction(LINEAR_TEXEL_GLSL, 'linearTexel');
+/** `linearTexel` of item `index` under `plan`, as the shader is handed the plan (`shape`: its width's log2, its rows a layer). */
+const glslLinearTexel = (index, widthShift, rowsPerLayer) => linearTexel(index, { x: widthShift, y: rowsPerLayer });
 
 test('plans are exactly as wide as one row of items or power-of-two wide, layered only when one layer is full, and never refuse below the layer limit', () => {
   const cases = [

@@ -24,7 +24,7 @@
  * range lie anywhere in it when the file's rows are in another order than
  * the scope's. A modality's graph of a MuData file is stored compressed
  * and read once in its own order instead (`modalities.js` `placedGraph`).
- * Measured: 40_decisions_compute.md.
+ * Measured: developer doc 40, the reader's mounted view.
  *
  * @module data/anndata/views/placed-graph
  */

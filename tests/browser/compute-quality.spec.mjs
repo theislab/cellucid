@@ -60,7 +60,8 @@ import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs'
 import { waitForHistory } from './helpers/state-history.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { answerFolderPicker, copyFolderOut, expectOwnFilesKept, openFolder, removeFolder, saveIntoFolder, writeFolder } from './helpers/private-folder.mjs';
+import { expectOwnFilesKept, openFolder, saveIntoFolder } from './helpers/private-folder.mjs';
+import { answerFolderPicker, copyFolderOut, removeFolder, writeFolder } from './helpers/private-folder-page.mjs';
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 
 const HE = Object.freeze({ id: 'he', name: 'Developing human lung (He)', cells: 71_650, folder: SAMPLES.he, by: 'sample_ID' });

@@ -64,7 +64,7 @@ test('an expanded analysis view settles centred with its resizer corner on the c
     content.addEventListener('transitionrun', event => {
       if (event.target === content) started.push(event.propertyName);
     });
-    openModal(modal);
+    openModal(modal, { opener: null });
     const running = content.getAnimations()
       .filter(animation => animation.transitionProperty === 'transform')
       .map(animation => animation.playState);

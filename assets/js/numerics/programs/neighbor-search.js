@@ -34,11 +34,16 @@
  * them against the rows before them, the reference, instead. Steps 1 to 3 run
  * over the reference alone, as they would on a latent of its rows (so its
  * lists are those bytes), and the order tree keeps its splits. Then each
- * query row on its own follows the splits to the leaf it lies in and walks
- * the reference's lists best first from that leaf's cells, keeping
- * `kappaQuery` nearest while the frontier is within `(1 + epsilon)` times the
- * farthest kept (pynndescent's query, McInnes, BSD-2-Clause; no code of it is
- * used), and returns the first `kQuery`, as reference cells. Its recall is
+ * query row follows the splits to the leaf it lies in, and the queries are
+ * put in the order of their leaves (a counting sort, rows in their own order
+ * within a leaf). Each query on its own walks the reference's lists best
+ * first from its leaf's cells, keeping `kappaQuery` nearest while the
+ * frontier is within `(1 + epsilon)` times the farthest kept (pynndescent's
+ * query, McInnes, BSD-2-Clause; no code of it is used); walked in leaf order,
+ * queries walked one after another read the same reference rows and lists.
+ * The rows are put back in the queries' own order, the first `kQuery` of
+ * each, as reference cells: no byte depends on the order they were walked
+ * in, which is the speed's alone. Its recall is
  * measured on a sample of the query rows against the exact search over the
  * reference (`querySearchParams` is the rule; `neighborProgramFor` says when
  * the exact search of the queries is the cheaper program).
@@ -69,6 +74,8 @@ const TREE_TOP_LEVELS = 6;
 const ORDER_SUBTREES = 2 ** TREE_TOP_LEVELS;
 /** Rows of the lists (or query rows walked) one kernel call of a unit makes (milliseconds of work): a checkpoint follows each call. */
 const CALL_ROWS = 2 ** 7;
+/** Query rows one kernel call finds the leaves of (a descent of the order tree each, milliseconds of work). */
+const LEAF_CALL_ROWS = 2 ** 10;
 /** List entries one kernel call of a reverse pass scans, about: a checkpoint follows each call. */
 const REVERSE_CALL_ENTRIES = 2 ** 23;
 /** Ranges of rows a reverse pass is cut into: each scans every list for the rows of its range. */
@@ -102,10 +109,10 @@ export const EXACT_BELOW_CELLS = 5600;
  * costs the reference's own search (in proportion to its cells) and a little a
  * query, the exact search every pair, so the two cost the same at about one
  * count of queries. It is where they cross in the engine that runs them
- * slowest, rounded down (developer doc 40). One number for every engine, for
+ * slowest, rounded down (developer doc 40, reference mapping). One number for every engine, for
  * the reason `EXACT_BELOW_CELLS` is.
  */
-export const EXACT_BELOW_QUERIES = 37500;
+export const EXACT_BELOW_QUERIES = 33500;
 
 /**
  * The program that searches a latent of `cells` rows, or, with `queries`,
@@ -136,7 +143,7 @@ export function neighborProgramFor(cells, queries = 0) {
  *   `k` passes it. The candidates a round compares a cell with grow as the
  *   square of `join`, so as `kappa` grows they grow in proportion to it, as
  *   the cell's list does, where joining every column would grow them as its
- *   square for a recall far over the bar (developer doc 40).
+ *   square for a recall far over the bar (developer doc 40, the neighbor search).
  * - `trees`: to 2^20 cells, 16 at 24 dimensions and 24 at 50. Above that the
  *   count doubles as the cells do: once for every three doublings of the
  *   cells at 24 dimensions, once for every one at 50.
@@ -163,7 +170,7 @@ export function neighborSearchParams({ cells, dimensions, k }) {
 /**
  * The columns of the reference's lists a walk follows, at the fewest: under
  * them a query's walk misses its neighbours however broad it is (developer
- * doc 40).
+ * doc 40, reference mapping).
  */
 const QUERY_GRAPH_FLOOR = 29;
 
@@ -179,7 +186,7 @@ const QUERY_BREADTH_FLOOR = 24;
  *   at `2k − 1` columns, and never fewer than 29: the lists the walk follows;
  * - `kappaQuery`, the nearest cells a walk keeps: `k`, and never fewer than
  *   24, the fewest that keep the 1st percentile of recall over the bar with a
- *   step to spare at 15 neighbours (developer doc 40);
+ *   step to spare at 15 neighbours (developer doc 40, reference mapping);
  * - `epsilon` 0.1: a walk expands a cell within 1.1 times the farthest kept
  *   distance (pynndescent's default).
  *
@@ -204,10 +211,13 @@ function refuse(words) {
   throw new RangeError(`Program 'neighbor-search': ${words}`);
 }
 
-/** The first query row of query unit `u`, counted from the first query. @param {{queryUnit: number}} S @param {number} u */
+/**
+ * The first query row (or position of the leaf order) of query unit `u`, counted from the first query.
+ * @param {{queryUnit: number}} S @param {number} u
+ */
 const queryRowFirst = (S, u) => u * S.queryUnit;
 
-/** Past the last query row of query unit `u` (`queryRowFirst`). @param {{queries: number, queryUnit: number}} S @param {number} u */
+/** Past the last query row (or position) of query unit `u` (`queryRowFirst`). @param {{queries: number, queryUnit: number}} S @param {number} u */
 const queryRowEnd = (S, u) => Math.min(S.queries, (u + 1) * S.queryUnit);
 
 /** The order tree's splits, recorded where a search has queries to follow them; else the null pointer. */
@@ -410,15 +420,27 @@ export const NEIGHBOR_SEARCH = defineProgram({
     // reference cell lies in the order, which the queries follow; and the queries' rows, as reference cells.
     splits: { type: 'i32', length: S.queries > 0 ? 4 * S.n : 0, role: 'state' },
     inverse: { type: 'i32', length: S.queries > 0 ? S.n : 0, role: 'state' },
+    // The leaf each query lies in (its first position and past its last, -1 for a query in none), the queries in
+    // the order of their leaves, and the position of each in that order.
+    queryLeaves: { type: 'i32', length: 2 * S.queries, role: 'state' },
+    queryOrder: { type: 'i32', length: S.queries, role: 'state' },
+    queryRank: { type: 'i32', length: S.queries, role: 'state' },
+    // The queries' rows as they are walked, in the leaf order.
     walkIndices: { type: 'i32', length: S.queries * S.kq, role: 'state' },
     walkDistances: { type: 'f32', length: S.queries * S.kq, role: 'state' },
-    // The last lists end in the first snapshot (`settle`), so the result is written over the second; a search with
-    // queries hands back the queries' rows, written where they are.
+    // The last lists end in the first snapshot (`settle`), so the result is written over the second, where the forest
+    // was. A search with queries puts the walked rows back in the queries' order there too where they fit (the
+    // forest and the second snapshot are dead before the first query is walked), else in a place of their own.
     ...(S.queries > 0
-      ? {
-        knnIndices: { type: 'i32', length: S.queries * S.kq, role: 'output', row: S.kq, over: 'walkIndices' },
-        knnDistances: { type: 'f32', length: S.queries * S.kq, role: 'output', row: S.kq, over: 'walkDistances' },
-      }
+      ? (S.queries * S.kq <= S.n * S.width
+        ? {
+          knnIndices: { type: 'i32', length: S.queries * S.kq, role: 'output', row: S.kq, over: 'perm' },
+          knnDistances: { type: 'f32', length: S.queries * S.kq, role: 'output', row: S.kq, over: 'leafOf' },
+        }
+        : {
+          knnIndices: { type: 'i32', length: S.queries * S.kq, role: 'output', row: S.kq },
+          knnDistances: { type: 'f32', length: S.queries * S.kq, role: 'output', row: S.kq },
+        })
       : {
         knnIndices: { type: 'i32', length: S.n * S.k, role: 'output', row: S.k, over: 'perm' },
         knnDistances: { type: 'f32', length: S.n * S.k, role: 'output', row: S.k, over: 'leafOf' },
@@ -734,37 +756,113 @@ export const NEIGHBOR_SEARCH = defineProgram({
       },
     },
 
-    // The query rows of a unit, each walked on its own (`neighbors.c` `query_walk`). Answers the finite query rows
-    // and the distances evaluated.
+    // The leaf of the order tree each query row of a unit lies in (`neighbors.c` `query_leaves`). Answers the finite
+    // query rows.
+    queryLeaves: {
+      units: S => S.queryUnits,
+      scratch: ['vector'],
+      sends: (S, b) => b.queryLeaves,
+      weight: (S, a, u) => queryRowEnd(S, u) - queryRowFirst(S, u),
+      writes: (S, a, u, P, into) => into.write('queryLeaves', 2 * queryRowFirst(S, u), 2 * queryRowEnd(S, u)),
+      partial: 1,
+      // `LEAF_CALL_ROWS` query rows a step.
+      run(c, u, a) {
+        const m = a[0];
+        const { n, d, leafSize } = c.S;
+        const to = queryRowEnd(c.S, u);
+        const row = queryRowFirst(c.S, u) + c.step * LEAF_CALL_ROWS;
+        if (row >= to) return undefined;
+        const { at } = c;
+        c.part[0] += c.x.query_leaves(at.latent, d, m, leafSize, at.inverse, at.splits, n + row, n + Math.min(to, row + LEAF_CALL_ROWS), n, at.queryLeaves, at.vector);
+        return row + LEAF_CALL_ROWS < to ? AGAIN : undefined;
+      },
+    },
+
+    // The queries in the order of their leaves, by a counting sort over the leaves' first positions: the queries in
+    // no leaf first, and within a leaf the queries in their own order; and each query's position in it.
+    queryOrder: {
+      units: () => 1,
+      scratch: ['heapI'],
+      sends: (S, b) => b.queryOrder + b.queryRank,
+      writes: (S, a, u, P, into) => {
+        into.write('queryOrder', 0, S.queries);
+        into.write('queryRank', 0, S.queries);
+      },
+      run(c, u, a) {
+        const m = a[0];
+        const { queries } = c.S;
+        const { queryLeaves, queryOrder, queryRank, heapI } = c.v;
+        // heapI[p] counts the queries whose leaf starts at reference position p, then is where the first of them goes.
+        heapI.fill(0, 0, m);
+        let outside = 0;
+        for (let q = 0; q < queries; q++) {
+          const lo = queryLeaves[2 * q];
+          if (lo < 0) outside++;
+          else heapI[lo]++;
+        }
+        for (let p = 0, at = outside; p < m; p++) {
+          const count = heapI[p];
+          heapI[p] = at;
+          at += count;
+        }
+        for (let q = 0, none = 0; q < queries; q++) {
+          const lo = queryLeaves[2 * q];
+          const position = lo < 0 ? none++ : heapI[lo]++;
+          queryOrder[position] = q;
+          queryRank[q] = position;
+        }
+      },
+    },
+
+    // The queries at a unit's positions of the leaf order, each walked on its own (`neighbors.c` `query_walk`), their
+    // rows written at their positions. Answers the distances evaluated.
     query: {
       units: S => S.queryUnits,
-      scratch: ['heapD', 'heapI', 'result', 'rowD', 'rowI', 'stamp', 'vector'],
+      scratch: ['heapD', 'heapI', 'rowD', 'rowI', 'stamp'],
       sends: (S, b) => b.walkIndices + b.walkDistances,
       weight: (S, a, u) => queryRowEnd(S, u) - queryRowFirst(S, u),
       writes: (S, a, u, P, into) => {
         into.write('walkIndices', queryRowFirst(S, u) * S.kq, queryRowEnd(S, u) * S.kq);
         into.write('walkDistances', queryRowFirst(S, u) * S.kq, queryRowEnd(S, u) * S.kq);
       },
-      partial: 2,
-      // `CALL_ROWS` query rows a step.
+      partial: 1,
+      // `CALL_ROWS` queries a step.
       run(c, u, a) {
         const m = a[0];
-        const { n, d, k, kappa, kq, kappaQ, leafSize } = c.S;
+        const { n, d, k, kappa, kq, kappaQ } = c.S;
         const to = queryRowEnd(c.S, u);
-        const row = queryRowFirst(c.S, u) + c.step * CALL_ROWS;
-        if (row >= to) return undefined;
-        // A walk's marks are its query's row: none is held by a position when the unit starts.
+        const position = queryRowFirst(c.S, u) + c.step * CALL_ROWS;
+        if (position >= to) return undefined;
+        // A walk's marks are its query's position: none is held by a reference position when the unit starts.
         if (c.step === 0) c.v.stamp.fill(0, 0, m);
         // The bound on a distance, squared as the distances are, in one float64 product every engine rounds alike.
         const reach = 1 + c.params.epsilon;
         const { at } = c;
-        c.x.query_walk(
-          at.latent, d, m, leafSize, at.pi, at.inverse, at.splits, at.indices0, kappa, k, kq, kappaQ, reach * reach, n + row, n + Math.min(to, row + CALL_ROWS), n,
-          at.walkIndices, at.walkDistances, at.stamp, at.heapD, at.heapI, at.rowD, at.rowI, at.vector, at.result
+        c.part[0] += c.x.query_walk(
+          at.latent, d, at.pi, at.queryOrder, at.queryLeaves, at.indices0, kappa, k, kq, kappaQ, reach * reach, position, Math.min(to, position + CALL_ROWS), n,
+          at.walkIndices, at.walkDistances, at.stamp, at.heapD, at.heapI, at.rowD, at.rowI
         );
-        c.part[0] += c.v.result[0];
-        c.part[1] += c.v.result[1];
-        return row + CALL_ROWS < to ? AGAIN : undefined;
+        return position + CALL_ROWS < to ? AGAIN : undefined;
+      },
+    },
+
+    // The walked rows back in the queries' own order: query queryOrder[p]'s row from position p's.
+    queryPlace: {
+      units: S => S.queryUnits,
+      scratch: [],
+      sends: () => 0,
+      writes: 'scattered',
+      run(c, u) {
+        const { kq } = c.S;
+        const { queryOrder, walkIndices, walkDistances, knnIndices, knnDistances } = c.v;
+        const to = queryRowEnd(c.S, u);
+        for (let p = queryRowFirst(c.S, u); p < to; p++) {
+          const out = queryOrder[p] * kq;
+          for (let e = 0; e < kq; e++) {
+            knnIndices[out + e] = walkIndices[p * kq + e];
+            knnDistances[out + e] = walkDistances[p * kq + e];
+          }
+        }
       },
     },
 
@@ -783,7 +881,7 @@ export const NEIGHBOR_SEARCH = defineProgram({
       run(c, u, a) {
         const m = a[0];
         const { n, d, kq, seed, queries, querySample } = c.S;
-        const { pi, sampleRows, sampleLimit, exactI, exactD, exactCount, walkIndices, walkDistances } = c.v;
+        const { pi, sampleRows, sampleLimit, exactI, exactD, exactCount, queryRank, walkIndices, walkDistances } = c.v;
         if (c.step === 0) c.part.fill(-1);
         const first = u * SAMPLE_UNIT;
         const sampled = Math.min(querySample, first + SAMPLE_UNIT) - first;
@@ -797,7 +895,7 @@ export const NEIGHBOR_SEARCH = defineProgram({
             const row = lo + below(draw(key, first + t), hi - lo);
             sampleRows[t] = n + row;
             // The walk's own last distance bounds the exact one: only rows within it are looked at.
-            const last = row * kq + kq - 1;
+            const last = queryRank[row] * kq + kq - 1;
             sampleLimit[t] = walkIndices[last] >= 0 ? walkDistances[last] : Infinity;
             exactCount[t] = 0;
           }
@@ -811,7 +909,7 @@ export const NEIGHBOR_SEARCH = defineProgram({
         if (from + stretch < m) return AGAIN;
         const wanted = Math.min(kq, m);
         for (let t = 0; t < sampled; t++) {
-          const row = (sampleRows[t] - n) * kq;
+          const row = queryRank[sampleRows[t] - n] * kq;
           // A finite query row has at least one neighbour where the reference has a cell.
           if (walkIndices[row] < 0) continue;
           let hits = 0;
@@ -881,7 +979,10 @@ export const NEIGHBOR_SEARCH = defineProgram({
     }
     if (rounds & 1) yield ['settle', m];
     if (S.queries > 0) {
-      const [queriesFinite, walked] = yield ['query', m];
+      const [queriesFinite] = yield ['queryLeaves', m];
+      yield ['queryOrder', m];
+      const [walked] = yield ['query', m];
+      yield ['queryPlace'];
       const [recallMean, recallP1, recallSampled, distanceRatioMean, distanceRatioMost] = yield ['queryRecall', m];
       return {
         summary: {
@@ -915,17 +1016,22 @@ export const NEIGHBOR_SEARCH = defineProgram({
       { phase: 'orderSub', count: n * d * Math.max(0, depth - TREE_TOP_LEVELS), calls: 1 },
       { phase: 'permute', count: n * d, calls: 1 },
       { phase: 'trees', count: trees * n * d * depth, calls: batches },
-      { phase: 'init', count: trees * n * leafSize * d, calls: batches },
+      // A leaf's cell evaluated is a distance, and its place found in a list of kappa.
+      { phase: 'init', count: trees * n * leafSize * (d + kappa), calls: batches },
       { phase: 'reverse', count: ROUNDS_EXPECTED * REVERSE_RANGES * n * kappa, calls: S.rounds },
       { phase: 'join', count: 8 * n * d * join * Math.sqrt(join), calls: S.rounds },
       // The last round's lists copied into place, both of them.
       { phase: 'settle', count: 2 * n * kappa, calls: 1 },
-      // With queries: a walk evaluates about as many cells as the lists it walks bring (about kappaQ lists of k), and
-      // the sample of query rows is searched exactly over the reference; the reference's own lists are not sampled
-      // nor remapped.
+      // With queries: a query's leaf is a descent of the order tree, a projection a level; a walk evaluates about as
+      // many cells as the lists it walks bring (about kappaQ lists of k); the rows are sorted by leaf and put back;
+      // and the sample of query rows is searched exactly over the reference. The reference's own lists are not
+      // sampled nor remapped.
       ...(S.queries > 0
         ? [
+          { phase: 'queryLeaves', count: S.queries * d * depth, calls: 1 },
+          { phase: 'queryOrder', count: S.queries + n, calls: 1 },
           { phase: 'query', count: S.queries * d * S.kappaQ * k, calls: 1 },
+          { phase: 'queryPlace', count: S.queries * S.kq, calls: 1 },
           { phase: 'queryRecall', count: S.querySample * n * d, calls: 1 },
         ]
         : [
@@ -939,11 +1045,11 @@ export const NEIGHBOR_SEARCH = defineProgram({
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: the
   // geometric mean of what Suo and the PBMC, the datasets of workflow 1 at either end of its sizes, measured in
   // Chromium, so the first price of either is off by the same factor at most; a phase only one of them reaches, its
-  // own (the queries' phases: Suo's query cells against its reference) (developer doc 40). The first run's own rates
-  // take their place.
+  // own (the queries' phases: Suo's query cells against its reference); the forest's lists (`init`), what Suo measured
+  // at k 15 to 91 (developer doc 40, the neighbor search). The first run's own rates take their place.
   rates: {
-    shared: { finite: 3.3, orderTop: 0.74, orderSub: 1.9, permute: 2.1, trees: 0.66, init: 0.45, reverse: 3.2, join: 0.76, settle: 2.9, recall: 0.081, remap: 25, query: 3.3, queryRecall: 0.054 },
-    handed: { finite: 5.7, orderTop: 0.74, orderSub: 2, permute: 2.7, trees: 0.77, init: 0.43, reverse: 3.5, join: 0.75, settle: 5.9, recall: 0.073, remap: 50, query: 3.9, queryRecall: 0.056 },
+    shared: { finite: 3.3, orderTop: 0.74, orderSub: 1.9, permute: 2.1, trees: 0.66, init: 0.36, reverse: 3.2, join: 0.76, settle: 2.9, recall: 0.081, remap: 25, queryLeaves: 3, queryOrder: 6.2, query: 1.7, queryPlace: 8.3, queryRecall: 0.054 },
+    handed: { finite: 5.7, orderTop: 0.74, orderSub: 2, permute: 2.7, trees: 0.77, init: 0.34, reverse: 3.5, join: 0.75, settle: 5.9, recall: 0.073, remap: 50, queryLeaves: 4.7, queryOrder: 8, query: 1.9, queryPlace: 22, queryRecall: 0.056 },
   },
 
   examples: [

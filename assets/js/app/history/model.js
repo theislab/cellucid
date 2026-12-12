@@ -252,6 +252,16 @@ export function idNumber(id) {
   return Number(id.slice(1));
 }
 
+/**
+ * A step as a person reads it named, wherever it is named to them (the State
+ * panel's timeline, a chat's figure card, the connector's view card, a
+ * transcript): "step 12", the root "the opening".
+ * @param {string} id
+ */
+export function stepName(id) {
+  return id === ROOT_STEP_ID ? 'the opening' : `step ${idNumber(id)}`;
+}
+
 /** The next id of a kind from a tracker's counter (`nextStep` 4 → `s4`). */
 export function idOf(kind, number) {
   const prefix = { step: 's', branch: 'b', group: 'g', note: 'n', journal: 'j' }[kind];
@@ -325,6 +335,105 @@ export function nameProblem(kind, text) {
   if (CONTROL.test(name)) return HISTORY_SENTENCES.nameControl({ kind });
   if (ID_LIKE[kind]?.test(nameKey(name))) return HISTORY_SENTENCES.nameLikeId({ kind, name });
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Category labels
+
+/**
+ * How an apply names a category of a column (`x-categoryLabels`): by its
+ * label's text, as the viewer shows it and a session records it. A rename, a
+ * merge or a recolor of a session finds the category of the column whose
+ * label reads the same, whether the column holds it as text, as a number or
+ * as a flag (an R factor's levels are text; anndata's integer categories are
+ * numbers; a session records a category as the dataset it was made on held
+ * it). Each reads so here, in cellucid-python and in cellucid-r.
+ */
+const CATEGORY_LABEL_RULE = Object.freeze({
+  rule: 'A category of a column is named by its label\'s text, as the viewer shows it and a session records it: a '
+    + 'rename, a merge or a recolor names the category whose label reads the same, whether the column holds it as '
+    + 'text, a number or a flag. Two categories whose labels read alike are one name: a rename takes both, and '
+    + 'merges them in the place of the first. A relabeled column is written with text categories.',
+  text: 'Text is itself; a flag is "true" or "false"; an integer of an integer type is its decimal digits; any '
+    + 'other number is the shortest decimal text that reads back as the same double, as JavaScript writes it '
+    + '(Number::toString: no ".0" on a whole number, an exponent from 1e21 up and below 1e-6, "e-7" not "e-07"). '
+    + 'A 64-bit integer past 2^53 is read as its exact decimal text, so it is that text.',
+});
+
+/** The values `x-categoryLabels` shows the text of: each kind of label and every edge of a number's text. */
+const CATEGORY_LABEL_EXAMPLES = Object.freeze([
+  'B cell', '01', '2', '', 'Café', true, false, 0, 2, -3, 1.5, 0.1, 0.30000000000000004, 100, 1e-6, 1e-7, 1.5e-7,
+  123456789.125, 1e20, 1e21, 1.5e21, 9007199254740991, 2 ** 53, 5e-324, 1.7976931348623157e308,
+]);
+
+/**
+ * A category label's text, the one way an apply names a category
+ * (`CATEGORY_LABEL_RULE`): JavaScript's `String` of the label (a 64-bit
+ * integer read as a `BigInt` is its decimal digits).
+ *
+ * @param {string|number|boolean|bigint} value
+ * @returns {string}
+ */
+export function categoryLabelText(value) {
+  return typeof value === 'string' ? value : String(value);
+}
+
+// ---------------------------------------------------------------------------
+// The same numbers
+
+/**
+ * When an apply finds the values it would write held already (`x-sameNumbers`),
+ * so a row is `unchanged`: a number held at another width is the same
+ * number. An R object holds every float as a double and every integer at
+ * one width, so what an R apply wrote reads back at that width. Each
+ * compares so here, in cellucid-python and in cellucid-r.
+ */
+const SAME_NUMBERS_RULE = Object.freeze({
+  rule: 'Two lists of numbers are the same when they are of one kind and hold the same values, in order, at any '
+    + 'width: floats (float32, float64; NaN the same as NaN), or integers of any width and sign (int8 to int64, '
+    + 'uint8 to uint64), compared by value. A float and an integer are never the same, whatever they hold.',
+});
+
+/**
+ * Pairs of number lists and whether they are the same (`SAME_NUMBERS_RULE`):
+ * each width of each kind, a value that only one sign holds, and a kind
+ * against the other. Values are JSON numbers, `"NaN"` for NaN.
+ */
+const SAME_NUMBERS_EXAMPLES = Object.freeze([
+  [{ dtype: 'float32', values: [0.5, -2, 'NaN'] }, { dtype: 'float64', values: [0.5, -2, 'NaN'] }, true],
+  [{ dtype: 'float32', values: [0.5, 1] }, { dtype: 'float64', values: [0.5, 1.25] }, false],
+  [{ dtype: 'int32', values: [1, 2, 3] }, { dtype: 'int64', values: [1, 2, 3] }, true],
+  [{ dtype: 'int32', values: [1, 2, 3] }, { dtype: 'uint8', values: [1, 2, 3] }, true],
+  [{ dtype: 'int16', values: [0, 7] }, { dtype: 'uint64', values: [0, 7] }, true],
+  [{ dtype: 'uint16', values: [65535] }, { dtype: 'int32', values: [65535] }, true],
+  [{ dtype: 'int8', values: [-1] }, { dtype: 'int64', values: [-1] }, true],
+  [{ dtype: 'int64', values: [3000000000] }, { dtype: 'uint32', values: [3000000000] }, true],
+  [{ dtype: 'int8', values: [-1] }, { dtype: 'uint8', values: [255] }, false],
+  [{ dtype: 'int64', values: [1, 2] }, { dtype: 'int32', values: [1, 3] }, false],
+  [{ dtype: 'int32', values: [1, 2] }, { dtype: 'float64', values: [1, 2] }, false],
+  [{ dtype: 'int64', values: [1, 2] }, { dtype: 'float32', values: [1, 2] }, false],
+]);
+
+/** A typed array's kind of number: `f` floats, `i` integers of any width and sign (a 64-bit one read as BigInts). */
+const numberKind = values => (values instanceof Float32Array || values instanceof Float64Array ? 'f' : 'i');
+
+/**
+ * Whether two typed arrays of numbers hold the same numbers
+ * (`SAME_NUMBERS_RULE`): of one kind, at any width, value for value (NaN as
+ * NaN; a 64-bit integer, read as a BigInt, by its value).
+ *
+ * @param {ArrayBufferView} a
+ * @param {ArrayBufferView} b
+ * @returns {boolean}
+ */
+export function sameNumbers(a, b) {
+  const [x, y] = /** @type {Array<ArrayLike<number|bigint>>} */ ([a, b]);
+  if (x.length !== y.length || numberKind(a) !== numberKind(b)) return false;
+  for (let i = 0; i < x.length; i++) {
+    const [p, q] = [x[i], y[i]];
+    if (typeof p === typeof q ? p !== q && !(Number.isNaN(p) && Number.isNaN(q)) : BigInt(p) !== BigInt(q)) return false;
+  }
+  return true;
 }
 
 /**
@@ -2128,6 +2237,14 @@ export function historyModelDocument() {
       stored: 'NFC; white space (whiteSpace) trimmed from both ends; each inner run of it one U+0020.',
       key: 'The stored form lower-cased with the Unicode default full case mapping (JavaScript toLowerCase, Python str.lower), then NFC.',
       refused: 'Empty; holding a control character (U+0000-U+001F, U+007F-U+009F); for a branch, a group or a tracker, a key of the form of its id.',
+    },
+    'x-categoryLabels': {
+      ...CATEGORY_LABEL_RULE,
+      examples: CATEGORY_LABEL_EXAMPLES.map(value => [value, categoryLabelText(value)]),
+    },
+    'x-sameNumbers': {
+      ...SAME_NUMBERS_RULE,
+      examples: SAME_NUMBERS_EXAMPLES,
     },
     'x-domains': [...DOMAIN_IDS],
     'x-readInputs': [...ACTION_READ_INPUTS],

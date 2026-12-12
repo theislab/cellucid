@@ -15,7 +15,7 @@
  * documents and small arrays are its `entries` in the catalog. A result
  * whose bytes come to less than `INLINE_RESULT_BYTES` has no file: its blob
  * is kept with its entries (a file that small is counted as a megabyte or
- * more by one engine: measured, 40_decisions_compute.md).
+ * more by one engine: measured, developer doc 40, the computed store).
  *
  * A result is found by what it is filed under (the dataset's file and
  * its id), and read where its record says its bytes are: a folder of this
@@ -129,7 +129,7 @@ import { forgetKept, makeRoom, makeRoomByEstimate, removeKept, removeKeptNow, re
 /**
  * Bytes under which a result's blob is kept with its entries in the
  * catalog, not as a file: a placement, never a bound on a result (measured:
- * 40_decisions_compute.md).
+ * developer doc 40, the computed store).
  */
 export const INLINE_RESULT_BYTES = 2 ** 20;
 

@@ -493,6 +493,37 @@ test('one fast delivery never makes a link split its plans: a connection is weig
   // requests together, and its plans are split: the per-connection host above.)
 });
 
+test('a link that slows while large reads fill it is measured slower, its round trip as it was; one whose round trip grows is followed by its small reads', () => {
+  for (const { rtt, fast, slow, large } of [
+    { rtt: 50, fast: 10_000, slow: 2_000, large: 1_000_000 },
+    { rtt: 2, fast: 600_000, slow: 170_000, large: 700_000 },
+  ]) {
+    let now = 0;
+    const meter = new LinkMeter({ ...REMOTE_POLICY, concurrency: 6 }, { clock: () => now });
+    /** `n` reads of `bytes`, one after another, or six sharing `rate` at every moment. */
+    const reads = (n, bytes, rate, together, roundTrip = rtt) => {
+      for (let left = n; left > 0; left -= together) {
+        const tokens = Array.from({ length: together }, () => meter.begin());
+        now += roundTrip;
+        for (const token of tokens) {
+          now += bytes / rate;
+          meter.end(token, bytes);
+        }
+      }
+    };
+    reads(16, 1_000, fast, 1);
+    reads(48, large, fast, 6);
+    reads(16, 1_000, fast, 1);
+    const before = { latencyMs: meter.latencyMs, bytesPerMs: meter.bytesPerMs };
+    assert.ok(before.latencyMs < 1.5 * rtt && before.bytesPerMs > fast / 2, JSON.stringify(before));
+    reads(96, large, slow, 6);
+    assert.ok(meter.latencyMs < 1.5 * rtt, `a round trip of ${rtt} ms measured as ${meter.latencyMs}`);
+    assert.ok(meter.bytesPerMs > slow / 2 && meter.bytesPerMs < 2 * slow, `${slow} bytes a ms measured as ${meter.bytesPerMs}`);
+    reads(16, 1_000, slow, 1, 4 * rtt);
+    assert.ok(meter.latencyMs >= 4 * rtt && meter.latencyMs < 5 * rtt, `a round trip of ${4 * rtt} ms measured as ${meter.latencyMs}`);
+  }
+});
+
 test('on a link its requests share, a request\'s delivery is never taken for a connection\'s: plans are not split finer and finer', async () => {
   const { requestPieceBytes } = await import('../assets/js/formats/io/byte-reader.js');
   // One HTTP/2 connection of 30 MB/s (30,000 bytes a ms), 100 ms round trips:

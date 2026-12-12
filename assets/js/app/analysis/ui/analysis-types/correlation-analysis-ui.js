@@ -156,7 +156,7 @@ export class CorrelationAnalysisUI extends FormBasedAnalysisUI {
       else selector.setSelectedVariable(next.type, next.key);
     };
     set(value);
-    return { root, set, destroy: () => selector.destroy() };
+    return { root, set, refresh: () => selector.refresh(), destroy: () => selector.destroy() };
   }
 
   _getRunBlocker(options) {

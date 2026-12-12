@@ -28,8 +28,10 @@ const RECEIVED_MEMORY_PART = 'received figures';
 
 /**
  * A figure's picture as a file carries it: the figure, the conversation and
- * tracker it belongs to, and the encoded image.
- * @typedef {{tracker: string, conversation: string, figure: string, mimeType: string, bytes: Uint8Array}} FigurePicture
+ * tracker it belongs to, and the encoded image (in an `ArrayBuffer`, as a
+ * `Blob` takes it).
+ * @typedef {{tracker: string, conversation: string, figure: string, mimeType: string,
+ *   bytes: Uint8Array<ArrayBuffer>}} FigurePicture
  */
 
 /**

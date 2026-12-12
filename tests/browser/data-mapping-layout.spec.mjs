@@ -194,7 +194,8 @@ test('every control the panel had is still there and works', async ({ page }) =>
   await expect(coordinates.locator('.data-mapping-default')).toHaveAttribute('aria-pressed', 'true');
   await expect(row(page, 'UMAP scale0 latents').locator('.data-mapping-default')).toHaveAttribute('aria-pressed', 'false');
   // The live view opened on the 2D default, so it follows the new one.
-  await expect(status).toHaveText('Apply also switches 1 view to the new default.');
+  await expect(status).toHaveAttribute('data-reason', 'views-switched');
+  await expect(status).toContainText('1 view');
 
   // The dimension opens the editor; the dimensions offered are the ones the
   // columns allow.
@@ -285,7 +286,7 @@ test('a 3-column array in 2D and a 2-column one in 1D: views, highlight, figure 
   // The only 1D embedding is the 1D default.
   await expect(umap1d.locator('.data-mapping-default')).toHaveAttribute('aria-pressed', 'true');
   await page.locator('#data-mapping-apply').click();
-  await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
   const mapping = await page.evaluate(() => window._cellucidState.getDataMapping().embeddings);
   expect(mapping.enabled).toContainEqual({ key: 'spatial', columns: [0, 2] });
   expect(mapping.enabled).toContainEqual({ key: 'X_umap_scale1_latents', columns: [0] });

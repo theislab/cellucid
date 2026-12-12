@@ -13,6 +13,10 @@
  *   the session again as `inst/extdata/history_golden.cellucid-session`, the
  *   example its help pages read (`system.file("extdata", …)`);
  * - the MuData golden beside them (`history-golden-mudata.*`, `history_golden_mudata.*`);
+ * - the categoricals golden beside them (`history-golden-categoricals.*`,
+ *   `history_golden_categoricals.*`): the awkward categorical columns
+ *   relabeled, merged and renamed, with every column as each apply leaves it
+ *   (`buildHistoryGoldenCategoricals`);
  * - `tests/fixtures/analysis-codec.json` (values and what the analyses'
  *   result codec encodes them as), `tests/fixtures/computed-folded-row.json`
  *   (the rows of a computed element held under another letter case) and
@@ -162,7 +166,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 import {
-  createBy, createBranch, createGroup, createJournalEntry, createNote, createStep, createTracker, createTurn, emptyPatch,
+  categoryLabelText, createBy, createBranch, createGroup, createJournalEntry, createNote, createStep, createTracker, createTurn, emptyPatch,
   squashedLabel, validateSession,
 } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
@@ -644,9 +648,10 @@ async function runGoldenMethod(store, value, id, given, shape, { recipe, arrays,
 
 /**
  * The branch "Prepare": QC metrics of the T and NK cells' counts, their QC
- * flags, gene selection (seurat, ten genes, batches by the stored
- * clustering, so the genes chosen in every batch are flagged too) and PCA of
- * the genes selected, each a step of its own, run by the methods' own
+ * flags, their size factors (the highly expressed genes left out), gene
+ * selection (seurat, ten genes, batches by the stored clustering, so the
+ * genes chosen in every batch are flagged too) and PCA of the genes
+ * selected, each a step of its own, run by the methods' own
  * kernels on the golden counts (`tests/helpers/compute-inline.mjs`) as the
  * page runs them: the counts of the scope's cells in blocks, normalized to
  * the step's target. Each kept in `store`, every element carried by the
@@ -693,6 +698,11 @@ async function computePrepare(store, targetSum) {
       groups: { slot: 'obs', key: null, modality: null, from: fromFile, columns: null },
     },
     arrays: { metrics: Object.fromEntries(Object.keys(metrics).map(role => [role, byRole(qc)[role]])), groups: { codes: new Int32Array(0) } },
+  });
+  // Each cell's size factor, without the highly expressed genes: the cells' totals over the genes kept, over the target.
+  await run('normalize-total', { exclude_highly_expressed: true, max_fraction: 0.2, cells: COMPUTED_ASKED_CELLS }, { cells: n, target_sum: targetSum, expression }, {
+    recipe: { matrix: matrixInput },
+    arrays: { matrix: { matrix } },
   });
   const hvg = await run('highly-variable-genes', { flavor: 'seurat', n_top_genes: 10, batch_key: 'leiden', cells: COMPUTED_ASKED_CELLS }, {
     cells: n, target_sum: targetSum, totals: { source: 'summed' }, log1p: null, labelings: { batches: { categories: LEIDEN.length } }, expression,
@@ -987,7 +997,7 @@ async function computeEmbeddings(store, computed, trajectory) {
   // A low perplexity (31 neighbors, not 91) and two iterations in each phase: the golden holds the history's shape and a
   // layout's values, not a converged t-SNE. Each iteration convolves openTSNE's grid of at least 50 boxes an axis, a
   // fixed cost whatever the cells; two a phase run each phase's step after a step before it, and every test that builds
-  // the golden pays for each iteration (developer doc 40).
+  // the golden pays for each iteration (developer doc 40, t-SNE).
   const tsneGiven = { use_rep: 'X_umap', perplexity: 10, early_exaggeration_iter: 2, n_iter: 2 };
   const tsneParams = { ...tsne.options.defaults(), ...tsneGiven };
   const graphInput = tsne.inputs.find(input => input.role === 'graph');
@@ -1447,14 +1457,14 @@ async function computeQuality(store, elsewhere, computed, embeddings, lane) {
   const referenceFile = { file: await goldenReferenceKey() };
   const referenceRead = (slot, key) => ({ slot, key, modality: null, from: referenceFile, columns: null });
   const scoped = rowsOf(COUNTS, COMPUTED_CELLS);
-  await run('ingest', { reference: reference.name, labels: 'cell_type', embedding: 'X_umap', reference_pcs: 'X_pca', key_added: 'mapped', cells: COMPUTED_ASKED_CELLS }, {
+  await run('ingest', { reference: reference.name, labels: ['cell_type'], embedding: 'X_umap', reference_pcs: 'X_pca', key_added: 'mapped', cells: COMPUTED_ASKED_CELLS }, {
     cells: n, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' },
     expression: { genes: GENES.length, selected: GENES.length, entries: scoped.data.length, orientation: 'cells', holdsCounts: true, varAxis: 'var' },
     genes: { ids: GENE_IDS, names: GENES },
     reference: {
       cells: N, target_sum: ROOT_VALUES.expression.target.sum, totals: { source: 'summed' },
       expression: { genes: GENES.length, holdsCounts: true }, genes: { ids: GENE_IDS, names: GENES },
-      labelings: { labels: { key: 'cell_type', categories: CELL_TYPES.length } },
+      labelings: { 'labels.0': { key: 'cell_type', categories: CELL_TYPES.length } },
       embeddings: { embedding: { key: 'X_umap', dims: 2 } },
       decompositions: { basis: { key: 'PCs', origin: 'stored', components: reference.components, zeroCenter: true, scale: false, values: 'log1p', genes: { ids: GENE_IDS, names: GENES }, rows: null } },
       curve: null,
@@ -1465,17 +1475,17 @@ async function computeQuality(store, elsewhere, computed, embeddings, lane) {
       matrix: { slot: 'X', key: null, modality: null, from: fromFile, columns: null },
       reference_matrix: referenceRead('X', null),
       basis: referenceRead('obsm', 'X_pca'),
-      labels: referenceRead('obs', 'cell_type'),
+      'labels.0': referenceRead('obs', 'cell_type'),
       embedding: referenceRead('obsm', 'X_umap'),
     },
     arrays: {
       matrix: { matrix: inMemoryMatrix({ format: 'csr', ...scoped }) },
       reference_matrix: { matrix: counts },
       basis: { loadings: await goldenReferenceLoadings(counts) },
-      labels: { codes: Int32Array.from(range(0, N), cellTypeOf) },
+      'labels.0': { codes: Int32Array.from(range(0, N), cellTypeOf) },
       embedding: { values: UMAP },
     },
-    answers: { labels: { codes: { categories: [...CELL_TYPES] } } },
+    answers: { 'labels.0': { codes: { categories: [...CELL_TYPES] } } },
   });
   return results;
 }
@@ -1557,6 +1567,22 @@ async function hashed(value) {
 
 /** The state (domain → value) after each step of a tracker, by step id. */
 const statesOf = new Map();
+
+/**
+ * The fields a step's state uses, as an apply plan says it needs them (`requires`): those its colors, filters,
+ * active field and highlight groups name, less a column a computation made (the session's own), sorted.
+ */
+function requiresOf(state) {
+  const required = { obs: new Set(), var: new Set() };
+  const made = new Set((state.computed?.results ?? []).flatMap(result => result.elements.filter(element => element.slot === 'obs').map(element => element.key)));
+  const add = ref => {
+    if (ref !== null && typeof ref === 'object' && typeof ref.key === 'string' && Object.hasOwn(required, ref.source)) required[ref.source].add(ref.key);
+  };
+  for (const domain of ['filters', 'colors']) for (const view of state[domain]?.views ?? []) for (const entry of view ?? []) add(entry?.field ?? null);
+  for (const ref of state['active-field']?.views ?? []) add(ref);
+  for (const page of state.highlights?.pages ?? []) for (const group of page.groups ?? []) add(group.field ?? null);
+  return { obs: [...required.obs].filter(key => !made.has(key)).sort(), var: [...required.var].sort() };
+}
 
 async function rootHashes() {
   const out = {};
@@ -2558,6 +2584,9 @@ function countKnown(values) {
 }
 
 /** The note of the analysis domain's presentation row once a Marker genes result is written as scanpy keeps it. */
+/** What goes with a column an apply renames: its colors and scanpy's records that name it (`structure-homes.js` `GROUPINGS`). */
+const RENAMED_COLUMN_NOTE = "Its colors and scanpy's records that name it (marker genes, dendrogram, PAGA, embedding density, "
+  + 'doublet scores) name it anew; uns records of other structures are left as they are.';
 const ANALYSIS_NOTE = "The marker gene results are written as uns['rank_genes_groups']; the other analyses' settings and results are presentation.";
 
 /**
@@ -2622,7 +2651,7 @@ function plans(annotation, computed, prepare, trajectory, embeddings, lane, qual
   // 4. Another branch's tip (s8 on "Without score") after them: a column
   //    renamed and a highlight written, the rest there already.
   const branch = inDomainOrder([
-    row('column-renamed', 'field-overlays', 'cluster', 'write', { from: ['leiden'] }),
+    row('column-renamed', 'field-overlays', 'cluster', 'write', { from: ['leiden'], note: RENAMED_COLUMN_NOTE }),
     row('categories-renamed', 'field-overlays', 'NK', 'unchanged', { column: 'cell_type', from: ['NK cell'] }),
     row('highlight', 'highlights', 'cellucid_highlight__QC__Doublets', 'unchanged', { cells: doublets.length }),
     row('highlight', 'highlights', 'cellucid_highlight__Types__cell_type_T_cell', 'write', { cells: tCells.length }),
@@ -2892,13 +2921,52 @@ function plans(annotation, computed, prepare, trajectory, embeddings, lane, qual
   // record names the column by its new name; the computed column renamed is there already the second time.
   const renamedTip = annotation.branches.find(each => each.id === 'b15').tip;
   const onRenamed = { tracker: T1, branch: 'b15', step: renamedTip };
-  const renamedRows = written => columnRows(inDomainOrder([
-    ...computedRows(written ? 'unchanged' : 'write'),
-    ...RENAMED_COLUMNS.map(({ key, name }) => row('column-renamed', 'field-overlays', name, written ? 'unchanged' : 'write', { from: [key] })),
+  const renamedRows = (held, renamed = held) => columnRows(inDomainOrder([
+    ...computedRows(held ? 'unchanged' : 'write'),
+    ...RENAMED_COLUMNS.map(({ key, name }) => row('column-renamed', 'field-overlays', name, renamed ? 'unchanged' : 'write', { from: [key], note: renamed ? null : RENAMED_COLUMN_NOTE })),
   ]));
   const newName = new Map(RENAMED_COLUMNS.map(({ key, name }) => [key, name]));
-  const renamedKey = key => (key.startsWith('obs/') && newName.has(key.slice(4)) ? `obs/${newName.get(key.slice(4))}` : key);
+  // An obs column renamed is under its new name, and so is a record scanpy keys by the column (its sizes, its
+  // dendrogram).
+  const renamedKey = key => {
+    if (key.startsWith('obs/') && newName.has(key.slice(4))) return `obs/${newName.get(key.slice(4))}`;
+    const sizes = /^uns\/(.+)_sizes$/.exec(key);
+    if (sizes !== null && newName.has(sizes[1])) return `uns/${newName.get(sizes[1])}_sizes`;
+    const dendrogram = /^uns\/dendrogram_(.+)$/.exec(key);
+    if (dendrogram !== null && newName.has(dendrogram[1])) return `uns/dendrogram_${newName.get(dendrogram[1])}`;
+    return key;
+  };
+  const renamedApplied = entry => ({
+    ...entry, keys: entry.keys.map(renamedKey),
+    follows: entry.follows.map(follower => ({ ...follower, key: renamedKey(follower.key), groups: newName.get(follower.groups) ?? follower.groups })),
+  });
   const renamedRecord = record => Object.fromEntries(Object.entries(record).map(([key, value]) => [newName.get(key) ?? key, value]));
+  // scanpy's records of the object's own that name the column the chain renames (`seed_uns`), and one of no structure
+  // scanpy has: after the renames, each of scanpy's names the column by its new name, one keyed by the column under
+  // the key of that name, and the other is as it was (`uns`: each record's members, by path, as the last apply leaves
+  // them; `uns_absent`: the keys moved from).
+  const OWN_GROUPINGS = {
+    markers_by_leiden: { params: { groupby: 'leiden', reference: 'rest', method: 'wilcoxon' }, names: ['CD3E', 'NKG7'] },
+    dendrogram_leiden: { groupby: ['leiden'], linkage: [0.5, 1.5], categories_ordered: ['0', '1', '2'] },
+    paga: { groups: 'leiden', connectivities: [1, 0.5] },
+    leiden_sizes: [2, 2, 2],
+    umap_density_leiden_params: { covariate: 'leiden', components: ['1', '2'] },
+    scrublet: { batched_by: 'leiden', batches: { 0: { threshold: 0.5 } } },
+    leiden_notes: { groupby: 'leiden', note: 'kept as it is' },
+  };
+  const leaves = (value, at = []) => (value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.entries(value).flatMap(([member, item]) => leaves(item, [...at, member]))
+    : [[at.join('/'), value]]);
+  const membersOf = record => Object.fromEntries(leaves(record));
+  const ownAfter = {
+    markers_by_leiden: membersOf({ ...OWN_GROUPINGS.markers_by_leiden, params: { ...OWN_GROUPINGS.markers_by_leiden.params, groupby: 'cluster' } }),
+    dendrogram_cluster: membersOf({ ...OWN_GROUPINGS.dendrogram_leiden, groupby: ['cluster'] }),
+    paga: membersOf({ ...OWN_GROUPINGS.paga, groups: 'cluster' }),
+    cluster_sizes: membersOf(OWN_GROUPINGS.leiden_sizes),
+    umap_density_leiden_params: membersOf({ ...OWN_GROUPINGS.umap_density_leiden_params, covariate: 'cluster' }),
+    scrublet: membersOf({ ...OWN_GROUPINGS.scrublet, batched_by: 'cluster' }),
+    leiden_notes: membersOf(OWN_GROUPINGS.leiden_notes),
+  };
   const chains = [
     {
       name: 'held', seed: null,
@@ -2910,7 +2978,7 @@ function plans(annotation, computed, prepare, trajectory, embeddings, lane, qual
         },
       ],
       computed: [...carriedComputed, ...trajectory.filter(entry => entry.result.id !== paga.id)].map(({ result }) => appliedOf(result)),
-      cellucid: null,
+      cellucid: null, seed_uns: null, uns: {}, uns_absent: [],
     },
     {
       name: 'renamed', seed: SEEDED_CELLUCID,
@@ -2918,12 +2986,27 @@ function plans(annotation, computed, prepare, trajectory, embeddings, lane, qual
         { name: 'renamed', tracker: null, branch: 'Renamed', step: null, expect: onRenamed, rows: renamedRows(false), applied: true },
         { name: 'renamed again', tracker: null, branch: 'Renamed', step: null, expect: onRenamed, rows: renamedRows(true), applied: false },
       ],
-      computed: carriedComputed.map(({ result }) => appliedOf(result)).map(entry => ({ ...entry, keys: entry.keys.map(renamedKey) })),
+      computed: carriedComputed.map(({ result }) => appliedOf(result)).map(renamedApplied),
       cellucid: {
         defaults: { obsKeys: SEEDED_CELLUCID.defaults.obsKeys.map(key => newName.get(key) ?? key) },
         outlierQuantiles: { ...SEEDED_CELLUCID.outlierQuantiles, fields: renamedRecord(SEEDED_CELLUCID.outlierQuantiles.fields) },
         pulled: renamedRecord(SEEDED_CELLUCID.pulled),
       },
+      seed_uns: OWN_GROUPINGS, uns: ownAfter, uns_absent: ['dendrogram_leiden', 'leiden_sizes'],
+    },
+    // "followed": the tip of "Trajectory", then that of "Renamed", which mounts no result of the trajectory and
+    // renames the clustering PAGA was computed by: PAGA and its sizes follow the column, named by its new name in
+    // scanpy's record and in the object's record of computed results, the sizes under the key of that name.
+    {
+      name: 'followed', seed: null,
+      steps: [
+        { name: 'trajectory', tracker: null, branch: 'Trajectory', step: null, expect: onTrajectory, rows: columnRows(fresh()), applied: true },
+        { name: 'renamed', tracker: null, branch: 'Renamed', step: null, expect: onRenamed, rows: renamedRows(true, false), applied: true },
+      ],
+      computed: [...carriedComputed, ...trajectory].map(({ result }) => renamedApplied(appliedOf(result))),
+      cellucid: null, seed_uns: null,
+      uns: { paga: { groups: newName.get(clustering.key) }, [`${newName.get(clustering.key)}_sizes`]: {} },
+      uns_absent: [`${clustering.key}_sizes`],
     },
   ];
   return { sequence, with: withRow, raw: rawRow, follows: followsCases, chains };
@@ -3119,15 +3202,20 @@ const plainOf = value => JSON.parse(JSON.stringify(value, (_, item) => (ArrayBuf
 /**
  * The Marker genes results an apply of the golden writes, by the key it
  * writes each under: s4's (docked) and the "Prepare" tip's window's, each
- * as `shared/rank-genes-groups.js` makes scanpy's record of it.
+ * as `shared/rank-genes-groups.js` makes scanpy's record of it, its
+ * `groupby` naming the column as the object holds it once the sequence is
+ * applied (`renamed`: the columns its applies renamed, each to its new
+ * name; the "Prepare" tip groups by leiden, which an earlier apply of
+ * another branch renamed cluster).
  */
-function goldenAnalyses(annotation, prepareTip) {
+function goldenAnalyses(annotation, prepareTip, renamed) {
   const analysis = statesOf.get(`${annotation.id}/${prepareTip}`).analysis;
   const results = [analysis.docked.modes[MARKERS_PANEL].result, ...analysis.windows.map(window => window.result)];
-  return Object.fromEntries(results.map((envelope, index) => [
-    index === 0 ? RANK_GENES_GROUPS_KEY : `${RANK_GENES_GROUPS_KEY}_${index + 1}`,
-    plainOf(rankGenesGroupsOf(readResultEnvelope(envelope, 'markers'), { matrix: 'X' })),
-  ]));
+  return Object.fromEntries(results.map((envelope, index) => {
+    const result = readResultEnvelope(envelope, 'markers');
+    const groupby = renamed.get(result.metadata.groupBy) ?? result.metadata.groupBy;
+    return [index === 0 ? RANK_GENES_GROUPS_KEY : `${RANK_GENES_GROUPS_KEY}_${index + 1}`, plainOf(rankGenesGroupsOf(result, { matrix: 'X', groupby }))];
+  }));
 }
 
 /** What the first apply (the head) records, but for its time, version and package. */
@@ -3306,7 +3394,8 @@ export async function buildHistoryGolden() {
       provenance: null,
       // What each Marker genes result is written as (`uns['rank_genes_groups']`, then `_2`): scanpy's record,
       // its record arrays' fields and data frames' columns by group, NaN as null.
-      analyses: goldenAnalyses(annotation, prepareTip),
+      analyses: goldenAnalyses(annotation, prepareTip, new Map(applied.sequence.flatMap(each => each.rows)
+        .filter(entry => entry.kind === 'column-renamed' && entry.status === 'write').map(entry => [entry.from[0], entry.name]))),
     },
     computed: await computedExpected(golden, prepare, trajectory, embeddings, lane, quality),
   };
@@ -3526,8 +3615,8 @@ export async function buildHistoryGoldenMudata() {
     apply: {
       presentation_note: PRESENTATION_NOTE,
       sequence: [
-        { name: 'tip', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('write')), var_axis: 'var', var_columns: [], applied: true, overwrite: false },
-        { name: 'tip again', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: header.requires, rows: inDomainOrder(rows('unchanged')), var_axis: 'var', var_columns: [], applied: false, overwrite: false },
+        { name: 'tip', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: requiresOf(statesOf.get(`${T4}/${tracker.headId}`)), rows: inDomainOrder(rows('write')), var_axis: 'var', var_columns: [], applied: true, overwrite: false },
+        { name: 'tip again', tracker: null, branch: null, step: null, expect: { tracker: T4, branch: 'b0', step: tracker.headId }, requires: requiresOf(statesOf.get(`${T4}/${tracker.headId}`)), rows: inDomainOrder(rows('unchanged')), var_axis: 'var', var_columns: [], applied: false, overwrite: false },
       ],
       follows: mudataFollows(results),
     },
@@ -3570,6 +3659,268 @@ function mudataFollows(results) {
       rows: computedRows(() => `Computed by the groups of mod['${MUDATA_GROUPS.modality}'].obs['${MUDATA_GROUPS.key}'], which this object does not have.`),
     },
   ];
+}
+
+// ---------------------------------------------------------------------------
+// The categoricals golden: the awkward categorical columns, relabeled and merged
+
+export const HISTORY_GOLDEN_CATEGORICALS_SESSION_PATH = path.join(ROOT, 'tests', 'fixtures', 'history-golden-categoricals.cellucid-session');
+export const HISTORY_GOLDEN_CATEGORICALS_EXPECTED_PATH = path.join(ROOT, 'tests', 'fixtures', 'history-golden-categoricals.expected.json');
+const T5 = 't-c47e9a12-6b3d-4f58-8e21-0d9c7b5a3f64';
+const CATEGORICALS_ID = 'history_golden_categoricals';
+const CATEGORICALS_NAME = 'History golden categoricals';
+
+/**
+ * The categorical columns the categoricals golden adds to the golden
+ * dataset, one a case a writer must keep: an ordered one, one with no
+ * category (every cell missing), one category, unused categories, missing
+ * values, more categories than a byte codes (anndata's int16 codes), labels
+ * that read as numbers (`"1"`, `"01"`), labels that differ only in letter
+ * case or Unicode form, categories that are whole numbers, a merge into a
+ * category the column holds, and two columns renamed (one onto a column
+ * the object holds). Each cell's code is a function of its position.
+ */
+const CATEGORICAL_COLUMNS = Object.freeze([
+  { key: 'stage', categories: ['early', 'mid', 'late'], ordered: true, code: i => i % 3 },
+  { key: 'all_missing', categories: [], code: () => -1 },
+  { key: 'one_category', categories: ['only'], code: () => 0 },
+  { key: 'unused_levels', categories: ['a', 'b', 'c', 'unused'], code: i => i % 3 },
+  { key: 'with_missing', categories: ['x', 'y'], code: i => (i % 7 === 0 ? -1 : i % 2) },
+  { key: 'many', categories: range(0, 150).map(at => `c${String(at).padStart(3, '0')}`), code: i => i % 150 },
+  { key: 'numeric_labels', categories: ['1', '01', '2'], code: i => i % 3 },
+  { key: 'case_unicode', categories: ['Cell', 'cell', 'Café', 'Café'], code: i => i % 4 },
+  { key: 'integer_categories', categories: [1, 2, 3], code: i => i % 3 },
+  { key: 'merge_into', categories: ['A', 'B', 'C'], code: i => i % 3 },
+  { key: 'rename_me', categories: ['p', 'q'], code: i => i % 2 },
+  { key: 'onto_existing', categories: ['p', 'q'], code: i => (i + 1) % 2 },
+  { key: 'taken', categories: ['t'], code: () => 0 },
+].map(column => Object.freeze({ ordered: false, ...column })));
+
+/**
+ * The branches of the categoricals tracker, one after another: each
+ * category relabeled (one the column lacks among them, and an unused one),
+ * then categories merged into one the column holds (an ordered column's, a
+ * merge between labels that read as the same number or differ only in
+ * Unicode form), then two columns renamed, one onto a name the object
+ * holds. A category is named as the dataset holds it (a whole number as a
+ * number), as the field-overlays value names it.
+ */
+const CATEGORICAL_BRANCHES = Object.freeze([
+  {
+    id: 'b0', name: 'Relabel', categories: [
+      ['stage', 'mid', 'middle'], ['all_missing', 'x', 'y'], ['one_category', 'only', 'sole'], ['unused_levels', 'unused', 'spare'],
+      ['unused_levels', 'a', 'A'], ['with_missing', 'x', 'X'], ['many', 'c149', 'last'], ['numeric_labels', '2', '02'], ['case_unicode', 'cell', 'CELL'],
+      ['integer_categories', 2, 'two'],
+    ],
+  },
+  {
+    id: 'b1', name: 'Merge', categories: [
+      ['stage', 'late', 'early'], ['many', 'c001', 'c000'], ['numeric_labels', '01', '1'], ['case_unicode', 'Café', 'Café'], ['merge_into', 'B', 'A'],
+    ],
+  },
+  { id: 'b2', name: 'Columns', fields: [['rename_me', 'renamed'], ['onto_existing', 'taken']] },
+]);
+
+/** A category label's identity: its text, as every apply names a category (`app/history/model.js` `categoryLabelText`). */
+const labelIdentity = categoryLabelText;
+/** A label as a written column holds it: text. */
+const labelString = value => (typeof value === 'string' ? value : String(value));
+
+/**
+ * One apply of `overlays` to `object` (column name → `{categories, codes,
+ * ordered}`), by the rules every writer follows (`exports/anndata-copy.js`
+ * `planLabels`): the rows, the object it leaves and the renames it records.
+ * Columns are renamed first, every applicable rename at once (never onto a
+ * name the object holds); then each category rename in the column it is in
+ * once the columns are renamed: written where the column holds the category
+ * (`categories-merged` where the new label is one the column holds, or
+ * another rename of the column takes it too), `unchanged` where an earlier
+ * apply recorded it, else not applied. A relabeled column is written once:
+ * each label in its place, two that read alike merged in the place of the
+ * first, every code moved with its category, the ordered flag kept.
+ */
+function applyCategoricals(object, overlays, earlier) {
+  const present = new Set(object.keys());
+  const rows = [];
+  const recorded = [];
+  const rename = new Map();
+  const sources = new Set(overlays.renamedFields.filter(entry => entry.name !== entry.key && present.has(entry.key)).map(entry => entry.key));
+  const kept = new Set([...present].filter(name => !sources.has(name)));
+  for (const { key, name } of overlays.renamedFields) {
+    if (present.has(key)) {
+      if (kept.has(name) || [...rename.values()].includes(name)) {
+        rows.push(row('column-renamed', 'field-overlays', name, 'not-applied', { from: [key], note: `The object already has an obs column "${name}" that Cellucid did not write; it is never replaced.` }));
+        continue;
+      }
+      rename.set(key, name);
+      recorded.push({ kind: 'column', from: key, to: name });
+      rows.push(row('column-renamed', 'field-overlays', name, 'write', { from: [key], note: RENAMED_COLUMN_NOTE }));
+    } else if (present.has(name) && earlier.some(entry => entry.kind === 'column' && entry.from === key && entry.to === name)) {
+      rows.push(row('column-renamed', 'field-overlays', name, 'unchanged', { from: [key] }));
+    } else {
+      throw new Error(`The categoricals golden renames ${key}, which the object lacks`);
+    }
+  }
+  const earlierNames = new Map(earlier.filter(entry => entry.kind === 'column').map(entry => [entry.from, entry.to]));
+  const targets = new Map();
+  for (const entry of overlays.renamedCategories) targets.set(entry.field, [...(targets.get(entry.field) ?? []), labelIdentity(entry.name)]);
+  const relabels = new Map();
+  for (const { field, category, name } of overlays.renamedCategories) {
+    const before = present.has(field) ? field : earlierNames.get(field) ?? field;
+    const after = rename.get(before) ?? before;
+    const column = object.get(before);
+    const ids = column.categories.map(labelIdentity);
+    const hasFrom = ids.includes(labelIdentity(category));
+    const hasTo = ids.includes(labelIdentity(name));
+    const shared = targets.get(field).filter(id => id === labelIdentity(name)).length > 1;
+    const kind = shared || (hasFrom && hasTo && labelIdentity(category) !== labelIdentity(name)) ? 'categories-merged' : 'categories-renamed';
+    const from = [labelString(category)];
+    if (hasFrom) {
+      const at = ids.indexOf(labelIdentity(category));
+      relabels.set(before, [...(relabels.get(before) ?? []), [category, name]]);
+      recorded.push({ kind: 'category', column: after, from: labelString(category), to: labelString(name) });
+      rows.push(row(kind, 'field-overlays', labelString(name), 'write', { column: after, from, cells: column.codes.filter(code => code === at).length }));
+    } else if (hasTo && earlier.some(entry => entry.kind === 'category' && entry.column === after && entry.from === labelString(category) && entry.to === labelString(name))) {
+      rows.push(row(kind, 'field-overlays', labelString(name), 'unchanged', { column: after, from }));
+    } else {
+      rows.push(row(kind, 'field-overlays', labelString(name), 'not-applied', { column: after, from, note: `The obs column "${after}" has no category "${labelString(category)}".` }));
+    }
+  }
+  const left = new Map();
+  for (const [key, column] of object) {
+    const renames = relabels.get(key);
+    let made = column;
+    if (renames !== undefined) {
+      const labels = [...column.categories];
+      for (const [category, name] of renames) column.categories.forEach((value, at) => { if (labelIdentity(value) === labelIdentity(category)) labels[at] = name; });
+      const merged = [];
+      const remap = labels.map(label => {
+        const at = merged.findIndex(each => labelIdentity(each) === labelIdentity(label));
+        if (at >= 0) return at;
+        merged.push(label);
+        return merged.length - 1;
+      });
+      made = { categories: merged.map(labelString), codes: column.codes.map(code => (code < 0 ? -1 : remap[code])), ordered: column.ordered };
+    }
+    left.set(rename.get(key) ?? key, made);
+  }
+  return { rows: inDomainOrder(rows), object: left, recorded };
+}
+
+/**
+ * The categoricals golden: one tracker over the golden dataset with the
+ * columns of `CATEGORICAL_COLUMNS`, whose branches (`CATEGORICAL_BRANCHES`)
+ * relabel, merge and rename them; and what applying each branch's tip, and
+ * it again, one after another on the same object, must give: the rows, and
+ * each column the apply wrote as the object then holds it (`obs`: categories
+ * in order, codes with -1 for a missing value, the ordered flag; a column
+ * renamed under its new name). A column no apply names stays as the
+ * dataset holds it.
+ */
+export async function buildHistoryGoldenCategoricals() {
+  minute = 0;
+  pool.clear();
+  statesOf.clear();
+  hashOf.clear();
+  const roots = { ...ROOT_VALUES };
+  const rootHashed = {};
+  for (const id of DOMAIN_IDS) rootHashed[id] = await hashed(roots[id]);
+  const tracker = createTracker({
+    id: T5, name: 'Categoricals', dataset: { id: CATEGORICALS_ID, name: CATEGORICALS_NAME, cellOrder: CELL_ORDER }, createdAt: tick(), by: user, rootValues: rootHashed,
+  });
+  statesOf.set(`${T5}/s0`, { ...roots });
+  let parent = 's0';
+  let overlays = emptyOverlays;
+  let number = 1;
+  for (const branch of CATEGORICAL_BRANCHES) {
+    const base = parent;
+    for (const [field, category, name] of branch.categories ?? []) {
+      overlays = { ...overlays, renamedCategories: [...overlays.renamedCategories, { source: 'obs', field, category, name }] };
+      const step = await recordStep(tracker, {
+        id: `s${number++}`, parent, branch: branch.id, type: 'category.rename', by: user,
+        params: { field: { source: 'obs', key: field }, category: labelString(category), name }, changes: { 'field-overlays': overlays }, outcome: { renamed: 1 },
+      });
+      parent = step.id;
+    }
+    for (const [key, name] of branch.fields ?? []) {
+      overlays = { ...overlays, renamedFields: [...overlays.renamedFields, { source: 'obs', key, name }] };
+      const step = await recordStep(tracker, {
+        id: `s${number++}`, parent, branch: branch.id, type: 'field.rename', by: user, params: { field: { source: 'obs', key }, name }, changes: { 'field-overlays': overlays },
+      });
+      parent = step.id;
+    }
+    if (branch.id === 'b0') tracker.branches = [{ ...tracker.branches[0], name: branch.name, tip: parent }];
+    else tracker.branches.push(createBranch({ id: branch.id, name: branch.name, base, tip: parent, createdAt: tick(), by: user }));
+  }
+  tracker.headId = parent;
+  tracker.activeBranch = CATEGORICAL_BRANCHES.at(-1).id;
+  tracker.nextBranch = CATEGORICAL_BRANCHES.length;
+  tracker.nextStep = number;
+  for (const state of statesOf.values()) for (const each of Object.values(state)) hashOf.set(each, await hashValue(each));
+
+  const app = await appStamp({ catalog, version: '0.9.6' });
+  const actions = await actionStamps(tracker.steps, catalog);
+  const scope = {
+    trackers: [T5], branches: [{ tracker: T5, branches: tracker.branches.map(branch => branch.id) }],
+    content: 'history', results: 'include', intermediates: 'include', notes: true, chats: true, journal: true, times: 'exact', source: 'full',
+  };
+  const header = {
+    createdAt: '2026-12-09T12:00:00.000Z',
+    datasetFingerprint: { datasetId: CATEGORICALS_ID, name: CATEGORICALS_NAME, cellCount: N, varCount: GENES.length, cellOrder: CELL_ORDER, dataMapping: mapping },
+    source: { kind: 'sample', dataset: CATEGORICALS_ID },
+    requires: { obs: [], var: [] },
+  };
+  const history = { activeTracker: T5, trackers: [tracker] };
+  const stale = staleOfGolden([tracker])(tracker.id, tracker.headId);
+  validateSession({ ...header, app, actions, scope, cells: null, genes: null, computed: { results: [], scopes: {} }, activeTracker: T5, trackers: [tracker], stale });
+  const nothingComputed = { record: async () => null, read: async () => null, scopeCells: async () => null };
+  const blob = await writeHistoryFile({
+    header, app, actions, scope, history, stale, valueOf: hash => pool.get(hash),
+    computed: await carriedComputed(namedComputed(history, hash => pool.get(hash), scope), nothingComputed), chrome: GOLDEN_CHROME,
+  });
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const sha = createHash('sha256').update(bytes).digest('hex');
+
+  const columnOf = ({ categories, code, ordered }) => ({ categories: [...categories], codes: range(0, N).map(code), ordered });
+  let object = new Map(CATEGORICAL_COLUMNS.map(column => [column.key, columnOf(column)]));
+  let earlier = [];
+  const sequence = [];
+  for (const branch of tracker.branches) {
+    const tip = statesOf.get(`${T5}/${branch.tip}`)['field-overlays'];
+    for (const again of [false, true]) {
+      const made = applyCategoricals(object, tip, earlier);
+      const before = object;
+      object = made.object;
+      earlier = [...earlier, ...made.recorded];
+      sequence.push({
+        name: `${branch.name.toLowerCase()}${again ? ' again' : ''}`, tracker: null, branch: branch.name, step: null,
+        expect: { tracker: T5, branch: branch.id, step: branch.tip }, requires: requiresOf(statesOf.get(`${T5}/${branch.tip}`)), rows: made.rows, var_axis: 'var', var_columns: [],
+        applied: made.rows.some(entry => entry.status === 'write'), overwrite: false,
+        // The columns this apply wrote (relabeled, or renamed: under the new name), as the object then holds them.
+        obs: Object.fromEntries([...object].filter(([key, column]) => before.get(key) !== column)),
+      });
+    }
+  }
+  const expected = {
+    about: 'What reading and applying history-golden-categoricals.cellucid-session must give (scripts/generate-history-golden.mjs).',
+    sha256: sha,
+    dataset: {
+      id: CATEGORICALS_ID, name: CATEGORICALS_NAME, n_obs: N, obs_names: OBS_NAMES,
+      obs: {
+        cell_type: { categories: CELL_TYPES, codes: range(0, N).map(cellTypeOf), ordered: false },
+        ...Object.fromEntries(CATEGORICAL_COLUMNS.map(column => [column.key, columnOf(column)])),
+      },
+      var_names: GENES,
+      var: { gene_ids: GENE_IDS },
+      X: { format: 'csr', dtype: 'int32', shape: COUNTS.shape, indptr: COUNTS.indptr, indices: COUNTS.indices, data: COUNTS.data },
+      obsm: { X_umap: range(0, N).map(i => [UMAP[2 * i], UMAP[2 * i + 1]]) },
+      cell_order_digest: CELL_ORDER.digest,
+    },
+    session: { created_at: header.createdAt, app, scope, active_tracker: T5, actions: actions.map(entry => entry.type) },
+    trackers: [readingOf(tracker)],
+    apply: { presentation_note: PRESENTATION_NOTE, sequence },
+  };
+  return { bytes, expectedText: `${JSON.stringify(expected, null, 2)}\n` };
 }
 
 // ---------------------------------------------------------------------------
@@ -3745,6 +4096,7 @@ export function historyGoldenTargets(env = process.env) {
     {
       repository: 'cellucid', session: HISTORY_GOLDEN_SESSION_PATH, expected: HISTORY_GOLDEN_EXPECTED_PATH, state: HISTORY_GOLDEN_STATE_PATH, example: null,
       mudataSession: HISTORY_GOLDEN_MUDATA_SESSION_PATH, mudataExpected: HISTORY_GOLDEN_MUDATA_EXPECTED_PATH,
+      categoricalsSession: HISTORY_GOLDEN_CATEGORICALS_SESSION_PATH, categoricalsExpected: HISTORY_GOLDEN_CATEGORICALS_EXPECTED_PATH,
     },
     ...[...new Set(sharedFile('tests/fixtures/history-golden.cellucid-session').copies.map(copy => copy.repository))].map(repository => {
       const [session, example = null] = copies('tests/fixtures/history-golden.cellucid-session', repository);
@@ -3752,9 +4104,12 @@ export function historyGoldenTargets(env = process.env) {
       const [state] = copies('tests/fixtures/history-golden-state.cellucid-session', repository);
       const [mudataSession] = copies('tests/fixtures/history-golden-mudata.cellucid-session', repository);
       const [mudataExpected] = copies('tests/fixtures/history-golden-mudata.expected.json', repository);
+      const [categoricalsSession] = copies('tests/fixtures/history-golden-categoricals.cellucid-session', repository);
+      const [categoricalsExpected] = copies('tests/fixtures/history-golden-categoricals.expected.json', repository);
       return {
         repository, env: session.env, session: session.path, expected: expected.path, state: state.path, example: example?.path ?? null,
         mudataSession: mudataSession.path, mudataExpected: mudataExpected.path,
+        categoricalsSession: categoricalsSession.path, categoricalsExpected: categoricalsExpected.path,
       };
     }),
   ];
@@ -3776,6 +4131,7 @@ async function main() {
   const { file, expectedText } = await buildHistoryGolden();
   const state = await buildHistoryGoldenState();
   const mudata = await buildHistoryGoldenMudata();
+  const categoricals = await buildHistoryGoldenCategoricals();
   const small = [
     [ANALYSIS_CODEC_PATH, `${JSON.stringify({ about: 'Values and what analysis-result-codec.js encodes them as (scripts/generate-history-golden.mjs).', cases: analysisCodecCases() }, null, 2)}\n`],
     [COMPUTED_FOLDED_ROW_PATH, `${JSON.stringify(await computedFoldedRow(), null, 2)}\n`],
@@ -3803,12 +4159,16 @@ async function main() {
     const example = target.example === null ? null : await readOrNull(target.example);
     const mudataSession = await readOrNull(target.mudataSession);
     const mudataExpected = await readOrNull(target.mudataExpected);
+    const categoricalsSession = await readOrNull(target.categoricalsSession);
+    const categoricalsExpected = await readOrNull(target.categoricalsExpected);
     if (check) {
       const exampleSame = target.example === null || (example !== null && session !== null && example.equals(session));
       const same = exampleSame && stateNow !== null && historyGoldenContent(new Uint8Array(stateNow)) === historyGoldenContent(state) && session !== null && historyGoldenContent(new Uint8Array(session)) === historyGoldenContent(file.bytes)
         && expected !== null && expected.toString('utf8') === historyGoldenExpectedOf(expectedText, session)
         && mudataSession !== null && historyGoldenContent(new Uint8Array(mudataSession)) === historyGoldenContent(mudata.bytes)
-        && mudataExpected !== null && mudataExpected.toString('utf8') === historyGoldenExpectedOf(mudata.expectedText, mudataSession);
+        && mudataExpected !== null && mudataExpected.toString('utf8') === historyGoldenExpectedOf(mudata.expectedText, mudataSession)
+        && categoricalsSession !== null && historyGoldenContent(new Uint8Array(categoricalsSession)) === historyGoldenContent(categoricals.bytes)
+        && categoricalsExpected !== null && categoricalsExpected.toString('utf8') === historyGoldenExpectedOf(categoricals.expectedText, categoricalsSession);
       console.log(`${same ? 'current' : 'stale  '} ${target.repository}`);
       if (!same) stale += 1;
       continue;
@@ -3819,6 +4179,8 @@ async function main() {
     await writeFile(target.state, state);
     await writeFile(target.mudataSession, mudata.bytes);
     await writeFile(target.mudataExpected, mudata.expectedText);
+    await writeFile(target.categoricalsSession, categoricals.bytes);
+    await writeFile(target.categoricalsExpected, categoricals.expectedText);
     if (target.example !== null) {
       await mkdir(path.dirname(target.example), { recursive: true });
       await writeFile(target.example, written);

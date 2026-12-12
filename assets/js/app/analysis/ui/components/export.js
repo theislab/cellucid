@@ -18,9 +18,9 @@ import { createButton } from '../../../ui/components/controls.js';
 /**
  * Create export toolbar - compact buttons (for inline use)
  * @param {Object} options
- * @param {Function} options.onExportPNG - Export PNG callback
- * @param {Function} options.onExportSVG - Export SVG callback
- * @param {Function} options.onExportCSV - Export CSV callback
+ * @param {Function} [options.onExportPNG] - Export PNG callback; without it there is no PNG button
+ * @param {Function} [options.onExportSVG] - Export SVG callback; without it there is no SVG button
+ * @param {Function} [options.onExportCSV] - Export CSV callback; without it there is no CSV button
  * @returns {HTMLElement}
  */
 export function createExportToolbar(options = {}) {

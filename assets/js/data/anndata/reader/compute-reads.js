@@ -74,7 +74,7 @@
  */
 
 import { createCellIdentity } from '../../cell-identity.js';
-import { directedCsrBytes, directedCsrFromLines, symmetricCsrBytes, symmetricCsrFromLines } from '../../connectivity-edges.js';
+import { directedCsrFromLines, symmetricCsrFromLines } from '../../connectivity-edges.js';
 import { requireObspKey } from '../../data-mapping-candidates.js';
 import { openTarget } from '../../kept/handoff.js';
 import { setWorkingSet } from '../../memory-budget.js';
@@ -91,11 +91,11 @@ import { ABSTRACTION_MEMBERS, abstractionProblem, isAbstraction, pagaAligned, pa
 import { varAxisRoute } from '../var-axes.js';
 import { IN_PLACE_RECORD, writtenInPlace } from '../write/in-place.js';
 import { AnnDataFormatError, attributeValue, child, elementBytes, encodingType, textArrayOf, validateDataFrame, validateOneDimensional, valueKind } from '../elements.js';
-import { decodedValueBytes, fillHeldBytes } from './fill-held.js';
+import { GRAPH_PIECE_ELEMENTS, decodedValueBytes, fillHeldBytes, graphFillMostBytes, graphLinesHeldBytes } from './fill-held.js';
 import { graphLinesOn, storedGraph } from '../graph-lines.js';
 import { sparseContract } from '../sparse.js';
-import { asNumbers, readIntegers, readNumbers, readRowsInStoreOrder, slabRowCount, stores64BitIntegers } from '../values.js';
-import { CellRows, gatheredArray } from '../views/cell-subset.js';
+import { asNumbers, keptRowSpan, keptRowsReadOf, readIntegers, readKeptRows, readNumbers, readRowsInStoreOrder, slabRowCount, stores64BitIntegers } from '../values.js';
+import { CellRows } from '../views/cell-subset.js';
 import { RESULT_GATHER } from '../views/mounted.js';
 import { cellMapOf } from '../views/modalities.js';
 import { frameIndex, rowWindowArray } from '../views/view-nodes.js';
@@ -278,13 +278,14 @@ function heldBeside(reader, scope, kept, onHeld) {
  * element whose result's scope holds every cell of the read's scope is
  * read on its result's own rows (`reader._ownRows`), each scope cell at its
  * row there, ascending: on its own scope that is every row in order,
- * nothing looked up, and a scope of fewer cells is a gather that ascends. Anything else is read on the store's rows as the dataset
+ * nothing looked up, and a scope of fewer cells reads some of those rows,
+ * ascending. Anything else is read on the store's rows as the dataset
  * presents it (`scopeRows`): a stored element, and a computed one the scope
  * reaches outside its result's cells, which its presented node fills with
  * what a cell outside a scope holds (`views/mounted.js`). Presented on a
  * priority-ordered file's rows, a computed element would be gathered onto
  * the stored rows and scattered back to the scope's (measured:
- * 40_decisions_compute.md).
+ * developer doc 40, the reader's mounted view).
  *
  * @param {AnnDataReader} reader
  * @param {'obs'|'obsm'|'obsp'} slot
@@ -292,7 +293,7 @@ function heldBeside(reader, scope, kept, onHeld) {
  * @param {string|null} scope - A scope's digest; null: every cell
  * @param {Object} readOptions
  * @returns {Promise<{root: Object, scoped: ScopedRows & {gather?: {mergeGapBytes: () => number, chunks: null}}}>}
- *   `scoped.gather`: what a gather of the result's rows reads with (a result's, `views/mounted.js` `RESULT_GATHER`)
+ *   `scoped.gather`: what a read of some of the result's rows merges gaps by (`views/mounted.js` `RESULT_GATHER`)
  */
 async function elementRows(reader, slot, key, scope, readOptions) {
   const own = reader._ownRows(slot, key);
@@ -336,11 +337,14 @@ function rowsAmong(cells, among) {
  * A computation's read of the rows of a one-dimensional or two-dimensional
  * array at a scope's cells, a slab at a time as the store reads them
  * fastest: through the scope's rows ascending in the file, the array
- * itself where they are every row of it, else a gather of them.
+ * itself where they are every row of it, else the stretches of it that hold
+ * them (`values.js` `readKeptRows`), so a share of the cells holds no more
+ * than every cell does (`fill-held.js`).
  *
  * - `slabs()`: each slab's `values` (`columns` of each row), how many rows
  *   it holds and where they are (`runs`, `values.js`
  *   `readRowsInStoreOrder`);
+ * - `rows`: the rows it reads, the scope's cells;
  * - `scopeRowOf`: the scope row of each row read, where the rows read are
  *   not the scope's in order (null where they are);
  * - `held`: what reading it holds (`fill-held.js` `FillRead`), each slab
@@ -349,29 +353,33 @@ function rowsAmong(cells, among) {
  *
  * @param {AnnDataReader} reader
  * @param {Object} array - An array node of `_fullRoot`, one row a stored row
- * @param {{n: number, nRows: number, rows: CellRows|null, gather?: Object|null}} scoped - `scopeRows`, or `elementRows`' (with
- *   what a gather of its rows reads with)
+ * @param {{n: number, nRows: number, rows: CellRows|null, gather?: {mergeGapBytes: () => number}|null}} scoped - `scopeRows`, or
+ *   `elementRows`' (with what a read of its result's rows merges gaps by)
  * @param {Object} readOptions
  * @param {{columns?: [number, number]|null, numbers?: boolean}} [read] - `columns`: of a two-dimensional array, those
  *   read; `numbers`: each slab is read as numbers
- * @returns {{slabs: () => AsyncGenerator<{values: any, count: number, runs: import('../values.js').SlabRuns}>, scopeRowOf: Uint32Array|null,
- *   held: import('./fill-held.js').FillRead}}
+ * @returns {{slabs: () => AsyncGenerator<{values: any, count: number, runs: import('../values.js').SlabRuns}>, rows: number,
+ *   scopeRowOf: Uint32Array|null, held: import('./fill-held.js').FillRead}}
  */
 function scopeRead(reader, array, { n, nRows, rows, gather = null }, readOptions, { columns = null, numbers = false } = {}) {
   const ascending = rows === null ? null : rows.ascending();
-  const gathered = rows !== null && n !== nRows;
-  const source = gathered
-    ? gatheredArray(array, ascending.runs(), gather ?? { mergeGapBytes: () => reader._mergeGapBytes(), chunks: reader._decodedChunks })
-    : array;
+  const share = rows !== null && n !== nRows;
   let width = 1;
   if (columns !== null) width = columns[1] - columns[0];
   else for (const extent of array.shape.slice(1)) width *= extent;
   const rowBytes = width * elementBytes(array);
+  const mergeGapBytes = gather?.mergeGapBytes ?? (() => reader._mergeGapBytes());
+  // A share reads the stretches that hold its rows (`readKeptRows`), and holds slabs of those.
+  const readRows = share ? keptRowsReadOf(array, ascending.kept, { columns, mergeGapBytes }) : nRows;
   return {
+    rows: n,
     scopeRowOf: rows === null || ascending === rows ? null : rows.byRow().order,
-    held: { bytes: nRows * rowBytes, rowBytes, wide: numbers && stores64BitIntegers(array), gathered: gathered ? { rows: n, whole: source.handsOutWhole(0, n) } : null },
+    held: { bytes: readRows * rowBytes, rowBytes, wide: numbers && stores64BitIntegers(array) },
     async *slabs() {
-      for await (const { values, runs } of readRowsInStoreOrder(source, 0, n, { ...readOptions, columns })) yield { values, count: slabRowCount(runs), runs };
+      const slabs = share
+        ? readKeptRows(array, ascending.kept, { ...readOptions, columns, mergeGapBytes })
+        : readRowsInStoreOrder(array, 0, n, { ...readOptions, columns });
+      for await (const { values, runs } of slabs) yield { values, count: slabRowCount(runs), runs };
     },
   };
 }
@@ -425,43 +433,71 @@ function consecutiveFrom(runs, scopeRowOf, from, to) {
 
 /**
  * Hand the slabs of a read (`scopeRead`) to a computation's array, a piece
- * at a time: a piece of consecutive scope rows carries its offset, and one
- * of rows in another order the scope row of each of its rows (an array of
- * its own, given with it), so no more than the pieces under way exist
- * beside the target (`fill-held.js`). `blockOf(values, rows)` is a slab's
- * values as numbers, once a slab; `pieceOf(block, from, to)` its rows
- * `[from, to)` as the target's type, an array of its own; `seen(piece,
- * rows, from)` is told each piece before it is written, the scope row of
- * its row `i` being `rows[i]`, or `from + i` where `rows` is null.
+ * at a time: pieces of `pieceLength` rows, filled from one slab or from
+ * several (a share's slabs may be a few rows each), so no more than the
+ * pieces under way exist beside the target (`fill-held.js`). A piece of
+ * consecutive scope rows carries its offset, and one of rows in another
+ * order the scope row of each of its rows (an array of its own, given with
+ * it). `blockOf(values, rows)` is a slab's values as numbers, once a slab;
+ * `copyRows(block, from, to, piece, at)` copies its rows `[from, to)` into
+ * the piece from its row `at`, as the target's type; `seen(piece, rows,
+ * from)` is told each piece before it is written, the scope row of its row
+ * `i` being `rows[i]`, or `from + i` where `rows` is null.
  *
  * @param {AnnDataReader} reader
  * @param {ReturnType<typeof scopeRead>} read
  * @param {{out: ReturnType<typeof openTarget>, width: number, Type: any, label: string, generation: number, signal: AbortSignal|null,
- *   blockOf?: (values: any, rows: number) => any, pieceOf: (block: any, from: number, to: number) => any,
+ *   blockOf?: (values: any, rows: number) => any, copyRows: (block: any, from: number, to: number, piece: any, at: number) => void,
  *   seen?: (piece: any, rows: Uint32Array|null, from: number) => void}} into
  */
-async function handScopeRows(reader, read, { out, width, Type, label, generation, signal, blockOf = values => values, pieceOf, seen = () => {} }) {
+async function handScopeRows(reader, read, { out, width, Type, label, generation, signal, blockOf = values => values, copyRows, seen = () => {} }) {
   const pieceRows = pieceLength(Type, width) / width;
+  /** The piece being filled: its rows, those filled, and its scope rows (`from` while they are consecutive). */
+  let piece = null;
+  let size = 0;
+  let filled = 0;
+  let from = 0;
+  /** @type {Uint32Array|null} */
+  let rows = null;
+  let handed = 0;
   for await (const { values, count, runs } of read.slabs()) {
     reader._assertGeneration(generation, `reading ${label}`);
     const block = blockOf(values, count);
-    for (let first = 0; first < count; first += pieceRows) {
-      const end = Math.min(count, first + pieceRows);
-      const piece = pieceOf(block, first, end);
-      const from = consecutiveFrom(runs, read.scopeRowOf, first, end);
-      if (from >= 0) {
-        seen(piece, null, from);
-        await out.write(from * width, piece, { give: true });
-      } else {
-        const rows = allocateTypedArray(Uint32Array, end - first, 'Scope rows');
-        eachScopeRow(runs, read.scopeRowOf, first, end, (i, scopeRow) => { rows[i - first] = scopeRow; });
-        seen(piece, rows, 0);
-        await out.writeRows(rows, piece, { give: true });
+    for (let first = 0; first < count;) {
+      if (piece === null) {
+        size = Math.min(pieceRows, read.rows - handed);
+        if (size <= 0) throw new Error(`${label}: more rows were read than the ${read.rows} asked for`);
+        piece = allocateTypedArray(Type, size * width, label);
+        filled = 0;
+        rows = null;
       }
+      const end = Math.min(count, first + size - filled);
+      copyRows(block, first, end, piece, filled);
+      const consecutive = rows === null ? consecutiveFrom(runs, read.scopeRowOf, first, end) : -1;
+      if (consecutive >= 0 && (filled === 0 || consecutive === from + filled)) {
+        if (filled === 0) from = consecutive;
+      } else {
+        if (rows === null) {
+          rows = allocateTypedArray(Uint32Array, size, 'Scope rows');
+          for (let i = 0; i < filled; i++) rows[i] = from + i;
+        }
+        const named = rows;
+        const at = filled - first;
+        eachScopeRow(runs, read.scopeRowOf, first, end, (i, scopeRow) => { named[at + i] = scopeRow; });
+      }
+      filled += end - first;
+      first = end;
+      if (filled < size) continue;
+      seen(piece, rows, from);
+      if (rows === null) await out.write(from * width, piece, { give: true });
+      else await out.writeRows(rows, piece, { give: true });
+      handed += size;
+      piece = null;
       await reader.yieldToForeground();
       throwIfAborted(signal);
     }
   }
+  if (handed !== read.rows || piece !== null) throw new Error(`${label}: ${handed} of ${formatCountOf(read.rows, 'row')} were read`);
 }
 
 /** What a piece handed over in rows (`handScopeRows`) holds, a row of `width` elements of `Type` (`fill-held.js` `FillHanded`). */
@@ -529,10 +565,8 @@ export function fillObsmRows(reader, key, { scope = null, columns = null, target
             if (block.length !== rows * width) throw new Error(`${label} payload length does not match its metadata`);
             return block;
           },
-          pieceOf(block, first, end) {
-            const piece = allocateTypedArray(/** @type {any} */ (Type), (end - first) * width, label);
-            piece.set(block.subarray(first * width, end * width));
-            return piece;
+          copyRows(block, first, end, piece, at) {
+            piece.set(block.subarray(first * width, end * width), at * width);
           },
           seen(piece, scopeRows, from) {
             const rows = piece.length / width;
@@ -641,17 +675,15 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
           if (categorical === null) throw new TypeError(`${label} is not categorical: it does not group the cells.`);
           const categories = (await readCategories(categorical.categories, key, format, readOptions)).map(String);
           validateCodes(categorical.codes, key, format, nRows);
-          await hand(categorical.codes, { pieceOf(values, first, end) {
-            const piece = allocateTypedArray(Int32Array, end - first, label);
+          await hand(categorical.codes, { copyRows(values, first, end, piece, at) {
             for (let i = first; i < end; i++) {
               const code = Number(values[i]);
               if (!Number.isInteger(code) || code < -1 || code >= categories.length) {
                 throw new AnnDataFormatError(`Categorical code ${code} for '${key}' is outside missing-or-category bounds`);
               }
-              piece[i - first] = code;
+              piece[at + i - first] = code;
               if (code === -1) missing++;
             }
-            return piece;
           } });
           await out.end(n);
           reader._assertGeneration(generation, `reading ${label}`);
@@ -684,15 +716,13 @@ export function fillObsValues(reader, key, { scope = null, target, as, signal = 
         if (!NUMBER_KINDS.includes(kind)) throw new TypeError(`${label} holds ${kind} values, not numbers.`);
         const whole = Type === Int32Array;
         if (whole && kind === 'float') throw new TypeError(`${label} holds fractional numbers; it is handed over as float32 or float64.`);
-        await hand(valuesArray, { blockOf: values => asNumbers(values, label), pieceOf(block, first, end) {
-          const piece = allocateTypedArray(/** @type {any} */ (Type), end - first, label);
+        await hand(valuesArray, { blockOf: values => asNumbers(values, label), copyRows(block, first, end, piece, at) {
           for (let i = first; i < end; i++) {
             const value = kind === 'bool' ? (decodeAnnDataBoolean(block[i], `${label} must contain only boolean values`) ? 1 : 0) : block[i];
             // A whole number past int32's range is refused, never wrapped.
             if (whole && (value < INT32_LEAST || value > INT32_MOST)) throw new RangeError(`${label} holds ${value}, which an int32 array does not hold: it is handed over as float64.`);
-            piece[i - first] = value;
+            piece[at + i - first] = value;
           }
-          return piece;
         }, seen(piece, scopeRows, from) {
           for (let i = 0; i < piece.length; i++) {
             const isMasked = masked !== null && masked[scopeRows === null ? from + i : scopeRows[i]] === 1;
@@ -988,15 +1018,10 @@ export function storedKeys(reader, slot, { modality = null, signal = null } = {}
  * lines from the first each time it is called (`graph-lines.js`
  * `graphLinesOn`), placed on the scope's rows where the store holds them in
  * another order; the scope's rows it holds until `release()`
- * (`elementRows`), and `rowsBytes()`, what they hold now; and
- * `heldBytes(lines)`, what a fill of it holds besides those rows and its
- * check (`fill-held.js`): nothing before its lines are read, then the
- * stored lines' row pointers (read whole, a number a line and one more),
- * the entries its reads under way asked for (`reader/graphs.js`
- * `_graphLineOptions`: an index, as stored and as the `i32` a wider one is
- * made, and a weight as it is decoded), and the slabs of its entries
- * (`SLAB_BYTES` of entries as stored, never more than the lines hold; a
- * dense graph's rows whole).
+ * (`elementRows`), and `rowsBytes()`, what they hold now; how it is
+ * stored (`stored`) and what its reads keep asked for at once
+ * (`inFlightEntries`); and `heldBytes(lines)`, what a fill of it holds
+ * besides those rows and its check (`fill-held.js` `graphLinesHeldBytes`).
  */
 async function scopedGraph(reader, key, scope, readOptions) {
   await reader._ready([`obsp/${requireObspKey(key)}`], readOptions);
@@ -1008,16 +1033,13 @@ async function scopedGraph(reader, key, scope, readOptions) {
     const options = reader._graphLineOptions(readOptions);
     const linesOf = () => graphLinesOn(graph, rows, nRows, options);
     const dense = graph.kind === 'dense';
-    const indexBytes = dense ? 0 : elementBytes(graph.node.get('indices'));
-    const entryBytes = dense ? nRows * elementBytes(graph.node) : indexBytes + elementBytes(graph.node.get('data'));
-    const askedBytes = dense ? 0 : indexBytes + (indexBytes > Int32Array.BYTES_PER_ELEMENT ? Int32Array.BYTES_PER_ELEMENT : 0) + decodedValueBytes(graph.node.get('data'));
-    const pointerBytes = dense ? 0 : Float64Array.BYTES_PER_ELEMENT * (nRows + 1);
+    /** @type {import('./fill-held.js').StoredGraph} */
+    const stored = dense
+      ? { lines: nRows, dense, indexBytes: 0, valueBytes: elementBytes(graph.node), decodedValueBytes: 0 }
+      : { lines: nRows, dense, indexBytes: elementBytes(graph.node.get('indices')), valueBytes: elementBytes(graph.node.get('data')), decodedValueBytes: decodedValueBytes(graph.node.get('data')) };
     /** @param {{nnz: number}|null} lines */
-    const heldBytes = lines => (lines === null ? 0 : fillHeldBytes({
-      whole: pointerBytes + askedBytes * options.inFlightEntries,
-      read: { bytes: (dense ? nRows : lines.nnz) * entryBytes, rowBytes: entryBytes },
-    }));
-    return { n, everyCell: n === nRows, linesOf, heldBytes, rowsBytes: () => rows?.byteLength ?? 0, release };
+    const heldBytes = lines => graphLinesHeldBytes(stored, lines === null ? null : lines.nnz, options.inFlightEntries);
+    return { n, everyCell: n === nRows, linesOf, heldBytes, stored, inFlightEntries: options.inFlightEntries, rowsBytes: () => rows?.byteLength ?? 0, release };
   } catch (error) {
     release();
     throw error;
@@ -1034,27 +1056,43 @@ async function scopedGraph(reader, key, scope, readOptions) {
  * its values at the width it stores them (`elementBytes`). For a scope of
  * fewer cells than the file holds, that scope's share of them, as the
  * matrix's facts and a graph's size are priced (`resolve.js`); with the
- * cells it counts them for, so a caller prices another share alike.
+ * cells it counts them for, so a caller prices another share alike. And,
+ * by ref, what a share's read of it reads (`fill-held.js` `KeptRead`, the
+ * most of its arrays'): the most stored rows a kept row brings in
+ * (`values.js` `keptRowSpan`), and the rows the read of those cells reads
+ * at any columns (`keptRowsReadOf`), what a price holds a share's read of
+ * it to (`fill-held.js` `fillPartsMost`). A scope the reader is not told of
+ * (a price's) is given by its cells (`cells`, ascending original
+ * positions), as `_scopeCells` holds a told one's.
  *
  * @param {AnnDataReader} reader
  * @param {ReadonlyArray<{slot: string, key: string}>} refs
- * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
- * @returns {Promise<{bytes: number, cells: number}>}
+ * @param {{scope?: string|null, cells?: Uint32Array|null, signal?: AbortSignal|null}} [options]
+ * @returns {Promise<{bytes: number, cells: number, keptReads: import('./fill-held.js').KeptRead[]}>}
  */
-export function storedReadBytes(reader, refs, { scope = null, signal = null } = {}) {
+export function storedReadBytes(reader, refs, { scope = null, cells: given = null, signal = null } = {}) {
   reader._ensureOpen();
   return reader._track('field', 'what a computation reads of the file', async readOptions => {
     let bytes = 0;
+    const keptReads = [];
+    const mergeGapBytes = () => reader._mergeGapBytes();
+    const every = datasetCells(reader);
+    const cells = scope === null ? given : await reader._scopeCells({ digest: scope });
+    const share = cells === null ? every : cells.length;
     for (const { slot, key } of refs) {
       throwIfAborted(signal);
       const group = child(reader._fullRoot, slot);
       await group.load([key], readOptions);
       if (!group.has(key)) throw new Error(`${slot}['${key}'] not found`);
-      for (const array of arraysUnder(group.get(key))) bytes += await arrayStoredBytes(array, readOptions);
+      const kept = { span: 1, cells: share, rows: cells === null ? every : 0 };
+      for (const array of arraysUnder(group.get(key))) {
+        bytes += await arrayStoredBytes(array, readOptions);
+        kept.span = Math.max(kept.span, keptRowSpan(array, mergeGapBytes));
+        if (cells !== null) kept.rows = Math.max(kept.rows, keptRowsReadOf(array, cells, { mergeGapBytes, whole: true }));
+      }
+      keptReads.push(kept);
     }
-    const every = datasetCells(reader);
-    const cells = scope === null ? null : await reader._scopeCells({ digest: scope });
-    return cells === null ? { bytes, cells: every } : { bytes: Math.ceil((bytes * cells.length) / every), cells: cells.length };
+    return cells === null ? { bytes, cells: every, keptReads } : { bytes: Math.ceil((bytes * cells.length) / every), cells: cells.length, keptReads };
   });
 }
 
@@ -1075,9 +1113,6 @@ async function arrayStoredBytes(array, readOptions) {
   return array.shape.reduce((product, extent) => product * extent, 1) * elementBytes(array);
 }
 
-/** Elements of one piece of a graph's rows as they are written (`numerics/engine/handoff.js` `pieceLength`). */
-const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
-
 /**
  * What a computation makes room for before `fillGraph`: `n`, the scope's
  * cells (`indptr` holds one more); `nnzBound`, an upper bound of the
@@ -1086,10 +1121,9 @@ const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
  * stored zero and a cell's own entry); `exact`, whether the bound counts
  * only entries between two cells of the scope (every cell is in scope);
  * `float32`, whether the file stores float32 weights; `checkBytes`, what
- * this reader holds at its peak while a fill runs: the scope's rows, what
- * it holds of the graph's lines (`scopedGraph`) and the check beside them
- * (`connectivity-edges.js` `symmetricCsrBytes`, or `directedCsrBytes` for a
- * graph read `directed`), what a price adds for it (`app/compute/price.js`).
+ * this reader holds at its peak while a fill runs (`fill-held.js`
+ * `graphFillMostBytes`, read `directed` or symmetric), what a price adds
+ * for it (`app/compute/price.js`).
  * Reads the graph's row pointers, none of its entries (a dense graph, small
  * by nature, is read).
  *
@@ -1106,7 +1140,7 @@ export function graphShape(reader, key, { scope = null, signal = null, directed 
     try {
       const graph = await scopedGraph(reader, key, scope, readOptions);
       ({ release } = graph);
-      const { n, everyCell, linesOf, heldBytes, rowsBytes } = graph;
+      const { n, everyCell, linesOf, heldBytes, stored, inFlightEntries, rowsBytes } = graph;
       const lines = await linesOf();
       // Its pointers are read with its lines, none of its entries.
       setWorkingSet(part, heldBytes({ nnz: 0 }));
@@ -1117,18 +1151,10 @@ export function graphShape(reader, key, { scope = null, signal = null, directed 
         exact: everyCell,
         float32: lines.float32,
         // The fill's peak: the scope's rows, what it holds of the graph's lines (`scopedGraph`) and the check beside them.
-        checkBytes: rowsBytes() + heldBytes(lines) + (directed
-          ? directedCsrBytes({
-            nCells: n, lines: relabel === null ? n : relabel.positions.length, nnz: lines.nnz, byColumns: lines.format === 'csc', relabelled: relabel !== null, pieceElements: GRAPH_PIECE_ELEMENTS,
-          })
-          : symmetricCsrBytes({
-            nCells: relabel === null ? n : relabel.positions.length,
-            nnz: lines.nnz,
-            float32: lines.float32,
-            relabelCells: relabel?.nCells ?? null,
-            pieceElements: GRAPH_PIECE_ELEMENTS,
-            diagonal: true,
-          })),
+        checkBytes: graphFillMostBytes({
+          stored, cells: n, entries: lines.nnz, rowsBytes: rowsBytes(), inFlightEntries, directed, byColumns: lines.format === 'csc', float32: lines.float32,
+          relabel: relabel === null ? null : { lines: relabel.positions.length, cells: relabel.nCells },
+        }),
       };
     } finally {
       release();

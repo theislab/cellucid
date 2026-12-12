@@ -1514,15 +1514,6 @@ export function gatheredArray(real, runs, { path = real.path, mergeGapBytes, chu
       return out;
     },
     /**
-     * Whether `readInSourceOrder` hands view rows `[a, b)` out whole, in
-     * one slab (read row by row, `rowWaves`), rather than a wave at a time:
-     * what a read of them holds (`reader/fill-held.js`).
-     *
-     * @param {number} a
-     * @param {number} b
-     */
-    handsOutWhole: (a, b) => readsRowByRow(a, b),
-    /**
      * Rows `selection` names, a slab at a time in source order (`waves`):
      * each `{values, runs}`, its value rows `[runs.offsets[r],
      * runs.offsets[r + 1])` the rows of the selection from `runs.starts[r]`

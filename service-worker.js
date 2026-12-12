@@ -28,8 +28,8 @@
  * the host either has or answers with an error (not kept).
  *
  * When: the page registers it once it has loaded and names the files it
- * loaded, which it keeps then; the page is not taken over, and the next
- * visit starts under it.
+ * loads as each finishes loading, which it keeps then; the page is not taken
+ * over, and the next visit starts under it.
  *
  * What it keeps is a file's bytes, which its address names; the headers it
  * was answered with are the host's configuration on that day, and no address
@@ -108,9 +108,10 @@ self.addEventListener('activate', event => {
   })());
 });
 
-// The page that registered this worker names the files it loaded (index.html,
-// CELLUCID_PAGE_BOOT); each whose address names its bytes is kept now, from
-// the browser's HTTP cache where it still has it, so the next visit finds it.
+// The page that registered this worker names the files it loads, each as it
+// finishes loading (index.html, CELLUCID_PAGE_BOOT); each whose address names
+// its bytes is kept now, from the browser's HTTP cache where it still has it,
+// so the next visit finds it.
 // All at once: a browser ends a worker whose event outlasts its limit, and
 // what is not kept by then stays unkept (Firefox ends it a minute after the
 // event, `dom.serviceWorkers.idle_timeout` and `idle_extended_timeout`, 30 s

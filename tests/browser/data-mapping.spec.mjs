@@ -205,16 +205,18 @@ test(`a ${opened} wide X_pca is guessed at columns 0 and 1, and a column swap re
   // Column menus show 1-based numbers over 0-based values, so they are chosen
   // by value. One column on both axes is refused before anything loads.
   await axis('y').selectOption({ value: '0' });
-  await expect(page.locator('.data-mapping-status')).toHaveText('PCA 1,1: Each axis needs a different column.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'embeddings-unusable');
+  await expect(page.locator('.data-mapping-status')).toContainText('PCA 1,1');
   await expect(page.locator('#data-mapping-apply')).toBeDisabled();
   await expect(page.locator('#data-mapping-apply')).toHaveAttribute('title', 'Fix the problem shown above first.');
 
   await axis('x').selectOption({ value: '1' });
   await expect(page.locator('#data-mapping-apply')).toBeEnabled();
   // The live view shows the selection being replaced, so it moves.
-  await expect(page.locator('.data-mapping-status')).toHaveText('Apply also switches 1 view to the new default.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'views-switched');
+  await expect(page.locator('.data-mapping-status')).toContainText('1 view');
   await page.locator('#data-mapping-apply').click();
-  await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
   expect(await mappingDefault(page, '2d')).toEqual({ key: 'X_pca', columns: [1, 0] });
   expect(await viewLayout(page, 'live')).toBe('X_pca[1,0]');
   await expect(page.locator('#data-mapping-disclosure > .disclosure-header-row .disclosure-desc')).toHaveText('1 on · PCA 2,1 2D');
@@ -316,9 +318,10 @@ test('a session restores the data mapping and every view’s embedding', async (
   await pca34.locator('.data-mapping-default').click();
   await expect(pca34.locator('.data-mapping-default')).toHaveAttribute('aria-pressed', 'true');
   // Only the live view follows the default; the kept view was turned to t-SNE.
-  await expect(page.locator('.data-mapping-status')).toHaveText('Apply also switches 1 view to the new default.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'views-switched');
+  await expect(page.locator('.data-mapping-status')).toContainText('1 view');
   await page.locator('#data-mapping-apply').click();
-  await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
   expect(await viewLayout(page, other)).toBe('X_pca[2,3]');
   expect(await viewLayout(page, active)).toBe('X_tsne');
   const savedLayouts = await page.evaluate(() => Object.fromEntries(
@@ -372,7 +375,7 @@ test('a catalog dataset opens on the embedding its file names, and switches to a
   await markerScores.locator('.data-mapping-enable').check();
   await markerScores.locator('.data-mapping-default').click();
   await page.locator('#data-mapping-apply').click();
-  await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
   expect(await mappingDefault(page, '2d')).toEqual({ key: 'X_marker_scores', columns: [0, 1] });
 
   // The live view shows either embedding.
@@ -401,7 +404,7 @@ test('a catalog dataset opens on the embedding its file names, and switches to a
   await openGroup(page, 'genes');
   await page.locator('#data-mapping-gene-names').selectOption('column:gene_id');
   await page.locator('#data-mapping-apply').click();
-  await expect(page.locator('.data-mapping-status')).toHaveText('Applied.');
+  await expect(page.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
   expect(await activeGene()).toEqual({ ...before, key: 'SYNC000002' });
   expect(await page.evaluate(() => window._cellucidState.getDataMapping().geneNames)).toBe('column:gene_id');
   expect(errors).toEqual([]);

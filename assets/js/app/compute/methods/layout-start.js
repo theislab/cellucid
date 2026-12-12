@@ -57,13 +57,16 @@ export const START_INPUTS = Object.freeze([
 ]);
 
 /**
- * The words of the start's refusal (`latent-too-narrow`, from
- * `latent-start.js` through `checkStart`): a PCA start of more dimensions
- * than the latent the graph was made from has columns. Each method that
- * takes a start words its kernel's refusals with these.
+ * The words of the start's refusals, from `latent-start.js`: a PCA start of
+ * more dimensions than the latent the graph was made from has columns
+ * (`latent-too-narrow`, through `checkStart`, before anything is read), or
+ * than its cells spread along (`latent-rank`, its rank, once the run has
+ * solved its covariance). Each method that takes a start words its
+ * kernel's refusals with these.
  */
 export const START_REFUSALS = Object.freeze({
   'latent-too-narrow': ({ columns, dimensions }) => `A PCA start in ${formatCountOf(dimensions, 'dimension')} places the cells at the first ${dimensions} principal components of the latent space the graph was made from, and it has ${formatCountOf(columns, 'column')}: start from the graph's spectral layout or from PAGA, make the graph from a latent space of at least ${formatCountOf(dimensions, 'column')}${columns >= 2 ? `, or lay it out in ${formatCountOf(columns, 'dimension')}` : ''}.`,
+  'latent-rank': ({ columns, rank, dimensions }) => `A PCA start in ${formatCountOf(dimensions, 'dimension')} places the cells at the first ${dimensions} principal components of the latent space the graph was made from, and its cells spread along ${rank === 0 ? 'none' : formatCountOf(rank, 'direction')} of its ${formatCountOf(columns, 'column')} (its rank): the layout would stay flat. Start from the graph's spectral layout or from PAGA${rank >= 2 ? `, or lay it out in ${formatCountOf(rank, 'dimension')}` : ''}.`,
 });
 
 /** What a recipe records of its start that is no option (`kernels/layout-start.js` `startRecipe`). */

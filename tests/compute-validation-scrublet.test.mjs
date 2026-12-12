@@ -25,7 +25,7 @@
  *   the planted doublets recovered at least as well as scanpy recovers them.
  *   The draws of the pairs are Cellucid's, not numpy's, so the bar is
  *   scanpy's spread, not its numbers. The PBMC 10k file's runs, too large
- *   for a contract test, are the decision record's (developer doc 40).
+ *   for a contract test, are the decision record's (developer doc 40, doublets).
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

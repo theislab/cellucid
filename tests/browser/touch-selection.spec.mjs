@@ -559,6 +559,18 @@ test.describe('with a mouse', () => {
       await page.keyboard.up('Alt');
     });
     expect((await unifiedState(page)).candidates).toContain(point.cellIndex);
+    // The step line says how a gesture combines: by the keys, and once
+    // Select mode is on, at once and with no new gesture, by its choice.
+    const byKeys = page.locator('#highlight-mode-description .combine-help-keys');
+    const bySelectMode = page.locator('#highlight-mode-description .combine-help-select');
+    await expect(byKeys).toBeVisible();
+    await expect(bySelectMode).toBeHidden();
+    await page.locator('#highlight-select-mode').click();
+    await expect(bySelectMode).toBeVisible();
+    await expect(byKeys).toBeHidden();
+    await page.locator('#highlight-select-mode').click();
+    await expect(byKeys).toBeVisible();
+    await expect(bySelectMode).toBeHidden();
     await page.keyboard.press('Escape');
     await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
 

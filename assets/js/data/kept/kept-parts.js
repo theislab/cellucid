@@ -158,7 +158,7 @@ export function flushKeptParts() {
 }
 
 /** Whether the parts of a file with this identity are kept at all: only under a version. */
-export function keepsParts(identity) {
+function keepsParts(identity) {
   return persistsAcrossVisits(identity);
 }
 
@@ -832,11 +832,24 @@ function sameMachine(href) {
 }
 
 /**
- * The kept parts of one remote file, or null when nothing of it is kept:
- * its identity names no version (`keepsParts`); it is read from this
+ * Whether this browser keeps what is read of a remote file or store: not
+ * where its identity names no version (`keepsParts`), it is read from this
  * machine or a notebook kernel (`sameMachine`), or its source says so
  * (`keptParts: false`: a store a Python or R server serves, whose version
- * may be new for every run); or `keep` is false (a file a transcoder
+ * may be new for every run). The one rule: what keeps the parts asks it
+ * (`keptPartsOf`), and so does what prices reading them again
+ * (`anndata-reader-worker.js` `passRepeats`).
+ *
+ * @param {{url?: string, identity?: Object|null, keptParts?: boolean}} file
+ * @returns {boolean}
+ */
+export function keepsFile({ url = '', identity = null, keptParts = true }) {
+  return keptParts !== false && !sameMachine(url) && keepsParts(identity);
+}
+
+/**
+ * The kept parts of one remote file, or null when nothing of it is kept
+ * (`keepsFile`), or `keep` is false (a file a transcoder
  * reads whole: its converted store is kept instead).
  *
  * @param {{url: string, size: number|null, name?: string, identity?: Object|null, keptParts?: boolean}} file - `size`
@@ -851,7 +864,7 @@ export function keptPartsOf(file, { keep = true, environment = globalThis, tab =
   const identity = file?.identity ?? null;
   // A folder of objects has no size of its own (`size` null).
   const size = file?.size ?? null;
-  if (!keep || file?.keptParts === false || sameMachine(file?.url) || !keepsParts(identity) ||
+  if (!keep || !keepsFile(file ?? {}) ||
       (size !== null && !(Number.isSafeInteger(size) && size > 0))) return null;
   return new KeptParts(identity, size, {
     environment,

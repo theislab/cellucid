@@ -1,7 +1,9 @@
 /**
  * The places a message sends someone to (`words/place-names.js`) are named
  * as their headings write them, and no message names one in words of its
- * own: a renamed panel or block is renamed in every message with it.
+ * own: a renamed panel or block is renamed in every message with it. The
+ * blocks the page builds itself (Visible range, Expression values, Annotated
+ * columns) are found by their place name in the specs that walk them.
  */
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -10,22 +12,20 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { PLACES, placePath } from '../assets/js/words/place-names.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const INDEX = readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+const PAGE = parsePage(readFileSync(path.join(ROOT, 'index.html'), 'utf8'));
 
-function textOf(html) {
-  return html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
-}
+const textOf = element => (element?.textContent ?? '').replace(/\s+/g, ' ').trim();
 
 function panelTitle(id) {
-  const match = new RegExp(`<details[^>]*\\bid="${id}"[^>]*>\\s*<summary[^>]*>([\\s\\S]*?)</summary>`).exec(INDEX);
-  return match === null ? null : textOf(match[1]);
+  const panel = PAGE.getElementById(id);
+  return panel === null ? null : textOf(panel.querySelectorAll('summary')[0]);
 }
 
 function headingTitle(id) {
-  const match = new RegExp(`<(h[1-6]|div|span)[^>]*\\bid="${id}"[^>]*>([\\s\\S]*?)</\\1>`).exec(INDEX);
-  return match === null ? null : textOf(match[2]);
+  return textOf(PAGE.getElementById(id)) || null;
 }
 
 function sourceFiles(directory) {
@@ -47,15 +47,6 @@ test('every place is named as its heading in index.html writes it', () => {
     }
   }
   assert.equal(placePath(PLACES.session, PLACES.dataMapping), 'Session › Data mapping');
-});
-
-test('a place the page builds itself is headed with its place name', () => {
-  const legend = readFileSync(path.join(ROOT, 'assets/js/app/ui/modules/legend-renderer.js'), 'utf8');
-  assert.match(legend, /filterHeader\.textContent = PLACES\.visibleRange\.name;/);
-  const annotation = readFileSync(path.join(ROOT, 'assets/js/app/ui/modules/community-annotation/controls-panel.js'), 'utf8');
-  assert.match(annotation, /createPeerDisclosure\(\s*'manage',\s*PLACES\.annotatedColumns\.name,/);
-  const expression = readFileSync(path.join(ROOT, 'assets/js/app/ui/modules/data-mapping/expression-values.js'), 'utf8');
-  assert.match(expression, /title: PLACES\.expressionValues\.name,/);
 });
 
 test('no message names a place in words of its own', () => {

@@ -80,6 +80,9 @@ const REFERENCE_NOT_OPEN = 'Automatic: when open';
  */
 const EXPLICIT_NONE_CHOICE = '\u0000none';
 
+/** The value of the `<option>` that opens several labelings as toggles (`labelings`): a NUL names no field, as above. */
+const SEVERAL_CHOICE = '\u0000several';
+
 /** The first option of a select a person must choose from (`required`), shown until one is chosen. */
 const CHOOSE_LABEL = 'Choose…';
 
@@ -183,7 +186,8 @@ function labelBlock(entry, control) {
  *   `gene-sets`: `getGenes()` and `getMarkerSets()`,
  *   `getNotebookSets()` and `getBuiltInSets()` (one set of an option of one,
  *   `single`); for `variable`: `createVariableControl(entry,
- *   value, onChange)` → `{root, set, destroy?}`; for `dataset`:
+ *   value, onChange)` → `{root, set, refresh?, destroy?}` (`refresh`: list
+ *   the data's variables again, keeping what is chosen); for `dataset`:
  *   `createDatasetControl(entry, value, onChange)` → `{root, set,
  *   markInvalid, focus, destroy}`; for an option of another dataset
  *   (`source: 'reference'`), its kind's call on `reference`, that dataset's
@@ -231,6 +235,8 @@ export function renderOptionsForm({
   // A form is a draft: an option it needs (`required`) may be left unchosen until it runs.
   let record = schema.normalize(value, undefined, null, DRAFT);
   let currentContext = context;
+  /** How many times the form was given the data again (`setContext`): a control that lists the data itself re-lists it once each. */
+  let contextChanges = 0;
   const openGroups = new Set(view.groups ?? []);
   let moreOpen = view.more === true;
   const abort = new AbortController();
@@ -242,7 +248,12 @@ export function renderOptionsForm({
   essentials.className = 'analysis-options-essentials';
   root.appendChild(essentials);
 
-  /** @type {Map<string, {block: HTMLElement, set: (value: unknown) => void, refreshChoices?: () => void, destroy?: () => void}>} */
+  /**
+   * Each option's control: its block, `set` to show a value, and what its kind has of `refreshChoices` (choices the
+   * data offers), `markInvalid` (a refusal said on it; null clears it), `focus` and `destroy`.
+   * @type {Map<string, {block: HTMLElement, set: (value: unknown) => void, refreshChoices?: () => void,
+   *   markInvalid?: (reason: string|null) => void, focus?: () => void, destroy?: () => void}>}
+   */
   const controls = new Map();
 
   const commit = (key, next) => {
@@ -264,6 +275,18 @@ export function renderOptionsForm({
   /** The dependent choices follow a change (`option-schema.js` `reconcileChoices`). */
   const reconcileDependents = changedKey => {
     record = reconcileChoices(schema, record, currentContext, changedKey);
+  };
+
+  /**
+   * Draw in its control each value of `keys` (every option when null) that is not what `before` held. A control is
+   * `set` only when its value comes from outside: one whose value stays keeps what a person has open in it (Several…
+   * on one field, a type chosen before its variable, an entry refused and still in its box), since `set` draws a
+   * control afresh from its value alone.
+   */
+  const showChanged = (before, keys = null) => {
+    for (const [key, control] of controls) {
+      if ((keys !== null && keys.has(key)) || !sameOptionValue(before[key], record[key])) control.set(record[key]);
+    }
   };
 
   const buildControl = entry => {
@@ -304,7 +327,7 @@ export function renderOptionsForm({
           onChange: next => commit(key, next),
         });
         segmented.root.removeAttribute('aria-label');
-        const buttons = [...segmented.root.querySelectorAll('.segmented-btn')];
+        const buttons = /** @type {HTMLButtonElement[]} */ ([...segmented.root.querySelectorAll('.segmented-btn')]);
         // A setting the data rules out cannot be pressed; its name says why. The one held stays pressed.
         const refreshChoices = () => {
           for (const [at, choice] of choices.entries()) {
@@ -501,6 +524,94 @@ export function renderOptionsForm({
         refreshChoices();
         return { block, set: v => { select.value = optionValue(v); }, refreshChoices, focus: () => select.focus() };
       }
+      case 'labelings': {
+        // Several labelings: one select as a labeling's (Automatic, the explicit none, each field a list of one), and
+        // "Several…", which opens the fields as toggles under it. The last field on stays on: none is the select's.
+        const none = entry.explicitNone ?? null;
+        const ofReference = entry.source === 'reference';
+        const own = () => (ofReference ? currentContext.reference ?? null : currentContext);
+        const offered = () => {
+          const context = own();
+          if (context === null) return { automatic: REFERENCE_NOT_OPEN, reads: null, choices: [] };
+          if (typeof context.labelingChoices !== 'function') throw new TypeError(`Option "${key}" needs context${ofReference ? '.reference' : ''}.labelingChoices`);
+          return context.labelingChoices(entry, record);
+        };
+        const select = createSelect({ name: key, options: [{ value: '', label: '—' }] });
+        const row = document.createElement('div');
+        row.className = 'analysis-flag-row';
+        row.setAttribute('role', 'group');
+        row.setAttribute('aria-label', entry.label);
+        /** Whether the toggles are open: a list of more than one, or "Several…" chosen. */
+        let several = Array.isArray(record[key]) && record[key].length > 1;
+        const refreshChoices = () => {
+          const { automatic, choices } = offered();
+          const value = record[key];
+          const list = Array.isArray(value) ? value : [];
+          if (list.length > 1) several = true;
+          if (!Array.isArray(value)) several = false;
+          const isOffered = item => choices.some(choice => choice.value === item);
+          // A field named that the data does not offer (a column removed since) is listed as held and marked missing.
+          const heldOne = !several && list.length === 1 && !isOffered(list[0]) ? list[0] : null;
+          markMissingChoice(select, heldOne !== null && own() !== null);
+          setOptions(select, choiceChildren(
+            [optionElement('', automatic), ...(none === null ? [] : [optionElement(EXPLICIT_NONE_CHOICE, none.label)])],
+            choices,
+            [
+              ...(heldOne === null ? [] : [optionElement(heldOne, own() === null ? heldOne : missingChoiceLabel(heldOne))]),
+              optionElement(SEVERAL_CHOICE, 'Several…', choices.length < 2 && !several ? 'needs two fields' : null),
+            ],
+          ));
+          select.value = value === null ? '' : value === false ? EXPLICIT_NONE_CHOICE : several ? SEVERAL_CHOICE : list[0];
+          row.hidden = !several;
+          const values = [...choices.map(choice => choice.value), ...list.filter(item => !isOffered(item))];
+          const kept = [...row.children];
+          const same = kept.length === values.length && kept.every((button, at) => /** @type {HTMLElement} */ (button).dataset.value === values[at]);
+          const buttons = same ? /** @type {HTMLButtonElement[]} */ (kept) : values.map(item => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'analysis-flag';
+            button.dataset.value = item;
+            button.textContent = isOffered(item) || own() === null ? item : missingChoiceLabel(item);
+            return button;
+          });
+          buttons.forEach(button => {
+            const pressed = list.includes(/** @type {string} */ (button.dataset.value));
+            const last = pressed && list.length === 1;
+            button.disabled = last;
+            if (last) button.title = `The one field carried: choose ${none === null ? 'another first' : `${none.label} to carry none`}`;
+            else button.removeAttribute('title');
+            button.setAttribute('aria-pressed', String(pressed));
+          });
+          if (!same) row.replaceChildren(...buttons);
+        };
+        select.addEventListener('change', () => {
+          if (select.value !== SEVERAL_CHOICE) {
+            several = false;
+            commit(key, select.value === '' ? null : select.value === EXPLICIT_NONE_CHOICE && none !== null ? false : [select.value]);
+            return;
+          }
+          several = true;
+          const value = record[key];
+          const { reads, choices } = offered();
+          // Opened from Automatic or the none: the field Automatic reads is the first one on.
+          const start = Array.isArray(value) ? value : [reads ?? choices[0]?.value].filter(item => typeof item === 'string');
+          if (start.length > 0 && !sameOptionValue(start, value)) commit(key, start);
+          else refreshChoices();
+        }, { signal: abort.signal });
+        row.addEventListener('click', event => {
+          const target = /** @type {Element} */ (event.target);
+          const button = /** @type {HTMLButtonElement|null} */ (target.closest?.('.analysis-flag'));
+          if (!button || !row.contains(button) || button.disabled) return;
+          const item = button.dataset.value;
+          const list = Array.isArray(record[key]) ? record[key] : [];
+          commit(key, list.includes(item) ? list.filter(each => each !== item) : [...list, item]);
+        }, { signal: abort.signal });
+        const block = createField({ label: entry.label, control: select, tip: entry.tip, className: 'field-select' });
+        block.append(row);
+        refreshChoices();
+        // A value set from outside (a session, Reset, the data changing it) is drawn as it holds: several open as toggles.
+        return { block, set: v => { several = Array.isArray(v) && v.length > 1; refreshChoices(); }, refreshChoices, focus: () => select.focus() };
+      }
       case 'cells': {
         // One select says which cells; "Categories of…" opens the field and its categories under it.
         if (typeof currentContext.cellsChoices !== 'function' || typeof currentContext.categoriesOf !== 'function') {
@@ -666,7 +777,8 @@ export function renderOptionsForm({
           if (!same) row.replaceChildren(...buttons);
         };
         row.addEventListener('click', event => {
-          const button = event.target.closest?.('.analysis-flag');
+          const target = /** @type {Element} */ (event.target);
+          const button = /** @type {HTMLElement|null} */ (target.closest?.('.analysis-flag'));
           if (!button || !row.contains(button)) return;
           const valueOf = button.dataset.value;
           const next = record[key].includes(valueOf)
@@ -725,9 +837,16 @@ export function renderOptionsForm({
           throw new TypeError(`Option "${key}" needs context.createVariableControl`);
         }
         const control = currentContext.createVariableControl(entry, record[key], next => commit(key, next));
+        // The control lists the data's variables itself: it lists them again when the form is given the data again.
+        let listed = contextChanges;
         return {
           block: control.root,
           set: v => control.set(v),
+          refreshChoices: () => {
+            if (listed === contextChanges) return;
+            listed = contextChanges;
+            control.refresh?.();
+          },
           destroy: () => control.destroy?.()
         };
       }
@@ -772,12 +891,12 @@ export function renderOptionsForm({
     resetButton.textContent = 'Reset to defaults';
     resetButton.addEventListener('click', () => {
       const defaults = schema.defaults(currentContext);
-      const essentialKeys = new Set(schema.group('essentials').map(entry => entry.key));
-      for (const entry of schema.entries) {
-        if (!essentialKeys.has(entry.key)) record = { ...record, [entry.key]: defaults[entry.key] };
-      }
+      const before = record;
+      const reset = new Set(schema.entries.filter(entry => entry.group !== 'essentials').map(entry => entry.key));
+      for (const key of reset) record = { ...record, [key]: defaults[key] };
       reconcileDependents(null);
-      for (const [key, control] of controls) control.set(record[key]);
+      // Every option put back is drawn as its default; an essential only when reconciling changed it.
+      showChanged(before, reset);
       refresh();
       onChange?.(structuredClone(record), null);
     }, { signal: abort.signal });
@@ -856,11 +975,16 @@ export function renderOptionsForm({
       for (const [key, control] of controls) control.set(record[key]);
       refresh();
     },
-    /** The data changed (a dataset, a field's categories, the genes). */
+    /**
+     * The data changed (a dataset, a field's categories, the genes): every control lists its choices again, and only
+     * a value the data changed is drawn afresh, so what a person has open stays open.
+     */
     setContext(next) {
       currentContext = next;
+      contextChanges += 1;
+      const before = record;
       reconcileDependents(null);
-      for (const [key, control] of controls) control.set(record[key]);
+      showChanged(before);
       refresh();
       return structuredClone(record);
     },

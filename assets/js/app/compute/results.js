@@ -37,8 +37,15 @@ import { dependantsOf, elementKey, indexOf, pageKey, resultsMadeBy } from './com
 import { resultMethodOf } from './methods/index.js';
 import { STRUCTURES, namingElement } from './structures.js';
 
-/** The states a result is in (the action catalog lists the same words, `definitions/compute.js` `RESULT_STATES`). */
+/** The states a result is in (the action catalog's enum of `compute.list`'s `state`). */
 export const STATES = Object.freeze({ ready: 'ready', notMade: 'not-made', outOfDate: 'out-of-date', valuesChanged: 'values-changed', inputChanged: 'input-changed' });
+
+/**
+ * The codes of a refusal over whether a result's values are in this
+ * browser: not (`analysis.picture` of a diagnostic, its state's word), or
+ * already (`compute.make`).
+ */
+export const VALUES_REFUSALS = Object.freeze({ notMade: STATES.notMade, alreadyMade: 'already-made' });
 
 /**
  * The name of a result: the element it is named by (`structures.js` `namingElement`), as the page calls it.

@@ -105,6 +105,7 @@ export const ANALYSIS_PHASES = {
  * @property {boolean} tested - Tested against its reference
  * @property {boolean} small - Fewer cells than the minimum
  * @property {'skipped'|'pooled'|null} smallFate - What the small-group policy did
+ * @property {boolean} reference - The group the tested groups were compared with; none is, against the rest
  */
 
 /**

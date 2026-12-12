@@ -7,8 +7,11 @@
  * whose minor is in a range). A member runs the units `unitRunsOf` gives it,
  * the one function every member assigns a call's units by, so before a block
  * is read it is known which entries each member's units will read: its share
- * is the union, over every phase that reads the stream, of what its units
- * read of the block (`streamSharesOf`). Whoever fills the stream cuts each
+ * is the union, over every phase that reads the stream and that the run
+ * calls, of what its units read of the block (`streamSharesOf`). A phase
+ * the program's work states no calls of (`../program.js` `workOf`, which a
+ * plan never exceeds) reads nothing: a step summing no gene holds none of a
+ * block for the phase that would. Whoever fills the stream cuts each
  * block into those shares (`cutShare`) and posts each to its member alone;
  * the member holds each share in memory of its own, the size the share is,
  * and refuses a unit whose read it does not hold (`holdsRead`), so a read
@@ -38,7 +41,7 @@
  */
 
 import { firstAtOrAfter } from '../pass/blocks.js';
-import { SCATTERED, UnitRead, streamFormOf, unitReadOf, unitsOf } from '../program.js';
+import { SCATTERED, UnitRead, streamFormOf, unitReadOf, unitsOf, workOf } from '../program.js';
 import { assignedRuns, releasePiece } from './layout.js';
 
 /**
@@ -261,6 +264,23 @@ function joinInPlace(pairs, from, to) {
 }
 
 /**
+ * The phases that read stream `stream` in a run: those of it with units,
+ * but a phase the run's work states no calls of (`workOf`: a plan never
+ * calls a phase more often than its work states, which a guarded run in one
+ * thread holds it to, `inline.js`).
+ *
+ * @param {Readonly<import('../program.js').Program>} program
+ * @param {Readonly<Record<string, number>>} S
+ * @param {Object} params
+ * @param {string} stream
+ * @returns {string[]}
+ */
+function streamReadersOf(program, S, params, stream) {
+  const uncalled = new Set(workOf(program, S, params).filter(({ calls }) => calls === 0).map(({ phase }) => phase));
+  return Object.keys(program.phases).filter(name => program.phases[name].stream === stream && !uncalled.has(name) && unitsOf(program, name, S) > 0);
+}
+
+/**
  * The shares of stream `stream` for a gang of `members` on handed-over
  * buffers (`StreamShares`): for each block of a traversal and each member,
  * what the units it runs of every phase that reads the stream read of it.
@@ -272,16 +292,17 @@ function joinInPlace(pairs, from, to) {
  *
  * @param {Readonly<import('../program.js').Program>} program
  * @param {Readonly<Record<string, number>>} S
+ * @param {Object} params
  * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} streams - `checkedStreams`
  * @param {string} stream
  * @param {number} members
  * @returns {StreamShares}
  */
-export function streamSharesOf(program, S, streams, stream, members) {
+export function streamSharesOf(program, S, params, streams, stream, members) {
   const blocks = streams[stream].integers.blocks;
   if (!program.streams[stream].byShare) return { byShare: false, members, blocks, copies: members, at: new Int32Array(0), rects: new Int32Array(0) };
   const P = Object.freeze(Object.fromEntries(Object.entries(streams).map(([name, run]) => [name, run.plan])));
-  const readers = Object.keys(program.phases).filter(name => program.phases[name].stream === stream && unitsOf(program, name, S) > 0);
+  const readers = streamReadersOf(program, S, params, stream);
   const unitsBy = readers.map(name => unitsOf(program, name, S));
   const most = Math.max(0, ...unitsBy);
   // Each unit's read of the block: its axis (`READS_NOTHING` where it reads nothing) and range. Plain lists: a member
@@ -391,8 +412,9 @@ function arrayIdOf(array) {
 
 /**
  * The shares of streams as `streamSharesOf` makes them, each made once. A
- * stream's shares follow from its program, the step's shape, the cut and
- * plan arrays of the step's streams, and the members alone; a planner
+ * stream's shares follow from its program, the step's shape, the phases
+ * the run calls, the cut and plan arrays of the step's streams, and the
+ * members alone; a planner
  * that tries a chain on several gangs and with several streams held plans
  * each step again and again from the same of those, so it asks one of
  * these for every plan it tries (`chain.js` `planChain`'s `made`) and drops
@@ -406,20 +428,23 @@ export class SharesMade {
   }
 
   /**
-   * `streamSharesOf(program, S, streams, stream, members)`, made once.
+   * `streamSharesOf(program, S, params, streams, stream, members)`, made once.
    *
    * @param {Readonly<import('../program.js').Program>} program
    * @param {Readonly<Record<string, number>>} S
+   * @param {Object} params
    * @param {Readonly<Record<string, Readonly<import('../program.js').StreamRun>>>} streams - `checkedStreams`
    * @param {string} stream
    * @param {number} members
    * @returns {StreamShares}
    */
-  of(program, S, streams, stream, members) {
+  of(program, S, params, streams, stream, members) {
     const cuts = Object.entries(streams).map(([name, run]) => `${name}${JSON.stringify(run.integers)}${Object.entries(run.plan).map(([part, array]) => `${part}#${arrayIdOf(array)}`).join(',')}`);
-    const key = `${program.id}\u0000${stream}\u0000${members}\u0000${JSON.stringify(S)}\u0000${cuts.join('|')}`;
+    // The parameters reach the shares only through the phases the run calls.
+    const readers = streamReadersOf(program, S, params, stream).join(',');
+    const key = `${program.id}\u0000${stream}\u0000${members}\u0000${JSON.stringify(S)}\u0000${readers}\u0000${cuts.join('|')}`;
     let shares = this.made.get(key);
-    if (shares === undefined) this.made.set(key, shares = streamSharesOf(program, S, streams, stream, members));
+    if (shares === undefined) this.made.set(key, shares = streamSharesOf(program, S, params, streams, stream, members));
     return shares;
   }
 }

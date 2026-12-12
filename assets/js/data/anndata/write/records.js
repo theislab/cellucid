@@ -43,7 +43,7 @@ export function recordFieldsDtype(fields) {
  * little-endian on every engine the app runs on, as every array it writes
  * assumes), text as UTF-32 code points padded with zeros to its width.
  *
- * @param {ReadonlyArray<[string, string, number[]?]>} dtype
+ * @param {Array<[string, string, number[]?]>} dtype
  * @param {number} count - Records
  * @param {ReadonlyArray<ArrayBufferView|ArrayLike<unknown>>} fieldValues - Each field's values, `count` times its shape's size
  * @param {string} label - What the records are, for the memory model's refusal (`allocateTypedArray`)

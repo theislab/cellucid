@@ -22,8 +22,11 @@
  * whose groups changed drawn nowhere, with why; a failed draw drawing
  * nothing and saying why, the switch left on as it is set (no change outside
  * the history), until a knob tries again; a result removed leaving the
- * overlay's choice in its own step; every view drawing its own centroids; and a
- * saved session reopening with the graph as it was.
+ * overlay's choice in its own step; every view drawing its own centroids; a
+ * saved session reopening with the graph as it was; and the Figure export's
+ * preview, a bitmap of the screen's pixels, drawing every line of the graph
+ * at least a pixel of the screen wide, so a hidden group's ring and the ink
+ * of its edges and outlines are there to the byte.
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -248,6 +251,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VELOCITY_FILE = { file: path.join(HERE, '..', 'fixtures', 'paga-records', 'velocity.h5ad'), name: 'velocity' };
 /** The same PAGA over a `clusters` whose last two categories were merged after it ran. */
 const MISALIGNED_FILE = { file: path.join(HERE, '..', 'fixtures', 'paga-records', 'misaligned.h5ad'), name: 'misaligned' };
+/** A file with a neighbor graph and the cell types, and no PAGA (the first-class matrix's latent fixture). */
+const NO_PAGA_FILE = { file: path.join(HERE, 'fixtures', 'compute-first-class.h5ad'), name: 'compute-first-class' };
 
 const block = page => page.locator('#paga-overlay-controls');
 const statusLine = page => page.locator('#paga-overlay-info .status-line');
@@ -373,6 +378,37 @@ test('a computed PAGA is offered beside the file\'s once it lands, drawn by Show
   await expect(page.locator('#paga-overlay-enabled')).not.toBeChecked();
   await expect(block(page), 'the file\'s own is still offered').toBeVisible();
   expect(await nodesDrawn(page, colors)).toBe(0);
+});
+
+test('a dataset with no PAGA offers no PAGA graph; one computed is offered and drawn, and Undo of it, the only one, takes the block away again', async ({ page }) => {
+  test.setTimeout(180_000);
+  await openPicked(page, NO_PAGA_FILE);
+  await expect(block(page), 'no PAGA, stored or computed: no block').toBeHidden();
+  const colors = await legendColors(page, 'cell_type');
+  expect(await nodesDrawn(page, colors), 'no cell has a group\'s color').toBe(0);
+
+  await act(page, 'compute.paga', { groups: 'cell_type', graph: 'connectivities', show: true });
+  await settle(page);
+  await expect(block(page), 'a PAGA computed: the block is offered').toBeVisible();
+  await expect(page.locator('#paga-overlay-result-row'), 'one PAGA: no choice to make').toBeHidden();
+  await expect(page.locator('#paga-overlay-enabled'), 'Show when done turns the graph on').toBeChecked();
+  await expect(statusLine(page)).toHaveText(COUNTS);
+  expect(await nodesDrawn(page, colors)).toBeGreaterThan(colors.length / 2);
+
+  // Undo of the computation: the only PAGA leaves, the block with it, and nothing is drawn on screen or in a figure.
+  await act(page, 'history.undo');
+  await settle(page);
+  await expect(block(page), 'no PAGA again: no block').toBeHidden();
+  await expect(page.locator('#paga-overlay-enabled'), 'the switch is off as it was').not.toBeChecked();
+  expect(await nodesDrawn(page, colors)).toBe(0);
+  expect(await figureSvg(page)).not.toContain('cellucid-paga');
+
+  // Redo brings it back, offered and drawn.
+  await act(page, 'history.redo');
+  await settle(page);
+  await expect(block(page)).toBeVisible();
+  await expect(page.locator('#paga-overlay-enabled')).toBeChecked();
+  await expect(statusLine(page)).toHaveText(COUNTS);
 });
 
 test('a stored PAGA is offered at opening, its transitions are arrows, and a draw that fails draws nothing and says why, the switch left as it is set', async ({ page }) => {
@@ -609,6 +645,58 @@ test('screen and figure agree: the same nodes in the same colors and places, a h
     const middle = between(b, c, 0.5);
     expect(onScreen.at(middle.x, middle.y), `the edge on the ${background} screen`).toEqual(INK[background]);
   }
+});
+
+test.describe('on a screen of two device pixels a CSS pixel', () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test('the figure\'s preview draws the graph at the screen\'s pixels: a hidden group\'s ring and the ink of the edges and outlines exactly, gone with the graph', async ({ page }) => {
+    test.setTimeout(240_000);
+    await openPicked(page, VELOCITY_FILE);
+    const hidden = (await legendColors(page, 'clusters'))[CLUSTERS.indexOf('E')];
+    await page.evaluate(() => window._cellucidViewer.setBackground('white'));
+    await act(page, 'filter.category.visibility', { field: { source: 'obs', key: 'clusters' }, categories: ['E'], visible: false });
+    await settle(page);
+
+    // The preview, without a legend, so only the graph can draw the hidden group's color.
+    if ((await page.locator('#figure-export-section').getAttribute('open')) === null) await page.locator('#figure-export-section > summary').click();
+    // One part of the panel is open at a time.
+    const open = async name => {
+      const header = page.getByRole('button', { name });
+      if ((await header.getAttribute('aria-expanded')) !== 'true') await header.click();
+      await expect(header).toHaveAttribute('aria-expanded', 'true');
+    };
+    await open(/^Labels and annotations\b/);
+    await page.locator('#figure-export-legend').uncheck();
+    await open(/^Framing\b/);
+    await page.getByLabel('Show preview').check();
+    await expect(page.locator('.figure-export-preview-status')).toHaveText(/^Preview sample: /);
+    const canvas = page.locator('canvas.figure-export-preview');
+    // Its bitmap is the pixels it is shown on.
+    const size = await canvas.evaluate(element => ({ width: element.width, shown: element.clientWidth }));
+    expect(size.width).toBe(Math.round(size.shown * 2));
+    /** How many pixels of the preview are exactly the hidden group's color, and exactly the ink of white paper. */
+    const drawn = () => canvas.evaluate((element, wanted) => {
+      const { data } = element.getContext('2d').getImageData(0, 0, element.width, element.height);
+      const counts = wanted.map(() => 0);
+      for (let offset = 0; offset < data.length; offset += 4) {
+        wanted.forEach((rgb, index) => {
+          if (data[offset] === rgb[0] && data[offset + 1] === rgb[1] && data[offset + 2] === rgb[2] && data[offset + 3] === 255) counts[index] += 1;
+        });
+      }
+      return { ring: counts[0], ink: counts[1] };
+    }, [hidden, INK.white]);
+
+    await act(page, 'setting.set', { setting: 'paga-overlay-enabled', value: true });
+    await act(page, 'setting.set', { setting: 'paga-overlay-opacity', value: 100 });
+    await settle(page);
+    await expect.poll(async () => (await drawn()).ring, 'the hidden group\'s ring').toBeGreaterThan(0);
+    expect((await drawn()).ink, 'the edges and the nodes\' outlines').toBeGreaterThan(0);
+
+    await act(page, 'setting.set', { setting: 'paga-overlay-enabled', value: false });
+    await settle(page);
+    await expect.poll(drawn, 'nothing else in the preview has either color').toEqual({ ring: 0, ink: 0 });
+  });
 });
 
 test('a figure draws the graph as the settings are now, a setting changed a moment before included; every panel of a grid draws its own', async ({ page }) => {

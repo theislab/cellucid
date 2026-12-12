@@ -63,7 +63,7 @@
  * - **The stationary distribution** is the uniform distribution moved
  *   `STATIONARY_STEPS` steps along the lazy chain `(I + P)/2`, a state with no
  *   edge out holding its own: a fixed amount of work, where Palantir asks an
- *   iterative eigensolver for the leading eigenvector (developer doc 40 has
+ *   iterative eigensolver for the leading eigenvector (developer doc 40, the trajectory's numerics, has
  *   the steps measured against it).
  * - **Unreached and dead ends.** A state the start does not reach (no
  *   pseudotime) is in no edge; a state from which no terminal state is
@@ -118,7 +118,7 @@ const STATES_A_UNIT = 64;
  * Steps of the lazy chain the uniform distribution is moved to stand for the
  * stationary one (module overview): the fewest of those measured with which
  * the terminal states found on Palantir's own chains are Palantir's
- * (developer doc 40).
+ * (developer doc 40, the trajectory's numerics).
  */
 const STATIONARY_STEPS = 10_000;
 

@@ -34,16 +34,20 @@ import { describeProvenance, staleReasons } from '../assets/js/app/analysis/shar
 import { quoteName } from '../assets/js/app/actions/targets/names.js';
 import { toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
+import { createAgentCalls } from '../assets/js/app/agent/bridge/agent-calls.js';
+import { viewCardStep } from '../assets/js/app/agent/bridge/relay-client.js';
+import { setCurrentHistory } from '../assets/js/app/history/current.js';
+import { stepName } from '../assets/js/app/history/model.js';
 import { createPictureReads } from '../assets/js/app/reads/pictures.js';
 import { withDefaults } from '../assets/js/app/actions/schema.js';
 import { RESULT_DATA_TAGS } from '../assets/js/app/agent/bridge/relay-protocol.js';
 import {
-  AGENT_DATA_STORAGE_KEY, SUMMARIES_ONLY_LABEL, createAgentDataStore, createShapeTracker, dataScopeNow,
+  AGENT_DATA_STORAGE_KEY, SUMMARIES_ONLY_LABEL, agentDataStore, createAgentDataStore, createShapeTracker, dataScopeNow,
 } from '../assets/js/app/agent/data-scope.js';
 import { selectionContext, selectionOf, sameSelection, selectionLabel } from '../assets/js/app/agent/chat/selection.js';
 import { modelMessages, appendMessage, createConversation } from '../assets/js/app/agent/chat/conversation.js';
 import { parameterFacts } from '../assets/js/app/history/exports/step-text.js';
-import { METHODS, recipeOutcome } from '../assets/js/app/compute/methods/index.js';
+import { METHODS, recipeOutcome, resultGroups } from '../assets/js/app/compute/methods/index.js';
 import { DIAGNOSTIC_BUILDERS } from '../assets/js/app/compute/diagnostics.js';
 
 /**
@@ -480,6 +484,37 @@ test('names and summaries only: the history said to an agent says each step as t
   const reasonsOf = withheldFor => history.stale(null, { withheld: withheldFor }).flatMap(entry => historyStaleReasons(entry)).join(' ');
   if (!holdsAny(reasonsOf(false))) gaps.push('no stale reason quotes a withheld number with the switch off, so this walk sees nothing');
   if (holdsAny(reasonsOf(true))) gaps.push(`a computed result's stale reasons quote a withheld number under the switch: ${reasonsOf(true)}`);
+  // The step a connector's view card says its picture is after leaves the browser with the result (`_meta`, read by
+  // the host and the relay): said as the call's reader is sent it, named as the chat's figure cards name it. Through
+  // the calls an outside agent makes (`agent-calls.js`), which tell the card whether the result was made under the
+  // switch, with the switch of the dataset shown as the page keeps it.
+  const cards = [];
+  const outside = createAgentCalls({
+    actions: dispatcher, kind: 'connector', seenStore: null, history: { current: () => history }, onResult: () => {},
+    decorate: (tool, result, made) => cards.push(viewCardStep(history.active.steps.get(history.active.headId), dispatcher.catalog, made)),
+  });
+  const shownStep = async (on, id) => {
+    agentDataStore().setSummariesOnly('demo', on);
+    await act('history.jump', { step: id });
+    await outside.run({ id: `card-${cards.length}`, tool: 'history_summary', args: {}, agent: 'Claude', connection: { id: 'g1' } });
+    return cards.at(-1);
+  };
+  setCurrentHistory(history);
+  try {
+    for (const id of [qc, median, selected]) {
+      const off = await shownStep(false, id);
+      const on = await shownStep(true, id);
+      if (off.label !== history.active.steps.get(id).label) gaps.push(`the card says step ${id} as ${off.label} with the switch off`);
+      if (holdsAny(on.label)) gaps.push(`the card says step ${id} with a withheld number under the switch: ${on.label}`);
+      if (off.name !== stepName(id) || on.name !== stepName(id)) gaps.push(`the card names step ${id} ${off.name}, not as the chat does`);
+    }
+    if (![qc, median].every(id => holdsAny(history.active.steps.get(id).label))) gaps.push('the steps\' labels hold no withheld number, so this walk sees nothing');
+  } finally {
+    agentDataStore().setSummariesOnly('demo', false);
+    setCurrentHistory(null);
+    outside.destroy?.();
+  }
+  assert.equal(viewCardStep(null, dispatcher.catalog, { summariesOnly: true }), null, 'no step before a history records');
   // A replay's report names each step it replayed as its reader reads it.
   for (const on of [false, true]) {
     await act('history.jump', { step: main });
@@ -526,8 +561,12 @@ test('a value summary over groups an agent shaped by naming cells is refused und
   let listener = null;
   const pages = [];
   const state = { getHighlightPages: () => pages };
-  const tracker = createShapeTracker({ actions: { subscribe: fn => { listener = fn; return () => {}; } }, state, history: () => ({ dataset: { id: 'd' } }) });
+  // The page's computed results, as the `computed` value mounts them.
+  const results = [];
+  const computed = { value: () => ({ results, inputs: {} }) };
+  const tracker = createShapeTracker({ actions: { subscribe: fn => { listener = fn; return () => {}; } }, state, history: () => ({ dataset: { id: 'd' } }), computed });
   const done = (type, params, outcome, origin = 'agent') => listener({ kind: 'done', type, params, outcome, meta: { origin } });
+  const start = (type, params, origin = 'user') => listener({ kind: 'start', type, params, meta: { origin } });
   pages.push({ name: 'Probe', highlightedGroups: [{ id: 'highlight_1', label: 'Picked' }] });
   pages.push({ name: 'Mine', highlightedGroups: [{ id: 'highlight_2', label: 'Lasso' }] });
   done('highlight.cells', { cells: [7] }, { page: 'Probe', group: 'Picked' });
@@ -591,13 +630,52 @@ test('a value summary over groups an agent shaped by naming cells is refused und
   assert.ok(named.some(({ input }) => INPUT_KINDS[input.kind].groups), 'some method takes an input that groups the cells');
   for (const { method, input } of named) {
     const { groups, key } = INPUT_KINDS[input.kind];
-    const naming = field => ({ [input.option]: key === undefined ? field : { [key]: field } });
+    const naming = field => ({ [input.option]: input.kind === 'labelings' ? [field] : key === undefined ? field : { [key]: field } });
     const what = `${method.id} ${input.option} (${input.kind})`;
     if (groups) assert.match(shapedRefusal(catalog.get(method.action), naming('renamed'), scope) ?? '', /the field <cellucid-data>"renamed"<\/cellucid-data>/, what);
     else assert.equal(shapedRefusal(catalog.get(method.action), naming('renamed'), scope), null, what);
     assert.equal(shapedRefusal(catalog.get(method.action), naming('cell_type'), scope), null, what);
     assert.equal(shapedRefusal(catalog.get(method.action), { [input.option]: null }, scope), null, `${what}: none chosen names no field`);
   }
+
+  // A computed result is of the groups its cells and its groupings were named by (`resultGroups`): the fields its
+  // recipe read that group cells, and the field or page its step asked its cells of.
+  const mounted = (id, method, params, inputs, obs) => ({
+    id, method, asked: { type: `compute.${method}`, v: 1, params }, recipe: { inputs: Object.entries(inputs).map(([role, key]) => ({ role, key })) },
+    elements: obs.map(key => ({ slot: 'obs', key, modality: null, role: 'final', structure: 'labels', digest: '', about: {} })),
+  });
+  assert.deepEqual(resultGroups(mounted('r', 'qc-flags', { cells: 'page:Probe ∪ Mine' }, { metrics: 'obs/total_counts', groups: 'pushed' }, [])), { fields: ['pushed'], pages: ['Probe ∪ Mine'] });
+  assert.deepEqual(resultGroups(mounted('r', 'palantir', { cells: { field: 'renamed', categories: ['q'] } }, { root: 'cell_type', terminals: 'stage', diffusion: 'obsm/X_diffmap' }, [])),
+    { fields: ['cell_type', 'stage', 'renamed'], pages: [] });
+  assert.deepEqual(resultGroups(mounted('r', 'umap', {}, { graph: 'connectivities', rep: 'X_pca', paga: null }, [])), { fields: [], pages: [] });
+  // Its numbers, its tables and its pictures are summaries over those groups: once it ran (its outcome's `of`), refused
+  // where an agent shaped them, whatever `by` names; `by` alone is held to the same rule.
+  const computedRead = catalog.get('compute.result');
+  const read = (params, of) => shapedRefusal(computedRead, { result: 'obs/outlier', ...params }, scope, [], of === undefined ? null : { of });
+  assert.equal(read({}), null, 'before it runs, the read names no groups');
+  assert.match(read({}, { fields: ['pushed'], pages: [] }), /over the field <cellucid-data>"pushed"<\/cellucid-data>/);
+  assert.match(read({ by: 'cell_type' }, { fields: [], pages: ['Probe ∪ Mine'] }), /over the page <cellucid-data>"Probe ∪ Mine"<\/cellucid-data>/);
+  assert.match(read({ by: 'renamed' }, { fields: [], pages: [] }), /the field <cellucid-data>"renamed"<\/cellucid-data>/);
+  assert.equal(read({ by: 'cell_type' }, { fields: ['cell_type'], pages: ['Mine'] }), null, 'the dataset\'s categories and the person\'s page stay summarisable');
+  // A diagnostic's picture names the same groups in its `of`.
+  assert.match(shapedRefusal(catalog.get('analysis.picture'), { result: 'obs/outlier' }, scope, [], { of: { kind: 'diagnostic', fields: [], pages: ['Probe ∪ Mine'] } }), /the page <cellucid-data>"Probe ∪ Mine"<\/cellucid-data>/);
+
+  // A labeling computed of shaped groups is shaped (made from them), and so is one grouped by it: clusters of a page an
+  // agent shaped, labels spread from those clusters. A labeling of the person's page is theirs.
+  results.push(mounted('r1', 'leiden', { cells: 'page:Probe ∪ Mine' }, { graph: 'connectivities', restrict: null }, ['leiden_probe']));
+  results.push(mounted('r2', 'label-propagation', {}, { labels: 'leiden_probe', unlabeled: null, graph: 'connectivities' }, ['spread', 'spread_confidence']));
+  results.push(mounted('r3', 'leiden', { cells: 'page:Mine' }, { graph: 'connectivities', restrict: null }, ['leiden_mine']));
+  assert.deepEqual(['leiden_probe', 'spread', 'spread_confidence', 'leiden_mine'].map(tracker.field), [true, true, true, false]);
+  assert.match(summarise('spread'), /the field <cellucid-data>"spread"<\/cellucid-data>/);
+  // A page holding such a group keeps every name it had: what was asked of it names it as it was then called.
+  pages.push({ name: 'Probe', highlightedGroups: [{ id: 'highlight_1', label: 'Picked' }] });
+  start('highlight.page.rename', { page: 'Probe', name: 'Probe 2' });
+  pages.at(-1).name = 'Probe 2';
+  start('highlight.page.delete', { pages: ['Probe ∪ Mine', 'Mine'] });
+  pages.splice(pages.findIndex(page => page.name === 'Probe ∪ Mine'), 1);
+  pages.splice(pages.findIndex(page => page.name === 'Mine'), 1);
+  assert.deepEqual(['Probe', 'Probe 2', 'Probe ∪ Mine', 'Mine'].map(name => tracker.page(name)), [true, true, true, false]);
+  assert.equal(tracker.field('leiden_probe'), true, 'a labeling of a page deleted since stays shaped');
 });
 
 test('a change that answers with data is classified like a read: unclassified, it is refused under the switch', () => {

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -18,6 +17,7 @@ import {
 import {
   InlineEditor,
 } from '../assets/js/app/ui/components/inline-editor.js';
+import { settleSessionsOnFields } from '../assets/js/app/ui/core/session-field-settlement.js';
 import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/abort.js';
 
 function deferred() {
@@ -951,81 +951,33 @@ test(
   },
 );
 
-test(
-  'the UI binds the shared field owner to every session capture path',
-  async () => {
-    const coordinatorSource = await readFile(
-      new URL(
-        '../assets/js/app/ui/core/ui-coordinator.js',
-        import.meta.url,
-      ),
-      'utf8',
-    );
-    const fieldSelectorSource = await readFile(
-      new URL(
-        '../assets/js/app/ui/modules/field-selector.js',
-        import.meta.url,
-      ),
-      'utf8',
-    );
-    const geneSelectorSource = await readFile(
-      new URL(
-        '../assets/js/app/ui/modules/field-selector-gene-expression.js',
-        import.meta.url,
-      ),
-      'utf8',
-    );
-    const confirmDialogSource = await readFile(
-      new URL(
-        '../assets/js/app/ui/components/confirm-dialog.js',
-        import.meta.url,
-      ),
-      'utf8',
-    );
-    // Each waits first for the gene list of a dataset just shown (read
-    // after its first view), then holds the shared field owner.
-    assert.match(
-      coordinatorSource,
-      /sessionSerializer\.setCaptureSettlement\(async \(\) => \{\s*await state\.whenGenesListed\(\);\s*return fieldSelector\.acquireSessionCaptureOperation\(\);\s*\}\)/,
-    );
-    assert.match(
-      coordinatorSource,
-      /sessionSerializer\.setRestoreSettlement\(async \(\) => \{\s*await state\.whenGenesListed\(\);\s*return fieldSelector\.acquireSessionRestoreOperation\(\);\s*\}\)/,
-    );
-    assert.match(
-      coordinatorSource,
-      /prepareDatasetReplacement:\s*fieldSelector\.prepareDatasetReplacement/,
-    );
-    assert.match(
-      coordinatorSource,
-      /settleFieldInteractions:\s*fieldSelector\.settleAllInteractions/,
-    );
-    assert.match(
-      fieldSelectorSource,
-      /function isCapturedFieldCurrent\(/,
-    );
-    assert.match(
-      fieldSelectorSource,
-      /closeTransientInteractions\(\);\s*interactionOwner\.invalidate\(\)/,
-    );
-    assert.match(
-      fieldSelectorSource,
-      /readDatasetGeneration\(\) !== datasetGeneration/,
-    );
-    // Duplicating (an obs field or a gene) is the field selector's action
-    // `field.duplicate`: the copy is the latest choice.
-    assert.match(
-      fieldSelectorSource,
-      /const intent = interactionOwner\.beginIntent\(\)/,
-    );
-    assert.match(
-      fieldSelectorSource,
-      /interactionOwner\.assertIntentCurrent\(intent\)/,
-    );
-    assert.match(geneSelectorSource, /callbacks\.onDuplicateField\(FieldSource\.VAR, selectedGeneOriginalIdx\)/);
-    assert.match(confirmDialogSource, /return cancel;/);
-  },
-);
+test('a session save and a session load wait for the gene list, then hold the fields: a save their choice under way, a load retiring it', async () => {
+  const settlements = {};
+  const genes = deferred();
+  const events = [];
+  settleSessionsOnFields({
+    sessionSerializer: {
+      setCaptureSettlement: settle => { settlements.capture = settle; },
+      setRestoreSettlement: settle => { settlements.restore = settle; },
+    },
+    state: { whenGenesListed: () => { events.push('genes?'); return genes.promise; } },
+    fieldSelector: {
+      acquireSessionCaptureOperation: async () => { events.push('hold for a save'); return () => events.push('released'); },
+      acquireSessionRestoreOperation: async () => { events.push('retire for a load'); return () => events.push('released'); },
+    },
+  });
+  const saving = settlements.capture();
+  const loading = settlements.restore();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['genes?', 'genes?'], 'nothing is held while the genes are being listed');
+  genes.resolve();
+  const [releaseSave, releaseLoad] = await Promise.all([saving, loading]);
+  assert.deepEqual(events.slice(2), ['hold for a save', 'retire for a load']);
+  releaseSave();
+  releaseLoad();
+  assert.deepEqual(events.slice(4), ['released', 'released']);
+  assert.throws(() => settleSessionsOnFields({ sessionSerializer: {}, state: {}, fieldSelector: {} }), /capture and restore settlement/);
+});
 
 test('a field whose categories are found on load adopts them, renamed, and every later load reuses them', async () => {
   const { FieldOverlayInternalMethods } = await import('../assets/js/app/state/managers/field/overlay-internals.js');

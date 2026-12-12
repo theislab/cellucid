@@ -74,6 +74,7 @@ function renderState() {
     pointSize: 4,
     projectionMatrix: new Float32Array(IDENTITY),
     shaderQuality: 'full',
+    ink: null,
     sizeAttenuation: 1,
     // The camera at (0, 0, 3) looking at the orbit target, the origin.
     viewMatrix: Float32Array.from([

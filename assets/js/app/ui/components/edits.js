@@ -65,7 +65,8 @@ export function watchEdits(root, { signal, onEnd = () => {} }) {
   root.addEventListener('focusout', event => {
     const input = event.target;
     if (input === null || !editing.has(input)) return;
-    if (input.ownerDocument?.hasFocus?.() === false) return;
+    // An input under edit is a control (`composed`): an element of a document.
+    if (/** @type {Element} */ (input).ownerDocument?.hasFocus?.() === false) return;
     end(input);
   }, options);
   return { editing: input => input !== null && editing.has(input) };

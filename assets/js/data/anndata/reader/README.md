@@ -54,7 +54,9 @@ now (`readPaga`, through `../paga-record.js`), the root a file stores as a
 cell (`storedRoot`: scanpy's `uns['iroot']`, a row, placed on the cells),
 and whether a stored element is the shape a result's role is
 (`storedElementFits`, of the store as stored). Every obs read goes through `scopeRead` and
-`handScopeRows`; `scopeRows` is the scope rule the matrix pass shares. The
+`handScopeRows`; a share of the cells reads only the stretches of an element
+that hold its rows (`../values.js` `readKeptRows`), so it holds no more than
+every cell does. `scopeRows` is the scope rule the matrix pass shares. The
 reads of one scope under way at once (a step's fills, which a run asks for
 together, and its pass) hold its rows together (`holdRows`): made once,
 counted once under a part of their own (`compute read scope rows <n>`), let
@@ -72,7 +74,8 @@ blocks' reads as `BlockRead` says each reads) count their part of the
 working set by it, and a price adds a step's fills by it beside the chain's
 arena (`app/compute/price.js`), at the most a fill of its size can hold where
 it cannot know the parts (`fillPartsMost`, `scopeRowsMostBytes` for the
-scope's rows the fills share, once a step).
+scope's rows the fills share, once a step). What a graph's fill holds at its most is one rule
+(`graphFillMostBytes`), which `compute-reads.js` and the price both call.
 
 `matrix-pass.js` is no group either: the matrix pass, an expression matrix
 read start to end in blocks while a kernel program runs (`matrixPassFacts`

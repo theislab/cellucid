@@ -18,6 +18,10 @@
  *   as a multisample coverage mask when the export context multisamples
  * - 'light': Simplified lighting, circular point sprites
  * - 'ultralight': Flat shading, square points (fastest)
+ * - 'ink': the density ink: the cells' ink summed and resolved through the
+ *   screen's own passes (`rendering/ink/`), in the screen's draw order and
+ *   at its weights, so a figure of the pane at the pane's size is the pane's
+ *   bytes
  *
  * MATRIX REQUIREMENTS:
  * The WebGL shaders require separate viewMatrix, projectionMatrix, and modelMatrix
@@ -78,6 +82,19 @@ import {
   writePointShaderFrame,
 } from '../../../../../rendering/shaders/high-perf-shaders.js';
 import { writeFogUniforms } from '../../../../../rendering/shaders/fog-shaders.js';
+import { CENTROID_FS, CENTROID_VS } from '../../../../../rendering/shaders/centroid-shaders.js';
+import { INK_FS, INK_MIXES, INK_VS } from '../../../../../rendering/ink/ink-shaders.js';
+import { InkPass } from '../../../../../rendering/ink/ink-pass.js';
+import { inkPassWeights } from '../../../../../rendering/ink/ink-weights.js';
+import { requireInkMix, requireInkStrength } from '../../../../../rendering/ink/ink-coloring.js';
+import { INK_POINT_UNITS } from '../../../../../rendering/high-perf/ink-look.js';
+import {
+  allocateLinearTexture,
+  planLinearTextureFor,
+  setLinearLayoutUniform,
+  writeLinearTextureRows,
+} from '../../../../../rendering/linear-texture.js';
+import { neutralInkColor, unreadCellColor, zeroCellColor } from '../../../../../rendering/read-cell-layer.js';
 import { enterOpaquePointBlending } from '../../../../../rendering/high-perf/gl-point-draw-state.js';
 import { PointStore, SegmentedVertexArray } from '../../../../../rendering/high-perf/point-store-segments.js';
 import { assertNormalizedRect01 } from '../../../../exports/figure/crop.js';
@@ -95,7 +112,13 @@ import {
   requireFigurePointLayers,
 } from './lod-membership.js';
 import { allocateLargeArray } from '../../../../../utils/large-arrays.js';
-import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE, requireColorAlphaMeaning } from '../../../../../rendering/alpha-visibility.js';
+import { formatBytes, formatCountOf } from '../../../../../utils/format-units.js';
+import {
+  BENEATH_ALPHA_BYTE,
+  UNREAD_ALPHA_BYTE,
+  colorLayersOf,
+  requireColorAlphaMeaning,
+} from '../../../../../rendering/alpha-visibility.js';
 import { isUnplacedCell } from '../../../../../data/unplaced-cells.js';
 import { positionsForGpu } from '../../../../../rendering/unplaced-positions.js';
 
@@ -203,6 +226,32 @@ function buildHighlightOverlayBuffers({
  * @property {Float32Array|number[]} [lightDir]
  * @property {[number, number, number]} [cameraPosition]
  * @property {string} [shaderQuality]
+ * @property {RasterInk|null} ink - The density ink's record
+ *   (`shaderQuality` 'ink'), null for every other look.
+ */
+
+/**
+ * What the density ink of one pane is drawn with, as the screen draws it
+ * (`rendering/high-perf/ink-look.js`): the person's strength, the mix the
+ * pane's coloring inks in (`inkMixOf`: the person's for a continuous field,
+ * colours for any other), the colour map and each cell's position on it for
+ * the mix of values, whether no field colours the cells (the neutral ink),
+ * and the level of detail's sizes the weights of its passes follow
+ * (`inkPassWeights`).
+ *
+ * @typedef {object} RasterInk
+ * @property {number} strength
+ * @property {'colors'|'values'} mix
+ * @property {number[][]|null} colorMap - The map's stops (sRGB, 0..1) for
+ *   the mix of values; null for colours.
+ * @property {Float32Array|null} values - Each cell's position on the colour
+ *   map (0..1, source order) for the mix of values; null for colours.
+ * @property {boolean} neutral - No field colours the cells.
+ * @property {number} sizeMultiplier - The level's sprite size over a
+ *   cell's (`lodSizeMultiplier`, 1 at full detail).
+ * @property {number} readSizeMultiplier - The read cells' (the pane's
+ *   `pointLayers.readSizeMultiplier`, `sizeMultiplier` when every cell is
+ *   read).
  */
 
 /**
@@ -257,23 +306,37 @@ function uploadPointPass(gl, positions, dimension, colors, count, label) {
  * not read) with `setUnread(true)` (flat, their own size, no depth writes),
  * then the next `beneath` (a field's no-value gray) yielding in depth as the
  * pane's beneath pass does (`setYield`, `u_yieldDepth`), then the rest.
+ * `setSlotBase` is told each segment's first point, for a program that
+ * reads a texel a point (`u_slotBase`, the density ink's colour-map
+ * positions).
  */
-function drawPointPass(pass, count, { unread = 0, beneath = 0 } = {}, { setYield = null, setUnread = null } = {}) {
+function drawPointPass(pass, count, { unread = 0, beneath = 0 } = {}, { setYield = null, setUnread = null, setSlotBase = () => {} } = {}) {
   let first = 0;
   if (unread > 0 && setUnread !== null) {
     setUnread(true);
-    pass.arrays.drawRange(0, unread, () => {}, drawPointsInSegments);
+    pass.arrays.drawRange(0, unread, setSlotBase, drawPointsInSegments);
     setUnread(false);
     first = unread;
   }
   if (beneath > 0 && setYield !== null) {
     setYield(1);
-    pass.arrays.drawRange(first, beneath, () => {}, drawPointsInSegments);
+    pass.arrays.drawRange(first, beneath, setSlotBase, drawPointsInSegments);
     setYield(0);
     first += beneath;
   }
-  pass.arrays.drawRange(first, count - first, () => {}, drawPointsInSegments);
+  pass.arrays.drawRange(first, count - first, setSlotBase, drawPointsInSegments);
 }
+
+/**
+ * The texture units a point pass reads its per-point textures from: units 0
+ * and 1 for the point looks (their programs' transparency and slot map,
+ * bound as dummies), `INK_POINT_UNITS` for the density ink, whose own passes
+ * bind units 0 to 3 (`rendering/ink/README.md`).
+ */
+const POINT_LOOK_UNITS = Object.freeze({ alpha: 0, slots: 1 });
+const RASTER_TEXTURE_UNITS = Object.freeze([
+  ...new Set([...Object.values(POINT_LOOK_UNITS), 0, 1, 2, 3, ...Object.values(INK_POINT_UNITS)]),
+]);
 
 /**
  * Put a reused context back into the state a new context starts in, for every
@@ -290,9 +353,11 @@ function resetRasterState(gl) {
   gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
   gl.colorMask(true, true, true, true);
   gl.depthMask(true);
-  for (const unit of [gl.TEXTURE0, gl.TEXTURE1]) {
-    gl.activeTexture(unit);
+  gl.clearColor(0, 0, 0, 0);
+  for (const unit of RASTER_TEXTURE_UNITS) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
   }
   gl.activeTexture(gl.TEXTURE0);
 }
@@ -500,10 +565,15 @@ function configureExactDrawingBuffer(gl, canvas, width, height) {
 /**
  * The program the viewer draws this quality with at this dimension: a 1-D or
  * 2-D pass draws without depth and with the quality's no-depth fragment
- * shader (`NO_DEPTH_MAX_DIMENSION`), exactly as HighPerfRenderer does.
+ * shader (`NO_DEPTH_MAX_DIMENSION`), exactly as HighPerfRenderer does; the
+ * density ink draws its point program (`INK_VS`, `INK_FS`) with no depth.
  */
 function pickShaderSources(shaderQuality, dimension) {
   const depth = dimension > NO_DEPTH_MAX_DIMENSION;
+  // The ink sums and needs no depth in any dimension (`InkPass.begin`).
+  if (shaderQuality === 'ink') {
+    return { vs: INK_VS, fs: INK_FS, quality: 'ink', depth: false };
+  }
   if (shaderQuality === 'ultralight') {
     return { vs: HP_VS_LIGHT, fs: HP_FS_ULTRALIGHT, quality: 'ultralight', depth };
   }
@@ -680,6 +750,207 @@ function packBuffers({
 }
 
 /**
+ * The density ink's record for one pass (`RasterInk`), checked: null exactly
+ * for a look that is not the ink.
+ *
+ * @param {unknown} ink
+ * @param {string} quality
+ * @param {number} pointCount
+ * @returns {RasterInk|null}
+ */
+function requireRasterInk(ink, quality, pointCount) {
+  const inks = SHADER_QUALITY_TRAITS[quality].ink;
+  if (!inks) {
+    if (ink !== null) {
+      throw new TypeError(`Figure-export renderState.ink is null for the ${quality} look, which draws no ink.`);
+    }
+    return null;
+  }
+  if (ink === null || typeof ink !== 'object') {
+    throw new TypeError('Figure-export renderState.ink is the density ink\'s record for the ink look.');
+  }
+  const record = /** @type {RasterInk} */ (ink);
+  requireInkStrength(record.strength);
+  requireInkMix(record.mix);
+  if (typeof record.neutral !== 'boolean') {
+    throw new TypeError('Figure-export renderState.ink.neutral is an exact boolean.');
+  }
+  for (const key of ['sizeMultiplier', 'readSizeMultiplier']) {
+    if (!(Number.isFinite(record[key]) && record[key] > 0)) {
+      throw new RangeError(`Figure-export renderState.ink.${key} is a finite number above 0.`);
+    }
+  }
+  const byValues = record.mix === 'values';
+  if (byValues !== (record.values !== null) || byValues !== (record.colorMap !== null)) {
+    throw new TypeError('Figure-export renderState.ink holds a colour map and each cell\'s position on it for the mix of values, and only then.');
+  }
+  if (byValues && (!(record.values instanceof Float32Array) || record.values.length !== pointCount)) {
+    throw new TypeError('Figure-export renderState.ink.values is one Float32 a point.');
+  }
+  return record;
+}
+
+/**
+ * The cells a density-ink pass draws, packed in the pane's draw order
+ * (`drawnSequence`): the cells not read lead, the rest follow. A cell keeps
+ * its colors' alpha byte, which is its layer for the ink
+ * (`rendering/alpha-visibility.js`); a cell not shown is left out (on
+ * screen it draws nothing), and with the selection emphasized a cell not
+ * selected is drawn as the grey beneath (the ink has no per-cell opacity to
+ * mute it by). Each cell's position on the colour map goes with it, in the
+ * same order, for the mix of values.
+ *
+ * @param {object} options
+ * @param {Float32Array} options.positions
+ * @param {1|2|3} options.dimension
+ * @param {Uint8Array} options.colors
+ * @param {Uint8Array|null} options.transparency
+ * @param {import('../../../../../rendering/high-perf/renderer-contracts.js').LodMembership|null} options.lodMembership
+ * @param {Uint32Array|null} options.drawOrder
+ * @param {Uint8Array|null} options.highlightArray
+ * @param {boolean} options.emphasizeSelection
+ * @param {number} options.alphaThreshold
+ * @param {FigurePointLayers|null} options.pointLayers
+ * @param {Float32Array|null} options.values
+ * @returns {{positions: Float32Array, colors: Uint8Array, values: Float32Array|null, count: number, unread: number, dimension: number}}
+ */
+function packInkBuffers({
+  positions,
+  dimension,
+  colors,
+  transparency,
+  lodMembership,
+  drawOrder,
+  highlightArray,
+  emphasizeSelection,
+  alphaThreshold,
+  pointLayers,
+  values,
+}) {
+  const sequence = drawnSequence(lodMembership, drawOrder, colors, pointLayers?.readEveryLevel === true);
+  const candidates = sequence?.length ?? positions.length / dimension;
+  const outPositions = allocateLargeArray(Float32Array, candidates * dimension);
+  const outColors = allocateLargeArray(Uint8Array, candidates * 4);
+  const outValues = values === null ? null : allocateLargeArray(Float32Array, candidates);
+  let count = 0;
+  let unread = 0;
+  for (let candidate = 0; candidate < candidates; candidate++) {
+    const i = sequence === null ? candidate : sequence[candidate];
+    if (transparency !== null && transparency[i] < alphaThreshold) continue;
+    const ci = i * 4;
+    let layer = colors[ci + 3];
+    if (layer === UNREAD_ALPHA_BYTE) {
+      unread++;
+    } else if (emphasizeSelection && highlightArray !== null && highlightArray[i] < MIN_VISIBLE_ALPHA_BYTE) {
+      layer = BENEATH_ALPHA_BYTE;
+    }
+    for (let axis = 0; axis < dimension; axis++) {
+      outPositions[count * dimension + axis] = positions[i * dimension + axis];
+    }
+    const co = count * 4;
+    outColors[co] = colors[ci];
+    outColors[co + 1] = colors[ci + 1];
+    outColors[co + 2] = colors[ci + 2];
+    outColors[co + 3] = layer;
+    if (outValues !== null) outValues[count] = /** @type {Float32Array} */ (values)[i];
+    count++;
+  }
+  return {
+    positions: outPositions.subarray(0, count * dimension),
+    colors: outColors.subarray(0, count * 4),
+    values: outValues === null ? null : outValues.subarray(0, count),
+    count,
+    unread,
+    dimension,
+  };
+}
+
+/**
+ * The weights of a density-ink pass's layers (`inkPassWeights`), as the
+ * pane weighs them: every one of its `pointCount` cells, the points its
+ * level draws, the cells read, and whether the read cells were drawn from
+ * their own list (`readEveryLevel`: every read cell, whatever the level) or
+ * as the level's share of them.
+ *
+ * @param {RasterInk} ink
+ * @param {Uint8Array} colors
+ * @param {number} pointCount
+ * @param {import('../../../../../rendering/high-perf/renderer-contracts.js').LodMembership|null} lodMembership
+ * @param {FigurePointLayers|null} pointLayers
+ */
+function rasterInkWeights(ink, colors, pointCount, lodMembership, pointLayers) {
+  const drawn = lodMembership?.count ?? pointCount;
+  const readCells = pointCount - colorLayersOf(colors).unread;
+  return inkPassWeights({
+    cells: pointCount,
+    drawn,
+    sizeMultiplier: ink.sizeMultiplier,
+    readCells,
+    readDrawn: pointLayers?.readEveryLevel === true ? readCells : readCells * drawn / pointCount,
+    readSizeMultiplier: ink.readSizeMultiplier,
+  });
+}
+
+/**
+ * Draw a density-ink pass as the pane draws it (`HighPerfRenderer`
+ * `_drawPoints` with `InkLook`): its targets the frame's size, the cells
+ * not read at the level's weight and size, then the rest at the read
+ * cells' (`inkPassWeights`), every one into the ink's sums in the pane's
+ * order, then the ink resolved over the frame with the person's strength,
+ * the pane's mix and the layer colours of the figure's background
+ * (`InkPass.end`). The ink program is in use with its other uniforms set.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {InkPass} inkPass
+ * @param {object} draw
+ * @param {{arrays: SegmentedVertexArray}} draw.pass - The packed points on the GPU.
+ * @param {{count: number, unread: number}} draw.packed
+ * @param {RasterInk} draw.ink
+ * @param {import('../../../../../rendering/ink/ink-weights.js').InkPassWeights} draw.weights
+ * @param {ArrayLike<number>} draw.background - The figure's background (sRGB, 0..1).
+ * @param {number} draw.width
+ * @param {number} draw.height
+ * @param {(weight: number) => void} draw.setWeight
+ * @param {(unread: boolean) => void} draw.setPointSize
+ * @param {(first: number) => void} draw.setSlotBase
+ */
+function drawInkPass(gl, inkPass, { pass, packed, ink, weights, background, width, height, setWeight, setPointSize, setSlotBase }) {
+  inkPass.resize(width, height);
+  const code = gl.getError();
+  if (code !== gl.NO_ERROR) {
+    throw new RangeError(
+      `The density ink's targets for ${width}×${height} pixels (${formatBytes(inkPass.bytes)}) could not be allocated on the GPU (WebGL error 0x${code.toString(16)}).`
+    );
+  }
+  // The read cells stand for every cell while some are not read; with
+  // every cell read both weights are one. A pass of unread cells sets its
+  // own weight, then the read cells'.
+  if (packed.unread === 0) setWeight(weights.read);
+  inkPass.begin();
+  try {
+    drawPointPass(pass, packed.count, { unread: packed.unread, beneath: 0 }, {
+      setUnread: unread => {
+        setWeight(unread ? weights.lower : weights.read);
+        setPointSize(unread);
+      },
+      setSlotBase,
+    });
+    inkPass.end({
+      strength: ink.strength,
+      readShare: weights.readShare,
+      zeroColor: zeroCellColor(background),
+      unreadColor: unreadCellColor(background),
+      neutralInk: ink.neutral ? neutralInkColor(background) : null,
+      mix: ink.mix,
+      colorMap: ink.colorMap,
+    });
+  } catch (error) {
+    inkPass.cancel();
+    throw error;
+  }
+}
+
+/**
  * Render a point cloud into a WebGL2 canvas using viewer shader variants.
  *
  * @param {object} options
@@ -699,6 +970,12 @@ function packBuffers({
  * @param {boolean} [options.emphasizeSelection=false]
  * @param {number} [options.selectionMutedOpacity=0.15]
  * @param {number} [options.alphaThreshold=0.01]
+ * @param {ArrayLike<number>|null} [options.paper] - The opaque colour the
+ *   pass is drawn over (sRGB, 0..1) when nothing but it lies beneath the
+ *   plot; null draws over transparent, for the page to composite. The
+ *   density ink resolves over it, as the screen resolves over its
+ *   background: composited over transparent and then over the paper on a 2D
+ *   canvas, its 8-bit premultiplied pixels round apart from the screen's.
  * @param {{x: number, y: number, width: number, height: number}} options.viewRect01
  *   The figure's source (`sourceRect01` in `plot-fit.js`): the whole
  *   viewport `{0, 0, 1, 1}` or the framing crop (normalized, top-left
@@ -744,8 +1021,16 @@ export function rasterizePointsWebgl({
   alphaThreshold = DEFAULT_ALPHA_THRESHOLD,
   viewRect01,
   pointLayers = null,
+  paper = null,
 }) {
   requireFigurePointLayers(pointLayers, 'Figure-export point layers');
+  if (paper !== null && !(
+    (Array.isArray(paper) || paper instanceof Float32Array)
+    && paper.length === 3
+    && Array.from(paper).every(channel => channel >= 0 && channel <= 1)
+  )) {
+    throw new TypeError('Figure-export paper is null or three channels from 0 to 1.');
+  }
   if (!renderState || typeof renderState !== 'object') {
     throw new TypeError('Figure-export renderState is required.');
   }
@@ -852,6 +1137,7 @@ export function rasterizePointsWebgl({
     );
   }
   pickShaderSources(renderState.shaderQuality, dimension);
+  const ink = requireRasterInk(renderState.ink, renderState.shaderQuality, pointCount);
   for (const [name, value] of [
     ['outputWidthPx', outputWidthPx],
     ['outputHeightPx', outputHeightPx]
@@ -883,7 +1169,7 @@ export function rasterizePointsWebgl({
   // framing crop. Always a rectangle; there is no letterboxed default.
   const viewRect = assertNormalizedRect01(viewRect01, 'Figure-export raster viewRect01');
 
-  const packed = packBuffers({
+  const packed = ink === null ? packBuffers({
     positions,
     dimension,
     colors,
@@ -897,6 +1183,18 @@ export function rasterizePointsWebgl({
     selectionMutedOpacity,
     alphaThreshold,
     pointLayers,
+  }) : packInkBuffers({
+    positions,
+    dimension,
+    colors,
+    transparency,
+    lodMembership,
+    drawOrder,
+    highlightArray,
+    emphasizeSelection,
+    alphaThreshold,
+    pointLayers,
+    values: ink.values,
   });
   const outW = outputWidthPx;
   const outH = outputHeightPx;
@@ -923,6 +1221,13 @@ export function rasterizePointsWebgl({
   let dummyAlphaTex = null;
   /** @type {WebGLTexture|null} */
   let dummyLodIndexTex = null;
+  /** The density ink's passes, and its cells' positions on the colour map. */
+  /** @type {InkPass|null} */
+  let inkPass = null;
+  /** @type {WebGLTexture|null} */
+  let inkValuesTex = null;
+  /** @type {WebGLProgram|null} */
+  let centroidProgram = null;
   /** @type {Error|null} */
   let rasterizationError = null;
 
@@ -940,7 +1245,8 @@ export function rasterizePointsWebgl({
     gl.depthFunc(gl.LEQUAL);
     configureStraightAlphaBlending(gl);
 
-    gl.clearColor(0, 0, 0, 0);
+    if (paper === null) gl.clearColor(0, 0, 0, 0);
+    else gl.clearColor(paper[0], paper[1], paper[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const srcViewportW = renderState.viewportWidth;
@@ -1026,32 +1332,60 @@ export function rasterizePointsWebgl({
     // Create and bind dummy textures to separate texture units to prevent type conflicts.
     // IMPORTANT: Configure filters/wraps so textures are "complete" (no mipmaps required),
     // otherwise some browsers will fail the draw even if the texture path is disabled.
+    // The point looks read them on units 0 and 1; the density ink on its own
+    // units, clear of the ones its passes bind (`INK_POINT_UNITS`).
+    const units = ink === null ? POINT_LOOK_UNITS : INK_POINT_UNITS;
     //
-    // Unit 0: dummy normalized texture for u_alphaTex (sampler2DArray)
+    // A dummy normalized texture for u_alphaTex (sampler2DArray)
     dummyAlphaTex = gl.createTexture();
     if (!dummyAlphaTex) {
       throw new Error('Figure-export dummy alpha-texture allocation failed.');
     }
-    gl.activeTexture(gl.TEXTURE0);
+    gl.activeTexture(gl.TEXTURE0 + units.alpha);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, dummyAlphaTex);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R8, 1, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
     const alphaTexLoc = u('u_alphaTex');
-    if (alphaTexLoc) gl.uniform1i(alphaTexLoc, 0);
+    if (alphaTexLoc) gl.uniform1i(alphaTexLoc, units.alpha);
 
-    // Unit 1: dummy integer texture for u_lodIndexTex (usampler2DArray)
+    // A dummy integer texture for u_lodIndexTex (usampler2DArray)
     dummyLodIndexTex = gl.createTexture();
     if (!dummyLodIndexTex) {
       throw new Error('Figure-export dummy LOD-texture allocation failed.');
     }
-    gl.activeTexture(gl.TEXTURE1);
+    gl.activeTexture(gl.TEXTURE0 + units.slots);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, dummyLodIndexTex);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.R32UI, 1, 1, 1, 0, gl.RED_INTEGER, gl.UNSIGNED_INT, new Uint32Array([0]));
     const lodIndexTexLoc = u('u_lodIndexTex');
-    if (lodIndexTexLoc) gl.uniform1i(lodIndexTexLoc, 1);
+    if (lodIndexTexLoc) gl.uniform1i(lodIndexTexLoc, units.slots);
+
+    if (ink !== null) {
+      // Each drawn point's position on the colour map, in the packed order,
+      // so a point reads its own texel (`u_orderedSlots` 0: the slot is the
+      // index). Colours read nothing there: a complete texture of the
+      // sampler's type stands in.
+      gl.activeTexture(gl.TEXTURE0 + INK_POINT_UNITS.values);
+      if (packed.values !== null && packed.count > 0) {
+        const plan = planLinearTextureFor(gl, packed.count);
+        inkValuesTex = gl.createTexture();
+        if (!inkValuesTex) throw new Error('Figure-export ink colour-map positions could not be allocated.');
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, inkValuesTex);
+        allocateLinearTexture(gl, gl.R32F, plan);
+        writeLinearTextureRows(gl, plan, gl.RED, gl.FLOAT, packed.values, 1);
+        const code = gl.getError();
+        if (code !== gl.NO_ERROR) {
+          throw new RangeError(`The colour-map positions of ${formatCountOf(packed.count, 'point')} could not be stored on the GPU (WebGL error 0x${code.toString(16)}).`);
+        }
+        setLinearLayoutUniform(gl, u('u_valueLayout'), plan);
+      } else {
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, dummyAlphaTex);
+      }
+      setI1(u('u_valueTex'), INK_POINT_UNITS.values);
+      setI1(u('u_inkMix'), INK_MIXES[ink.mix]);
+    }
 
     const fogNear = renderState.fogNear;
     const fogFar = renderState.fogFar;
@@ -1059,9 +1393,11 @@ export function rasterizePointsWebgl({
     const lightingStrength = renderState.lightingStrength;
     const lightDir = renderState.lightDir;
 
+    if (SHADER_QUALITY_TRAITS[quality].fog) {
+      writeFogUniforms(gl, u('u_fogNear'), u('u_fogScale'), fogDensity, fogNear, fogFar);
+    }
     if (SHADER_QUALITY_TRAITS[quality].sphere) {
       setF1(u('u_lightingStrength'), lightingStrength);
-      writeFogUniforms(gl, u('u_fogNear'), u('u_fogScale'), fogDensity, fogNear, fogFar);
       setV3(u('u_lightDir'), lightDir);
       setV3(u('u_halfDir'), shaderFrame.halfDir);
       setF1(u('u_invCenterShade'), shaderFrame.invCenterShade);
@@ -1085,14 +1421,31 @@ export function rasterizePointsWebgl({
     // (`readScale`); the cells not read flat, without depth writes, beneath.
     const readPointSize = pointSize * (pointLayers === null ? 1 : pointLayers.readScale);
     if (packed.unread > 0) setF1(pointSizeUniform, readPointSize);
-    drawPointPass(pointPass, packed.count, packed, {
-      setYield: value => setI1(u('u_yieldDepth'), value),
-      setUnread: unread => {
-        setF1(pointSizeUniform, unread ? pointSize : readPointSize);
-        if (SHADER_QUALITY_TRAITS[quality].sphere) setF1(u('u_lightingStrength'), unread ? 0 : lightingStrength);
-        if (depth) gl.depthMask(!unread);
-      },
-    });
+    if (ink === null) {
+      drawPointPass(pointPass, packed.count, packed, {
+        setYield: value => setI1(u('u_yieldDepth'), value),
+        setUnread: unread => {
+          setF1(pointSizeUniform, unread ? pointSize : readPointSize);
+          if (SHADER_QUALITY_TRAITS[quality].sphere) setF1(u('u_lightingStrength'), unread ? 0 : lightingStrength);
+          if (depth) gl.depthMask(!unread);
+        },
+      });
+    } else if (packed.count > 0) {
+      // Nothing drawn resolves to no ink at all: the frame is left as it is.
+      inkPass = new InkPass(gl);
+      drawInkPass(gl, inkPass, {
+        pass: pointPass,
+        packed,
+        ink,
+        weights: rasterInkWeights(ink, colors, pointCount, lodMembership, pointLayers),
+        background: renderState.bgColor,
+        width: outW,
+        height: outH,
+        setWeight: weight => setF1(u('u_inkWeight'), weight),
+        setPointSize: unread => setF1(pointSizeUniform, unread ? pointSize : readPointSize),
+        setSlotBase: first => setI1(u('u_slotBase'), first),
+      });
+    }
 
     // Optional overlay pass (e.g., centroid points rendered larger on top).
     if (overlayPoints !== null) {
@@ -1135,8 +1488,28 @@ export function rasterizePointsWebgl({
       if (overlayPacked.count > 0) {
         const overlayPass = uploadPointPass(gl, overlayPacked.positions, 3, overlayPacked.colors, overlayPacked.count, 'Figure-export overlay');
         passes.push(overlayPass);
-        setF1(u('u_pointSize'), overlayPoints.pointSizePx);
-        setF1(u('u_pointSizeMax'), pointSizeMax);
+        if (ink === null) {
+          setF1(u('u_pointSize'), overlayPoints.pointSizePx);
+          setF1(u('u_pointSizeMax'), pointSizeMax);
+        } else {
+          // The ink has no point of its own to draw a centroid with: it is
+          // drawn as the screen draws every centroid (`centroid-shaders.js`,
+          // `drawCentroids` in rendering/viewer.js), over the resolved ink,
+          // depth-tested among the centroids.
+          centroidProgram = createProgram(gl, CENTROID_VS, CENTROID_FS);
+          gl.useProgram(centroidProgram);
+          const cu = (name) => gl.getUniformLocation(centroidProgram, name);
+          setMat4(cu('u_mvpMatrix'), mvpMatrix);
+          setMat4(cu('u_viewMatrix'), renderState.viewMatrix);
+          setMat4(cu('u_modelMatrix'), renderState.modelMatrix);
+          setF1(cu('u_pointSize'), overlayPoints.pointSizePx);
+          setF1(cu('u_sizeAttenuation'), sizeAttenuation);
+          setF1(cu('u_pointScale'), pointScale);
+          setF1(cu('u_pointSizeMax'), pointSizeMax);
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthMask(true);
+          configureStraightAlphaBlending(gl);
+        }
         drawPointPass(overlayPass, overlayPacked.count);
       }
     }
@@ -1239,6 +1612,9 @@ export function rasterizePointsWebgl({
   }
   if (dummyAlphaTex) cleanup('alpha-texture deletion', () => deleteTextureTracked(gl, dummyAlphaTex));
   if (dummyLodIndexTex) cleanup('LOD-index-texture deletion', () => deleteTextureTracked(gl, dummyLodIndexTex));
+  if (inkValuesTex) cleanup('ink colour-map positions deletion', () => deleteTextureTracked(gl, inkValuesTex));
+  if (inkPass) cleanup('ink pass deletion', () => inkPass.delete());
+  if (centroidProgram) cleanup('centroid-program deletion', () => deleteProgramReleasingUse(gl, centroidProgram));
   if (highlightProgram) cleanup('highlight-program deletion', () => deleteProgramReleasingUse(gl, highlightProgram));
   if (program) cleanup('point-program deletion', () => deleteProgramReleasingUse(gl, program));
 

@@ -140,7 +140,8 @@ copy.
   written) only where the folder is as the save could have left it (each
   frame's `column-order`, each record's bytes, each document the save
   wrote; nothing but the save's below a path it removes), else refuses
-  and writes nothing, the journal left; a save that fails or is cancelled
+  and writes nothing, the journal left until the person removes it (the failure
+  card's "Remove the record", `removeInterruptedRecord`); a save that fails or is cancelled
   finishes itself at once where it can.
 
 ## Tests
@@ -151,15 +152,16 @@ and a MuData: the bytes kept, the copy's files, the marks, a second save's
 replacements and removal, the refusals (two tabs on a folder without consolidated
 metadata, a group the folder holds but does not list), a cancel; a crash at every
 operation in turn on every folder kind, the folder's own files kept byte for byte, and
-the next save finishing it, or refusing a folder another program changed since), `tests/anndata-in-place-cross-language.test.mjs`
-(anndata, zarr-python, scanpy, mudata and cellucid-r read every folder left, whole
-and cut short), `tests/helpers/folder-handle.mjs` (a folder behind a handle that
+the next save finishing it, or refusing a folder another program changed since), `tests/anndata-round-trip-in-place.test.mjs`
+(every structure saved into a v2 and a v3 folder, read back by the web app), `tests/helpers/folder-handle.mjs` (a folder behind a handle that
 behaves as Chromium's, with a crash at any operation).
 `tests/anndata-copy-contract.test.mjs` (the ZIP writer and ZIP64, the Zarr
 writer, the layout, every file of the AnnData, MuData, Loom and 10x corpora
 copied and compared element by element, transposition in passes, prefix
 counts against `prepare()`'s, changes and refusals, the worker's sink),
-`tests/anndata-copy-cross-language.test.mjs` (anndata, mudata, cellucid-python
-and Python's `zipfile` read the copies), `tests/browser/anndata-copy.spec.mjs`
+`tests/anndata-round-trip.test.mjs`, `-full` and `-heavy` (the copy and the highlighted cells' `.h5ad`
+of each case of the round-trip table, read back by the web app),
+`tests/anndata-round-trip-cross-language.test.mjs` (the same files, and every folder a save left, whole
+and cut short, read by anndata, mudata, zarr-python, scanpy and R; chains through both packages), `tests/browser/anndata-copy.spec.mjs`
 (written in Chromium through a file's writable stream, compared, opened in the
 app). `scripts/benchmark-anndata-copy.mjs` measures speed and peak memory.

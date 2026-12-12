@@ -375,7 +375,7 @@ const ODD_RECIPROCALS = (() => {
 
 /**
  * The relative error the estimate of `logRounded` is held within: its double-double arithmetic is within 2^−102 of
- * the logarithm (developer doc 40, "The correctly rounded logarithm"), so this is that bound with a margin of 2^6.
+ * the logarithm (developer doc 40, the numeric library: "The correctly rounded logarithm"), so this is that bound with a margin of 2^6.
  */
 const ESTIMATE_ERROR = 1.262177448353619e-29; // 2^−96
 const TWO_107 = 1.6225927682921336e+32;

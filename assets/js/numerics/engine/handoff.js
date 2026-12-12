@@ -267,7 +267,7 @@ export function openSender(port, signal = null) {
  * (it carries `rows`), row `i` of `values` (`row` elements each) as row
  * `rows[i]` of `target`, a value at a time. A view and a copy a row cost
  * more than a row of a column or a latent space holds (measured:
- * 40_decisions_compute.md).
+ * developer doc 40, the reader's mounted view).
  *
  * @param {any} target - A typed array
  * @param {{offset: number, values: any, rows?: Uint32Array}} piece - `values` of the target's type; with `rows`,
@@ -416,10 +416,19 @@ export async function readHandoff(handoff, signal = null) {
  * collector next runs, and one larger than the room the collector has left
  * starts a full collection on the page's thread: in pieces this long the
  * page passes as many bytes as a run exchanges without collecting for them
- * (measured: 40_decisions_compute.md). It also decides how long one message
+ * (measured: developer doc 40, the engine and the worker gang). It also decides how long one message
  * holds a thread.
  */
 export const PASSED_PIECE_BYTES = 2 ** 20;
+
+/**
+ * Pieces of inputs a member has on their way to other members at once, on
+ * handed-over buffers (`member.js` `Intake`): it sends the next once the
+ * member a piece ends at says it has it, so what the gang holds of them is
+ * this many pieces a sender, whatever the input's size (a scheduling
+ * choice: one being copied, the rest on their way).
+ */
+export const PASSED_WINDOW = 4;
 
 /**
  * Blocks whoever fills a stream from a file reads at once, each into a
@@ -476,7 +485,7 @@ export function streamWireOf({ id, program, S, params, specs, streams, name, lay
   const parts = Object.fromEntries(Object.values(specs).filter(spec => spec.stream === name).map(spec => [spec.name, { type: spec.type, length: spec.length }]));
   const { slots } = layout.streams[name];
   const handed = transport !== 'shared';
-  const shares = handed ? streamSharesOf(program, S, streams, name, members) : null;
+  const shares = handed ? streamSharesOf(program, S, params, streams, name, members) : null;
   return {
     id, name, slots, blocks: filledBlocksOf(program, name, S, params, streams[name], slots), head: streamHeadOf(specs, name), parts,
     to: handed ? members : 1, shares, form: shares?.byShare ? streamFormOf(specs, name) : null,

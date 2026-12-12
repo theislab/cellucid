@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": ["../js/rendering/density/float-accumulation.js"],
+  "mappings": "wCA0BA,IAAMA,EAAW,OAAO,OAAO,CAC7B,OAAO,OAAO,CAAE,UAAW,yBAA0B,OAAQ,oBAAqB,CAAC,EACnF,OAAO,OAAO,CAAE,UAAW,kBAAmB,OAAQ,aAAc,CAAC,CACvE,CAAC,EASM,SAASC,EAAyBC,EAAI,CAC3C,GAAI,CAACA,GAAM,OAAOA,EAAG,cAAiB,WACpC,MAAM,IAAI,UAAU,oDAAoD,EAE1E,QAAWC,KAAYH,EACrB,GAAIE,EAAG,aAAaC,EAAS,SAAS,IAAM,KAC1C,OAAiGA,EAGrG,OAAO,IACT,CAVgBC,EAAAH,EAAA",
+  "names": ["REQUIRED", "missingFloatAccumulation", "gl", "required", "__name"]
+}

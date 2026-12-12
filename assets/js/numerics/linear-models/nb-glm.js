@@ -42,6 +42,7 @@
 
 import { exp, log, log1p } from '../det-math.js';
 import { gammaLn, gammaLnRatio } from '../special.js';
+import { designRank, designRankLength, designRankMatrixAt } from './limma.js';
 
 // ============================================================================
 // The design, prepared once
@@ -66,8 +67,13 @@ const dDesignAt = (d, samples, columns) => d + D_HEADER + samples + columns;
 /** The values of a design's region for `samples` samples and `columns` columns. */
 export const nbDesignLength = (samples, columns) => D_HEADER + samples + columns + samples * columns;
 
-/** The values of scratch a fit, its adjusted profile likelihood or a design's preparation takes. */
-export const nbScratchLength = (samples, columns) => 4 * columns + 2 * columns * columns + samples + samples * columns + columns;
+/**
+ * The values of scratch a fit, its adjusted profile likelihood, a design's preparation or the rank of a design's
+ * rows (`nbResidualDfZeros`, `limma.js` `designRank`) takes.
+ */
+export const nbScratchLength = (samples, columns) => Math.max(
+  4 * columns + 2 * columns * columns + samples + samples * columns + columns, designRankLength(samples, columns),
+);
 
 /**
  * A design's region at `d` of `work`, from `design` (samples × columns,
@@ -388,8 +394,6 @@ function solveSymmetric(work, a, b, x, p) {
 
 /** edgeR's test of a fitted zero: a count and its fitted mean both under it. */
 const FITTED_ZERO = 1e-4;
-/** R's `qr` rank rule (LINPACK `dqrdc2`): a column whose remaining norm is under this share of its own is aliased. */
-const RANK_TOLERANCE = 1e-7;
 
 /**
  * The residual degrees of freedom of one row's fit (`mu`) once its fitted
@@ -414,46 +418,20 @@ export function nbResidualDfZeros(y, yAt, mu, muAt, dw, d, sw, scratch) {
   const p = dw[d + D_COLUMNS];
   const design = dDesignAt(d, samples, p);
   let kept = 0;
-  const matrix = scratch;
   for (let s = 0; s < samples; s++) {
     if (y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO) continue;
     kept += 1;
   }
   if (kept === samples) return samples - p;
-  // The kept rows of the design, column-major (`kept` values a column), reduced by Householder steps.
+  // The kept rows of the design, column-major (`kept` values a column), its rank by R's `qr` rule (`limma.js`).
+  const matrix = designRankMatrixAt(scratch, p);
   let row = 0;
   for (let s = 0; s < samples; s++) {
     if (y[yAt + s] < FITTED_ZERO && mu[muAt + s] < FITTED_ZERO) continue;
     for (let k = 0; k < p; k++) sw[matrix + k * kept + row] = dw[design + s * p + k];
     row += 1;
   }
-  const norms = matrix + p * kept;
-  for (let k = 0; k < p; k++) {
-    let squares = 0;
-    for (let i = 0; i < kept; i++) squares += sw[matrix + k * kept + i] * sw[matrix + k * kept + i];
-    sw[norms + k] = Math.sqrt(squares);
-  }
-  let rank = 0;
-  for (let k = 0; k < p && rank < kept; k++) {
-    const column = matrix + k * kept;
-    let squares = 0;
-    for (let i = rank; i < kept; i++) squares += sw[column + i] * sw[column + i];
-    const norm = Math.sqrt(squares);
-    if (!(norm >= RANK_TOLERANCE * sw[norms + k]) || norm === 0) continue;
-    // The reflection taking this column's lower part to its first entry, applied to the columns after it.
-    const alpha = sw[column + rank] >= 0 ? -norm : norm;
-    sw[column + rank] -= alpha;
-    let vv = 0;
-    for (let i = rank; i < kept; i++) vv += sw[column + i] * sw[column + i];
-    for (let j = k + 1; j < p; j++) {
-      const target = matrix + j * kept;
-      let dot = 0;
-      for (let i = rank; i < kept; i++) dot += sw[column + i] * sw[target + i];
-      const scale = (2 * dot) / vv;
-      for (let i = rank; i < kept; i++) sw[target + i] -= scale * sw[column + i];
-    }
-    rank += 1;
-  }
+  const rank = designRank(sw, scratch, kept, p);
   return kept - rank;
 }
 

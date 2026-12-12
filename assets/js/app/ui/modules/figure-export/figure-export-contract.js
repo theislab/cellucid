@@ -9,7 +9,9 @@ import { assertCameraState } from '../../../../rendering/camera-state-contract.j
 import { assertCropRect01 } from '../../../exports/figure/crop.js';
 import { assertDrawOrder, assertLodMembership } from './utils/lod-membership.js';
 import { assertReferenceGridAppearance } from '../../../exports/figure/viewer-background.js';
-import { SHADER_QUALITIES } from '../../../../rendering/shader-quality.js';
+import { SHADER_QUALITIES, SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
+import { requireInkMix, requireInkStrength } from '../../../../rendering/ink/ink-coloring.js';
+import { VECTOR_POINT_STRATEGIES } from '../../../exports/figure/ink-fidelity.js';
 import { isBackdropLook } from '../../../../rendering/backdrops/backdrop-looks.js';
 import { requireExactKeys, requirePlainRecord } from '../../../../utils/exact-record.js';
 import { abortReason, onAbort, requireSignal } from '../../../../utils/abort.js';
@@ -141,6 +143,7 @@ const RENDER_STATE_KEYS = Object.freeze([
   'fogFar',
   'fogNear',
   'fov',
+  'ink',
   'lightDir',
   'lightingStrength',
   'modelMatrix',
@@ -154,6 +157,16 @@ const RENDER_STATE_KEYS = Object.freeze([
   'viewMatrix',
   'viewportHeight',
   'viewportWidth',
+]);
+
+const INK_KEYS = Object.freeze([
+  'colorMap',
+  'mix',
+  'neutral',
+  'readSizeMultiplier',
+  'sizeMultiplier',
+  'strength',
+  'values',
 ]);
 
 const BACKDROP_KEYS = Object.freeze([
@@ -582,6 +595,42 @@ function assertBackdrop(backdrop, context) {
   assertBackdropLook(backdrop.look, `${context}.look`);
 }
 
+/**
+ * The density ink a view is drawn with (`RasterInk`,
+ * `utils/webgl-point-rasterizer.js`): null exactly for a look that draws no
+ * ink. Its values' count is the view's (`assertFigureExportPayload`).
+ */
+function assertRenderInk(ink, shaderQuality, context) {
+  if (!SHADER_QUALITY_TRAITS[shaderQuality].ink) {
+    if (ink !== null) throw new TypeError(`${context} must be null for the ${shaderQuality} look.`);
+    return;
+  }
+  requireExactKeys(ink, INK_KEYS, context);
+  requireInkStrength(ink.strength);
+  requireInkMix(ink.mix);
+  assertBoolean(ink.neutral, `${context}.neutral`);
+  assertFiniteNumber(ink.sizeMultiplier, `${context}.sizeMultiplier`, Number.MIN_VALUE);
+  assertFiniteNumber(ink.readSizeMultiplier, `${context}.readSizeMultiplier`, ink.sizeMultiplier);
+  if (ink.mix !== 'values') {
+    if (ink.colorMap !== null || ink.values !== null) {
+      throw new TypeError(`${context} holds a colour map and its cells' positions on it only for the mix of values.`);
+    }
+    return;
+  }
+  if (!Array.isArray(ink.colorMap) || ink.colorMap.length < 2) {
+    throw new TypeError(`${context}.colorMap must be two stops or more.`);
+  }
+  ink.colorMap.forEach((stop, index) => {
+    if (!Array.isArray(stop) || stop.length !== 3) {
+      throw new TypeError(`${context}.colorMap[${index}] must be an RGB triple.`);
+    }
+    stop.forEach((channel, k) => assertFiniteNumber(channel, `${context}.colorMap[${index}][${k}]`, 0, 1));
+  });
+  if (!(ink.values instanceof Float32Array)) {
+    throw new TypeError(`${context}.values must be a Float32Array of each cell's position on the colour map.`);
+  }
+}
+
 function assertRenderState(renderState, context) {
   requireExactKeys(renderState, RENDER_STATE_KEYS, context);
   assertBackdrop(renderState.backdrop, `${context}.backdrop`);
@@ -631,6 +680,7 @@ function assertRenderState(renderState, context) {
   if (!SHADER_QUALITY_SET.has(renderState.shaderQuality)) {
     throw new TypeError(`${context}.shaderQuality is not a current shader quality.`);
   }
+  assertRenderInk(renderState.ink, renderState.shaderQuality, `${context}.ink`);
   if (
     renderState.fogNear < 0 ||
     renderState.fogFar < renderState.fogNear
@@ -986,6 +1036,17 @@ export function assertFigureExportPayload(payload) {
       );
     }
     assertRenderState(view.renderState, `${context}.renderState`);
+    const ink = view.renderState.ink;
+    if (ink !== null && ink.values !== null && ink.values.length !== pointCount) {
+      throw new RangeError(`${context}.renderState.ink.values must hold one position a point.`);
+    }
+    // The density ink is a density, not a set of discs: a strategy that
+    // draws each point as a circle cannot draw it (PNG and Hybrid do).
+    if (ink !== null && payload.format === 'svg' && VECTOR_POINT_STRATEGIES.includes(payload.options.strategy)) {
+      throw new RangeError(
+        `${context} is drawn in density ink, which the ${payload.options.strategy} SVG strategy cannot draw: choose Hybrid, or PNG.`
+      );
+    }
     assertCameraState(view.cameraState, `${context}.cameraState`);
     assertScientificState(
       view.scientificState,

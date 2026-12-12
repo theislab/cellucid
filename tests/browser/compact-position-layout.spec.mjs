@@ -208,7 +208,9 @@ async function exportFigure(page, format) {
     await page.getByLabel('SVG point strategy').selectOption('full-vector');
   }
   const downloadPromise = page.waitForEvent('download');
-  await page.locator('#figure-export-btn').click();
+  // A double click is one press: its second click never cancels the export the first started (the button is
+  // Cancel export by then).
+  await page.locator('#figure-export-btn').dblclick();
   const download = await downloadPromise;
   await expect(page.locator('#figure-export-btn')).toHaveText('Export');
   expect(await download.failure()).toBeNull();

@@ -442,12 +442,13 @@ export function createDriveProvider({ google = null } = {}) {
     let given = null;
     return registerSourceAccess({
       provider: 'gdrive',
-      target: async ({ refresh }) => {
+      target: async ({ refresh, claims }) => {
         const google = auth();
         if (refresh && given !== null) google.refused(given);
         given = google.validToken() ?? await google.authorize({
           kind: 'expired',
           text: 'Google sign-in expired. Reading this file goes on once you sign in again.',
+          claims,
         });
         return { url: media, headers: { ...keyHeaders(id, resourceKey), Authorization: `Bearer ${given}` }, lane: 'lane' };
       },

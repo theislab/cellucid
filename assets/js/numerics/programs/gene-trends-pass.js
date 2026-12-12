@@ -538,7 +538,7 @@ export const GENE_TRENDS_PASS = defineProgram({
   ],
   // One worker's nanoseconds for one count of each phase's work, as one of a gang of every worker the pool runs takes
   // it (the gang's time a count, times its workers), for a price before this machine has run the program: Suo's in
-  // Chromium on shared memory (developer doc 40); `gsum`, which Suo and Pancreas (both stored by genes) do not run,
+  // Chromium on shared memory (developer doc 40, the trajectory's numerics); `gsum`, which Suo and Pancreas (both stored by genes) do not run,
   // at `genes`' rate, and handed-over buffers at the ratios `hvg-pass`'s like phases measured. The first run's own
   // rates take their place.
   rates: {

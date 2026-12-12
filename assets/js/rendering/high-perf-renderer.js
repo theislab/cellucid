@@ -64,7 +64,17 @@ import { RankLevels } from './high-perf/lod-levels.js';
 import { bandStartAtOrBelow } from './high-perf/draw-order.js';
 import { colorLayersOf, firstNonBinaryByte } from './alpha-visibility.js';
 import { ReadCellIndex } from './high-perf/read-cell-index.js';
-import { readCellProbes, readCellSizeMultiplier, unreadCellColor, zeroCellColor } from './read-cell-layer.js';
+import {
+  neutralInkColor,
+  readCellProbes,
+  readCellSizeMultiplier,
+  unreadCellColor,
+  zeroCellColor,
+} from './read-cell-layer.js';
+import { SHADER_QUALITY_TRAITS } from './shader-quality.js';
+import { INK_FS, INK_VS } from './ink/ink-shaders.js';
+import { inkPassWeights } from './ink/ink-weights.js';
+import { INK_POINT_UNITS, InkLook, LIVE_INK_VIEW } from './high-perf/ink-look.js';
 import { positionsForGpu } from './unplaced-positions.js';
 import { buildSpatialTreeJob, decodeSpatialTreeJobResult } from './high-perf/spatial-tree-job.js';
 import { GpuPermuter } from './high-perf/gpu-permute.js';
@@ -126,6 +136,7 @@ const POINT_PROGRAM_NAMES = Object.freeze([
   'ultralight',
   'sculpted',
   'sculptedNoDepth',
+  'ink',
 ]);
 
 /**
@@ -160,8 +171,18 @@ function createEmptyPointPrograms() {
     ultralight: null,
     sculpted: null,
     sculptedNoDepth: null,
+    // Linked on entering the density ink (`_enterInk`), not with the rest:
+    // a look few views use costs the others no compile.
+    ink: null,
   };
 }
+
+/**
+ * The texture units the point looks read a cell's transparency and the
+ * store order's slot map from (the density ink reads them from its own,
+ * `INK_POINT_UNITS`).
+ */
+const POINT_UNITS = Object.freeze({ alpha: 0, slots: 1 });
 
 
 
@@ -740,6 +761,15 @@ export class HighPerfRenderer {
     // no value and the fade of the cells not read (`setLayerBackground`).
     this._zeroColor = zeroCellColor([1, 1, 1]);
     this._unreadColor = unreadCellColor([1, 1, 1]);
+    // The density ink of cells no field colours (`neutralInkColor`).
+    this._neutralInk = neutralInkColor([1, 1, 1]);
+    // The density ink (quality `ink`): its passes and targets while the look
+    // is on, the strength and mix, and each view's coloring.
+    this._inkLook = new InkLook(gl, {
+      allocateGpu: (refusal, allocate) => this._allocateGpu(refusal, allocate),
+      withUnpackState: (alignment, owner, operation) => this._withNeutralTextureUnpackState(alignment, owner, operation),
+      allocationsChanged: () => this._refreshGpuMemoryStats(),
+    });
     // `WEBGL_multi_draw`, looked up once (undefined until then).
     this._multiDraw = undefined;
 
@@ -1265,6 +1295,8 @@ export class HighPerfRenderer {
         const [name, program] of
         Object.entries(candidatePrograms)
       ) {
+        // The ink's program is linked on entering the look (`_enterInk`).
+        if (program === null) continue;
         this._cacheUniformLocations(
           name,
           program,
@@ -1489,7 +1521,10 @@ export class HighPerfRenderer {
       'u_drawPass', 'u_yieldDepth',
       // The colors of cells not read and of the gray beneath
       // (`unreadCellColor`, `zeroCellColor`)
-      'u_unreadColor', 'u_zeroColor'
+      'u_unreadColor', 'u_zeroColor',
+      // The density ink's deposit, its mix and its cells' positions on the
+      // colour map (`rendering/ink/ink-shaders.js`)
+      'u_inkWeight', 'u_inkMix', 'u_valueTex', 'u_valueLayout'
     ];
 
     for (const name of uniformNames) {
@@ -1521,6 +1556,10 @@ export class HighPerfRenderer {
   setQuality(quality) {
     this._assertOperational('set shader quality');
     const exactQuality = requireShaderQuality(quality);
+    const ink = SHADER_QUALITY_TRAITS[exactQuality].ink;
+    // Entering the ink may refuse (no float blending, no room for its
+    // targets): the quality is then left as it was.
+    if (ink) this._enterInk();
     const program = this.programs[exactQuality];
     if (!program) {
       throw new InternalError(`HighPerfRenderer "${exactQuality}" shader program is unavailable.`);
@@ -1528,6 +1567,85 @@ export class HighPerfRenderer {
     this.activeQuality = exactQuality;
     this.activeProgram = program;
     this.gl.useProgram(program);
+    if (!ink) this._leaveInk();
+  }
+
+  /**
+   * Turn the density ink on: its point program (linked once), its passes
+   * and its targets at the drawing buffer's size.
+   * @private
+   */
+  _enterInk() {
+    if (this._inkLook.isOn()) return;
+    if (this.programs.ink === null) {
+      const { ink } = this._createPointPrograms([['ink', INK_VS, INK_FS]]);
+      this.programs.ink = ink;
+      this._cacheUniformLocations('ink', ink);
+    }
+    this._inkLook.enter(this.gl.drawingBufferWidth, this.gl.drawingBufferHeight);
+    this._refreshGpuMemoryStats();
+  }
+
+  /**
+   * Turn the density ink off: its targets and every view's colour-map
+   * positions are deleted (the point program stays linked).
+   * @private
+   */
+  _leaveInk() {
+    if (this._inkLook?.isOn() !== true) return;
+    this._inkLook.leave();
+    this._refreshGpuMemoryStats();
+  }
+
+  /**
+   * The density ink's strength: 1 inks the pane's typical cell to
+   * `TYPICAL_INK`; larger is darker, smaller paler. Any finite value above
+   * 0 (the control offers ×0.25 to ×4).
+   *
+   * @param {number} strength
+   */
+  setInkStrength(strength) {
+    this._inkLook.setStrength(strength);
+  }
+
+  /**
+   * How the density ink of a continuous field mixes its cells
+   * (`INK_MIXES`): `values` (the colour map at their mean position) or
+   * `colors` (their mean colour). Any other field mixes colours.
+   *
+   * @param {'values'|'colors'} mix
+   */
+  setInkMix(mix) {
+    this._inkLook.setMix(mix);
+  }
+
+  /**
+   * What colours the live cells, for the density ink
+   * (`rendering/ink/ink-coloring.js`): published beside their colours,
+   * kept while the look is off and across publications of the same cells. A
+   * continuous coloring of another number of cells than the live view holds
+   * is not theirs: they mix their colours until theirs is published.
+   *
+   * @param {import('./ink/ink-coloring.js').InkColoring} coloring
+   */
+  setInkColoring(coloring) {
+    this._assertOperational('set the ink coloring');
+    this._inkLook.setColoring(LIVE_INK_VIEW, coloring);
+  }
+
+  /**
+   * What colours a kept view's cells, for the density ink.
+   *
+   * @param {string} id
+   * @param {import('./ink/ink-coloring.js').InkColoring} coloring
+   */
+  setSnapshotInkColoring(id, coloring) {
+    this._assertOperational('set a kept view\'s ink coloring');
+    const exactId = requireViewId(id, 'HighPerfRenderer snapshot id');
+    if (!this.snapshotBuffers.has(exactId)) {
+      throw new InternalError(`HighPerfRenderer snapshot "${exactId}" does not exist.`);
+    }
+    this._inkLook.setColoring(exactId, coloring);
   }
 
   _ensureGpuAllocationReporters() {
@@ -1736,6 +1854,8 @@ export class HighPerfRenderer {
       reporter(add);
     }
     for (const index of this._readCellIndices ?? []) add(index.buffer, index.byteLength);
+    // The density ink's targets and the colour-map positions it draws.
+    this._inkLook?.reportAllocations(add);
 
     let bytes = 0;
     for (const byteLength of allocations.values()) {
@@ -5558,6 +5678,7 @@ export class HighPerfRenderer {
         positions: this._positions,
         transparency: this._useAlphaTexture ? this._currentAlphas : null,
         readCells: this._liveReadCells ??= this._newReadCellIndex(),
+        inkView: LIVE_INK_VIEW,
         label: `HighPerfRenderer live view "${viewId}"`,
       });
     } catch (error) {
@@ -6805,28 +6926,35 @@ export class HighPerfRenderer {
   /**
    * Bind the source-order alpha texture and, when the points are stored in
    * another order, the slot map that gives a stored slot's source index
-   * below `orderedSlots` (texture unit 1); otherwise the dummy R32UI texture.
+   * below `orderedSlots`; otherwise the dummy R32UI texture.
    *
    * @param {WebGL2RenderingContext} gl
    * @param {object} uniforms
    * @param {WebGLTexture|null} alphaTexture - null: per-vertex alpha.
    * @param {object|null} alphaPlan - Linear-texture layout of `alphaTexture`.
    * @param {StoreOrder|null} order - The order the drawn store holds.
+   * @param {{alpha: number, slots: number}} [units] - The texture units:
+   *   the point looks' (`POINT_UNITS`), or the density ink's
+   *   (`INK_POINT_UNITS`), whose positions on the colour map are read
+   *   through the slot map too.
    * @private
    */
-  _bindPointAlpha(gl, uniforms, alphaTexture, alphaPlan, order) {
+  _bindPointAlpha(gl, uniforms, alphaTexture, alphaPlan, order, units = POINT_UNITS) {
     // Both samplers always have a texture of their own type bound: a texture
     // whose fetch is skipped (u_use* off) still has to be complete.
     const alpha = alphaTexture ?? this._alphaTexture;
-    gl.activeTexture(gl.TEXTURE0);
+    gl.activeTexture(gl.TEXTURE0 + units.alpha);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, alpha);
-    if (uniforms.u_alphaTex !== null) gl.uniform1i(uniforms.u_alphaTex, 0);
+    if (uniforms.u_alphaTex !== null) gl.uniform1i(uniforms.u_alphaTex, units.alpha);
     if (alphaTexture !== null) setLinearLayoutUniform(gl, uniforms.u_alphaLayout, alphaPlan);
     if (uniforms.u_useAlphaTex !== null) gl.uniform1i(uniforms.u_useAlphaTex, alphaTexture !== null ? 1 : 0);
-    const permutation = alphaTexture !== null && order !== null && order.orderedSlots > 0 ? order : null;
-    gl.activeTexture(gl.TEXTURE1);
+    // The slot map is read before any per-cell lookup in source order: the
+    // transparency, and the density ink's positions on the colour map.
+    const perCell = alphaTexture !== null || units === INK_POINT_UNITS;
+    const permutation = perCell && order !== null && order.orderedSlots > 0 ? order : null;
+    gl.activeTexture(gl.TEXTURE0 + units.slots);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, permutation !== null ? permutation.texture : this._dummyLodIndexTexture);
-    if (uniforms.u_lodIndexTex !== null) gl.uniform1i(uniforms.u_lodIndexTex, 1);
+    if (uniforms.u_lodIndexTex !== null) gl.uniform1i(uniforms.u_lodIndexTex, units.slots);
     if (permutation !== null) setLinearLayoutUniform(gl, uniforms.u_lodIndexLayout, permutation.plan);
     if (uniforms.u_orderedSlots !== null) {
       gl.uniform1i(uniforms.u_orderedSlots, permutation !== null ? permutation.orderedSlots : 0);
@@ -6992,6 +7120,8 @@ export class HighPerfRenderer {
    * @param {boolean} draw.frustumChanged
    * @param {WebGLTexture|null} draw.alphaTexture
    * @param {object|null} draw.alphaPlan
+   * @param {string|symbol} draw.inkView - The view's key in the density ink
+   *   (`LIVE_INK_VIEW` or the kept view's id).
    * @param {string} draw.label
    * @private
    */
@@ -7079,12 +7209,24 @@ export class HighPerfRenderer {
       ? (readCount > 0 ? UNREAD_DRAW_PASSES : UNREAD_ONLY_DRAW_PASSES)
       : (layers.layered ? BENEATH_DRAW_PASSES : SINGLE_DRAW_PASS);
     const depthTested = params.dimensionLevel > DEPTH_TEST_DIMENSION_THRESHOLD;
+    // The density ink: what each drawn point deposits, so the pane holds
+    // every cell's ink whichever level draws it (`ink-weights.js`).
+    const ink = this._inkLook?.isOn() === true ? this._inkLook : null;
+    const inkWeights = ink === null ? null : inkPassWeights({
+      cells: draw.pointCount,
+      drawn,
+      sizeMultiplier,
+      readCells: readCount,
+      readDrawn: readByIndex ? readCount : readCount * drawn / draw.pointCount,
+      readSizeMultiplier,
+    });
+    let inkPane = null;
 
     let drawCalls = 0;
     let operationError = null;
     let depthWritesOff = false;
     try {
-      this._bindPointAlpha(gl, uniforms, draw.alphaTexture, draw.alphaPlan, order);
+      this._bindPointAlpha(gl, uniforms, draw.alphaTexture, draw.alphaPlan, order, ink === null ? POINT_UNITS : INK_POINT_UNITS);
       if (readByIndex && draw.readCells.update({
           colors: draw.colors,
           layers,
@@ -7105,6 +7247,10 @@ export class HighPerfRenderer {
       if (layers.layered && uniforms.u_zeroColor !== null) {
         gl.uniform3fv(uniforms.u_zeroColor, this._zeroColor);
       }
+      // The ink's pane begins last: it binds its targets over the frame's.
+      if (ink !== null) {
+        inkPane = ink.beginPane(uniforms, draw.inkView, draw.pointCount, draw.alphaTexture ?? this._alphaTexture);
+      }
       // One draw (or one multi-draw) a store segment, in slot order: the
       // same points in the same order as one draw over one buffer.
       const vertexArrays = draw.vao;
@@ -7113,11 +7259,16 @@ export class HighPerfRenderer {
       };
       for (let passIndex = 0; passIndex < passes.length; passIndex++) {
         const pass = passes[passIndex];
-        if (passIndex > 0) {
+        if (passIndex > 0 && ink === null) {
           // A pass is a draw of its own and owns its blend state: the one
-          // the first pass was given (`_applyPointUniforms`), again.
+          // the first pass was given (`_applyPointUniforms`), again. The
+          // ink's passes all add into its targets (`InkPass.begin`).
           if (uniforms.opaque === true) enterOpaquePointBlending(gl, this._pointPassMultisampled === true);
           else configureStraightAlphaBlending(gl);
+        }
+        if (inkWeights !== null && uniforms.u_inkWeight !== null) {
+          // Cells read stand for every cell while some are not read.
+          gl.uniform1f(uniforms.u_inkWeight, unreadShown && pass !== UNREAD_DRAW_PASS ? inkWeights.read : inkWeights.lower);
         }
         if (uniforms.u_drawPass !== null) gl.uniform1i(uniforms.u_drawPass, pass);
         if (uniforms.u_yieldDepth !== null) gl.uniform1i(uniforms.u_yieldDepth, pass === 1 ? 1 : 0);
@@ -7162,11 +7313,23 @@ export class HighPerfRenderer {
         if (uniforms.u_drawPass !== null) gl.uniform1i(uniforms.u_drawPass, 0);
         if (uniforms.u_yieldDepth !== null) gl.uniform1i(uniforms.u_yieldDepth, 0);
       }
+      if (inkPane !== null) {
+        const pane = inkPane;
+        inkPane = null;
+        ink.endPane(pane, {
+          readShare: inkWeights.readShare,
+          zeroColor: this._zeroColor,
+          unreadColor: this._unreadColor,
+          neutralInk: this._neutralInk,
+        });
+      }
     } catch (error) {
       operationError = error;
     }
     let restorationError = null;
     try {
+      // A pane whose ink began and failed gives the frame its state back.
+      if (inkPane !== null) ink.cancelPane();
       // Depth writes are baseline state (`restorePointDrawBaseline`'s callers).
       if (depthWritesOff) gl.depthMask(true);
       restorePointDrawBaseline(gl, false, uniforms.opaque === true);
@@ -7250,6 +7413,7 @@ export class HighPerfRenderer {
   setLayerBackground(background) {
     this._zeroColor = zeroCellColor(background, this._zeroColor ?? new Float32Array(3));
     this._unreadColor = unreadCellColor(background, this._unreadColor ?? new Float32Array(3));
+    this._neutralInk = neutralInkColor(background, this._neutralInk ?? new Float32Array(3));
   }
 
   /**
@@ -8767,6 +8931,9 @@ export class HighPerfRenderer {
       throw error;
     }
 
+    // A view made again under its id has other cells: its ink mixes their
+    // colours until its coloring is published (`setSnapshotInkColoring`).
+    this._inkLook?.forget(exactId);
     this.snapshotBuffers.set(exactId, {
       // The published RGBA array, kept by reference: a published color array
       // is never written (a recolor publishes a new one), and it is what the
@@ -9481,6 +9648,7 @@ export class HighPerfRenderer {
       // the exact owner of every handle/geometry release that has not yet
       // completed.
       this.snapshotBuffers.delete(exactId);
+      this._inkLook?.forget(exactId);
       this._cancelStaleSpatialTreeBuilds();
       this._queueSnapshotRetirement(snapshot, {
         releaseAlpha: true,
@@ -9507,6 +9675,7 @@ export class HighPerfRenderer {
   deleteAllSnapshotBuffers() {
     this._assertOperational('delete all snapshot buffers');
     const snapshots = Array.from(this.snapshotBuffers.values());
+    for (const id of this.snapshotBuffers.keys()) this._inkLook?.forget(id);
     this.snapshotBuffers.clear();
     for (const snapshot of snapshots) {
       this._queueSnapshotRetirement(snapshot, {
@@ -9887,6 +10056,7 @@ export class HighPerfRenderer {
         positions: hasCustomPositions ? snapshot.positions : this._positions,
         transparency: useAlphaTexture ? this._currentAlphas : snapshot.alphas,
         readCells: snapshot.readCells ??= this._newReadCellIndex(),
+        inkView: exactId,
         label: `HighPerfRenderer view "${exactId}"`,
       });
     } catch (error) {
@@ -9987,6 +10157,9 @@ export class HighPerfRenderer {
     // A lost context invalidates every collaborator's handles too; each one
     // detaches its own ownership, so no allocation remains to report.
     this._gpuAllocationReporters = new Set();
+    // The ink's targets and positions died with the context; its settings
+    // and colorings are the viewer's to publish again on a new renderer.
+    this._inkLook?.handleContextLost();
 
     this.pointCount = 0;
     this.forceLODLevel = -1;
@@ -10087,6 +10260,11 @@ export class HighPerfRenderer {
     this._ensureGpuAllocationReporters().clear();
     this._deleteReadCellIndex(this._liveReadCells);
     this._liveReadCells = null;
+    try {
+      this._inkLook?.leave();
+    } catch (error) {
+      failures.push(error);
+    }
 
     const snapshots = Array.from(this.snapshotBuffers.values());
     this.snapshotBuffers.clear();

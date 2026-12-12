@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 
 import { STRUCTURES } from '../assets/js/app/compute/structures.js';
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
-import { abstractionProblem, isAbstraction, pagaAligned, pagaRecord } from '../assets/js/data/anndata/paga-record.js';
+import { ABSTRACTION_PARTS, abstractionProblem, isAbstraction, pagaAligned, pagaRecord } from '../assets/js/data/anndata/paga-record.js';
 import { listAbstractions } from '../assets/js/data/anndata/reader/compute-reads.js';
 import { canonicalJson } from '../assets/js/data/anndata/transcode/kept-format.js';
 import { sha256Hex } from '../assets/js/utils/sha256.js';
@@ -201,6 +201,25 @@ test('the decoder takes CSR and CSC alike, a tree stored either way, and transit
   const transitions = { indptr: Int32Array.of(0, 1, 3, 4, 4), indices: Int32Array.of(0, 0, 3, 1), data: Float64Array.of(0.5, 0.3, 0, 0.2) };
   assert.deepEqual(listed((await pagaRecord(pagaValue({ transitions }), { key: 'paga' })).transitions), { from: [0, 1], to: [1, 2], w: [0.3, 0.2].map(Math.fround) });
   assert.equal((await pagaRecord(pagaValue({ pos: false }), { key: 'paga' })).pos, null, 'tl.paga writes no pos');
+});
+
+test('a step reads a graph of groups as the parts its record\'s reader answers, sized from the record or bounded by what its maker declares', async () => {
+  const record = await pagaRecord(pagaValue(), { key: 'paga' });
+  const { parts, partOf, sizeOf, sizeMost, groupsOf, decode } = ABSTRACTION_PARTS;
+  assert.deepEqual(await decode(pagaValue(), { key: 'paga' }), record);
+  assert.equal(groupsOf(record), 'clusters');
+  assert.deepEqual(Object.fromEntries(parts.map(part => [part, Array.from(partOf(record, part))])), {
+    edgeA: [0, 0, 1, 2], edgeB: [1, 2, 2, 3], edgeW: [0.8, 0.05, 0.6, 0.4].map(Math.fround), pos: [0, 0, 1, 0, 2, 1, 3, 1],
+  });
+  assert.deepEqual(sizeOf(record), { groups: 4, edges: 4, dimensions: 2 });
+  const placeless = await pagaRecord(pagaValue({ pos: false }), { key: 'paga' });
+  assert.equal(partOf(placeless, 'pos'), null);
+  assert.deepEqual(sizeOf(placeless), { groups: 4, edges: 4, dimensions: null });
+  assert.throws(() => partOf(record, 'codes'), /read as edgeA, edgeB, edgeW, pos, not 'codes'/);
+  // Before it is made: its rows' entries hold each edge both ways, and no more edges than its pairs of groups.
+  const lengths = { indptr: CONNECTIVITIES.indptr.length, indices: CONNECTIVITIES.indices.length, pos: 8 };
+  assert.deepEqual(sizeMost(lengths), { groups: 4, edges: 4, dimensions: 2 });
+  assert.deepEqual(sizeMost({ indptr: 4, indices: 40, pos: 9 }), { groups: 3, edges: 3, dimensions: 3 });
 });
 
 test('the decoder says, in words, why a record cannot be drawn', async () => {

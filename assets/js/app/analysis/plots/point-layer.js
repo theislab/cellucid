@@ -40,7 +40,7 @@
  * marker as Plotly's scatter hover would (`trace._cellucidNearest`, read by
  * the vendored hover). The page's thread then does nothing a marker: half a
  * million cells drawn from Plotly's own records held it about half a second
- * (developer doc 40). Markers may have sizes of their own (`marker.size` an
+ * (developer doc 40, the Compute rows' diagnostics). Markers may have sizes of their own (`marker.size` an
  * array, a dot plot's dots, sized as Plotly sizes a bubble) and one outline
  * (`marker.line`), on axes of a set range: Plotly widens an automatic range by
  * the markers' sizes, which a trace holding two values cannot give it.

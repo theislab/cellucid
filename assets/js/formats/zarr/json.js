@@ -165,14 +165,16 @@ class Parser {
 }
 
 /**
- * Freeze a parsed value and everything in it.
+ * Freeze a value and every object and array in it: a parsed value, or a
+ * record made of plain values. A typed array in it stays as it is (an engine
+ * refuses to freeze one that holds elements).
  *
  * @template T
  * @param {T} value
  * @returns {T}
  */
 export function deepFreeze(value) {
-  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+  if (value !== null && typeof value === 'object' && !ArrayBuffer.isView(value) && !Object.isFrozen(value)) {
     for (const key of Object.keys(value)) deepFreeze(value[key]);
     Object.freeze(value);
   }

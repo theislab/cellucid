@@ -125,7 +125,7 @@ test('the card speaks MCP Apps: initialize, then a picture drawn, Refresh and Op
   await page.setContent(HOST);
   const red = await pngOf(page, '#ff0000');
   const blue = await pngOf(page, '#0000ff');
-  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: 'https://www.cellucid.com/?dataset=pancreas', step: { id: 's3', label: 'Colored by cell_type' }, version: '0.9.7' } };
+  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: 'https://www.cellucid.com/?dataset=pancreas', step: { name: 'step 3', label: 'Colored by cell_type' }, version: '0.9.7' } };
   await page.evaluate(html => { document.getElementById('card').srcdoc = html; }, viewAppHtml());
   await expect.poll(() => page.evaluate(() => window.hostInitialized)).toBe(true);
   const initialize = await page.evaluate(() => window.hostLog.find(message => message.method === 'ui/initialize'));
@@ -146,7 +146,9 @@ test('the card speaks MCP Apps: initialize, then a picture drawn, Refresh and Op
   await expect(card.locator('#title')).toHaveText('Pancreas');
   await expect(card.locator('#notes')).toHaveText('The grid is not drawn.');
   await expect(card.locator('#open')).toHaveText('Open in Cellucid');
-  await expect(card.locator('#status')).toHaveText(/^The view at .+, after step s3: Colored by cell_type\. Refresh draws it as it is now\.$/);
+  // The step is said as the tab names it (`_meta`'s `step.name`, as the chat's figure cards name it) with its label.
+  const { step } = meta['cellucid/view'];
+  await expect(card.locator('#status')).toContainText(`, after ${step.name}: ${step.label}.`);
   // It says its size to the host.
   await expect.poll(() => page.evaluate(() => window.hostLog.filter(message => message.method === 'ui/notifications/size-changed').length)).toBeGreaterThan(0);
 
@@ -216,7 +218,7 @@ test('a plot\'s picture: a refusal said, then Refresh draws the same plot at the
   });
   const card = await openCard(page, 'analysis_picture');
   const red = await pngOf(page, '#ff0000');
-  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: null, step: { id: 's4', label: 'Ran Marker genes' }, version: '0.9.7' } };
+  const meta = { 'cellucid/view': { dataset: 'Pancreas', link: null, step: { name: 'step 4', label: 'Ran Marker genes' }, version: '0.9.7' } };
   // The plot was not run yet: the refusal is said, and the card knows which plot it is for.
   const args = { analysis: 'markers', in: 1, width: 1000, height: 500 };
   await callShown(page, args, { content: [{ type: 'text', text: 'Marker genes in window 1 has no result yet: run it first (analysis_run).' }], isError: true, _meta: meta });
@@ -234,8 +236,8 @@ test('a plot\'s picture: a refusal said, then Refresh draws the same plot at the
   await expect(card.locator('#title')).toHaveText('Marker genes');
   await expect(card.locator('#picture')).toHaveAttribute('aria-label', 'Marker genes of Pancreas');
   await expect(card.locator('#notes')).toHaveText('Drawn at 64 × 48 px.');
-  // The status names the step the plot was drawn after, by the label the view's meta gives.
-  await expect(card.locator('#status')).toContainText(meta['cellucid/view'].step.label);
+  // The status names the step the plot was drawn after, as the view's meta names and labels it.
+  await expect(card.locator('#status')).toContainText(`after ${meta['cellucid/view'].step.name}: ${meta['cellucid/view'].step.label}`);
   expect(outside).toEqual([]);
 });
 

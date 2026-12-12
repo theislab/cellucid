@@ -513,32 +513,25 @@ export function neighborsTwin(buffer) {
     }
   }
 
-  function query_walk(x, d, m, leafSize, pi, inverse, splits, lists, cap, kg, k, kappa, scale, a, b, q0, oI, oD, stamp, heapD, heapI, rowD, rowI, normal, result) {
+  function query_leaves(x, d, m, leafSize, inverse, splits, a, b, q0, leaves, normal) {
     const xq = x >> 2;
     const sq = splits >> 2;
     const vq = inverse >> 2;
-    const lq = lists >> 2;
-    const tq = stamp >> 2;
-    const hD = heapD >> 2;
-    const hI = heapI >> 2;
-    const dq = rowD >> 2;
-    const iq = rowI >> 2;
-    const limitScale = fround(scale);
+    const out = leaves >> 2;
     let finite = 0;
-    let evaluations = 0;
     for (let i = a; i < b; i++) {
       const xi = xq + i * d;
-      let count = 0;
       let ok = 1;
       for (let t = 0; t < d; t++) {
         if (!Number.isFinite(f32[xi + t])) ok = 0;
       }
       finite += ok;
+      let lo = -1;
+      let hi = -1;
       if (ok && m > 0) {
-        const mark = i + 1;
-        let lo = 0;
-        let hi = m;
         let mid = i32[sq + 3];
+        lo = 0;
+        hi = m;
         while (hi - lo > leafSize) {
           const record = sq + 4 * mid;
           const offset = planeOf(xq + i32[vq + i32[record]] * d, xq + i32[vq + i32[record + 1]] * d, d, normal);
@@ -550,13 +543,38 @@ export function neighborsTwin(buffer) {
             mid = i32[record + 2];
           }
         }
+      }
+      i32[out + 2 * (i - q0)] = lo;
+      i32[out + 2 * (i - q0) + 1] = hi;
+    }
+    return finite;
+  }
+
+  function query_walk(x, d, pi, order, leaves, lists, cap, kg, k, kappa, scale, a, b, q0, oI, oD, stamp, heapD, heapI, rowD, rowI) {
+    const xq = x >> 2;
+    const lq = lists >> 2;
+    const tq = stamp >> 2;
+    const hD = heapD >> 2;
+    const hI = heapI >> 2;
+    const dq = rowD >> 2;
+    const iq = rowI >> 2;
+    const limitScale = fround(scale);
+    let evaluations = 0;
+    for (let p = a; p < b; p++) {
+      const query = i32[(order >> 2) + p];
+      const xi = xq + (q0 + query) * d;
+      const lo = i32[(leaves >> 2) + 2 * query];
+      const hi = i32[(leaves >> 2) + 2 * query + 1];
+      let count = 0;
+      if (lo >= 0) {
+        const mark = p + 1;
         let size = 0;
-        for (let p = lo; p < hi; p++) {
-          i32[tq + p] = mark;
-          const dd = squaredDistance(xi, xq + p * d, d);
+        for (let c = lo; c < hi; c++) {
+          i32[tq + c] = mark;
+          const dd = squaredDistance(xi, xq + c * d, d);
           evaluations++;
-          count = insert(dq, iq, 0, count, kappa, dd, p, 0, pi);
-          heapPush(hD, hI, size++, dd, p, pi);
+          count = insert(dq, iq, 0, count, kappa, dd, c, 0, pi);
+          heapPush(hD, hI, size++, dd, c, pi);
         }
         while (size > 0) {
           const dc = f32[hD];
@@ -565,28 +583,27 @@ export function neighborsTwin(buffer) {
           if (count === kappa && dc > fround(f32[dq + kappa - 1] * limitScale)) break;
           const list = lq + c * cap;
           for (let e = 0; e < kg; e++) {
-            const p = i32[list + e];
-            if (p < 0) break;
-            if (i32[tq + p] === mark) continue;
-            i32[tq + p] = mark;
-            const dd = squaredDistance(xi, xq + p * d, d);
+            const j = i32[list + e];
+            if (j < 0) break;
+            if (i32[tq + j] === mark) continue;
+            i32[tq + j] = mark;
+            const dd = squaredDistance(xi, xq + j * d, d);
             evaluations++;
             if (count === kappa && !(dd < fround(f32[dq + kappa - 1] * limitScale))) continue;
-            heapPush(hD, hI, size++, dd, p, pi);
-            count = insert(dq, iq, 0, count, kappa, dd, p, 0, pi);
+            heapPush(hD, hI, size++, dd, j, pi);
+            count = insert(dq, iq, 0, count, kappa, dd, j, 0, pi);
           }
         }
       }
-      const outI = (oI >> 2) + (i - q0) * k;
-      const outD = (oD >> 2) + (i - q0) * k;
+      const outI = (oI >> 2) + p * k;
+      const outD = (oD >> 2) + p * k;
       for (let e = 0; e < k; e++) {
         i32[outI + e] = e < count ? i32[(pi >> 2) + i32[iq + e]] : -1;
         f32[outD + e] = e < count ? f32[dq + e] : Infinity;
       }
     }
-    f64[result >> 3] = finite;
-    f64[(result >> 3) + 1] = evaluations;
+    return evaluations;
   }
 
-  return { finite_rows, tree_child_key, tree_split, tree_identity, tree_build, permute_rows, init_range, reverse_scan, reverse_end, join_range, exact_rows, query_walk };
+  return { finite_rows, tree_child_key, tree_split, tree_identity, tree_build, permute_rows, init_range, reverse_scan, reverse_end, join_range, exact_rows, query_leaves, query_walk };
 }

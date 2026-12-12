@@ -28,7 +28,14 @@
  * state: a state buffer cut into parts, each written and read only by the
  * unit of that number in a call that owns it, which on handed-over buffers
  * stays with the worker that runs the unit until the plan gathers it on the
- * first worker (`['gather', name]`). A program may also **write** a stream
+ * first worker (`['gather', name]`). It may hold a **pair** of state
+ * buffers it writes in turn, each call that writes one reading the other
+ * (`pairOf`): on handed-over buffers a worker holds the one written last
+ * whole and of the other only its own units' parts. An input or an output may
+ * be **held by rows** (`heldOf`): a graph's entries, which its units read
+ * or write only at the rows they are about (`Phase.rows`), so on
+ * handed-over buffers each worker holds only its own rows' entries, outside
+ * the arena. A program may also **write** a stream
  * (`output`): a streamed output, a matrix of whole rows its phases write block
  * after block, which the run either holds in slots for every block (where
  * the room holds it) or hands on block by block as each is made, for a
@@ -97,8 +104,8 @@ const isExchange = name => /** @type {ReadonlyArray<unknown>} */ (EXCHANGES).inc
 const TRANSPORTS = Object.freeze(['shared', 'handed']);
 
 const PROGRAM_KEYS = new Set(['id', 'wasm', 'shape', 'buffers', 'phases', 'plan', 'streams', 'workers', 'work', 'rates', 'warmup', 'examples']);
-const PHASE_KEYS = new Set(['units', 'weight', 'writes', 'sends', 'scratch', 'reads', 'partial', 'merged', 'run', 'merge', 'stream', 'owns', 'overwrites', 'folds', 'tiles', 'tile']);
-const BUFFER_KEYS = new Set(['type', 'length', 'role', 'row', 'consumed', 'over', 'stream', 'owned']);
+const PHASE_KEYS = new Set(['units', 'weight', 'writes', 'sends', 'scratch', 'reads', 'partial', 'merged', 'run', 'merge', 'stream', 'owns', 'overwrites', 'folds', 'tiles', 'tile', 'rows']);
+const BUFFER_KEYS = new Set(['type', 'length', 'role', 'row', 'consumed', 'over', 'stream', 'owned', 'pair', 'held']);
 const STREAM_KEYS = new Set(['traversals', 'fewest', 'output']);
 const EXAMPLE_KEYS = new Set(['name', 'params', 'inputs']);
 
@@ -167,6 +174,10 @@ function requireFunction(id, value, what) {
  *   `t` of a fold's call: the element range `[from, to)` of the buffer it folds into, told to `into`
  *   (`into.tile(from, to)`, once); told nothing, or an empty range, the tile is empty. The tiles of a call lie apart.
  *   It answers nothing (`Declared`)
+ * @property {((S: Readonly<Record<string, number>>, u: number) => readonly [number, number])} [rows] - The rows
+ *   `[from, to)` unit `u` is about, from the shape alone: of a buffer held by rows (`heldOf`) it reads, or writes, the
+ *   entries of those rows and no other. A phase that says no rows touches no buffer held by rows. Its units have no
+ *   weight, so every worker knows before the run which rows each holds (`engine/held.js`)
  */
 
 /**
@@ -176,7 +187,7 @@ function requireFunction(id, value, what) {
  * numbers, and answers nothing. A member asks these of every unit and every
  * tile it runs, a few million times in a run, and an answer made of arrays
  * would be garbage on a thread that may collect nothing while it holds its
- * arena (developer doc 40, the gang's garbage); told to a kept sink, a
+ * arena (developer doc 40, the engine and the worker gang: the gang's garbage); told to a kept sink, a
  * declaration makes nothing. Every executor refuses a declaration that
  * answers a value.
  *
@@ -330,6 +341,9 @@ export class FoldTile {
  * @property {StreamPlans} streams - The plan arrays of the run's streams
  * @property {number} member - Which worker of the gang runs the unit (for
  *   nothing a result may depend on)
+ * @property {Readonly<Record<string, number>>} from - By buffer: the element `v[name][0]` is (0 for a buffer held
+ *   whole; a pair's buffer a member holds as its own parts only starts at its first part's: `pairOf`; a buffer held by
+ *   rows that a worker holds its own rows' entries of starts at the first of them: `heldOf`)
  */
 
 /**
@@ -435,6 +449,11 @@ function definedPhase(id, name, phase, streams) {
     refuse(id, `${what}: scratch names the scratch buffers its units use, each once (an empty list where they use none).`);
   }
   if (phase.weight !== undefined) requireFunction(id, phase.weight, `${what}: weight`);
+  if (phase.rows !== undefined) {
+    requireFunction(id, phase.rows, `${what}: rows (the rows [from, to) unit u is about, from the shape)`);
+    // Every worker knows which rows it holds before the run: units of equal weight, assigned by their count.
+    if (phase.weight !== undefined || phase.writes === SCATTERED || (phase.folds ?? null) !== null) refuse(id, `${what} says the rows its units are about, so it has no weight, writes no scattered elements and folds nothing: each worker's rows are known before the run.`);
+  }
   if (phase.reads !== undefined) requireFunction(id, phase.reads, `${what}: reads`);
   if (phase.merge !== undefined) requireFunction(id, phase.merge, `${what}: merge`);
   const partial = phase.partial ?? 0;
@@ -888,8 +907,23 @@ function streamBlocksOf(program, name, S, params, run) {
  * @returns {boolean}
  */
 export function isResident(run, slots) {
+  const whole = residentSlotsOf(run);
+  return whole !== null && slots >= whole;
+}
+
+/**
+ * The slots that hold a run's stream resident (`isResident`): every block of
+ * one traversal. A stream of no blocks is filled with nothing and read on
+ * no traversal, so it has nothing to hold: null, and a planner leaves it as
+ * it is, in the one slot every stream holds at least
+ * (`engine/chain.js`).
+ *
+ * @param {Readonly<StreamRun>} run - The stream's cut
+ * @returns {number|null}
+ */
+export function residentSlotsOf(run) {
   const { blocks } = run.integers;
-  return blocks > 0 && slots >= blocks;
+  return blocks > 0 ? blocks : null;
 }
 
 /**
@@ -977,7 +1011,93 @@ export function shapeOf(program, params, inputLengths, streams = checkedStreams(
  * @property {string|null} over - The buffer this one is laid over
  * @property {string|null} stream - The stream a `stream` part belongs to
  * @property {Readonly<{by: number, row: number}>|null} owned - Owned state: `by` parts of `row` elements, part `u` unit `u`'s
+ * @property {Readonly<{entries: string}>|null} held - Held by rows (`heldOf`): the buffer of row pointers its rows'
+ *   entries are found by (row `r`'s are elements `[entries[r], entries[r + 1])`)
+ * @property {Readonly<{with: string, part: number, parts: number, whole: boolean}>|null} pair - One of a pair of
+ *   state buffers (`pairOf`): its partner, the elements of a part (part `u`: `[u × part, (u + 1) × part)`, the last cut
+ *   at its length), how many parts, and whether it is the one declared first (laid out whole on every transport; its
+ *   partner, handed over, is held by each member as its own parts only: `engine/layout.js` `chainLayout`)
  */
+
+/**
+ * A pair of state buffers a program writes in turn, each call that writes
+ * one reading the other anywhere (two snapshots: the one a step reads and
+ * the one it writes). On handed-over buffers each member holds the last one
+ * written whole and of the other only the parts its own units write
+ * (`engine/member.js`, "A pair"), so a gang holds one buffer a member and
+ * one buffer's parts between them, not two buffers a member. What it asks
+ * of the program:
+ *
+ * - a call writes at most one of the pair; its unit `u` writes only part
+ *   `u` of it, and nothing of the other; its phase has a unit a part and no
+ *   weight, so unit `u` runs on the same member in every call that writes
+ *   either (as owned state's parts do: `engine/share.js` `UnitRuns.even`);
+ * - a unit reads of the pair only the one written last, anywhere (in a call
+ *   that writes one, the other), and of the one its call writes nothing;
+ * - a unit indexes either at `i − c.from[name]` (`UnitContext.from`): 0
+ *   wherever a buffer is whole (one thread, shared memory, the one written
+ *   last), the first element of the member's parts where it holds those.
+ *
+ * The write guard (`engine/inline.js`) holds a run to it: what is not held
+ * whole on a member is poisoned in one thread, so a read of it gives other
+ * bytes than the gangs do, and a comparison fails. A WebAssembly program's
+ * kernels take whole buffers: it declares no pair.
+ *
+ * @param {string} id
+ * @param {string} what
+ * @param {Object} buffer
+ * @returns {Readonly<{with: string, part: number, parts: number, whole: boolean}>|null} `whole` set by `buffersOf`
+ */
+function pairOf(id, what, buffer) {
+  if (buffer.pair === undefined) return null;
+  const { pair } = buffer;
+  if (buffer.role !== 'state' || buffer.owned !== undefined || buffer.over !== undefined) refuse(id, `${what}: a pair is two state buffers that are not owned and lie over nothing.`);
+  if (!isRecord(pair) || !isName(pair.with) || !Number.isSafeInteger(pair.part) || pair.part < 1 || Object.keys(pair).some(key => key !== 'with' && key !== 'part')) {
+    refuse(id, `${what}: pair is { with, part }: the other buffer of the pair and the elements of one part.`);
+  }
+  return { with: pair.with, part: pair.part, parts: Math.ceil(buffer.length / pair.part), whole: true };
+}
+
+/**
+ * An input or an output **held by rows**: a graph's entries (its columns,
+ * its weights), whose row `r` is elements `[entries[r], entries[r + 1])`,
+ * `entries` a buffer of row pointers of the same role (an input's are an
+ * input, an output's an output; one 32-bit integer a row and one more). On
+ * handed-over buffers each worker holds of it only the entries of the rows
+ * its own units are about (`Phase.rows`), outside its arena, and the gang
+ * holds it about once rather than once a worker (`engine/held.js`,
+ * `engine/member.js`). What it asks of the program:
+ *
+ * - every unit that reads the buffer, or writes it, is of a phase that says
+ *   the rows each unit is about (`rows`), and reads or writes only those
+ *   rows' entries; a phase that says no rows touches it nowhere;
+ * - such a phase has no weight, and the phases that say rows hand each
+ *   worker rows apart from every other worker's (`engine/held.js`
+ *   `heldRowsOf`);
+ * - a unit indexes it at `e − c.from[name]` (`UnitContext.from`): 0 where it
+ *   is whole (one thread, shared memory, a gang of one), the first entry of
+ *   the worker's rows where it holds those.
+ *
+ * The write guard (`engine/inline.js`) holds a run to it: each unit is
+ * handed its own rows' entries alone, so a read of another's gives other
+ * bytes than the gangs do, and a comparison fails. A WebAssembly program's
+ * kernels take whole buffers: it holds none by rows.
+ *
+ * @param {string} id
+ * @param {string} what
+ * @param {Object} buffer
+ * @returns {Readonly<{entries: string}>|null}
+ */
+function heldOf(id, what, buffer) {
+  if (buffer.held === undefined) return null;
+  const { held } = buffer;
+  if (buffer.role !== 'input' && buffer.role !== 'output') refuse(id, `${what}: a buffer held by rows is an input or an output.`);
+  if (buffer.over !== undefined || buffer.consumed !== undefined) refuse(id, `${what}: a buffer held by rows lies over nothing and is not consumed.`);
+  if (!isRecord(held) || !isName(held.entries) || Object.keys(held).some(key => key !== 'entries')) {
+    refuse(id, `${what}: held is { entries }: the buffer of row pointers its rows' entries are found by.`);
+  }
+  return Object.freeze({ entries: held.entries });
+}
 
 function ownedOf(id, what, buffer) {
   if (buffer.owned === undefined) return null;
@@ -988,6 +1108,50 @@ function ownedOf(id, what, buffer) {
   }
   if (owned.by * owned.row !== buffer.length) refuse(id, `${what}: ${formatCountOf(owned.by, 'owned part')} of ${formatCountOf(owned.row, 'element')} are not its length (${buffer.length}).`);
   return Object.freeze({ by: owned.by, row: owned.row });
+}
+
+/**
+ * The rows `[from, to)` unit `u` of phase `name` is about (`Phase.rows`), checked.
+ *
+ * @param {Readonly<Program>} program
+ * @param {string} name
+ * @param {Readonly<Record<string, number>>} S
+ * @param {number} u
+ * @returns {readonly [number, number]}
+ */
+export function unitRowsOf(program, name, S, u) {
+  const rows = program.phases[name].rows?.(S, u);
+  if (!Array.isArray(rows) || rows.length !== 2 || !isCount(rows[0]) || !Number.isSafeInteger(rows[1]) || rows[1] < rows[0]) {
+    refuse(program.id, `phase '${name}': rows of unit ${u} are ${JSON.stringify(rows)}, not [from, to), 0 <= from <= to.`);
+  }
+  return rows;
+}
+
+/**
+ * The one of a pair (`pairOf`) call `call` writes, or null: what the first
+ * of its units to write one of them writes (a call writes one at most), as
+ * its phase's `writes` says, so every worker finds the same before any unit
+ * runs.
+ *
+ * @param {Readonly<Program>} program
+ * @param {Readonly<Record<string, Readonly<BufferSpec>>>} specs
+ * @param {PhaseCall} call
+ * @param {Readonly<Record<string, number>>} S
+ * @param {StreamPlans} P
+ * @returns {string|null}
+ */
+export function pairWrittenBy(program, specs, call, S, P) {
+  const { writes } = call.phase;
+  if (typeof writes !== 'function') return null;
+  const probe = {
+    found: /** @type {string|null} */ (null),
+    write(name) {
+      if (this.found === null && Object.hasOwn(specs, name) && specs[name].pair !== null) this.found = name;
+    },
+  };
+  const units = unitsOf(program, call.name, S);
+  for (let u = 0; u < units && probe.found === null; u++) writes(S, call.a, u, P, /** @type {any} */ (probe));
+  return probe.found;
 }
 
 /**
@@ -1038,7 +1202,36 @@ export function buffersOf(program, S) {
       over: buffer.over ?? null,
       stream,
       owned: ownedOf(id, what, buffer),
+      pair: pairOf(id, what, buffer),
+      held: heldOf(id, what, buffer),
     });
+  }
+  // A buffer held by rows finds its rows' entries by row pointers of its own role, which are held whole.
+  for (const spec of Object.values(specs)) {
+    if (spec.held === null) continue;
+    const what = `buffer '${spec.name}'`;
+    const pointers = Object.hasOwn(specs, spec.held.entries) ? specs[spec.held.entries] : undefined;
+    if (program.wasm) refuse(id, `${what} is held by rows, and a WebAssembly program's kernels take whole buffers: it holds none by rows.`);
+    if (pointers === undefined || pointers.role !== spec.role || pointers.type !== 'i32' || pointers.row !== 1 || pointers.held !== null || pointers.length < 1) {
+      refuse(id, `${what} is held by rows of '${spec.held.entries}', which is no buffer of row pointers (an ${spec.role} of 32-bit integers, one a row and one more, held whole).`);
+    }
+    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, `${what} is held by rows: no buffer lies over it.`);
+    if (!Object.values(program.phases).some(phase => phase.rows !== undefined)) refuse(id, `${what} is held by rows, and no phase says the rows its units are about (rows).`);
+  }
+  // A pair's two buffers name each other and are cut alike; the one declared first is laid out whole.
+  for (const spec of Object.values(specs)) {
+    if (spec.pair === null) continue;
+    const what = `buffer '${spec.name}'`;
+    const other = Object.hasOwn(specs, spec.pair.with) ? specs[spec.pair.with] : undefined;
+    if (program.wasm) refuse(id, `${what} is one of a pair, and a WebAssembly program's kernels take whole buffers: it declares no pair.`);
+    if (other?.pair?.with !== spec.name || other.name === spec.name) refuse(id, `${what} is paired with '${spec.pair.with}', which is no buffer paired with it.`);
+    if (other.type !== spec.type || other.length !== spec.length || other.pair.part !== spec.pair.part) refuse(id, `${what} and '${other.name}' are a pair: the same type, length and part.`);
+    if (Object.values(specs).some(under => under.over === spec.name)) refuse(id, `${what} is one of a pair: no buffer lies over it.`);
+  }
+  for (const [name, spec] of Object.entries(specs)) {
+    if (spec.pair === null) continue;
+    const first = Object.keys(specs).indexOf(spec.pair.with) > Object.keys(specs).indexOf(name);
+    specs[name] = Object.freeze({ ...spec, pair: Object.freeze({ ...spec.pair, whole: first }) });
   }
   for (const spec of Object.values(specs)) {
     if (spec.over === null) continue;

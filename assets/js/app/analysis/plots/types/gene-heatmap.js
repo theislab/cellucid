@@ -129,7 +129,7 @@ function colorRangeOf(rangeMode, zmin, zmax) {
 /**
  * The cells a draw holds at most: Plotly's work of a heatmap's draw grows
  * with its cells, and a draw of this many stays within the 50 ms a frame may
- * take (measured: developer doc 40, gene trends' diagnostic). Where a band a
+ * take (measured: developer doc 40, the trajectory on the page: gene trends' diagnostic). Where a band a
  * pixel row would hold more (many bins on a large plot), the bands are
  * longer: coarser, every row still in one of them and reached by zooming.
  */

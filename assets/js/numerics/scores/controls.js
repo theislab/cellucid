@@ -24,6 +24,9 @@
  * @module numerics/scores/controls
  */
 
+import { sortInPlace } from '../order-stats.js';
+import { firstAtOrAfter } from '../pass/blocks.js';
+
 /** mulberry32's increment: the state after `state` is `(state + MULBERRY_STEP) | 0`. */
 const MULBERRY_STEP = 0x6D2B79F5;
 
@@ -57,18 +60,6 @@ export function roundHalfEven(value) {
   return floor % 2 === 0 ? floor : floor + 1;
 }
 
-/** How many of the `count` ascending `sorted` values are below `value`. */
-function lowerBound(sorted, count, value) {
-  let lo = 0;
-  let hi = count;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (sorted[mid] < value) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
 /**
  * Each gene's expression bin into `bins` (−1 for a gene without a finite
  * mean): `rank_min // n_items`.
@@ -82,36 +73,11 @@ function lowerBound(sorted, count, value) {
 export function expressionBinsInto(means, genes, binCount, binOf, sorted) {
   let finite = 0;
   for (let g = 0; g < genes; g++) if (Number.isFinite(means[g])) sorted[finite++] = means[g];
-  sortAscending(sorted, finite);
+  sortInPlace(sorted, 0, finite);
   const nItems = Math.max(1, roundHalfEven(finite / (binCount - 1)));
   // rank 'min': one more than the count of strictly smaller means.
   for (let g = 0; g < genes; g++) {
-    binOf[g] = Number.isFinite(means[g]) ? Math.floor((lowerBound(sorted, finite, means[g]) + 1) / nItems) : -1;
-  }
-}
-
-/** The first `count` values ascending, in place (numbers that are not NaN: equal values are alike whatever their order). */
-function sortAscending(values, count) {
-  // Heapsort: in place and with nothing made, O(n log n).
-  for (let root = (count >>> 1) - 1; root >= 0; root--) siftDown(values, root, count);
-  for (let end = count - 1; end > 0; end--) {
-    const top = values[0];
-    values[0] = values[end];
-    values[end] = top;
-    siftDown(values, 0, end);
-  }
-}
-
-function siftDown(values, root, count) {
-  for (;;) {
-    let child = 2 * root + 1;
-    if (child >= count) return;
-    if (child + 1 < count && values[child + 1] > values[child]) child++;
-    if (!(values[child] > values[root])) return;
-    const swap = values[root];
-    values[root] = values[child];
-    values[child] = swap;
-    root = child;
+    binOf[g] = Number.isFinite(means[g]) ? Math.floor((firstAtOrAfter(sorted, 0, finite, means[g]) + 1) / nItems) : -1;
   }
 }
 
@@ -144,7 +110,7 @@ export function controlsInto(means, genes, setGenes, setSize, controlSize, bins,
     const bin = binOf[setGenes[k]];
     if (bin >= 0) setBins[binCount++] = bin;
   }
-  sortAscending(setBins, binCount);
+  sortInPlace(setBins, 0, binCount);
   let state = seed >>> 0;
   for (let b = 0; b < binCount; b++) {
     if (b > 0 && setBins[b] === setBins[b - 1]) continue;

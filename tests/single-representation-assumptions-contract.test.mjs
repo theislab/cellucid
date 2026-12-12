@@ -10,6 +10,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -60,7 +61,7 @@ test('no slot setter or slot resolution survives: defaults are a property of the
 
 test('representation changes are announced per view, not as a dimension change', () => {
   assert.deepEqual(hits(/['"]dimension:changed['"]/), []);
-  assert.doesNotMatch(HTML, /id="dimension-select"|id="view-embedding-select"|id="dimension-controls"/);
+  assert.deepEqual(parsePage(HTML).querySelectorAll('#dimension-select, #view-embedding-select, #dimension-controls'), []);
 });
 
 test('no code turns a dimension back into "the" embedding of that dimension', () => {

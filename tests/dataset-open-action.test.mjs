@@ -558,6 +558,28 @@ test('a saved state of another dataset opens its dataset first, then its history
   });
 });
 
+test('a saved state\'s opening stopped while its history is restored ends as the stop says: the store is given the action\'s signal', async t => {
+  const given = [];
+  // The store's Open (`dataset-history.js`, then `session-controls.js`) holds until what it is given stops it.
+  const saved = () => ({
+    list: async () => STATES,
+    open: (id, { signal = null } = {}) => {
+      given.push(signal);
+      if (signal === null) return Promise.reject(new Error('the history\'s restore is given no signal'));
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  const p = page({ current: PANCREAS_SHOWN, saved });
+  t.after(p.remove);
+  const stop = new AbortController();
+  const opening = p.dispatcher.dispatch('history.saved.open', { saved: 'state-he' }, { ...AGENT, signal: stop.signal }).then(() => null, error => error);
+  while (given.length === 0) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(given[0] instanceof AbortSignal && !given[0].aborted, 'the store is given a signal');
+  const reason = new DOMException('Stopped.', 'AbortError');
+  stop.abort(reason);
+  assert.equal(await opening, reason);
+});
+
 test('a saved state opened but for a part tells the agent which part, in the words the person was told', async t => {
   const said = 'Session restored but for 1 part. Expression values could not be restored: it was saved by an earlier version of Cellucid (0.9.7), and this version cannot read this part. It is left as it was shown.';
   const p = page({ current: PANCREAS_SHOWN, saved: savedStates({ opened: true, problem: null, code: null, notRestored: said }) });

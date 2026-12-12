@@ -1486,6 +1486,7 @@ function pageHandled(port) {
 }
 
 test('a source read through the page range cache fetches only what the page does not hold, and the page keeps to its budget', async t => {
+  const { ReadActivity } = await import('../assets/js/formats/io/activity.js');
   const { createByteRangeCache } = await import('../assets/js/data/byte-range-cache.js');
   const { adoptRangeCachePort, rangeCacheKey, withRangeCache } = await import('../assets/js/formats/io/range-cache.js');
   const bytes = pattern(100_000);
@@ -1508,15 +1509,22 @@ test('a source read through the page range cache fetches only what the page does
   // Held in part: only the rest is fetched, and the read says it was held.
   // (What the read handed the page reaches it before the next read's
   // question, on the same port: nothing is waited for between them.)
-  let held = false;
+  let held = 0;
   let fetchedAt = null;
-  assert.deepEqual(await cached.read(12_000, 6000, { link, onHeld: () => { held = true; }, onFetch: () => { fetchedAt = performance.now(); } }), bytes.subarray(12_000, 18_000));
+  assert.deepEqual(await cached.read(12_000, 6000, { link, onHeld: answered => { held = answered; }, onFetch: () => { fetchedAt = performance.now(); } }), bytes.subarray(12_000, 18_000));
   assert.ok(fetchedAt !== null, 'the request was timed from when it went to the host');
-  assert.ok(held);
+  assert.equal(held, 3000);
   assert.deepEqual(source.calls, [[10_000, 5000], [15_000, 3000]]);
   // Held whole: no request.
   assert.deepEqual(await cached.read(11_000, 7000, { link }), bytes.subarray(11_000, 18_000));
   assert.equal(source.calls.length, 2);
+  // A reader's read says which of its bytes were held and which a request fetched.
+  const reader = createByteReader(cached);
+  for (const [offset, length, fetched] of [[14_000, 5000, 1000], [10_000, 8000, 0]]) {
+    const activity = new ReadActivity({ label: 'a read', kind: 'field' });
+    assert.deepEqual(await reader.read(offset, length, { activity }), bytes.subarray(offset, offset + length));
+    assert.deepEqual([activity.bytesFetched, activity.bytesHeld, activity.bytesPlanned, activity.requests > 0], [fetched, length - fetched, fetched, fetched > 0]);
+  }
   // Past its budget the page lets the least recently used ranges go.
   for (let at = 40_000; at < 100_000; at += 10_000) await cached.read(at, 10_000, { link });
   await pageHandled(port2);

@@ -10,7 +10,8 @@
  *   into the folder writes and why only Chrome and Edge can.
  * - **Into the folder?** (`intoFolder`): what the save adds, replaces and
  *   removes, and what it leaves to a copy, one line a group with its names
- *   behind a click (`<details>`), before anything is written.
+ *   behind a click (`<details>`), before anything is written. Where some is
+ *   left to a copy, "Save a copy instead" answers with the copy.
  *
  * Each resolves on its Save (the person's click, which the browser's file
  * and permission dialogs that follow need) and rejects as a cancel on
@@ -35,7 +36,7 @@ const INTERRUPTED_LINE = 'Its last save did not finish; this one does.';
 const FILE_LINE = 'The whole dataset with this state.';
 
 /** A dialog of the app's, its title and (i) at the top, actions at the bottom; `build(body)` fills it. */
-function openDialog({ titleText, confirmText, build, onAnswer, info = false }) {
+function openDialog({ titleText, confirmText, build, onAnswer, info = false, other = null }) {
   const doc = document;
   const dialog = doc.createElement('dialog');
   dialog.className = 'app-dialog confirm-dialog save-anndata-dialog';
@@ -71,7 +72,16 @@ function openDialog({ titleText, confirmText, build, onAnswer, info = false }) {
     onAnswer(read());
     owner.close();
   } });
-  actions.append(cancel, confirm);
+  actions.append(cancel);
+  // A second answer (`other`: its label and value), beside the confirm, answered inside its click as the confirm is.
+  if (other !== null) {
+    actions.append(createButton({ label: other.label, variant: 'secondary', className: 'save-anndata-other', onClick: () => {
+      answered = true;
+      onAnswer(other.value);
+      owner.close();
+    } }));
+  }
+  actions.append(confirm);
   const read = build(body);
   dialog.append(header, body, actions);
   doc.body.append(dialog);
@@ -100,8 +110,10 @@ function askWhere(offer) {
         group.setAttribute('role', 'radiogroup');
         group.setAttribute('aria-label', 'Where to save');
         const name = createDomId('save-anndata-where');
-        // A choice not offered is turned off with its reason, which its line says too.
-        const choice = (value, label, line, { disabled, checked, tone }) => {
+        // A choice not offered is turned off with its reason, which its line says too. The line carries the
+        // choice's state as a key beside its words (`data-state`): offered, interrupted (the folder's last save did
+        // not finish, so this one finishes it) or not offered.
+        const choice = (value, label, line, { disabled, checked, tone, state }) => {
           const row = document.createElement('label');
           row.className = 'save-anndata-choice';
           const input = document.createElement('input');
@@ -118,6 +130,7 @@ function askWhere(offer) {
           const said = document.createElement('span');
           said.className = 'status-line save-anndata-choice-line';
           said.dataset.tone = tone;
+          said.dataset.state = state;
           said.textContent = line;
           const lineId = createDomId('save-anndata-line');
           said.id = lineId;
@@ -129,8 +142,9 @@ function askWhere(offer) {
         };
         const folder = choice('folder', offered ? `Into the folder ${offer.folder}` : 'Into the folder',
           offered ? (offer.interrupted ? INTERRUPTED_LINE : FOLDER_LINE) : offer.line,
-          { disabled: !offered, checked: offered, tone: offered && offer.interrupted ? 'warning' : 'muted' });
-        choice('file', 'As a new file (.zarr.zip)', FILE_LINE, { disabled: false, checked: !offered, tone: 'muted' });
+          { disabled: !offered, checked: offered, tone: offered && offer.interrupted ? 'warning' : 'muted',
+            state: offered ? (offer.interrupted ? 'interrupted' : 'offered') : 'not-offered' });
+        choice('file', 'As a new file (.zarr.zip)', FILE_LINE, { disabled: false, checked: !offered, tone: 'muted', state: 'offered' });
         body.append(group);
         return () => (folder.checked ? 'folder' : 'file');
       },
@@ -138,10 +152,11 @@ function askWhere(offer) {
   });
 }
 
-/** One group of the question: its line, its names behind a click. */
-function group(line, names) {
+/** One group of the question: its line, its names behind a click, and which group it is as a key (`data-group`). */
+function group(kind, line, names) {
   const details = document.createElement('details');
   details.className = 'save-anndata-group';
+  details.dataset.group = kind;
   const summary = document.createElement('summary');
   summary.textContent = line;
   const list = document.createElement('ul');
@@ -157,23 +172,24 @@ function group(line, names) {
  * saves), its names behind a click.
  *
  * @param {{folder: string, summary: {adds: string[], replaces: string[], removes: string[], copyOnly: string[], leftOut: string[]}}} question
- * @returns {Promise<void>} Rejects as a cancel when the person cancels
+ * @returns {Promise<'folder'|'copy'>} The copy when the person takes it instead (offered where some is left to
+ *   one); rejects as a cancel when the person cancels
  */
 function askIntoFolder({ folder, summary }) {
   return new Promise((resolve, reject) => {
     openDialog({
       titleText: `Save into ${folder}?`,
       confirmText: 'Save into the folder',
-      onAnswer: answer => (answer === null ? reject(cancelled('user', NOTHING_SAVED)) : resolve()),
+      other: summary.copyOnly.length > 0 ? { label: 'Save a copy instead', value: 'copy' } : null,
+      onAnswer: answer => (answer === null ? reject(cancelled('user', NOTHING_SAVED)) : resolve(answer === 'copy' ? 'copy' : 'folder')),
       build: body => {
-        /** @type {Array<[string[], (count: number) => string]>} */
-        const groups = [
-          [summary.adds, count => `Adds ${count}`],
-          [summary.replaces, count => `Replaces ${count} an earlier save into it wrote`],
-          [summary.removes, count => `Removes ${count} an earlier save into it wrote, removed since`],
-          [summary.copyOnly, count => `Left to a copy: ${count}`],
-          [summary.leftOut, count => `Not saved: ${count}`],
-        ].filter(([names]) => names.length > 0);
+        const groups = /** @type {Array<[string, string[], (count: number) => string]>} */ ([
+          ['adds', summary.adds, count => `Adds ${count}`],
+          ['replaces', summary.replaces, count => `Replaces ${count} an earlier save into it wrote`],
+          ['removes', summary.removes, count => `Removes ${count} an earlier save into it wrote, removed since`],
+          ['copy-only', summary.copyOnly, count => `Left to a copy: ${count}`],
+          ['left-out', summary.leftOut, count => `Not saved: ${count}`],
+        ]).filter(([, names]) => names.length > 0);
         const table = document.createElement('div');
         table.className = 'save-anndata-groups';
         if (groups.length === 0) {
@@ -183,7 +199,7 @@ function askIntoFolder({ folder, summary }) {
           none.textContent = 'Nothing new to add.';
           table.append(none);
         }
-        for (const [names, line] of groups) table.append(group(line(names.length), names));
+        for (const [kind, names, line] of groups) table.append(group(kind, line(names.length), names));
         const also = document.createElement('p');
         also.className = 'status-line';
         also.dataset.tone = 'muted';

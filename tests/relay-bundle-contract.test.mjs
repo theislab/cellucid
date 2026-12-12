@@ -22,6 +22,7 @@ import { RELAY_BUNDLE } from '../relay/generated/bundle.js';
 import * as relayWorker from '../relay/worker.js';
 import { DEFAULT_RELAY_ORIGIN } from '../assets/js/app/agent/bridge/relay-client.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
+import { parsePage } from './helpers/parsed-page.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relative => readFileSync(path.join(ROOT, relative), 'utf8');
@@ -35,7 +36,7 @@ test('the relay bundle is what the web sources make now', async () => {
   const current = readFileSync(RELAY_BUNDLE_PATH, 'utf8');
   assert.ok(current === expected, 'relay/generated/bundle.js is stale: run node scripts/generate-relay-bundle.mjs');
   const index = read('index.html');
-  assert.ok(index.includes(`<meta name="cellucid-version" content="${RELAY_BUNDLE.appVersion}" /> <!-- CELLUCID_VERSION -->`));
+  assert.equal(parsePage(index).querySelector('meta[name="cellucid-version"]').getAttribute('content'), RELAY_BUNDLE.appVersion);
   assert.equal(RELAY_BUNDLE.appOrigin, 'https://www.cellucid.com');
   assert.ok(Object.isFrozen(RELAY_BUNDLE) && Object.isFrozen(RELAY_BUNDLE.tools));
 });

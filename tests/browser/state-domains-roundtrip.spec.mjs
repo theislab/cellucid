@@ -531,7 +531,7 @@ test('after a data-mapping change, the mapping, every view\'s embedding and the 
       await pca.locator('.data-mapping-enable').check();
       await pca.locator('.data-mapping-default').click();
       await p.locator('#data-mapping-apply').click();
-      await expect(p.locator('.data-mapping-status')).toHaveText('Applied.');
+      await expect(p.locator('.data-mapping-status')).toHaveAttribute('data-reason', 'applied');
       await legendRow(p, await p.evaluate(() => window._cellucidState.getActiveField().categories[0]).then(String))
         .locator('.legend-checkbox').uncheck();
     },

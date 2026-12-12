@@ -70,6 +70,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
       pointSize: 4,
       projectionMatrix: new Float32Array(identity),
       shaderQuality: 'full',
+      ink: null,
       sizeAttenuation: 1,
       // The camera at (0, 0, 3) looking at the orbit target, the origin.
       viewMatrix: Float32Array.from([

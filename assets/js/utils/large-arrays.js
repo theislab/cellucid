@@ -259,6 +259,17 @@ export function copyLargeArray(view) {
   return copy;
 }
 
+/**
+ * Whether `value` is a typed array: a view of numbers (a `DataView` is a
+ * view of bytes, not of numbers).
+ *
+ * @param {unknown} value
+ * @returns {value is ArrayLike<number|bigint> & ArrayBufferView}
+ */
+export function isTypedArray(value) {
+  return ArrayBuffer.isView(value) && !(value instanceof DataView);
+}
+
 /** Whether `view` lies in a WebAssembly memory this thread made (`allocateInMemory`). */
 export function isMemoryBacked(view) {
   return ArrayBuffer.isView(view) && memoryBuffers.has(view.buffer);

@@ -173,6 +173,7 @@
 
 import { assertActionSchema, exampleOf, schemaProblem } from './schema.js';
 import { DOMAIN_IDS } from './domains.js';
+import { ContractError } from '../../utils/errors.js';
 
 /**
  * What an act outside the state did that no undo takes back, counted
@@ -243,7 +244,7 @@ const DEFINITION_KEYS = new Set([
 
 function requireLine(value, label, type) {
   if (typeof value !== 'string' || value.trim() !== value || value.length === 0 || value.includes('\n')) {
-    throw new TypeError(`Action "${type}" ${label} must be one trimmed line`);
+    throw new ContractError('action-line', `Action "${type}" ${label} must be one trimmed line`);
   }
   return value;
 }
@@ -253,159 +254,159 @@ function requireLine(value, label, type) {
  * @param {object} definition
  */
 export function defineAction(definition) {
-  if (definition === null || typeof definition !== 'object') throw new TypeError('An action definition must be an object');
+  if (definition === null || typeof definition !== 'object') throw new ContractError('action-record', 'An action definition must be an object');
   const type = definition.type;
   if (typeof type !== 'string' || !ACTION_TYPE_PATTERN.test(type)) {
-    throw new TypeError(`Action type ${JSON.stringify(type)} must be dotted lowercase words`);
+    throw new ContractError('action-type', `Action type ${JSON.stringify(type)} must be dotted lowercase words`);
   }
   for (const key of Object.keys(definition)) {
-    if (!DEFINITION_KEYS.has(key)) throw new TypeError(`Action "${type}" has unknown field "${key}"`);
+    if (!DEFINITION_KEYS.has(key)) throw new ContractError('action-unknown-field', `Action "${type}" has unknown field "${key}"`);
   }
   requireLine(definition.title, 'title', type);
   requireLine(definition.summary, 'summary', type);
   requireLine(definition.group, 'group', type);
   assertActionSchema(definition.params, `${type} params`);
-  if (definition.params.type !== 'object') throw new TypeError(`Action "${type}" params must be an object schema`);
-  if (!ACTION_EFFECTS.includes(definition.effect)) throw new TypeError(`Action "${type}" effect must be one of ${ACTION_EFFECTS.join(', ')}`);
+  if (definition.params.type !== 'object') throw new ContractError('action-params', `Action "${type}" params must be an object schema`);
+  if (!ACTION_EFFECTS.includes(definition.effect)) throw new ContractError('action-effect', `Action "${type}" effect must be one of ${ACTION_EFFECTS.join(', ')}`);
   const touches = definition.touches ?? [];
   if (!Array.isArray(touches) || new Set(touches).size !== touches.length) {
-    throw new TypeError(`Action "${type}" touches must list distinct domains`);
+    throw new ContractError('action-touches-distinct', `Action "${type}" touches must list distinct domains`);
   }
   for (const domain of touches) {
-    if (!DOMAIN_IDS.includes(domain)) throw new TypeError(`Action "${type}" touches unknown domain "${domain}"`);
+    if (!DOMAIN_IDS.includes(domain)) throw new ContractError('action-touches-domain', `Action "${type}" touches unknown domain "${domain}"`);
   }
   if (isSteplessEffect(definition.effect) !== (touches.length === 0)) {
-    throw new TypeError(`Action "${type}": a read or a history move touches no domain, and every other action touches one`);
+    throw new ContractError('action-touches-effect', `Action "${type}": a read or a history move touches no domain, and every other action touches one`);
   }
   const reads = definition.reads;
   if (!Array.isArray(reads) || new Set(reads).size !== reads.length) {
-    throw new TypeError(`Action "${type}" reads must list distinct inputs (empty when it reads none)`);
+    throw new ContractError('action-reads-distinct', `Action "${type}" reads must list distinct inputs (empty when it reads none)`);
   }
   for (const input of reads) {
-    if (!ACTION_READ_INPUTS.includes(input)) throw new TypeError(`Action "${type}" reads unknown input "${input}"`);
+    if (!ACTION_READ_INPUTS.includes(input)) throw new ContractError('action-reads-input', `Action "${type}" reads unknown input "${input}"`);
   }
   if (isSteplessEffect(definition.effect) && reads.length > 0) {
-    throw new TypeError(`Action "${type}" records no step, so it records no inputs (reads is empty)`);
+    throw new ContractError('action-reads-stepless', `Action "${type}" records no step, so it records no inputs (reads is empty)`);
   }
   const captures = definition.captures ?? [];
   if (!Array.isArray(captures) || new Set(captures).size !== captures.length || captures.some(input => !reads.includes(input))) {
-    throw new TypeError(`Action "${type}" captures must list distinct inputs it reads`);
+    throw new ContractError('action-captures', `Action "${type}" captures must list distinct inputs it reads`);
   }
   const context = definition.context ?? [];
   if (!Array.isArray(context) || new Set(context).size !== context.length) {
-    throw new TypeError(`Action "${type}" context must list distinct inputs`);
+    throw new ContractError('action-context-distinct', `Action "${type}" context must list distinct inputs`);
   }
   if (definition.reading !== undefined && (typeof definition.reading !== 'function' || reads.length === 0 || definition.prepares === true)) {
-    throw new TypeError(`Action "${type}" reading is a function of its parameters and the state it runs on, of an action that reads inputs and does not prepare (its plan says what it read)`);
+    throw new ContractError('action-reading', `Action "${type}" reading is a function of its parameters and the state it runs on, of an action that reads inputs and does not prepare (its plan says what it read)`);
   }
   if (definition.names !== undefined && (typeof definition.names !== 'function' || isSteplessEffect(definition.effect))) {
-    throw new TypeError(`Action "${type}" names is a function of its parameters and the state it runs on, of an action that records a step`);
+    throw new ContractError('action-names', `Action "${type}" names is a function of its parameters and the state it runs on, of an action that records a step`);
   }
   for (const input of context) {
-    if (!ACTION_READ_INPUTS.includes(input)) throw new TypeError(`Action "${type}" context names unknown input "${input}"`);
+    if (!ACTION_READ_INPUTS.includes(input)) throw new ContractError('action-context-input', `Action "${type}" context names unknown input "${input}"`);
     if (reads.includes(input) || touches.includes(input)) {
-      throw new TypeError(`Action "${type}" names "${input}" as context and as an input it reads or touches; it is one of them`);
+      throw new ContractError('action-context-twice', `Action "${type}" names "${input}" as context and as an input it reads or touches; it is one of them`);
     }
   }
   if (isSteplessEffect(definition.effect) && context.length > 0) {
-    throw new TypeError(`Action "${type}" records no step, so it has no name context (context is empty)`);
+    throw new ContractError('action-context-stepless', `Action "${type}" records no step, so it has no name context (context is empty)`);
   }
   const confirm = definition.confirm ?? null;
   if (confirm !== null && !ACTION_CONFIRMS.includes(confirm)) {
-    throw new TypeError(`Action "${type}" confirm must be null or one of ${ACTION_CONFIRMS.join(', ')}`);
+    throw new ContractError('action-confirm', `Action "${type}" confirm must be null or one of ${ACTION_CONFIRMS.join(', ')}`);
   }
   const confirmAt = definition.confirmAt ?? 'start';
   if (!ACTION_CONFIRM_TIMES.includes(confirmAt)) {
-    throw new TypeError(`Action "${type}" confirmAt must be one of ${ACTION_CONFIRM_TIMES.join(', ')}`);
+    throw new ContractError('action-confirm-at', `Action "${type}" confirmAt must be one of ${ACTION_CONFIRM_TIMES.join(', ')}`);
   }
   if (definition.confirmAt !== undefined && confirm === null) {
-    throw new TypeError(`Action "${type}" says when to ask (confirmAt) but asks about nothing (confirm is null)`);
+    throw new ContractError('action-confirm-at-nothing', `Action "${type}" says when to ask (confirmAt) but asks about nothing (confirm is null)`);
   }
   if (definition.opensLinks !== undefined && typeof definition.opensLinks !== 'boolean') {
-    throw new TypeError(`Action "${type}" opensLinks must be a boolean`);
+    throw new ContractError('action-opens-links', `Action "${type}" opensLinks must be a boolean`);
   }
   if (definition.opensLinks === true && definition.effect === 'read') {
-    throw new TypeError(`Action "${type}" is a read, which fetches nothing an agent names (opensLinks)`);
+    throw new ContractError('action-opens-links-read', `Action "${type}" is a read, which fetches nothing an agent names (opensLinks)`);
   }
   const keepsLinks = definition.keepsLinks ?? [];
   if (!Array.isArray(keepsLinks) || keepsLinks.some(key => typeof key !== 'string' || !Object.hasOwn(definition.params?.properties ?? {}, key))) {
-    throw new TypeError(`Action "${type}" keepsLinks names its parameters`);
+    throw new ContractError('action-keeps-links', `Action "${type}" keepsLinks names its parameters`);
   }
   if (keepsLinks.length > 0 && (definition.opensLinks !== true || isSteplessEffect(definition.effect))) {
-    throw new TypeError(`Action "${type}" keeps links (keepsLinks) only as an action that opens links (opensLinks) and records a step`);
+    throw new ContractError('action-keeps-links-opens', `Action "${type}" keeps links (keepsLinks) only as an action that opens links (opensLinks) and records a step`);
   }
   for (const key of ['describe', 'code']) {
-    if (typeof definition[key] !== 'function') throw new TypeError(`Action "${type}" needs ${key}(params)`);
+    if (typeof definition[key] !== 'function') throw new ContractError('action-function', `Action "${type}" needs ${key}(params)`);
   }
   if (definition.coalesce !== undefined && typeof definition.coalesce !== 'function') {
-    throw new TypeError(`Action "${type}" coalesce must be a function`);
+    throw new ContractError('action-coalesce', `Action "${type}" coalesce must be a function`);
   }
   if (definition.supersede !== undefined && typeof definition.supersede !== 'boolean') {
-    throw new TypeError(`Action "${type}" supersede must be a boolean`);
+    throw new ContractError('action-supersede', `Action "${type}" supersede must be a boolean`);
   }
   if (definition.keepsWhenStopped !== undefined && typeof definition.keepsWhenStopped !== 'boolean') {
-    throw new TypeError(`Action "${type}" keepsWhenStopped must be a boolean`);
+    throw new ContractError('action-keeps-when-stopped', `Action "${type}" keepsWhenStopped must be a boolean`);
   }
   if (definition.keepsWhenStopped === true && isSteplessEffect(definition.effect)) {
-    throw new TypeError(`Action "${type}" records no step, so there is nothing a Stop could keep (keepsWhenStopped)`);
+    throw new ContractError('action-keeps-when-stopped-stepless', `Action "${type}" records no step, so there is nothing a Stop could keep (keepsWhenStopped)`);
   }
   if (definition.prepares !== undefined && typeof definition.prepares !== 'boolean') {
-    throw new TypeError(`Action "${type}" prepares must be a boolean`);
+    throw new ContractError('action-prepares', `Action "${type}" prepares must be a boolean`);
   }
   if (definition.prepares === true) {
     if (isSteplessEffect(definition.effect)) {
-      throw new TypeError(`Action "${type}" records no step, so there is no result its work could prepare (prepares)`);
+      throw new ContractError('action-prepares-stepless', `Action "${type}" records no step, so there is no result its work could prepare (prepares)`);
     }
     if (reads.length === 0) {
-      throw new TypeError(`Action "${type}" prepares its result from the state as it was planned on, but reads no input (reads is empty)`);
+      throw new ContractError('action-prepares-reads', `Action "${type}" prepares its result from the state as it was planned on, but reads no input (reads is empty)`);
     }
     if (definition.supersede === true) {
-      throw new TypeError(`Action "${type}" prepares its result outside every order, where a newer one of its type cancels nothing (supersede)`);
+      throw new ContractError('action-prepares-supersede', `Action "${type}" prepares its result outside every order, where a newer one of its type cancels nothing (supersede)`);
     }
     if (definition.keepsWhenStopped === true) {
-      throw new TypeError(`Action "${type}" prepares its result before it changes anything, so a Stop leaves nothing to keep (keepsWhenStopped)`);
+      throw new ContractError('action-prepares-keeps', `Action "${type}" prepares its result before it changes anything, so a Stop leaves nothing to keep (keepsWhenStopped)`);
     }
     if (definition.coalesce !== undefined) {
-      throw new TypeError(`Action "${type}" prepares its result outside every order, so its steps never merge (coalesce)`);
+      throw new ContractError('action-prepares-coalesce', `Action "${type}" prepares its result outside every order, so its steps never merge (coalesce)`);
     }
   }
   if (definition.rerun !== undefined && typeof definition.rerun !== 'boolean') {
-    throw new TypeError(`Action "${type}" rerun must be a boolean`);
+    throw new ContractError('action-rerun', `Action "${type}" rerun must be a boolean`);
   }
   if (definition.rerun === true && reads.length === 0) {
-    throw new TypeError(`Action "${type}" is run again on a stale step (rerun), but reads no input, so no step of it is ever stale`);
+    throw new ContractError('action-rerun-reads', `Action "${type}" is run again on a stale step (rerun), but reads no input, so no step of it is ever stale`);
   }
   if (definition.result !== undefined) assertActionSchema(definition.result, `${type} result`);
   const counted = definition.effect === 'outside' && confirm !== null;
   if (counted !== (definition.acts !== undefined)) {
-    throw new TypeError(`Action "${type}" ${counted ? 'acts outside the state where no undo reaches, so it says how it is counted (acts)' : 'is no act outside the state that cannot be taken back, so it has no acts'}`);
+    throw new ContractError('action-acts', `Action "${type}" ${counted ? 'acts outside the state where no undo reaches, so it says how it is counted (acts)' : 'is no act outside the state that cannot be taken back, so it has no acts'}`);
   }
   if (counted) {
     const { one, other, when } = definition.acts;
     requireLine(one, 'acts.one', type);
     requireLine(other, 'acts.other', type);
-    if (when !== undefined && typeof when !== 'function') throw new TypeError(`Action "${type}" acts.when must be a function`);
+    if (when !== undefined && typeof when !== 'function') throw new ContractError('action-acts-when', `Action "${type}" acts.when must be a function`);
     for (const key of Object.keys(definition.acts)) {
-      if (!['one', 'other', 'when'].includes(key)) throw new TypeError(`Action "${type}" acts has unknown field "${key}"`);
+      if (!['one', 'other', 'when'].includes(key)) throw new ContractError('action-acts-field', `Action "${type}" acts has unknown field "${key}"`);
     }
   }
   const recorded = !isSteplessEffect(definition.effect);
   if (!recorded && (definition.version !== undefined || definition.upgrade !== undefined)) {
-    throw new TypeError(`Action "${type}" records no step, so its parameters have no version (version, upgrade)`);
+    throw new ContractError('action-version-stepless', `Action "${type}" records no step, so its parameters have no version (version, upgrade)`);
   }
   const version = recorded ? definition.version ?? 1 : null;
-  if (recorded && (!Number.isSafeInteger(version) || version < 1)) throw new TypeError(`Action "${type}" version must be a whole number from 1`);
+  if (recorded && (!Number.isSafeInteger(version) || version < 1)) throw new ContractError('action-version', `Action "${type}" version must be a whole number from 1`);
   const upgrade = definition.upgrade ?? {};
   if (upgrade === null || typeof upgrade !== 'object' || Array.isArray(upgrade)) {
-    throw new TypeError(`Action "${type}" upgrade must map each earlier version to a function`);
+    throw new ContractError('action-upgrade-map', `Action "${type}" upgrade must map each earlier version to a function`);
   }
   const earlier = Array.from({ length: recorded ? version - 1 : 0 }, (_, index) => String(index + 1));
   const given = Object.keys(upgrade).sort((a, b) => Number(a) - Number(b));
   if (given.length !== earlier.length || given.some((key, index) => key !== earlier[index])) {
-    throw new TypeError(`Action "${type}" is at version ${version}, so upgrade must hold exactly one function for each of ${earlier.length === 0 ? 'no earlier version' : `versions ${earlier.join(', ')}`}`);
+    throw new ContractError('action-upgrade-versions', `Action "${type}" is at version ${version}, so upgrade must hold exactly one function for each of ${earlier.length === 0 ? 'no earlier version' : `versions ${earlier.join(', ')}`}`);
   }
   for (const key of given) {
-    if (typeof upgrade[key] !== 'function') throw new TypeError(`Action "${type}" upgrade from version ${key} must be a function`);
+    if (typeof upgrade[key] !== 'function') throw new ContractError('action-upgrade-function', `Action "${type}" upgrade from version ${key} must be a function`);
   }
   return Object.freeze({
     ...definition,
@@ -506,7 +507,7 @@ export class ParamsNotUpgradable extends Error {
  */
 export function valuesOnlyUpgrade(reason) {
   if (typeof reason !== 'string' || reason.length === 0 || reason.trim() !== reason) {
-    throw new TypeError('A values-only upgrade says why, in one trimmed sentence');
+    throw new ContractError('values-only-reason', 'A values-only upgrade says why, in one trimmed sentence');
   }
   return () => { throw new ParamsNotUpgradable(reason); };
 }
@@ -518,7 +519,7 @@ export function valuesOnlyUpgrade(reason) {
 export function createActionCatalog(definitions) {
   const byType = new Map();
   for (const definition of definitions) {
-    if (byType.has(definition.type)) throw new TypeError(`Action "${definition.type}" is defined twice`);
+    if (byType.has(definition.type)) throw new ContractError('action-twice', `Action "${definition.type}" is defined twice`);
     byType.set(definition.type, definition);
   }
   const sorted = Object.freeze([...byType.values()].sort((a, b) => a.type.localeCompare(b.type)));

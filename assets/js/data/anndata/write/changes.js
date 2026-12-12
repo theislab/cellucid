@@ -29,6 +29,9 @@
  *   one number a row), or a mapping of those; `null` removes a top-level
  *   key and is refused anywhere else. A modality's `uns` keys are only
  *   removed (`modalityUns`: each `null`, of a modality the dataset has).
+ * - **`groupingNames`**: each name of an obs column scanpy's records may
+ *   give that names another column in the copy, to that name (text to
+ *   text, each a portable name: it becomes part of a key).
  * - **`uns['cellucid']`**: only the keys the record holds, never `priority`
  *   (the source's rows keep the source's), and the record as it will be
  *   written (the source's, these keys changed, `schema`, `id` and `name`
@@ -52,7 +55,7 @@ import { elementGroupPath, slotOnGeneAxis } from '../element-slots.js';
 const PRIORITY_COLUMN_REFUSAL = `obs['${PRIORITY_ORIGINAL_COLUMN}'] holds each row's original position in a file stored in priority order, so a copy keeps it as its source holds it and never writes, renames or replaces it.`;
 
 /** The changes a copy makes. */
-const CHANGE_KEYS = Object.freeze(['obs', 'var', 'varAxis', 'varModality', 'uns', 'modalityUns', 'cellucid']);
+const CHANGE_KEYS = Object.freeze(['obs', 'var', 'varAxis', 'varModality', 'uns', 'modalityUns', 'cellucid', 'groupingNames']);
 
 const INTEGER_ARRAYS = [Int8Array, Int16Array, Int32Array, Uint8Array, Uint16Array, Uint32Array, BigInt64Array, BigUint64Array];
 const NUMBER_ARRAYS = [...INTEGER_ARRAYS, Float32Array, Float64Array];
@@ -314,7 +317,8 @@ function requireColumns(columns, frame, rows, side, { renames = false } = {}) {
  *   `sourceCellucid`: the source's `uns['cellucid']` as plain values (null
  *   without one); `dataset`: the open dataset's id and name.
  * @returns {{obs: Array, var: Array, varAxis: 'var'|'raw', varModality: string|null, uns: Object,
- *   modalityUns: Record<string, Record<string, null>>, cellucid: Object|null, notes: string[]}}
+ *   modalityUns: Record<string, Record<string, null>>, cellucid: Object|null, groupingNames: Map<string, string>,
+ *   notes: string[]}}
  */
 export function requireCopyChanges(changes, { root, nObs, modalities, sourceCellucid, dataset = null }) {
   if (!isPlainRecord(changes)) throw new TypeError('The changes of a copy are a record.');
@@ -375,6 +379,14 @@ export function requireCopyChanges(changes, { root, nObs, modalities, sourceCell
     }
   }
 
+  // The names scanpy's records give columns, as the copy names those columns.
+  const groupingNames = changes.groupingNames ?? {};
+  if (!isPlainRecord(groupingNames)) throw new TypeError('The names of renamed columns are a record of names.');
+  for (const [from, to] of Object.entries(groupingNames)) {
+    if (typeof to !== 'string') throw new TypeError(`The column '${from}' is named anew by a ${typeof to}, not a name.`);
+    requireElementKey(to, 'The obs column');
+  }
+
   // uns['cellucid']: its keys, and the record as written.
   const given = changes.cellucid ?? null;
   if (given !== null && !isPlainRecord(given)) throw new TypeError("The uns['cellucid'] changes are a record of keys.");
@@ -410,6 +422,7 @@ export function requireCopyChanges(changes, { root, nObs, modalities, sourceCell
     uns: Object.fromEntries(Object.entries(uns).map(([key, value]) => [key, packedUnsValue(value, `uns['${key}']`)])),
     modalityUns,
     cellucid: Object.keys(cellucid).length === 0 ? null : cellucid,
+    groupingNames: new Map(Object.entries(groupingNames)),
     notes,
   };
 }

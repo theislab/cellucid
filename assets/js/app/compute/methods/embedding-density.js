@@ -9,20 +9,15 @@
  */
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
+import { EMBEDDING_KEY_PREFIX, basisKey, basisName } from '../../../data/data-mapping.js';
 import { portableElementName } from '../../../data/anndata/write/names.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
 import { EMBEDDING_DENSITY_KERNEL } from '../kernels/embedding-density.js';
 import { cellsWords, defineMethod, pythonLiteral } from './define-method.js';
 import { cellsCode } from './lines.js';
 
-/** The prefix scanpy gives an embedding's key and leaves off the density's name (`X_umap`, `umap_density`). */
-const EMBEDDING_PREFIX = 'X_';
-
 /** The name of an embedding a usual name is made of before the embedding is known (an Automatic one not yet read). */
 const UNNAMED_BASIS = 'embedding';
-
-/** scanpy's name of an embedding's key: the key without its prefix (`umap` of `X_umap`). */
-const basisName = key => (key.startsWith(EMBEDDING_PREFIX) ? key.slice(EMBEDDING_PREFIX.length) : key);
 
 /**
  * scanpy's usual name of a density (`umap_density`, `umap_density_clusters`),
@@ -126,7 +121,7 @@ export const EMBEDDING_DENSITY_METHOD = defineMethod({
   },
   code: (params, read = {}) => {
     const { before, data } = cellsCode(params.cells);
-    const embedding = read.embedding?.key ?? params.basis ?? `${EMBEDDING_PREFIX}umap`;
+    const embedding = read.embedding?.key ?? params.basis ?? `${EMBEDDING_KEY_PREFIX}umap`;
     const groupby = read.groups === undefined ? params.groupby ?? null : read.groups.key;
     const dimensions = dimensionsOf(params);
     const components = Array.from({ length: dimensions }, (_, axis) => axis + 1);
@@ -134,7 +129,7 @@ export const EMBEDDING_DENSITY_METHOD = defineMethod({
     // scanpy reads obsm['X_<basis>'] of 2 components; another key or a third component is its rule in scipy.
     if (dimensions !== 2) return [...before, ...kdeCode(data, embedding, groupby, key, components)].join('\n');
     const basis = basisName(embedding);
-    const copied = embedding.startsWith(EMBEDDING_PREFIX) ? [] : [`${data}.obsm[${pythonLiteral(`${EMBEDDING_PREFIX}${basis}`)}] = ${data}.obsm[${pythonLiteral(embedding)}]`];
+    const copied = embedding.startsWith(EMBEDDING_KEY_PREFIX) ? [] : [`${data}.obsm[${pythonLiteral(basisKey(basis))}] = ${data}.obsm[${pythonLiteral(embedding)}]`];
     const args = [data, `basis=${pythonLiteral(basis)}`, ...(groupby === null ? [] : [`groupby=${pythonLiteral(groupby)}`])];
     if (typeof params.key_added === 'string') args.push(`key_added=${pythonLiteral(key)}`);
     return [...before, ...copied, `sc.tl.embedding_density(${args.join(', ')})`].join('\n');

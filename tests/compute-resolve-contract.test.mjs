@@ -213,6 +213,34 @@ test('a computed element is never the file\'s own', async t => {
   assert.equal(await storedResultKeys(file, TRAJECTORY, reading(['components', 'eigenvalues']), {}), null);
 });
 
+test('a result is presented in the place of an element a copy recorded of a result, and never of one the file holds of its own', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const recipe = { method: 'diffmap', params: {}, inputs: [], scope: { cells: null, n: CELLS }, seed: 0, keys: {} };
+  // A copy wrote X_diffmap of a result and recorded it in uns['cellucid']['computed'] (no in-place marks: a new file);
+  // obs['groups'] is the file's own.
+  const copied = { id: 'a'.repeat(64), method: 'diffmap', recipe, keys: ['obsm/X_diffmap'] };
+  const { call } = await openFile(t, planted({ obsm: { X_diffmap: rows(3) }, uns: { cellucid: mapping({ computed: text(JSON.stringify([copied])) }) } }));
+  const keep = async (id, spec) => {
+    const claim = await call('computedClaim', id);
+    const element = await call('computedPut', claim.write, { modality: null, role: 'final', ...spec });
+    await call('computedFinish', claim.write, { recipe, method: 'diffmap' });
+    return { id, scope: { digest: null }, elements: [{ slot: element.slot, key: element.key, modality: null, about: element.about }] };
+  };
+  // The result made again in the session (other values) is shown under the key, in the copy's element's place.
+  const again = await keep('b'.repeat(64), { slot: 'obsm', key: 'X_diffmap', array: { values: Float32Array.from({ length: CELLS * 3 }, (_, i) => -i - 1), shape: [CELLS, 3] } });
+  const mounted = await call('mount', [again]);
+  assert.deepEqual([mounted.added, mounted.replaced], [[], [{ slot: 'obsm', key: 'X_diffmap', modality: null }]]);
+  assert.deepEqual(Array.from(await call('readObsmColumns', 'X_diffmap', [0])), [-1, -4, -7, -10, -13, -16]);
+  const back = await call('mount', []);
+  assert.deepEqual(back.replaced, [{ slot: 'obsm', key: 'X_diffmap', modality: null }], 'let go, the copy\'s element is under the key again');
+  assert.deepEqual(Array.from(await call('readObsmColumns', 'X_diffmap', [0])), [0, 0.3, 0.6, 0.9, 1.2, 1.5].map(Math.fround));
+  // The file's own column is never presented over.
+  const own = await keep('c'.repeat(64), { slot: 'obs', key: 'groups', column: { kind: 'categorical', codes: Int8Array.of(1, 1, 1, 0, 0, 0), categories: ['a', 'b'], ordered: false } });
+  await assert.rejects(call('mount', [own]), /obs\['groups'\] is part of the dataset as stored/);
+});
+
 // ---------------------------------------------------------------------------
 // A run of DPT planned on a page: its diffusion map read from the file or made first, its root placed.
 
@@ -254,7 +282,7 @@ test('a labeling chosen as its explicit none reads no field and makes none where
   assert.equal(none.shape.labelings.groups, null);
   const [ungrouped] = await plan(density, {});
   assert.equal(none.id, ungrouped.id, 'one result: the recipe of no labeling');
-  assert.deepEqual(priceOfPlans([none]), priceOfPlans([ungrouped]));
+  assert.deepEqual(await priceOfPlans([none]), await priceOfPlans([ungrouped]));
   // True is no labeling's value.
   await assert.rejects(plan(grouping, { groupby: true }), /Groups must be a categorical field \(an obs key\), false for one group \(every cell together\), or left to Automatic/);
 });
@@ -353,7 +381,7 @@ test('a method that reads a reference plans its inputs of it on the lease\'s rea
   const page = await groupsPage(t, {});
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
   const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
-  const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: 'cell_type' };
+  const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: ['cell_type'] };
   // Before its reference is open (what a run needs first): its method alone; a price waits for the reference.
   const [partial] = await resolver.runPlans(method, params);
   assert.equal(partial.partial, true);
@@ -363,17 +391,17 @@ test('a method that reads a reference plans its inputs of it on the lease\'s rea
   const reference = `${lease.digest}|cells:all|modality:auto`;
   assert.deepEqual(plan.inputs.matrix.from, { file: DATASET_KEY });
   assert.equal(plan.inputs.matrix.source, undefined, 'an input of the dataset open says no source');
-  for (const role of ['reference_matrix', 'labels']) {
+  for (const role of ['reference_matrix', 'labels.0']) {
     assert.equal(plan.inputs[role].source, 'reference');
     assert.deepEqual(plan.inputs[role].from, { file: reference }, 'the recipe names the reference by its identity and the cells it opened');
   }
-  assert.equal(plan.inputs.labels.key, 'cell_type');
+  assert.equal(plan.inputs['labels.0'].key, 'cell_type');
   assert.equal(plan.sources.reference.adapter, lease.adapter);
   assert.equal(plan.sources.reference.scope.n, 120);
   assert.equal(plan.scope.n, page.n, 'the run itself is on the cells of the dataset open');
   assert.deepEqual(plan.inner, [], 'the reference holds what it reads: nothing is made there first');
   // A labeling the reference does not hold is refused as one of the dataset open is.
-  await assert.rejects(resolver.runPlans(method, { ...params, reference_labels: 'absent' }, { pricing: true, reference: lease }), error => error.code === 'no-target' || error.code === 'bad-params');
+  await assert.rejects(resolver.runPlans(method, { ...params, reference_labels: ['absent'] }, { pricing: true, reference: lease }), error => error.code === 'no-target' || error.code === 'bad-params');
 });
 
 test('a share of the reference is never priced above a larger share, and every price of it reads its own reader', async t => {
@@ -381,12 +409,13 @@ test('a share of the reference is never priced above a larger share, and every p
   const resolver = createResolver({ state: page.state, computed: page.computed, getAdapter: () => page.adapter, datasetKey: () => DATASET_KEY, stateOf: () => 'ready' });
   const method = defineMethod(EXAMPLE_REFERENCE_SPEC);
   const prices = [];
-  for (const cells of [0.25, 0.5, null]) {
+  // Every share up to all but one cell, then every cell: a share is read at its rows among the others, every cell is not.
+  for (const cells of [0.25, 0.5, 399 / 400, null]) {
     const lease = await openReferenceLease(t, { dataset: { n: 400 }, cells });
-    const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: 'cell_type', reference_cells: cells };
+    const params = { ...method.options.defaults(), reference: 'Planted reference', reference_labels: ['cell_type'], reference_cells: cells };
     const plans = await resolver.runPlans(method, params, { pricing: true, reference: lease });
     assert.equal(plans.at(-1).sources.reference.scope.n, cells === null ? 400 : 400 * cells);
-    prices.push(priceOfPlans(plans));
+    prices.push(await priceOfPlans(plans));
   }
   for (let at = 1; at < prices.length; at++) {
     for (const part of ['ms', 'peakBytes', 'downloadBytes']) {
@@ -549,7 +578,7 @@ test('a UMAP started from a computed PAGA is made again after that PAGA was repl
   assert.deepEqual(again.shape.result.abstractions, { paga: null });
   assert.deepEqual(again.inputs.paga.abstraction, { paga: 'cell_type' });
   // Priced before the PAGA is made: by the most its programs declare (4 groups, each pair joined at most once).
-  const price = priceOfPlans(plans);
+  const price = await priceOfPlans(plans);
   assert.deepEqual(price.steps.map(step => step.method), ['paga', 'umap']);
   assert.ok(Number.isFinite(price.peakBytes) && price.peakBytes > 0);
 
@@ -791,6 +820,18 @@ test('neighbors of every cell of a MuData whose mapped modality measured some, w
   const made = page.computed.value().results.find(result => result.method === 'neighbors');
   assert.equal(made.recipe.scope.n, 480);
   assert.deepEqual(made.recipe.inputs.find(input => input.role === 'rep').key, 'adt:X_pca');
+
+  // Made again from its recipe once that PCA is replaced, the PCA of 400 cells would be read stored through cells no
+  // result shown holds: by the one rule of a stored feed, refused, as a run planned reads it stored.
+  const recipes = recipesOf(page);
+  recipes.note();
+  const pca = page.computed.value().results.find(result => result.method === 'pca');
+  await page.act('compute.pca', { random_state: 7 });
+  await page.compute.queue.whenIdle();
+  assert.equal(indexOf(page.computed.value()).byId.has(pca.id), false);
+  await assert.rejects(resolver.recipePlans({ id: made.id, recipe: made.recipe }, recipes.recipeOf), error => (
+    error.code === 'no-input' && /cannot be computed again: it read obsm\['adt:X_pca'\] of a result computed on other cells/.test(error.message)
+  ));
 });
 
 test('a diffusion map of a modality\'s graph, and DPT from it, are the dataset\'s: they read the graph as the page names it', async t => {

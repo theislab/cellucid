@@ -6,7 +6,8 @@
  * - `tests/fixtures/viewer-protocol.json`: the viewer protocol
  *   (`assets/js/data/viewer-protocol.js` `viewerProtocolJson`);
  * - `tests/fixtures/computed-structures.json`: what each kind of computed
- *   element is (`assets/js/app/compute/structures.js` `structuresJson`);
+ *   element is, where each is held in an R object and what reads it outside
+ *   Cellucid (`assets/js/app/compute/structures.js` `structuresDocument`);
  * - `tests/fixtures/rank-genes-groups-names.json`: a Marker genes result's
  *   test and correction in scanpy's words
  *   (`assets/js/app/analysis/shared/rank-genes-groups.js` `scanpyNamesJson`);
@@ -30,7 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { scanpyNamesJson } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
-import { structuresJson } from '../assets/js/app/compute/structures.js';
+import { structuresDocument } from '../assets/js/app/compute/structures.js';
 import { reducedDimNamesJson } from '../assets/js/data/anndata/transcode/sce.js';
 import { inputFormatsJson } from '../assets/js/data/input-formats.js';
 import { obsmColumnFields, parseObsmColumnKey } from '../assets/js/data/obsm-column-fields.js';
@@ -112,11 +113,16 @@ function obsmColumnFieldsJson() {
   return `${JSON.stringify({ schema: 1, cases }, null, 2)}\n`;
 }
 
+/** `structuresDocument()` as the exact bytes of `computed-structures.json`. */
+function computedStructuresJson() {
+  return `${JSON.stringify(structuresDocument(), null, 2)}\n`;
+}
+
 /** Each document: its file here and the text its module makes now. */
 export const PROTOCOL_DOCUMENTS = Object.freeze([
   Object.freeze({ file: 'tests/fixtures/input-formats.json', render: inputFormatsJson }),
   Object.freeze({ file: 'tests/fixtures/viewer-protocol.json', render: viewerProtocolJson }),
-  Object.freeze({ file: 'tests/fixtures/computed-structures.json', render: structuresJson }),
+  Object.freeze({ file: 'tests/fixtures/computed-structures.json', render: computedStructuresJson }),
   Object.freeze({ file: 'tests/fixtures/rank-genes-groups-names.json', render: scanpyNamesJson }),
   Object.freeze({ file: 'tests/fixtures/reduced-dim-names.json', render: reducedDimNamesJson }),
   Object.freeze({ file: 'tests/fixtures/obsm-column-fields.json', render: obsmColumnFieldsJson }),

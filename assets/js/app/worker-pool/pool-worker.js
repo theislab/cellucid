@@ -15,7 +15,7 @@
  *   that only runs kernels never loads it. A chain of runs ends its gang's
  *   workers and starts new ones, so what a worker loads to start is paid by
  *   every chain (from the sources, a module a request: measured, developer
- *   doc 40).
+ *   doc 40, the engine and the worker gang).
  * - **A kernel run** (`KERNEL_RUN`): this worker is one member of a gang that
  *   runs a kernel program (`numerics/engine/member.js` `runMember`). While it
  *   runs it posts events of the run (`{requestId, event}`: progress), and it

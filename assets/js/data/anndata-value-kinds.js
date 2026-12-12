@@ -61,7 +61,7 @@ export function decodeAnnDataBoolean(value, errorMessage) {
  * Values as the flags a boolean column stores, one byte each: 1 where a
  * value is true (truthy), 0 elsewhere. A loop: `Uint8Array.from` with a
  * mapping function calls it once a value, the most of what storing a
- * flag column of every cell takes (measured: 40_decisions_compute.md).
+ * flag column of every cell takes (measured: developer doc 40, the reader's mounted view).
  *
  * @param {ArrayLike<unknown>} values
  * @param {string} [label] - What the flags are, for a refused allocation

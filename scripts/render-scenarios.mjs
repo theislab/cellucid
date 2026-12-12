@@ -31,8 +31,8 @@
  *   --culling mode       lod+frustum (default), lod, frustum or none: adaptive
  *                        LOD and frustum culling, set after the data loads
  *   --antialias on|off   force antialiasing (default: the app's own choice)
- *   --quality name       point shader quality (full, sculpted, light,
- *                        ultralight; default: the app's own)
+ *   --quality name       point shader quality (`SHADER_QUALITIES` of
+ *                        rendering/shader-quality.js; default: the app's own)
  *   --timing / --no-timing  per-pass GPU timer queries (default on where the
  *                        engine exposes them; frame times of a timed window are
  *                        perturbed by the queries)
@@ -65,6 +65,7 @@ import { fileURLToPath } from 'node:url';
 
 import { chromium, firefox, webkit } from '@playwright/test';
 
+import { describeShaderQualities, isShaderQuality } from '../assets/js/rendering/shader-quality.js';
 import { openCollapsedPanels } from '../tests/browser/helpers/panels.mjs';
 import { browserLaunchOptions, requireHardwareRenderer } from './lib/browser-launch.mjs';
 
@@ -202,8 +203,8 @@ function parseArguments(argv) {
   if (options.antialias !== undefined && !['on', 'off'].includes(options.antialias)) {
     throw new Error('--antialias must be on or off.');
   }
-  if (options.quality !== undefined && !['full', 'sculpted', 'light', 'ultralight'].includes(options.quality)) {
-    throw new Error('--quality must be full, sculpted, light or ultralight.');
+  if (options.quality !== undefined && !isShaderQuality(options.quality)) {
+    throw new Error(`--quality must be ${describeShaderQualities()}.`);
   }
   return options;
 }

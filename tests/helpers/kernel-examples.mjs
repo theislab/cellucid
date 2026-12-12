@@ -24,6 +24,7 @@
  */
 import { arraysOf, arraysRead, emptyFill, heldOn, openingSteps, outputsLeaving, outputsWanted, partSteps, runChain, secondPartMade } from '../../assets/js/app/compute/chain.js';
 import { elementsOf, keysAt, outputsOf, summaryOf } from '../../assets/js/app/compute/methods/define-method.js';
+import { medianInPlace } from '../../assets/js/numerics/order-stats.js';
 import { passGenesOf, readsObsmRows } from '../../assets/js/app/compute/price.js';
 import { openChain } from '../../assets/js/app/worker-pool/kernel-run.js';
 import { isHandoff } from '../../assets/js/data/kept/computed-format.js';
@@ -133,7 +134,22 @@ export function madeOf(method, context) {
 function madeOfElements(method, context, elements) {
   // The elements are in the order of the outputs the recipe writes.
   const about = Object.fromEntries(outputsOf(method, context.resolved.params).map((output, at) => [output.role, aboutOf(elements[at])]));
-  return { elements, summary: summaryOf(method, { ...context, about }), ended: null };
+  return { elements, summary: summaryOf(method, { ...context, medians: mediansHere(method.kernel, context.read), about }), ended: null };
+}
+
+/**
+ * The medians a kernel's summary takes of what its run read (`kernel.medians`), as the page's run selects them on an
+ * analysis worker (`app/compute/order-statistics.js` `mediansOf`): here on this thread, the same order statistics of
+ * each named read's finite values.
+ */
+function mediansHere(kernel, read) {
+  const medians = {};
+  for (const name of kernel.medians ?? []) {
+    if (read?.[name] === undefined) continue;
+    const finite = Float64Array.from(read[name]).filter(Number.isFinite);
+    medians[name] = medianInPlace(finite, finite.length);
+  }
+  return medians;
 }
 
 /** A value with every handoff in it read into an array of its own, as the store reads an element a run hands it. */

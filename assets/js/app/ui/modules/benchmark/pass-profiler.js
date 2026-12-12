@@ -23,7 +23,9 @@
  *
  * Programs are classified once, at their first `useProgram`, from
  * `getActiveUniform`. Shader sources are no use for this: the application
- * deletes its shaders after linking.
+ * deletes its shaders after linking. A program several passes share (the
+ * density reduction) has no pass of its own: its draws are the pass of the
+ * program used before it (`SHARED_PROGRAM_UNIFORMS`).
  *
  * The caller closes each frame with `endFrame()`, once per animation frame
  * after the viewer has drawn. The frame-cause sampler does this.
@@ -58,6 +60,10 @@ export const PASS_SIGNATURES = Object.freeze([
       'u_direction'
     ])
   ]),
+  // The density ink's own passes after its point draw (which is `points`):
+  // the pane's density over blocks, folded to one texel, then the resolve.
+  Object.freeze(['ink-reduce', Object.freeze(['u_region'])]),
+  Object.freeze(['ink-resolve', Object.freeze(['u_typical'])]),
   Object.freeze(['smoke-march', Object.freeze(['u_densityTex3D'])]),
   Object.freeze(['smoke-composite', Object.freeze(['u_smokeTex'])]),
   Object.freeze([
@@ -65,7 +71,6 @@ export const PASS_SIGNATURES = Object.freeze([
     Object.freeze([
       'u_slicesPerRow',
       'u_lightGridSize',
-      'u_inputSize',
       'u_atlas',
       'u_layer'
     ])
@@ -73,6 +78,17 @@ export const PASS_SIGNATURES = Object.freeze([
   Object.freeze(['smoke-noise', Object.freeze(['u_slice'])]),
   Object.freeze(['centroids', Object.freeze(['u_pointSize'])])
 ]);
+
+/**
+ * Uniforms of a program several passes run, whose draws belong to the pass
+ * that runs it: the density reduction (`rendering/density/reduce.js`) folds
+ * smoke's largest density in its build and the density ink's sums over a
+ * pane, so its passes are `smoke-build` and `ink-reduce`.
+ */
+const SHARED_PROGRAM_UNIFORMS = Object.freeze(['u_inputSize']);
+
+/** What `classifyProgramUniforms` answers for a shared program. */
+export const SHARED_PASS = 'shared';
 
 /** Label of a program no signature matches. */
 export const OTHER_PASS = 'other';
@@ -106,7 +122,7 @@ const MAX_FLUSH_FRAMES = 120;
  *
  * @param {Iterable<string>} uniformNames - Active uniform names; array
  *   uniforms may carry a `[0]` suffix.
- * @returns {string} Pass label, or `OTHER_PASS`.
+ * @returns {string} Pass label, `SHARED_PASS`, or `OTHER_PASS`.
  */
 export function classifyProgramUniforms(uniformNames) {
   const names = new Set();
@@ -120,6 +136,7 @@ export function classifyProgramUniforms(uniformNames) {
       if (names.has(uniform)) return label;
     }
   }
+  if (SHARED_PROGRAM_UNIFORMS.some(uniform => names.has(uniform))) return SHARED_PASS;
   return OTHER_PASS;
 }
 
@@ -207,6 +224,8 @@ export function createPassProfiler(gl, options = {}) {
   const pendingQueries = [];
 
   let currentLabel = UNATTRIBUTED_PASS;
+  /** The pass of the last program of its own this frame: a shared program's. */
+  let programPass = UNATTRIBUTED_PASS;
   const passStart = Object.create(null);
   let activeQuery = null;
   let disjointFrames = 0;
@@ -309,7 +328,12 @@ export function createPassProfiler(gl, options = {}) {
   const wrappers = {
     useProgram(program) {
       const label = labelOf(program);
-      if (label !== null) transition(label);
+      if (label === SHARED_PASS) {
+        transition(programPass);
+      } else if (label !== null) {
+        programPass = label;
+        transition(label);
+      }
       return originals.useProgram.call(gl, program);
     },
     blitFramebuffer(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9) {
@@ -347,6 +371,7 @@ export function createPassProfiler(gl, options = {}) {
       attributeCurrentPass();
       endActiveQuery();
       currentLabel = UNATTRIBUTED_PASS;
+      programPass = UNATTRIBUTED_PASS;
       markPassStart();
       for (const windowRecord of windows) windowRecord.frames++;
       pollQueries();

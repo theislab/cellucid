@@ -204,6 +204,11 @@
  *   are the file's own and left it; `removed` names those that left the
  *   dataset). The open reply's `interruptedSave` says that the folder holds
  *   the journal of a save that did not finish.
+ * - `{id, method: 'removeInterruptedRecord', args: [folder]}` removes that
+ *   journal from the folder, under the lock a save holds
+ *   (`anndata/write/in-place.js`): the person's word once the save it
+ *   records cannot be finished. The reply: `held` (whether the folder held
+ *   one) and `gone` (the paths gone from the folder, as a save's).
  * - `{id, method, args}` for every other reader method; the reply is
  *   `{id, result}` with typed arrays transferred, or `{id, error}`. Every
  *   typed array of a reply owns its whole buffer (a view is copied out
@@ -312,10 +317,10 @@ import { ReadActivity } from '../formats/io/activity.js';
 import { adoptHostRequesterPort } from '../formats/io/host-fetch.js';
 import { realmHosts } from '../formats/io/hosts.js';
 import { adoptRangeCachePort, endRangeCachePort, rangeCacheChannel, rangeCacheKey } from '../formats/io/range-cache.js';
-import { flushKeptParts, keepsParts } from './kept/kept-parts.js';
+import { flushKeptParts, keepsFile } from './kept/kept-parts.js';
 import { LatentOutlierReader } from './latent-outliers-stream.js';
 import { writeAnnDataCopy } from './anndata/write/copy.js';
-import { IN_PLACE_JOURNAL, inPlaceKey, writeInPlace } from './anndata/write/in-place.js';
+import { IN_PLACE_JOURNAL, inPlaceKey, removeInterruptedRecord, writeInPlace } from './anndata/write/in-place.js';
 import { refileKept } from './anndata/transcode/space.js';
 import { requireCellucidFileMetadata } from './anndata-cellucid-metadata.js';
 import { storeRootPrefix } from '../formats/zarr/stores/common.js';
@@ -1049,18 +1054,19 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   /**
    * Whether a pass's traversals after its first read this machine
    * (`local`: a file picked here, a store converted in this browser, a remote
-   * file whose version lets what is read of it be kept, `data/kept/kept-parts.js`)
-   * or fetch the matrix again (`fetch`: a remote file kept nothing of).
+   * file what is read of which is kept, `data/kept/kept-parts.js` `keepsFile`)
+   * or fetch the matrix again (`fetch`: a remote file kept nothing of, a
+   * server on this machine's too).
    */
   const passRepeats = () => {
     const opened = held?.opened ?? null;
     if (opened?.conversion != null) return 'local';
     const files = openSource?.file != null ? [openSource.file] : openSource?.files instanceof Map ? [...openSource.files.values()] : [];
     const remote = typeof openSource?.url === 'string'
-      ? [{ identity: opened?.identity ?? null, keptParts: openSource.keptParts }]
+      ? [{ url: openSource.url, identity: opened?.identity ?? null, keptParts: openSource.keptParts }]
       : files.filter(file => typeof file?.url === 'string');
     if (remote.length === 0) return 'local';
-    return remote.every(file => file.keptParts !== false && keepsParts(file.identity ?? null)) ? 'local' : 'fetch';
+    return remote.every(keepsFile) ? 'local' : 'fetch';
   };
   /**
    * What each holder of computed results last told the store it refers to
@@ -1733,6 +1739,18 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       } finally {
         setWorkingSet(workingPart, 0);
       }
+    },
+    // The record of an interrupted save that cannot be finished, removed at the person's word
+    // (`removeInterruptedRecord`): the next save finds it gone, as it finds one it removed itself.
+    removeInterruptedRecord: async (_context, folder) => {
+      const opened = held?.opened ?? null;
+      if (opened === null || !(openSource?.files instanceof Map) || opened.layout !== 'folder') {
+        throw new Error('Only a Zarr folder opened from this computer holds the record of a save into it.');
+      }
+      const prefix = storeRootPrefix(openSource.files.keys()) ?? '';
+      const read = new Map();
+      for (const [key, file] of openSource.files) if (key.startsWith(prefix)) read.set(key.slice(prefix.length), file);
+      return { held: await removeInterruptedRecord(folder, { read }), gone: [IN_PLACE_JOURNAL] };
     },
     getMatrixCellSubset: async ({ signal }, element, cells, genes, owner = null, runGenes = null) => {
       await awaitHeldGenes(element, signal);

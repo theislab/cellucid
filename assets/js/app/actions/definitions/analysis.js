@@ -109,6 +109,18 @@ export const PLOT_TARGET = Object.freeze({
 });
 
 /** What a plot an action named is (`analysis.picture`'s `of`): an analysis's where it is, or a diagnostic. */
+/**
+ * The groups of cells a computed result's numbers are of (`compute/methods/index.js` `resultGroups`): what
+ * `compute.result` and a picture of its diagnostic name, so the data guard checks them against groups an agent shaped.
+ */
+export const RESULT_GROUPS = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['fields', 'pages'],
+  properties: {
+    fields: { type: 'array', items: { type: 'string' }, description: 'The fields whose categories its cells and groups are of, by key.' },
+    pages: { type: 'array', items: { type: 'string' }, description: 'The page its cells were named by, by name.' },
+  },
+});
+
 export const PLOT_OF = Object.freeze({
   oneOf: [
     {
@@ -123,14 +135,14 @@ export const PLOT_OF = Object.freeze({
       },
     },
     {
-      type: 'object', additionalProperties: false, required: ['kind', 'result', 'method', 'diagnostic', 'pick', 'fields', 'label'],
+      type: 'object', additionalProperties: false, required: ['kind', 'result', 'method', 'diagnostic', 'pick', 'fields', 'pages', 'label'],
       properties: {
         kind: { type: 'string', const: 'diagnostic' },
         result: { type: 'string' },
         method: { type: 'string', description: 'The method that computed the result, by its id.' },
         diagnostic: { type: 'string' },
         pick: PLOT_TARGET.pick,
-        fields: { type: 'array', items: { type: 'string' }, description: 'The fields of the cells its groups are of, by key.' },
+        ...RESULT_GROUPS.properties,
         label: { type: 'string' },
       },
     },
@@ -219,6 +231,7 @@ export function optionParamSchema(entry, { labelled = true } = {}) {
 /** `schema` with no `x-array`, in it or in any form of it. */
 function withoutArray(schema) {
   const { 'x-array': _array, ...rest } = schema;
+  if (rest.items !== undefined) rest.items = withoutArray(rest.items);
   return rest.oneOf === undefined ? rest : { ...rest, oneOf: rest.oneOf.map(withoutArray) };
 }
 
@@ -337,6 +350,9 @@ function optionParamShape(entry, description) {
       return { type: ['string', 'null'], pattern: MATRIX_PATTERN, description };
     case 'labeling':
       return withExplicitNone(entry, { type: ['string', 'null'], minLength: 1, 'x-array': 'obs' }, description);
+    // Several labelings, each a field a replay elsewhere follows as it follows one.
+    case 'labelings':
+      return withExplicitNone(entry, { type: ['array', 'null'], minItems: 1, uniqueItems: true, items: { type: 'string', minLength: 1, 'x-array': 'obs' } }, description);
     // A pseudotime is a field of the cells like a labeling: a replay elsewhere follows a computed one's key.
     case 'pseudotime':
       return { type: ['string', 'null'], minLength: 1, 'x-array': 'obs', description };

@@ -76,7 +76,6 @@ import { attachPlotlyHints, hidePlotlyNativeHints } from './plotly-hints.js';
 import { failedLoad } from '../../app-code.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { versionedAssetUrl } from '../../asset-url.js';
-import { bytesOfBase64 } from '../../../utils/byte-text.js';
 import { yieldToMacrotask } from '../../../utils/yield-macrotask.js';
 import { applyThemeToAllPlots, getPlotTheme, invalidatePlotThemeCache } from '../shared/plot-theme.js';
 
@@ -212,17 +211,20 @@ const IMAGE_TYPES = Object.freeze({ png: 'image/png', svg: 'image/svg+xml;charse
 /**
  * A plot's SVG made a PNG as Plotly's own `svgToImg` makes it (a canvas of
  * `scale` device pixels per CSS px, read back frequently, the SVG drawn over
- * it whole, encoded as a PNG data URL), with the SVG loaded from a data URL,
- * the way Plotly loads it in Safari. Plotly loads it from a Blob URL in other
- * engines, and Firefox parses an SVG image from a Blob URL on the page's
- * thread, past a frame for a plot carrying a point layer's PNG (developer
- * doc 40). One way, every engine.
+ * it whole, encoded as a PNG by the canvas's own encoder), with the SVG
+ * loaded from a data URL, the way Plotly loads it in Safari. Plotly loads it
+ * from a Blob URL in other engines, and Firefox parses an SVG image from a
+ * Blob URL on the page's thread, past a frame for a plot carrying a point
+ * layer's PNG (developer doc 40, a plot's picture). One way, every engine. The PNG is taken as
+ * a Blob (`toBlob`): the bytes Plotly's data URL holds, with no base64 text
+ * made and read back, and encoded off the page's thread where the engine
+ * can.
  *
  * @param {string} svg
  * @param {number} width - CSS px
  * @param {number} height - CSS px
  * @param {number} scale
- * @returns {Promise<string>} The PNG's base64
+ * @returns {Promise<Blob>} The PNG
  */
 async function pngOfSvg(svg, width, height, scale) {
   const image = new Image();
@@ -236,7 +238,9 @@ async function pngOfSvg(svg, width, height, scale) {
   canvas.width = scale * width;
   canvas.height = scale * height;
   canvas.getContext('2d', { willReadFrequently: true }).drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(png => (png === null ? reject(new Error('The plot\'s picture did not encode as a PNG')) : resolve(png)), 'image/png');
+  });
 }
 
 /**
@@ -265,7 +269,7 @@ export async function imageOf(container, { format, width, height, scale = 1 }) {
     return new Blob([await Plotly.toImage(container, { format, width, height, scale, imageDataOnly: true })], { type });
   }
   const svg = await Plotly.toImage(container, { format: 'svg', width, height, imageDataOnly: true });
-  return new Blob([bytesOfBase64(await pngOfSvg(svg, width, height, scale))], { type });
+  return pngOfSvg(svg, width, height, scale);
 }
 
 /**

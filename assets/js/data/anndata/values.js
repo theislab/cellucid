@@ -7,7 +7,8 @@
  * - **Slabs.** A long array is read in row slabs of about `SLAB_BYTES`
  *   decoded bytes, aligned to the array's chunk rows (a chunk is decoded
  *   once, never once per slab it straddles), so a conversion never holds a
- *   second full copy of the array.
+ *   second full copy of the array. Some of its rows are read in the same
+ *   slabs, from the stretches that hold them (`readKeptRows`).
  * - **Read-ahead.** The next slab is requested before the current one is
  *   converted, so fetching and decoding overlap with conversion.
  * - **Exact conversions.** Values become float32 (expression, continuous
@@ -20,6 +21,7 @@
  */
 
 import { HOST_LITTLE_ENDIAN } from '../../formats/io/byte-order.js';
+import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { AnnDataFormatError, elementBytes } from './elements.js';
 
@@ -120,6 +122,175 @@ export async function* readRowsInStoreOrder(array, rowStart, rowEnd, { columns =
     array.storedBytes(selection, readOptions).then(bytes => readOptions.activity.expect(bytes), () => {});
   }
   yield* array.readInSourceOrder(selection, readOptions);
+}
+
+/**
+ * How `readKeptRows` joins two kept rows of `array` into one stretch: a
+ * chunked array is decoded a chunk at a time, so rows whose chunks are
+ * adjacent (`chunkRows`); one stored in one piece, or an unfiltered HDF5 one
+ * (`partialChunks`), is read byte by byte, so rows whose gap costs less than
+ * a request (`gapRows`).
+ *
+ * @param {Object} array
+ * @param {() => number} mergeGapBytes
+ * @returns {{chunkRows: number|null, gapRows: number}}
+ */
+function keptRowsJoin(array, mergeGapBytes) {
+  let stored = 1;
+  for (const extent of array.shape.slice(1)) stored *= extent;
+  const chunkRows = Array.isArray(array.chunks) && array.chunks.length > 0 && array.partialChunks !== true ? Number(array.chunks[0]) : null;
+  const gapRows = chunkRows === null ? Math.floor(mergeGapBytes() / Math.max(1, stored * elementBytes(array))) : 0;
+  return { chunkRows, gapRows };
+}
+
+/**
+ * The most stored rows `readKeptRows` reads of `array` for each kept row:
+ * a stretch reads from its first kept row to its last, and two kept rows
+ * are in one stretch only where they are at most two chunks apart, or a
+ * gap a request costs more than, so each kept row brings in at most that
+ * many rows. A share of `k` rows reads at most `k` times this, never more
+ * than the array (`fill-held.js` `keptRowsRead`).
+ *
+ * @param {Object} array
+ * @param {() => number} mergeGapBytes
+ * @returns {number}
+ */
+export function keptRowSpan(array, mergeGapBytes) {
+  const { chunkRows, gapRows } = keptRowsJoin(array, mergeGapBytes);
+  return chunkRows === null ? gapRows + 1 : Math.max(1, 2 * chunkRows - 1);
+}
+
+/**
+ * Whether kept row `row` is read in the stretch of kept rows from `first`
+ * to `last`, a wave of `read` rows before it (`readKeptRows`): the wave
+ * stays under a slab (`step`), and the two rows are in chunks at most one
+ * apart, or a gap a request costs more than.
+ */
+const keptRowJoins = ({ chunkRows, gapRows }, step) => (first, last, row, read) =>
+  read + row - first < step && (chunkRows === null ? row - last - 1 <= gapRows : Math.floor(row / chunkRows) - Math.floor(last / chunkRows) <= 1);
+
+/**
+ * The stretches of the wave of kept `rows` (ascending, distinct) from
+ * position `from` (`readKeptRows`): each positions `[from, to)` and stored
+ * rows `[start, end)`, the wave at most `step` stored rows (one stretch at
+ * least), and the position the next wave starts at.
+ *
+ * @param {ArrayLike<number>} rows
+ * @param {number} from
+ * @param {(first: number, last: number, row: number, read: number) => boolean} joins
+ * @param {number} step
+ * @returns {{stretches: Array<{from: number, to: number, start: number, end: number}>, next: number}}
+ */
+function keptWave(rows, from, joins, step) {
+  const stretches = [];
+  let read = 0;
+  let at = from;
+  while (at < rows.length && (stretches.length === 0 || read + 1 <= step)) {
+    let to = at + 1;
+    while (to < rows.length && joins(rows[at], rows[to - 1], rows[to], read)) to++;
+    const start = rows[at];
+    const end = rows[to - 1] + 1;
+    stretches.push({ from: at, to, start, end });
+    read += end - start;
+    at = to;
+  }
+  return { stretches, next: at };
+}
+
+/**
+ * The stored rows `readKeptRows` reads of `array` for the kept `rows`
+ * (ascending, distinct): the rows of every stretch, as it forms them. With
+ * `columns` null and no slab (`whole`), the stretches no wave cuts, so the
+ * most any read of those rows reads, at any columns: a cut only ends a
+ * stretch sooner.
+ *
+ * @param {Object} array
+ * @param {ArrayLike<number>} rows
+ * @param {{columns?: [number, number]|null, mergeGapBytes: () => number, whole?: boolean}} options
+ * @returns {number}
+ */
+export function keptRowsReadOf(array, rows, { columns = null, mergeGapBytes, whole = false }) {
+  let stored = 1;
+  for (const extent of array.shape.slice(1)) stored *= extent;
+  const step = whole ? Infinity : slabRows(array, columns === null ? stored : columns[1] - columns[0]);
+  const joins = keptRowJoins(keptRowsJoin(array, mergeGapBytes), step);
+  let read = 0;
+  for (let at = 0; at < rows.length;) {
+    const wave = keptWave(rows, at, joins, step);
+    for (const { start, end } of wave.stretches) read += end - start;
+    at = wave.next;
+  }
+  return read;
+}
+
+/**
+ * The stored rows `rows` of an array (ascending, distinct), in the store's
+ * order, in waves as `readRowSlabs` reads every row: each wave at most a
+ * slab of stored rows (`slabRows`), its reads asked for together, the next
+ * wave asked for before this one is handed out. A wave is stretches of
+ * stored rows, each read as one range: the kept rows' chunks where the array
+ * is decoded a chunk at a time (two kept rows share a stretch when no chunk
+ * lies wholly between them, so no chunk is fetched that holds no kept row),
+ * or, for one read byte by byte, the rows between kept rows whose gap costs
+ * less than a request (`mergeGapBytes`). A stretch's kept rows are moved to
+ * the front of what it read, in place (a read's value is the caller's,
+ * `store.js`), and handed out as `{values, runs}`: value rows `[0, k)` are
+ * positions `[from, from + k)` of `rows`. So it holds what a read of every
+ * row holds, the wave handed out and the next, and nothing a row of its own:
+ * no runs of the rows, no copy of them.
+ *
+ * @param {import('../../formats/store.js').StoreNode & {read: Function, shape: number[], chunks?: number[], partialChunks?: boolean}} array
+ * @param {ArrayLike<number>} rows - Ascending distinct stored rows
+ * @param {{columns?: [number, number]|null, mergeGapBytes: () => number, signal?: AbortSignal|null, activity?: Object|null}} options
+ * @returns {AsyncGenerator<{values: any, runs: SlabRuns}>}
+ */
+export async function* readKeptRows(array, rows, { columns = null, mergeGapBytes, ...readOptions }) {
+  const n = rows.length;
+  if (n === 0) return;
+  let stored = 1;
+  for (const extent of array.shape.slice(1)) stored *= extent;
+  const width = columns === null ? stored : columns[1] - columns[0];
+  const step = slabRows(array, width);
+  const joins = keptRowJoins(keptRowsJoin(array, mergeGapBytes), step);
+  const expects = Boolean(readOptions.activity) && typeof array.storedBytes === 'function';
+  /** The wave from position `from` (`keptWave`), each of its stretches asked for. */
+  const ask = from => {
+    if (from >= n) return null;
+    const { stretches, next } = keptWave(rows, from, joins, step);
+    return {
+      stretches: stretches.map(stretch => {
+        const selection = columns === null ? [[stretch.start, stretch.end]] : [[stretch.start, stretch.end], columns];
+        // Each stretch's stored size, as it is asked for, says how much is left.
+        if (expects) array.storedBytes(selection, readOptions).then(bytes => readOptions.activity.expect(bytes), () => {});
+        const promise = array.read(selection, readOptions);
+        promise.catch(() => {});
+        return { ...stretch, promise };
+      }),
+      next,
+    };
+  };
+  let wave = ask(0);
+  while (wave !== null) {
+    const current = wave;
+    wave = ask(current.next);
+    for (const { from, to, start, end, promise } of current.stretches) {
+      const values = await promise;
+      if (values === null || values === undefined || values.length !== (end - start) * width) {
+        throw new Error(`${array.path}: rows ${start} to ${end} did not read as ${formatCountOf(end - start, 'row')}`);
+      }
+      const kept = to - from;
+      // Each kept row to its place among the kept, in order: a row never moves past one not yet moved.
+      if (kept < end - start) {
+        for (let k = from; k < to; k++) {
+          const source = (rows[k] - start) * width;
+          const target = (k - from) * width;
+          if (source !== target) for (let j = 0; j < width; j++) values[target + j] = values[source + j];
+        }
+      }
+      const used = kept === end - start ? values : ArrayBuffer.isView(values) ? values.subarray(0, kept * width) : values.slice(0, kept * width);
+      yield { values: used, runs: { count: 1, starts: [from], offsets: [0, kept] } };
+    }
+  }
 }
 
 /** How many value rows a slab's `runs` (`readRowsInStoreOrder`) hold. */

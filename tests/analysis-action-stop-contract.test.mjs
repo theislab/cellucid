@@ -16,15 +16,15 @@
  *   cancelled, an update in its delay dropped) and the wait throws why once
  *   that work has ended, so nothing it set off lands after the rollback;
  * - `runNow({signal})`: stopped before its job exists, nothing runs;
- * - every settle wait of `analysis/actions.js` passes the action's signal
- *   (checked on the source: an action added later keeps the rule).
+ * - every analysis action, stopped while it waits, ends at once: each is
+ *   called on an analysis that holds every wait open until its signal stops
+ *   it (an action added later has no call here and fails until it has).
  *
  * No timers but the analysis's own zero-delay update: work is held open by
  * promises the test releases.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
 import { deferred, makePage } from './history-fake-page.mjs';
 import { analysisActions } from '../assets/js/app/actions/definitions/analysis.js';
@@ -252,15 +252,96 @@ test('an unstopped settle waits for the work and resolves; a settle with nothing
   assert.deepEqual(await outcomeOf(analysisOn(BaseAnalysisUI.prototype).whenSettled()), { value: undefined });
 });
 
-test('every settle wait of the analysis actions is given the action\'s signal', () => {
-  const source = readFileSync(new URL('../assets/js/app/analysis/actions.js', import.meta.url), 'utf8');
-  const waits = [...source.matchAll(/\b(whenSettled|whenWindowSettled)\(([^)]*)\)/g)];
-  assert.ok(waits.length >= 7, 'the settle waits are found');
-  for (const [call, , args] of waits) {
-    assert.match(args, /\{ signal \}$/, `${call} passes the action's signal`);
+/**
+ * An analysis that holds every wait an action may start on it (`whenSettled`,
+ * `runNow`) open until that wait's signal stops it: a wait given no signal
+ * ends only when the test lets it go (`held`, once the test has failed). `onWait`
+ * hears each wait, and whether it was given a signal.
+ */
+function waitingAnalysis(modeId, onWait, held) {
+  const until = (name, signal) => {
+    onWait({ name, signal: signal !== undefined });
+    if (signal === undefined) return new Promise(resolve => held.push(resolve));
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  };
+  return {
+    modeId,
+    isShown: () => true,
+    isRunning: () => false,
+    describeResult: () => ({ total: 0, columns: [], rows: [] }),
+    getLastResult: () => null,
+    getSelectedPages: () => [],
+    getOptions: () => ({}),
+    setOptions() {},
+    onPageSelectionChange() {},
+    setFields: () => true,
+    setPlot: () => true,
+    prepareView: () => () => true,
+    cancelRun: () => false,
+    whenSettled: ({ signal } = {}) => until('whenSettled', signal),
+    runNow: ({ signal } = {}) => until('runNow', signal),
+  };
+}
+
+/** One call of each analysis action, its parameters as an agent gives them. */
+const CALLS = Object.freeze({
+  'analysis.open': [{ analysis: 'markers' }, { analysis: 'markers', window: true }],
+  'analysis.close': [{}],
+  'analysis.pages.set': [{ analysis: 'markers', pages: ['Page 1'] }],
+  'analysis.quick.set': [{ categorical: [] }],
+  'analysis.detailed.set': [{ plot: 'bar' }],
+  'analysis.view.set': [{ analysis: 'markers', view: { heatmap: { colorscale: 'Viridis' } } }],
+  'analysis.run': [{ analysis: 'markers' }],
+  'analysis.cancel': [{ analysis: 'markers' }],
+  'analysis.window.copy': [{ window: 1 }],
+  'analysis.window.close': [{ window: 1 }],
+  'analysis.window.place': [{ window: 1, left: 10, top: 10, width: 400, height: 300 }],
+  'analysis.size.set': [{ analysis: 'markers', expanded: { width: 900, height: 600, optionsWidth: 260, footerHeight: 180, statsWidth: 320 } }],
+  'analysis.window.collapse': [{ window: 1, collapsed: true }],
+  'analysis.list': [{}],
+  'analysis.result': [{ analysis: 'markers' }],
+  'analysis.export': [{ analysis: 'markers' }],
+  ...Object.fromEntries(['markers', 'differential', 'dotplot', 'signature', 'composition', 'correlation'].flatMap(name => [
+    [`analysis.${name}.set`, [{ options: {} }]],
+    [`analysis.${name}.get`, [{}]],
+  ])),
+});
+
+test('every analysis action stopped while it waits on the work it set off ends at once', async t => {
+  const held = [];
+  t.after(() => { for (const release of held) release(); });
+  assert.deepEqual(Object.keys(CALLS).sort(), analysisActions.map(definition => definition.type).sort(), 'each action has a call here');
+  let waited = 0;
+  for (const [type, calls] of Object.entries(CALLS)) {
+    for (const params of calls) {
+      let heard;
+      const waiting = new Promise(resolve => { heard = resolve; });
+      const panel = waitingAnalysis('genesPanel', heard, held);
+      const windowed = waitingAnalysis('genesPanel', heard, held);
+      const windows = () => {
+        const entry = { id: 'w1', number: 1, modeId: windowed.modeId, ui: windowed, details: { open: true }, title: 'Marker genes' };
+        return {
+          listWindows: () => [entry],
+          windowNumberOf: () => 1,
+          copyFromEmbedded: async () => 'w1',
+          copyFromWindow: async () => 'w1',
+          closeWindow: async () => {},
+          whenWindowSettled: (id, { signal } = {}) => windowed.whenSettled({ signal }),
+        };
+      };
+      const { dispatcher } = await analysisPage({ panel: () => panel, windows });
+      const acting = outcomeOf(dispatcher.dispatch(type, params, AGENT));
+      // It ends by itself, or it waits on the analysis.
+      const wait = await Promise.race([acting.then(() => null), waiting]);
+      if (wait !== null) {
+        waited++;
+        assert.equal(wait.signal, true, `${type} ${JSON.stringify(params)}: its ${wait.name} is given the action's signal`);
+        const reason = STOP();
+        assert.equal(dispatcher.stop({ turn: AGENT.turn }, reason), 1);
+        assert.equal((await acting).error, reason, `${type} ends as the stop says`);
+      }
+      await dispatcher.idle();
+    }
   }
-  // Each handler that waits takes its signal.
-  for (const match of source.matchAll(/actions\.provide\(([^,]+), async \(([^)]*)\)([^]*?)\n {4}\}\),/g)) {
-    if (/whenSettled|whenWindowSettled|runNow/.test(match[3])) assert.match(match[0], /\{ signal \}\) =>/, `${match[1]} takes its signal`);
-  }
+  assert.ok(waited >= 13, `the actions that wait were reached (${waited})`);
 });
