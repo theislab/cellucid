@@ -2483,7 +2483,7 @@
           ]
         },
         "label": {
-          "description": "What it did, in a sentence.",
+          "description": "What it did, in a few words: its history row (the catalog's describe).",
           "minLength": 1,
           "type": "string"
         },
@@ -2553,6 +2553,11 @@
           ],
           "description": "The recorded step it replays."
         },
+        "sentence": {
+          "description": "An action's: what it did, as the methods text says it: what was done, on which cells and fields, with which inputs and results (the catalog's sentence), then the views it changed (\"in View 2\") and the action that required it (\", for Compute Leiden\"). Left out of the root, an outside change and a squashed step.",
+          "minLength": 1,
+          "type": "string"
+        },
         "squashed": {
           "anyOf": [
             {
@@ -2619,6 +2624,14 @@
             "integer",
             "null"
           ]
+        },
+        "views": {
+          "description": "An action's: the views it changed, as the Compare views list numbered them then (\"View 2\"), when several were open and it changed some of them, not all, and its label names none; empty otherwise. Its row shows them beside its label; its sentence names them with their labels. Left out of the root, an outside change and a squashed step.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2656,7 +2669,7 @@
         "kind is root exactly for the root, s0: no parent, no action (type, params, v, code null; touches, before, reads empty; merged 1; ms null; status applied; no group).",
         "Every other step's id is greater than its parent's.",
         "An action names its type, its parameters and their version (v); an outside change its type (history.outside-change) and parameters; a squashed step none of them (type, params, v, code, coalesceKey, replayOf null) and says what it stands for (squashed).",
-        "squashed is set exactly for kind squashed; v only for kind action.",
+        "squashed is set exactly for kind squashed; v only for kind action; sentence and views are there exactly for kind action.",
         "touches are distinct, in domain order, and before and after hold exactly those domains.",
         "unapplicable steps say why (reason).",
         "until is not before at.",
@@ -3040,7 +3053,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The records of a Cellucid history (app/history/model.js): what a session file and a saved state hold, and what Python and R read.",
   "title": "Cellucid history model",
-  "version": 4,
+  "version": 5,
   "x-categoryLabels": {
     "examples": [
       [
@@ -3180,6 +3193,65 @@
     "analysis",
     "layout"
   ],
+  "x-highlightColumns": {
+    "examples": [
+      [
+        [
+          "QC",
+          "page_1",
+          "Doublets",
+          "highlight_1"
+        ],
+        "cellucid_highlight__QC__Doublets"
+      ],
+      [
+        [
+          "Types",
+          "page_2",
+          "cell_type: T cell",
+          "highlight_2"
+        ],
+        "cellucid_highlight__Types__cell_type_T_cell"
+      ],
+      [
+        [
+          "  Late  stage ",
+          "page_3",
+          "--B/plasma--",
+          "highlight_3"
+        ],
+        "cellucid_highlight__Late_stage__B_plasma"
+      ],
+      [
+        [
+          "Café",
+          "page_4",
+          "Ünïcode → ok",
+          "highlight_4"
+        ],
+        "cellucid_highlight__Caf__n_code_ok"
+      ],
+      [
+        [
+          "—",
+          "page_5",
+          "***",
+          "highlight_5"
+        ],
+        "cellucid_highlight__page_5__highlight_5"
+      ],
+      [
+        [
+          "",
+          "page_6",
+          "",
+          "highlight_6"
+        ],
+        "cellucid_highlight__page_6__highlight_6"
+      ]
+    ],
+    "rule": "A highlight group is the obs column cellucid_highlight__<page>__<group>: <page> is its page's name and <group> its label, each written with every run of characters other than ASCII letters and digits as one underscore and none at either end; a part left empty is the page's id, or the group's. A name an earlier group of the same write took is <name>_2, <name>_3 and on, the first not taken, in the order the groups are written (page by page, each page's groups in its order)."
+  },
   "x-ids": {
     "branch": "^b(0|[1-9][0-9]*)$",
     "group": "^g(0|[1-9][0-9]*)$",
@@ -3210,6 +3282,18 @@
     "turn.undo",
     "journal.undo",
     "load"
+  ],
+  "x-methodDomains": [
+    "computed",
+    "mapping",
+    "expression",
+    "field-overlays",
+    "gene-sets",
+    "active-field",
+    "filters",
+    "visibility",
+    "highlights",
+    "analysis"
   ],
   "x-names": {
     "key": "The stored form lower-cased with the Unicode default full case mapping (JavaScript toLowerCase, Python str.lower), then NFC.",

@@ -131,6 +131,7 @@ export const compositionOptions = defineOptions({
       key: 'onlyTypes',
       kind: 'groups',
       label: 'Only these cell types',
+      stepLabel: 'Only types',
       tip: 'composition-only-types',
       group: 'cells',
       default: { mode: 'all' }
@@ -144,9 +145,9 @@ export const compositionOptions = defineOptions({
       means: 'logit: Welch\'s t or ANOVA of logit proportions across samples (propeller without moderation); rank: Wilcoxon or Kruskal–Wallis; clr: centered log-ratios',
       default: 'logit',
       choices: [
-        { value: 'logit', label: 'Logit proportions (propeller)' },
-        { value: 'rank', label: 'Ranks of proportions' },
-        { value: 'clr', label: 'Centered log-ratio' }
+        { value: 'logit', label: 'Logit proportions (propeller)', stepLabel: 'Propeller' },
+        { value: 'rank', label: 'Ranks of proportions', stepLabel: 'Ranks' },
+        { value: 'clr', label: 'Centered log-ratio', stepLabel: 'CLR' }
       ],
       when: record => record.samples !== '' && record.condition !== ''
     },
@@ -156,6 +157,7 @@ export const compositionOptions = defineOptions({
       key: 'paired',
       kind: 'boolean',
       label: 'Pair samples across conditions',
+      stepLabel: 'Paired',
       tip: 'composition-paired',
       group: 'test',
       means: 'true (two conditions, at least 3 samples in both): a sample with cells in both is a pair, others left out; each cell type tested over the pairs holding its cells, not tested in fewer than 3 (test: too few pairs); logit and clr: paired t-test (scipy ttest_rel), rank: Wilcoxon signed-rank. The result\'s about says how many samples are in both',
@@ -166,6 +168,7 @@ export const compositionOptions = defineOptions({
       key: 'correction',
       kind: 'segmented',
       label: 'Multiple testing',
+      stepLabel: 'Adjust',
       tip: 'composition-correction',
       group: 'test',
       default: 'bh',
@@ -192,13 +195,14 @@ export const compositionOptions = defineOptions({
       key: 'order',
       kind: 'select',
       label: 'Cell type order',
+      stepLabel: 'Order',
       tip: 'composition-display',
       group: 'display',
       default: 'field',
       choices: [
         { value: 'field', label: 'As in the field' },
-        { value: 'abundance', label: 'Most abundant first' },
-        { value: 'change', label: 'Largest change first' }
+        { value: 'abundance', label: 'Most abundant first', stepLabel: 'Abundance' },
+        { value: 'change', label: 'Largest change first', stepLabel: 'Most changed' }
       ]
     },
     {

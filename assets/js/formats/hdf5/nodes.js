@@ -21,7 +21,7 @@
  * @module formats/hdf5/nodes
  */
 
-import { StoreNotLoadedError, compareNames, loadSpecsOf, normalizeSelection, pathParts } from '../store.js';
+import { StoreNotLoadedError, compareNames, loadSpecsOf, normalizeSelection, pathParts, readsAsTypedArray, rowRunsTotal } from '../store.js';
 import { storeDtype, requireDecodable, containsVariableLength } from './datatype.js';
 import { decodeElements, decodeField, heapAddresses, rowHeapNeeds } from './decode.js';
 import { IncompleteCollectionError, collectionLoads, withCollections } from './heaps.js';
@@ -449,10 +449,16 @@ class Hdf5Array extends Hdf5Node {
     this.chunks = layout.class === 'chunked' ? Object.freeze(layout.chunkDims.slice()) : null;
     // Unfiltered chunks are read by the runs a selection needs (`read-plan.js`, `chunkRun`).
     this.partialChunks = layout.class === 'chunked' && info.filters.length === 0;
-    // A column of elements in the global heap (strings) reads the rows it is
-    // asked for, and of the heap only their objects (`formats/store.js`,
-    // `readRows`).
-    if (info.type.class === 'variable-length' && this.shape.length === 1) this.readRows = (runs, options) => this.rowsOf(runs, options);
+    // Rows by runs (`formats/store.js`, `readRows`): a column of elements in
+    // the global heap (strings) reads the rows it is asked for, and of the
+    // heap only their objects; numbers in filtered chunks read each chunk
+    // they lie in once, copying their rows out as it is decoded (unfiltered
+    // chunks and contiguous data are read by the bytes a range needs, and
+    // need none).
+    this.heapRows = info.type.class === 'variable-length' && this.shape.length === 1;
+    if (this.heapRows) this.readRows = (runs, options) => this.rowsOf(runs, options);
+    else if (readsAsTypedArray(this.dtype) && this.dtype.arrayShape === undefined && this.shape.length > 0 &&
+      layout.class === 'chunked' && !this.partialChunks) this.readRows = (runs, options) => this.valueRowsOf(runs, options);
     this.hdf5 = Object.freeze({
       address: info.address,
       dataspace: space.kind,
@@ -509,7 +515,7 @@ class Hdf5Array extends Hdf5Node {
    * @param {{signal?: AbortSignal|null, activity?: Object|null}} [options]
    */
   async read(selection, options = {}) {
-    if (this.readRows !== undefined) {
+    if (this.heapRows) {
       const [[start, stop]] = normalizeSelection(this.shape, selection, this.path);
       return this.readRows({ count: 1, starts: [start], ends: [stop] }, options);
     }
@@ -548,17 +554,7 @@ class Hdf5Array extends Hdf5Node {
     requireDecodable(type, this.path);
     const file = this.tree.file;
     const signal = options.signal ?? null;
-    const n = this.shape[0];
-    let total = 0;
-    for (let r = 0; r < runs.count; r++) {
-      const start = runs.starts[r];
-      const end = runs.ends[r];
-      if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && end <= n) ||
-          (r > 0 && start < runs.starts[r - 1])) {
-        throw new RangeError(`${this.path}: rows ${start} to ${end} are not ascending rows of its ${n}.`);
-      }
-      total += end - start;
-    }
+    const total = rowRunsTotal(runs, this.shape[0], this.path);
     const out = new Array(total);
     if (total === 0) return out;
     const size = type.size;
@@ -651,6 +647,28 @@ class Hdf5Array extends Hdf5Node {
     }
     await Promise.all(parts);
     return out;
+  }
+
+  /**
+   * The rows `runs` names of an array of numbers in filtered chunks, one run
+   * after another (`formats/store.js`, `readRows`), of the columns
+   * `options.columns` (every one when null): each chunk they lie in fetched
+   * and decoded once, its rows copied out as it is decoded
+   * (`DatasetReader.readRows`), then their values decoded as `read()`'s are.
+   *
+   * @param {{count: number, starts: ArrayLike<number>, ends: ArrayLike<number>}} runs
+   * @param {{columns?: [number, number]|null, signal?: AbortSignal|null, activity?: Object|null}} [options]
+   * @returns {Promise<ArrayLike<number>>}
+   */
+  async valueRowsOf(runs, options = {}) {
+    requireDecodable(this.info.type, this.path);
+    const { columns = null } = options;
+    if (columns !== null && this.shape.length < 2) throw new RangeError(`${this.path} has one dimension; it has no columns to read.`);
+    const tail = normalizeSelection(this.shape, columns === null ? null : [null, columns], this.path).slice(1);
+    const total = rowRunsTotal(runs, this.shape[0], this.path);
+    const bytes = await this.reader.readRows(runs, total, tail, options);
+    const count = tail.reduce((product, [start, stop]) => product * (stop - start), total);
+    return decodeElements(this.tree.file, this.info.type, bytes, count, new Map());
   }
 
   /**

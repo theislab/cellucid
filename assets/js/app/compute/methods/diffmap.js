@@ -73,7 +73,8 @@ export const DIFFMAP = defineMethod({
     return notes;
   },
   diagnostics: [{ id: 'eigenvalues', title: 'Eigenvalues by component', plot: 'barplot', reads: { elements: ['evals'], summary: ['segments', 'gap'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `Diffusion map: ${params.n_comps}D`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.cells === 'number' ? ` on ${formatCountOf(outcome.cells, 'cell')}` : '';
     return `Computed a diffusion map of ${formatCountOf(params.n_comps, 'component')}${cellsWords(params.cells, quote)}${made}`;
   },

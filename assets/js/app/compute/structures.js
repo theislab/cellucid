@@ -345,7 +345,8 @@ export function namingElement(elements) {
  * in R objects and the calls that read it outside Cellucid (`r`,
  * `consumers`), whose words are `rHomes` and `consumers`, and scanpy's
  * records that name an obs column (`groupings`: what follows a column a
- * writer renames). Schema 4: a structure's form is its own (a slot takes
+ * writer renames, each kind with the title the renamed column's note names
+ * it by, `renamedColumnNote`). Schema 4: a structure's form is its own (a slot takes
  * several), `follows` is written, and `groupings` is the one rule of a
  * rename. A structure's `parts` are how a step of this app reads it, which
  * no writer needs: not written.

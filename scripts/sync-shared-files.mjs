@@ -6,8 +6,11 @@
  *
  * A home with a generator is made by it first (the generator's own `--check`
  * under `--check`). Then each copy is compared with its home, byte for byte,
- * and written when it differs. A sibling repository that is not there is
- * named and skipped; with `CELLUCID_REQUIRE_SIBLINGS=1` that is a failure.
+ * and written when it differs: the copies the packages hold of this
+ * repository's files (`SHARED_FILES`), and cellucid-r's copies of the files
+ * whose home is cellucid-python (`PACKAGE_SHARED_FILES`, each home as it
+ * stands there). A sibling repository that is not there is named and skipped;
+ * with `CELLUCID_REQUIRE_SIBLINGS=1` that is a failure.
  *
  * After writing, the packages make what they build from the copies:
  * `python scripts/generate_actions.py` and `python scripts/generate_history_model.py`
@@ -20,7 +23,12 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { ROOT, SHARED_FILES, copyPaths, siblingsRequired } from './shared-files.mjs';
+import {
+  PACKAGE_SHARED_FILES, ROOT, SHARED_FILES, copyPaths, homePath, siblingsRequired,
+} from './shared-files.mjs';
+
+/** Every shared file whose copies this script writes: this repository's, then those only the two packages share. */
+const EVERY_SHARED_FILE = Object.freeze([...SHARED_FILES, ...PACKAGE_SHARED_FILES]);
 
 /** Each generator once, in the order the list first names it. */
 function generators() {
@@ -36,8 +44,14 @@ function generators() {
  */
 export function syncCopies({ check = false, env = process.env } = {}) {
   const results = [];
-  for (const entry of SHARED_FILES) {
-    const home = readFileSync(path.join(ROOT, entry.home));
+  for (const entry of EVERY_SHARED_FILE) {
+    const at = homePath(entry, env);
+    if (at === null) {
+      // The home's repository is not there: none of its copies can be compared.
+      results.push({ home: entry.home, repository: entry.repository, env: entry.env, file: entry.home, state: 'absent' });
+      continue;
+    }
+    const home = readFileSync(at);
     for (const copy of copyPaths(entry, env)) {
       const result = { home: entry.home, repository: copy.repository, env: copy.env, file: copy.file };
       if (copy.path === null) {
@@ -80,7 +94,7 @@ function main() {
     if (siblingsRequired()) stale += 1;
   }
   const compared = results.filter(result => result.state !== 'absent').length;
-  console.log(`${compared} copies of ${SHARED_FILES.length} shared files ${check ? 'compared' : 'agree'}${stale > 0 ? `; ${stale} stale` : ''}`);
+  console.log(`${compared} copies of ${EVERY_SHARED_FILE.length} shared files ${check ? 'compared' : 'agree'}${stale > 0 ? `; ${stale} stale` : ''}`);
   if (stale > 0) {
     console.log('Run node scripts/sync-shared-files.mjs, then the packages\' own generators (see this script\'s header).');
     process.exitCode = 1;

@@ -39,7 +39,7 @@
  */
 
 import { idNumber } from '../../../history/model.js';
-import { METHOD_DOMAINS } from '../../../history/exports/step-text.js';
+import { METHOD_DOMAINS } from '../../../actions/domains.js';
 
 /**
  * Effects whose steps fold into runs: they present the analysis, they are

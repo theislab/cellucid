@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 
 import { REMOTE_POLICY, httpByteSource, statedLifetimeMs } from '../assets/js/formats/io/byte-source.js';
 import { LinkMeter } from '../assets/js/formats/io/link.js';
@@ -14,7 +15,8 @@ import {
 } from '../assets/js/data/sources/access.js';
 
 import { SignInSteps } from '../assets/js/data/sources/auth/sign-in.js';
-import { awaitPerson, claimWaitsOnPerson, createPersonWaitClaims } from '../assets/js/utils/person-wait.js';
+import { awaitPerson, claimDatasetReads, claimWaitsOnPerson, datasetReadClaims } from '../assets/js/utils/person-wait.js';
+import { defineAction } from '../assets/js/app/actions/catalog.js';
 import { analysisActions } from '../assets/js/app/actions/definitions/analysis.js';
 import { installAnalysisActions } from '../assets/js/app/analysis/actions.js';
 import { deferred, makePage } from './history-fake-page.mjs';
@@ -490,13 +492,15 @@ test('a sign-in a reader\'s read meets is the wait of the actions reading throug
       throw new Error('Signed out meanwhile.');
     },
   });
-  const waits = { reading: [], page: [] };
+  const waits = { reading: [], page: [], dispatch: [] };
   const waitOf = list => answer => {
     list.push(answer);
     return answer;
   };
   // Another action claims the page's waits meanwhile (an opening).
   undoLater(t, claimWaitsOnPerson(() => waitOf(waits.page)));
+  // A dispatch's own code runs meanwhile: an opening's reads are not its.
+  undoLater(t, claimDatasetReads(() => waitOf(waits.dispatch)));
   const signInOf = async (client, opening) => {
     await until(() => steps.list().length === 1, 'the sign-in step is asked');
     steps.run(steps.list()[0].id);
@@ -511,54 +515,133 @@ test('a sign-in a reader\'s read meets is the wait of the actions reading throug
   // A reader no action claims: its sign-in is the page's claim's, as any other question below an action.
   const unclaimed = new AnnDataReaderClient();
   await signInOf(unclaimed, unclaimed.open({ file: { url: DISPLAY, size: SIZE, name: 'a.h5ad', access } }));
-  assert.deepEqual([waits.reading.length, waits.page.length], [1, 1]);
+  assert.deepEqual([waits.reading.length, waits.page.length, waits.dispatch.length], [1, 1, 0]);
 });
 
-test('an analysis run waits on the person for a sign-in its reads meet: its dispatch\'s wait, which idle passes', async t => {
-  // The shown dataset's reader, as the run's claim reaches it (`AnnDataReaderClient.claimWaitsOnPerson`; what the
-  // reader passes on is the test above's): its reads' sign-in asks with its claims.
-  const reader = createPersonWaitClaims();
-  const signIn = deferred();
-  const asked = deferred();
-  const ui = {
-    isShown: () => true,
-    getOptions: () => ({}),
-    describeResult: () => ({ total: 3 }),
-    runNow: async () => {
-      const answer = awaitPerson(signIn.promise, { claims: reader.list() });
-      asked.resolve();
-      await answer;
+test('once the page\'s dataset is open, a sign-in its reads meet is the wait of the dispatch whose own code runs; a reference\'s is not', async t => {
+  const { createInProcessAnnDataReaderWorker } = await import('./helpers/anndata-reader-in-process.mjs');
+  const { AnnDataReaderClient, setAnnDataReaderWorkerFactory } = await import('../assets/js/data/anndata-reader-client.js');
+  const workers = [];
+  setAnnDataReaderWorkerFactory(() => {
+    const worker = createInProcessAnnDataReaderWorker();
+    workers.push(worker);
+    return worker;
+  });
+  undoLater(t, () => setAnnDataReaderWorkerFactory(createInProcessAnnDataReaderWorker));
+  const steps = new SignInSteps();
+  const access = registerSourceAccess({
+    provider: 'gdrive',
+    target: async ({ claims }) => {
+      await steps.request({ account: 'google', kind: 'expired', text: 'Google sign-in expired.', action: 'Sign in again', act: async () => 'token', claims });
+      return { url: 'https://dl.example.org/x' };
+    },
+  });
+  const waits = { page: [], dispatch: [] };
+  const waitOf = list => answer => {
+    list.push(answer);
+    return answer;
+  };
+  undoLater(t, claimWaitsOnPerson(() => waitOf(waits.page)));
+  const bytes = readFileSync(new URL('./fixtures/cellucid-ready/ready.h5ad', import.meta.url));
+  /** The worker of `client` asks for the access's target again (a read after a sign-out), as its reads do. */
+  const signInOf = async client => {
+    const worker = workers.at(-1);
+    worker.onmessage({ data: { event: 'source-access', request: 1e6, provider: 'gdrive', ref: access.ref, refresh: true } });
+    await until(() => steps.list().length === 1, 'the sign-in step is asked');
+    steps.run(steps.list()[0].id);
+    await until(() => steps.list().length === 0, 'the sign-in step is answered');
+  };
+  const shown = new AnnDataReaderClient();
+  undoLater(t, () => shown.close());
+  await shown.open({ file: new File([bytes], 'ready.h5ad') });
+  // No dispatch's own code runs: the page's.
+  await signInOf(shown);
+  assert.deepEqual([waits.page.length, waits.dispatch.length], [1, 0]);
+  const unclaim = claimDatasetReads(() => waitOf(waits.dispatch));
+  undoLater(t, unclaim);
+  await signInOf(shown);
+  assert.deepEqual([waits.page.length, waits.dispatch.length], [1, 1], 'the dispatch reading the page\'s dataset waits for it');
+  // A reference is read by the work holding it, which claims it itself (a computation's from its turn).
+  const reference = new AnnDataReaderClient();
+  undoLater(t, () => reference.close());
+  await reference.open({ file: new File([bytes], 'ready.h5ad') }, { reference: {} });
+  await signInOf(reference);
+  unclaim();
+  assert.deepEqual([waits.page.length, waits.dispatch.length], [2, 1]);
+});
+
+/** A read of the page's open dataset meeting a sign-in, asked with the claims its reader asks with (the test above's). */
+function readsOfShownDataset() {
+  const asked = [];
+  return {
+    asked,
+    read() {
+      const signIn = deferred();
+      const answer = awaitPerson(signIn.promise, { claims: datasetReadClaims() });
+      asked.push(signIn);
+      return answer;
     },
   };
+}
+
+test('every action\'s own code claims the sign-ins its reads of the page\'s dataset meet, a run\'s long work never', async t => {
   const page = [];
   undoLater(t, claimWaitsOnPerson(() => answer => {
     page.push(answer);
     return answer;
   }));
-  const { dispatcher } = await makePage({
-    extra: analysisActions,
-    provide: actions => installAnalysisActions({
-      actions,
-      comparisonModule: {
-        dataLayer: { getPages: () => [], getAvailableVariables: () => [] },
-        getPanelUI: () => ui, getOpenMode: () => 'genesPanel', openMode() {}, closeOpenMode() {}, listPanelUIs: () => [],
-        getAnalysisWindowManager: () => ({ listWindows: () => [] }), locateUI: () => null,
-        setChangeRecorder() {}, setRunRequester() {}, setComputedResults() {}, setOpenDatasetDescriber() {},
-      },
-      dockable: { place() {} },
-      section: null,
-      describeOpenDataset: () => null,
-      getAdapter: () => ({ claimWaitsOnPerson: claim => reader.claim(claim) }),
-    }),
+  const shown = readsOfShownDataset();
+  const NONE = { type: 'object', additionalProperties: false, properties: {} };
+  const action = (type, effect, more = {}) => defineAction({
+    type, title: type, summary: `${type}.`, group: 'T', params: NONE, touches: effect === 'outside' ? [] : ['analysis'], reads: [], effect,
+    describe: () => type, code: () => `${type}()`, ...more,
   });
-  const running = dispatcher.dispatch('analysis.run', { analysis: 'markers' }, { origin: 'agent', agent: 'Claude', turn: 'turn-1' });
-  await asked.promise;
-  assert.equal(page.length, 0, 'not the wait of the action claiming the page');
-  // Waiting on the person, the run holds no work: idle passes it.
-  await dispatcher.idle();
-  signIn.resolve('token');
-  assert.equal((await running).outcome.rows, 3);
-  assert.equal(reader.list().length, 0, 'its claim ends with the run');
+  const ui = {
+    isShown: () => true,
+    getOptions: () => ({}),
+    describeResult: () => ({ total: 3 }),
+    runNow: () => shown.read(),
+  };
+  const { dispatcher } = await makePage({
+    extra: [...analysisActions, action('w.save', 'outside'), action('w.change', 'state'), action('w.prepared', 'state', { prepares: true, reads: ['filters'] })],
+    provide: actions => {
+      installAnalysisActions({
+        actions,
+        comparisonModule: {
+          dataLayer: { getPages: () => [], getAvailableVariables: () => [] },
+          getPanelUI: () => ui, getOpenMode: () => 'genesPanel', openMode() {}, closeOpenMode() {}, listPanelUIs: () => [],
+          getAnalysisWindowManager: () => ({ listWindows: () => [] }), locateUI: () => null,
+          setChangeRecorder() {}, setRunRequester() {}, setComputedResults() {}, setOpenDatasetDescriber() {},
+        },
+        dockable: { place() {} },
+        section: null,
+        describeOpenDataset: () => null,
+      });
+      // A save's copy and a cell export read in an action that records no step; a change reads in its handler.
+      actions.provide('w.save', () => shown.read());
+      actions.provide('w.change', () => shown.read());
+      // A computation plans, then reads in its long work, which holds no state.
+      actions.provide('w.prepared', () => null, { plan: () => ({}), prepare: () => shown.read() });
+    },
+  });
+  const meta = { origin: 'agent', agent: 'Claude', turn: 'turn-1' };
+  for (const [type, params] of [['analysis.run', { analysis: 'markers' }], ['w.save', {}], ['w.change', {}]]) {
+    const before = shown.asked.length;
+    const running = dispatcher.dispatch(type, params, meta);
+    await until(() => shown.asked.length === before + 1, `${type} reads`);
+    assert.equal(page.length, 0, `${type}: not the wait of the action claiming the page`);
+    // Waiting on the person, the action holds no work: idle passes it.
+    await dispatcher.idle();
+    shown.asked.at(-1).resolve('token');
+    await running;
+    assert.equal(datasetReadClaims().length, 0, `${type}: its claim ends with its code`);
+  }
+  // The long work's reads are not the dispatch's own code's: it claims them from its turn itself (`compute/run.js`).
+  const preparing = dispatcher.dispatch('w.prepared', {}, meta);
+  await until(() => shown.asked.length === 4, 'the long work reads');
+  assert.equal(page.length, 1);
+  shown.asked.at(-1).resolve('token');
+  await preparing;
 });
 
 test('a preflighted target with a lane: each request in flight its own stable URL under the HTTP cache, a lane freed when its request ends', async () => {

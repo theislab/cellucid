@@ -409,12 +409,14 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
     expect(productErrors.slice(errorsBefore)).toEqual([]);
   });
 
-  await test.step('a published sample view holding settings this version cannot use applies: they are said, never failing the view', async () => {
-    // A Figure export record of another version is refused whole and a
-    // choice the control does not offer is refused alone; the rest of the
-    // view still applies.
+  await test.step('a stale published sample view applies what fits and says what it skipped, never failing the view', async () => {
+    // A Figure export record of another version is skipped whole, a choice
+    // the control does not offer and a control this version does not have
+    // are skipped alone, and a control the view lacks (added since) keeps the
+    // page's value without a word; the rest of the view still applies.
     const errorsBefore = productErrors.length;
-    let rewroteSelect = false;
+    let rewroteSelect = null;
+    let lacked = null;
     const stateBytes = await rewriteSession(
       saved,
       {
@@ -423,12 +425,16 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
           // And a choice this version's control does not offer (not the
           // background, which a starting view leaves as shown).
           const applied = Object.entries(value.controls).filter(([id]) => id !== 'background-select');
-          rewroteSelect = applied.some(([, control]) => breakFirstSelect(control));
+          rewroteSelect = applied.find(([, control]) => breakFirstSelect(control))?.[0] ?? null;
+          lacked = applied.find(([id, control]) => id !== rewroteSelect && control.type === 'checkbox')?.[0] ?? null;
+          delete value.controls[lacked];
+          value.controls['control-of-a-later-version'] = { type: 'checkbox', checked: true };
         },
       },
       { startingView: true },
     );
-    expect(rewroteSelect, 'the saved session must contain a select').toBe(true);
+    expect(rewroteSelect, 'the saved session must contain a select').not.toBeNull();
+    expect(lacked, 'the saved session must contain a switch').not.toBeNull();
     await publish(stateBytes);
     await reopen();
     await expect(page.locator('html')).toHaveAttribute('data-startup-phase', 'ready');
@@ -436,12 +442,18 @@ test('a published sample view: applied, refused, of an earlier version, of anoth
       () => readLiveOrbit(page),
       { message: 'the sample view moves the camera to its saved pose' },
     ).toEqual(savedOrbit);
-    await expectAnnounced(
-      page,
-      ({ message }) => message === '2 saved settings could not be used and stay as shown',
-      1,
-      'the two settings it could not use are said once',
-    );
+    const skippedNotice = ({ message }) => /^3 saved settings could not be used/.test(message);
+    await expectAnnounced(page, skippedNotice, 1, 'the three settings it skipped are said once, in one line');
+    // Each skipped setting is named under Details, one a line, as a person
+    // opens them; the one the view lacks is not among them.
+    const card = page.locator('.notification').filter({ hasText: /3 saved settings could not be used/ });
+    await card.locator('.notification-details > summary').click();
+    const details = await card.locator('.notification-details-text').evaluate(element => element.textContent);
+    const named = details.split('\n').map(line => line.slice(0, line.indexOf(':')));
+    expect(named).toHaveLength(3);
+    expect(named).toContain('control-of-a-later-version');
+    expect(named).toContain('Figure export settings');
+    expect(named.every(name => name.length > 0 && !name.includes(lacked)), `${rewroteSelect} is the third, named`).toBe(true);
     const published = await publishedNotifications(page);
     expect(published.filter(sampleViewUnavailable)).toEqual([]);
     expect(published.filter(loadingFailed)).toEqual([]);

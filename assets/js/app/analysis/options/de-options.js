@@ -85,7 +85,7 @@ export const DE_OPTIONS = defineOptions({
       means: `${CELL_SCOPE_MEANS}, or category (the cells of Within categories of Within field)`,
       default: 'all',
       defaultText: 'All cells',
-      choices: context => [...cellScopeChoices(context), { value: 'category', label: 'Categories of a field' }],
+      choices: context => [...cellScopeChoices(context), { value: 'category', label: 'Categories of a field', stepLabel: 'Categories' }],
     },
     {
       key: 'withinField', kind: 'select', names: 'obs', label: 'Within field', tip: 'analysis-groups-and-cells', group: 'cells',
@@ -95,12 +95,12 @@ export const DE_OPTIONS = defineOptions({
       choices: fieldChoices,
     },
     {
-      key: 'withinCategories', kind: 'groups', label: 'Within categories', tip: 'analysis-groups-and-cells', group: 'cells',
+      key: 'withinCategories', kind: 'groups', label: 'Within categories', stepLabel: 'Within', tip: 'analysis-groups-and-cells', group: 'cells',
       default: { mode: 'all' },
       when: record => record.within === 'category',
     },
     {
-      key: 'minCells', kind: 'number', label: 'Min cells per group', tip: 'analysis-small-groups', group: 'cells',
+      key: 'minCells', kind: 'number', label: 'Min cells per group', stepLabel: 'Min cells', tip: 'analysis-small-groups', group: 'cells',
       default: 10, min: 2, integer: true,
     },
     {
@@ -116,7 +116,7 @@ export const DE_OPTIONS = defineOptions({
     {
       // A sample with fewer of a group's cells is left out of that side: its
       // mean is mostly noise, and every sample weighs the same.
-      key: 'minCellsPerSample', kind: 'number', label: 'Min cells per sample', tip: 'analysis-replicates', group: 'test',
+      key: 'minCellsPerSample', kind: 'number', label: 'Min cells per sample', stepLabel: 'Min cells/sample', tip: 'analysis-replicates', group: 'test',
       default: 10, min: 1, integer: true,
       when: record => record.replicates !== '',
     },
@@ -124,7 +124,7 @@ export const DE_OPTIONS = defineOptions({
       // The same donors in both groups (two organs of one fetus): the donor
       // blocked in the linear model, its own level taken out
       // (`stats/pseudobulk.js`).
-      key: 'paired', kind: 'boolean', label: 'Pair samples across groups', tip: 'analysis-paired', group: 'test',
+      key: 'paired', kind: 'boolean', label: 'Pair samples across groups', stepLabel: 'Paired', tip: 'analysis-paired', group: 'test',
       means: 'true: the sample (donor) is a blocking factor, limma ~ donor + group over the samples with cells in both groups, samples in one group only left out; the result\'s about says how many samples are in both',
       default: false,
       when: record => record.replicates !== '',
@@ -137,7 +137,7 @@ export const DE_OPTIONS = defineOptions({
         : entry
     )),
     {
-      key: 'maxAdjP', kind: 'number', label: 'Max adjusted p', tip: 'analysis-filters', group: 'filters',
+      key: 'maxAdjP', kind: 'number', label: 'Max adjusted p', stepLabel: 'Max adj. p', tip: 'analysis-filters', group: 'filters',
       default: 0.05, min: 0, max: 1,
     },
     {
@@ -145,12 +145,12 @@ export const DE_OPTIONS = defineOptions({
       default: 1, min: 0,
     },
     {
-      key: 'minPct', kind: 'number', label: 'Min % expressing in either group', tip: 'analysis-filters', group: 'filters',
+      key: 'minPct', kind: 'number', label: 'Min % expressing in either group', stepLabel: 'Min %', tip: 'analysis-filters', group: 'filters',
       default: 0, min: 0, max: 100,
     },
     ...geneFilterOptions('filters'),
     {
-      key: 'labels', kind: 'number', label: 'Labeled genes', tip: 'analysis-filters', group: 'labels',
+      key: 'labels', kind: 'number', label: 'Labeled genes', stepLabel: 'Labels', tip: 'analysis-filters', group: 'labels',
       default: 15, min: 0, integer: true,
     },
   ],

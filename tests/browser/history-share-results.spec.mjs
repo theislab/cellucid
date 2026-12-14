@@ -161,7 +161,7 @@ test('a result left out of a shared file is computed again on open, as one step,
   // Every shared step holds the result as left out; the step after the shared head runs it again here.
   const shared = opened.steps.slice(0, -1);
   expect(shared.find(step => step.type === 'analysis.run').result).toEqual({ leftOut: true, kind: 'markers', provenance: true });
-  expect(opened.steps.at(-1)).toMatchObject({ type: 'analysis.run', origin: 'session', label: 'Ran Marker genes', result: { payload: true } });
+  expect(opened.steps.at(-1)).toMatchObject({ type: 'analysis.run', origin: 'session', label: 'Ran Markers', result: { payload: true } });
   expect(opened.head).toBe(opened.steps.at(-1).id);
   expect(opened.steps.filter(step => step.kind === 'outside')).toEqual([]);
   expect(await markers(page)).toMatchObject({ has_result: true, stale: false });

@@ -30,7 +30,7 @@ import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { createByteReader } from '../assets/js/formats/io/byte-reader.js';
 import { usePriorsOf } from '../assets/js/formats/io/decoder-choice.js';
 import { openHdf5, Hdf5FormatError, Hdf5UnsupportedError } from '../assets/js/formats/hdf5/index.js';
-import { compareNames } from '../assets/js/formats/store.js';
+import { compareNames, readsAsTypedArray } from '../assets/js/formats/store.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CORPUS = path.join(here, 'fixtures', 'hdf5');
@@ -306,6 +306,38 @@ async function compareArray(context, ours, theirs) {
     if (reference === undefined) continue;
     const part = await ours.read(selection);
     assertSameValues(oursComparable(part, ours.dtype), reference, `${where} selection ${JSON.stringify(selection)}`);
+    context.counts.selections++;
+  }
+
+  // Numbers in filtered chunks read rows by runs (`formats/store.js`, `readRows`): the runs' rows, of the columns
+  // asked for, one run after another, as the whole value holds them.
+  assert.equal(typeof ours.readRows === 'function', (ours.hdf5.datatypeClass === 'variable-length' && ours.shape.length === 1) ||
+    (readsAsTypedArray(ours.dtype) && perElement === 0 && ours.shape.length > 0 && ours.chunks !== null && !ours.partialChunks), `${where} rows by runs`);
+  if (typeof ours.readRows === 'function' && readsAsTypedArray(ours.dtype)) {
+    const random = generator(`${ours.path} rows`);
+    const n = ours.shape[0];
+    const starts = [];
+    const ends = [];
+    // Ascending runs, some apart, some touching (one ending where the next starts), an empty one among them.
+    for (let at = 0; at < n && starts.length < 8;) {
+      const start = at + Math.floor(random() * Math.min(n - at, 1 + n / 4));
+      const end = Math.min(n, start + Math.floor(random() * (1 + n / 6)));
+      starts.push(start);
+      ends.push(end);
+      at = end + (random() < 0.3 ? 0 : 1);
+    }
+    const rowElements = ours.shape.slice(2).reduce((a, b) => a * b, 1);
+    const width = ours.shape.length > 1 ? ours.shape[1] : 1;
+    const from = Math.floor(random() * width);
+    const columns = ours.shape.length > 1 && width > 0 ? [from, from + 1 + Math.floor(random() * (width - from))] : null;
+    const [c0, c1] = columns ?? [0, width];
+    const reference = [];
+    starts.forEach((start, r) => {
+      for (let row = start; row < ends[r]; row++) reference.push(...expected.slice((row * width + c0) * rowElements, (row * width + c1) * rowElements));
+    });
+    const rows = await ours.readRows({ count: starts.length, starts, ends }, { columns });
+    assert.equal(rows.constructor, value.constructor, `${where} rows by runs read as read() does`);
+    assertSameValues(oursComparable(rows, ours.dtype), reference, `${where} rows ${JSON.stringify([starts, ends])} columns ${columns}`);
     context.counts.selections++;
   }
 

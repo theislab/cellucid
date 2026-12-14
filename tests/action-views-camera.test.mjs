@@ -121,26 +121,27 @@ test('view.rename: one step on the views, its sentence names the view with the n
   assert.throws(() => catalog.check('view.rename', { view: 'Early', name: 'Late' }), /must be a view name such as "View 2"/);
   assert.equal(rename.describe({ view: 'View 2', name: 'Early' }, { view: 'View 2' }), 'Named View 2 "Early"');
   assert.equal(rename.describe({ view: 'View 2', name: 'Late' }, { view: 'View 2', was: 'Early' }), 'Named View 2 "Late"');
-  assert.equal(rename.describe({ view: 'View 2', name: null }, { view: 'View 2', was: 'Early' }), 'Took the name off View 2 "Early"');
+  assert.equal(rename.describe({ view: 'View 2', name: null }, { view: 'View 2', was: 'Early' }), 'Unnamed View 2');
   assert.equal(rename.code({ view: 'View 2', name: 'Early' }), 'rename_view("View 2", "Early")');
   assert.equal(rename.code({ view: 'View 2', name: null }), 'rename_view("View 2", None)');
   assert.equal(rename.describe({ view: 'View 2', name: 'Early' }, null, MARKED_QUOTE), `Named ${MARKED_QUOTE.bare('View 2')} ${MARKED_QUOTE('Early')}`);
 
   const keep = catalog.get('view.keep');
-  assert.equal(keep.describe({ name: 'Late' }, { view: 'View 3' }), 'Kept the view as View 3 "Late"');
+  assert.equal(keep.describe({ name: 'Late' }, { view: 'View 3' }), 'Kept View 3 "Late"');
   assert.equal(keep.code({ name: 'Late' }), 'keep_view(name="Late")');
   assert.equal(keep.code({ branch: 'Main', name: 'Late' }), 'keep_view(branch="Main", name="Late")');
   assert.equal(keep.code({}), 'keep_view()');
-  // Every action on a named view says its name beside its number.
+  // An action on a view names it by its number alone, one line of the history's narrowest row (its name is in the
+  // Compare views list); one that names or keeps a view says the name it gets.
   const camera = { navigationMode: 'orbit', ...createDefaultCameraPose() };
   camera.orbit = { ...camera.orbit, targetRadius: camera.orbit.radius };
   for (const [type, params, outcome, sentence] of [
-    ['view.focus', { view: 'View 2' }, { view: 'View 2', label: 'Early' }, 'Selected View 2 "Early"'],
-    ['view.remove', { view: 'View 2' }, { view: 'View 2', label: 'Early' }, 'Removed View 2 "Early"'],
-    ['view.embedding.cycle', { view: 'View 2', dimension: 2 }, { embedding: 't-SNE', label: 'Early' }, 'Showed t-SNE in View 2 "Early"'],
-    ['camera.set', { view: 'View 2', camera }, { view: 'View 2', label: 'Early' }, 'Moved the camera of View 2 "Early"'],
-    ['camera.reset', { view: 'View 2' }, { label: 'Early' }, 'Reset the camera of View 2 "Early"'],
-    ['camera.navigation.set', { view: 'View 2', mode: 'free' }, { label: 'Early' }, 'Navigated View 2 "Early" by free-fly'],
+    ['view.focus', { view: 'View 2' }, { view: 'View 2', label: 'Early' }, 'Selected View 2'],
+    ['view.remove', { view: 'View 2' }, { view: 'View 2', label: 'Early' }, 'Removed View 2'],
+    ['view.embedding.cycle', { view: 'View 2', dimension: 2 }, { embedding: 't-SNE', label: 'Early' }, 'Showed t-SNE'],
+    ['camera.set', { view: 'View 2', camera }, { view: 'View 2', label: 'Early' }, 'Moved the camera'],
+    ['camera.reset', { view: 'View 2' }, { label: 'Early' }, 'Reset the camera'],
+    ['camera.navigation.set', { view: 'View 2', mode: 'free' }, { label: 'Early' }, 'Navigation: free-fly'],
   ]) {
     assert.equal(catalog.check(type, params).describe(params, outcome), sentence, type);
   }
@@ -164,23 +165,23 @@ test('view and camera definitions: names in params, sentences a person reads, on
   assert.equal(catalog.check('camera.set', { view: 'View 2', camera }).type, 'camera.set');
 
   const cases = [
-    ['view.keep', {}, { view: 'View 2' }, 'Kept the view as View 2', 'keep_view()'],
+    ['view.keep', {}, { view: 'View 2' }, 'Kept View 2', 'keep_view()'],
     ['view.remove', { view: 'View 1' }, null, 'Removed View 1', 'remove_view("View 1")'],
-    ['view.clear', {}, { views: 2 }, 'Removed every kept view (2 views)', 'clear_views()'],
-    ['view.layout.set', { layout: 'single' }, null, 'Showed the selected view alone', 'set_view_layout("single")'],
+    ['view.clear', {}, { views: 2 }, 'Removed kept views', 'clear_views()'],
+    ['view.layout.set', { layout: 'single' }, null, 'Views: one at a time', 'set_view_layout("single")'],
     ['view.focus', { view: 'View 3' }, null, 'Selected View 3', 'select_view("View 3")'],
-    ['view.cameras.link', { linked: true }, null, 'Linked the cameras of views of one embedding', 'link_cameras(True)'],
+    ['view.cameras.link', { linked: true }, null, 'Cameras: linked', 'link_cameras(True)'],
     ['view.embedding.set', { view: 'View 1', embedding: { key: 'X_pca', columns: [0, 1] } }, null,
-      'Showed obsm["X_pca"] [0, 1] in View 1', 'show_embedding("View 1", "X_pca", [0, 1])'],
+      'Showed obsm["X_pca"] [0, 1]', 'show_embedding("View 1", "X_pca", [0, 1])'],
     // Shown, it is named as the picker names it, not by its key and columns.
     ['view.embedding.set', { view: 'View 2', embedding: { key: 'X_umap_2d', columns: [0, 1] } }, { view: 'View 2', embedding: 'UMAP · 2D' },
-      'Showed UMAP · 2D in View 2', 'show_embedding("View 2", "X_umap_2d", [0, 1])'],
-    ['view.embedding.cycle', { view: 'View 2', dimension: 2 }, { embedding: 't-SNE' }, 'Showed t-SNE in View 2', 'next_embedding("View 2", 2)'],
+      'Showed UMAP · 2D', 'show_embedding("View 2", "X_umap_2d", [0, 1])'],
+    ['view.embedding.cycle', { view: 'View 2', dimension: 2 }, { embedding: 't-SNE' }, 'Showed t-SNE', 'next_embedding("View 2", 2)'],
     ['cells.visibility.set', { cells: [3, 1], visible: false }, { cells: 2 }, 'Hid 2 cells', 'set_visibility(<2 cells>, visible=False)'],
-    ['camera.set', { view: 'View 2', camera }, null, 'Moved the camera of View 2', 'set_camera("View 2", <camera>)'],
-    ['camera.reset', { view: 'View 1' }, null, 'Reset the camera of View 1', 'reset_camera("View 1")'],
-    ['camera.navigation.set', { view: 'View 1', mode: 'free' }, null, 'Navigated View 1 by free-fly', 'set_navigation_mode("View 1", "free")'],
-    ['display.reset', {}, null, 'Reset the camera and display', 'reset_display()'],
+    ['camera.set', { view: 'View 2', camera }, null, 'Moved the camera', 'set_camera("View 2", <camera>)'],
+    ['camera.reset', { view: 'View 1' }, null, 'Reset the camera', 'reset_camera("View 1")'],
+    ['camera.navigation.set', { view: 'View 1', mode: 'free' }, null, 'Navigation: free-fly', 'set_navigation_mode("View 1", "free")'],
+    ['display.reset', {}, null, 'Reset the display', 'reset_display()'],
   ];
   for (const [type, params, outcome, sentence, code] of cases) {
     const definition = catalog.check(type, params);

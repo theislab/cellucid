@@ -43,7 +43,7 @@ const POINT_UNIFORMS = [
   'u_fogNear', 'u_fogScale', 'u_fogColor', 'u_lightDir', 'u_halfDir', 'u_invCenterShade',
 ];
 
-test('every point pass publishes the whole uniform set of its program before it draws', async t => {
+test('every point pass publishes each point uniform its program declares before it draws', async t => {
   for (const quality of ['full', 'light', 'sculpted', 'ultralight']) {
     const harness = await gridOfPanes(t, quality);
     const { context, viewer } = harness;
@@ -61,13 +61,19 @@ test('every point pass publishes the whole uniform set of its program before it 
         written.add(args[0].name);
       } else if ((name.startsWith('draw') || name.startsWith('multiDraw')) && program !== null
         && context.programSources(program).some(source => POINT_FRAGMENT_SHADERS.has(source))) {
-        passes.push(written);
+        passes.push({ program, written });
       }
     }
     assert.ok(passes.length >= 2, `${quality}: both panes draw points`);
     for (const pass of passes) {
-      const missing = POINT_UNIFORMS.filter(name => !pass.has(name));
-      assert.deepEqual(missing, [], `${quality}: every point uniform is published for its pass`);
+      // The context answers a location only for a uniform the program
+      // declares, so what is written is of the program; each of the point
+      // uniforms it declares is written (the camera's products and the
+      // sprite in every program, the fog and the light where it shades).
+      const declared = POINT_UNIFORMS.filter(name => context.programUniforms(pass.program).includes(name));
+      assert.ok(declared.includes('u_modelViewMatrix') && declared.includes('u_pointSizeMax'), `${quality}: the program declares the point uniforms`);
+      const missing = declared.filter(name => !pass.written.has(name));
+      assert.deepEqual(missing, [], `${quality}: every point uniform its program declares is published for its pass`);
     }
   }
 });

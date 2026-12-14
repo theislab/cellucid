@@ -152,7 +152,7 @@ function requireVector3(value, owner) {
  * quantiles are never written once published. A build whose caller names no
  * writes is never answered from the last.
  */
-export function captureSmokeInputs(positions, options, textureInfo, summary) {
+export function captureSmokeInputs(positions, options, summary) {
   const visibility = options.visibility ?? null;
   return {
     positions: referenceOf(positions),
@@ -165,7 +165,6 @@ export function captureSmokeInputs(positions, options, textureInfo, summary) {
     outlierThreshold: visibility?.outlierThreshold ?? null,
     layerColors: layerColorsKey(options),
     writes: writesOf(options),
-    textureInfo,
     summary,
   };
 }
@@ -786,13 +785,11 @@ export class SmokeRenderer {
     );
     // A rebuild asked for inputs identical to the volume shown (a filter that
     // moved no cell, a repeated publication) would write the same volume:
-    // it is answered without GPU work.
+    // it is answered without GPU work. Every change of the volume shown
+    // forgets what it was built from (`_builtInputs`), so what is kept is
+    // always the shown volume's.
     const built = this._builtInputs ?? null;
-    if (
-      built !== null
-      && built.textureInfo === this.textureInfo
-      && sameSmokeInputs(built, positions, options)
-    ) {
+    if (built !== null && sameSmokeInputs(built, positions, options)) {
       return built.summary;
     }
     this._builtInputs = null;
@@ -951,7 +948,7 @@ export class SmokeRenderer {
         `[SmokeRenderer] Created 3D density texture (${candidate.gridSize}³)`
       );
     }
-    this._builtInputs = captureSmokeInputs(positions, options, this.textureInfo, summary);
+    this._builtInputs = captureSmokeInputs(positions, options, summary);
     return summary;
   }
 

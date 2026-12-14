@@ -94,7 +94,8 @@ export const NEIGHBORS = defineMethod({
     summary.non_finite > 0 ? `${formatCountOf(summary.non_finite, 'cell')} with a latent value that is not finite ${summary.non_finite === 1 ? 'has' : 'have'} no neighbors.` : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `Neighbors: ${params.n_neighbors ?? USUAL_NEIGHBORS}`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const of = params.use_rep === null || params.use_rep === undefined ? '' : ` of ${quote.bare(params.use_rep)}`;
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}, recall ${formatSignificant(outcome.recall_mean)}` : '';
     return `Computed neighbors${of} (${formatCountOf(params.n_neighbors ?? USUAL_NEIGHBORS, 'neighbor')})${cellsWords(params.cells, quote)}${made}`;

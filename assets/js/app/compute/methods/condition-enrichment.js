@@ -28,7 +28,7 @@ const STEM = '_enrichment';
 /** An R string. */
 const rString = value => JSON.stringify(String(value));
 
-/** The condition compared, as words: "stim against ctrl (condition)"; categories of another count, as they are named. */
+/** The condition compared, in a step's sentence: "stim against ctrl (condition)"; categories of another count, as they are named. */
 const comparedWords = (condition, quote) => (condition.categories.length === 2
   ? `${quote.bare(String(condition.categories[1]))} against ${quote.bare(String(condition.categories[0]))} (${quote.bare(condition.field)})`
   : `${condition.categories.map(category => quote.bare(String(category))).join(', ')} (${quote.bare(condition.field)})`);
@@ -179,7 +179,8 @@ export const CONDITION_ENRICHMENT = defineMethod({
   diagnostics: [
     { id: 'neighborhoods', title: 'Neighborhoods by change, the significant apart', plot: 'histogram', reads: { elements: ['record'] }, when: testsSamples },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Condition enrichment',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const compared = params.condition === null || params.condition === undefined ? '' : ` of ${comparedWords(params.condition, quote)}`;
     const by = typeof params.sample_key === 'string' ? ` by ${quote.bare(params.sample_key)}` : params.sample_key === false ? ', no samples' : '';
     const made = typeof outcome?.nhoods === 'number'

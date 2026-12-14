@@ -81,7 +81,7 @@
  * @module app/history/model
  */
 
-import { DOMAIN_IDS } from '../actions/domains.js';
+import { DOMAIN_IDS, METHOD_DOMAINS } from '../actions/domains.js';
 import { ACTION_HOSTS, ACTION_ORIGINS } from '../actions/dispatcher.js';
 import { ACTION_READ_INPUTS } from '../actions/catalog.js';
 import { isPlainRecord } from '../../utils/exact-record.js';
@@ -89,9 +89,10 @@ import { formatCountOf } from '../../utils/format-units.js';
 import { plainSentence, quoteName } from '../actions/targets/names.js';
 import { lowerFirst } from '../../utils/text-case.js';
 import { ELEMENT_SLOT_NAMES } from '../../data/anndata/element-slots.js';
+import { HIGHLIGHT_PREFIX } from '../../data/anndata/reserved-names.js';
 
 /** The version of the description (`historyModelDocument`); bumped with any change to it. */
-const HISTORY_MODEL_VERSION = 4;
+const HISTORY_MODEL_VERSION = 5;
 
 /** Id forms. A tracker id is `t-` and a lower-case UUID (`createOpaqueId`). */
 export const HISTORY_ID_PATTERNS = Object.freeze({
@@ -338,6 +339,29 @@ export function nameProblem(kind, text) {
 }
 
 // ---------------------------------------------------------------------------
+// A step's sentence
+
+/** Words that name a view already ("Selected View 2", "the live view"): such a text is not told which views again. */
+export const NAMES_A_VIEW = /\bView \d+\b|\blive view\b/;
+
+/**
+ * A step's sentence (`Step.sentence`) from its action's (`sentence` in the
+ * catalog): followed by the views it changed of several, unless it names a
+ * view already ("Colored by gene Sox9 in View 2"), and by the action that
+ * required it ("…, for Compute Leiden").
+ *
+ * @param {string} sentence - The action's sentence
+ * @param {string[]} views - The views it changed (`changedViews`), none when it changed every one
+ * @param {string|null} purpose - The title of the action that required it, or null
+ * @returns {string}
+ */
+export function stepSentence(sentence, views, purpose) {
+  const where = views.length === 0 || NAMES_A_VIEW.test(sentence) ? ''
+    : ` in ${views.length === 1 ? views[0] : `${views.slice(0, -1).join(', ')} and ${views.at(-1)}`}`;
+  return `${sentence}${where}${purpose === null ? '' : `, for ${purpose}`}`;
+}
+
+// ---------------------------------------------------------------------------
 // Category labels
 
 /**
@@ -376,6 +400,80 @@ const CATEGORY_LABEL_EXAMPLES = Object.freeze([
  */
 export function categoryLabelText(value) {
   return typeof value === 'string' ? value : String(value);
+}
+
+// ---------------------------------------------------------------------------
+// Highlight columns
+
+/**
+ * How every writer names a highlight group's obs column
+ * (`x-highlightColumns`): a copy and an apply (here, in cellucid-python and
+ * in cellucid-r), the cell exports, and a pull of each package. One name,
+ * readable and told apart by its page, so a group read back through any of
+ * them lands in one column.
+ */
+const HIGHLIGHT_COLUMN_RULE = Object.freeze({
+  rule: `A highlight group is the obs column ${HIGHLIGHT_PREFIX}<page>__<group>: <page> is its page's name and `
+    + '<group> its label, each written with every run of characters other than ASCII letters and digits as one '
+    + 'underscore and none at either end; a part left empty is the page\'s id, or the group\'s. A name an earlier '
+    + 'group of the same write took is <name>_2, <name>_3 and on, the first not taken, in the order the groups '
+    + 'are written (page by page, each page\'s groups in its order).',
+});
+
+/** The groups `x-highlightColumns` names: `[page, page id, label, group id]` each, and every edge of a part. */
+const HIGHLIGHT_COLUMN_EXAMPLES = Object.freeze([
+  ['QC', 'page_1', 'Doublets', 'highlight_1'],
+  ['Types', 'page_2', 'cell_type: T cell', 'highlight_2'],
+  ['  Late  stage ', 'page_3', '--B/plasma--', 'highlight_3'],
+  ['Café', 'page_4', 'Ünïcode → ok', 'highlight_4'],
+  ['—', 'page_5', '***', 'highlight_5'],
+  ['', 'page_6', '', 'highlight_6'],
+]);
+
+const NOT_A_WORD = /[^A-Za-z0-9]+/g;
+
+/**
+ * A name as part of a column name (`HIGHLIGHT_COLUMN_RULE`): each run of
+ * characters other than ASCII letters and digits one underscore, none at
+ * either end; `identifier` when nothing is left. A gene set's var column
+ * is made of it too (`exports/anndata-copy.js` `geneSetColumns`).
+ *
+ * @param {string} text
+ * @param {string} identifier
+ * @returns {string}
+ */
+export function columnNamePart(text, identifier) {
+  const part = text.replace(NOT_A_WORD, '_').replace(/^_+|_+$/g, '');
+  return part === '' ? identifier : part;
+}
+
+/**
+ * `name`, or `name_2`, `name_3`… -- the first not in `taken` -- added to
+ * `taken`: a column the same write named already (`HIGHLIGHT_COLUMN_RULE`).
+ *
+ * @param {string} name
+ * @param {Set<string>} taken
+ * @returns {string}
+ */
+export function uniqueColumnName(name, taken) {
+  let candidate = name;
+  for (let number = 2; taken.has(candidate); number++) candidate = `${name}_${number}`;
+  taken.add(candidate);
+  return candidate;
+}
+
+/**
+ * A highlight group's obs column before a write makes it unique
+ * (`HIGHLIGHT_COLUMN_RULE`): `cellucid_highlight__<page>__<group>`.
+ *
+ * @param {string} page - Its page's name
+ * @param {string} pageId
+ * @param {string} label - The group's label
+ * @param {string} groupId
+ * @returns {string}
+ */
+export function highlightColumn(page, pageId, label, groupId) {
+  return `${HIGHLIGHT_PREFIX}${columnNamePart(page, pageId)}__${columnNamePart(label, groupId)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -697,13 +795,15 @@ const RECORDS = {
       params: about(nullable(T.object), 'The action\'s parameters, by name (cells by original position); null for the root and a squashed step.'),
       v: about(nullable(integer(1)), 'The version of the action\'s parameters it was recorded with (the catalog\'s version); null but for an action.'),
       code: about(nullable(T.text), 'Its pseudocode line as recorded; null for the root, an outside change and a squashed step.'),
-      label: about(T.text, 'What it did, in a sentence.'),
+      label: about(T.text, 'What it did, in a few words: its history row (the catalog\'s describe).'),
+      sentence: about(optional(T.text), 'An action\'s: what it did, as the methods text says it: what was done, on which cells and fields, with which inputs and results (the catalog\'s sentence), then the views it changed ("in View 2") and the action that required it (", for Compute Leiden"). Left out of the root, an outside change and a squashed step.'),
       by: about(record('By'), 'Who took it.'),
       at: about(T.time, 'When it was made (the first change, when several merged).'),
       until: about(T.time, 'Its last merged change (equal to at when one).'),
       merged: about(integer(1), 'How many changes it holds (a drag, a gesture).'),
       ms: about(nullable(number(0)), 'How long its action took; null when not measured.'),
       touches: about(list(oneOf(DOMAIN_IDS)), 'The state domains it changed, in domain order.'),
+      views: about(optional(list(T.text)), 'An action\'s: the views it changed, as the Compare views list numbered them then ("View 2"), when several were open and it changed some of them, not all, and its label names none; empty otherwise. Its row shows them beside its label; its sentence names them with their labels. Left out of the root, an outside change and a squashed step.'),
       before: about(record('DomainValues'), 'Each touched domain\'s value hash before it.'),
       after: about(record('DomainValues'), 'Each touched domain\'s value hash after it (the root: every domain).'),
       reads: about(record('Reads'), 'Each input its action declares (reads), as it was when it was recorded.'),
@@ -1266,7 +1366,7 @@ function checkStepRules(step, path) {
     if (step.type !== null || step.params !== null || step.code !== null || step.touches.length !== 0
       || Object.keys(step.before).length !== 0 || Object.keys(step.reads).length !== 0 || step.outcome !== null
       || step.coalesceKey !== null || step.replayOf !== null || step.merged !== 1 || step.ms !== null
-      || step.status !== 'applied' || step.reason !== null || step.group !== null) {
+      || step.status !== 'applied' || step.reason !== null || step.group !== null || Object.hasOwn(step, 'sentence') || Object.hasOwn(step, 'views')) {
       fail(`${path} is the root and records no action`);
     }
     return;
@@ -1288,6 +1388,9 @@ function checkStepRules(step, path) {
     if (step.params === null) fail(`${path} records an action and its parameters (params)`);
   }
   if (step.kind === 'action' && step.v === null) fail(`${path} records the version of its action's parameters (v)`);
+  for (const key of ['sentence', 'views']) {
+    if ((step.kind === 'action') !== Object.hasOwn(step, key)) fail(`${path} holds ${key} exactly when it records an action`);
+  }
   if (new Set(step.touches).size !== step.touches.length) fail(`${path} lists a touched domain twice`);
   const ordered = DOMAIN_IDS.filter(domain => step.touches.includes(domain));
   if (ordered.some((domain, index) => step.touches[index] !== domain)) fail(`${path} lists its touched domains out of domain order`);
@@ -2000,7 +2103,10 @@ export function createBranch({ id: branchId, name, base, tip, createdAt, by, lan
  * yet, no children. An `action` names its type, parameters and their version
  * `v`; an `outside` change its type (`OUTSIDE_CHANGE_TYPE`) and parameters; a
  * `squashed` step none of them, and what it stands for (`squashed`, a
- * `Squash`), with the notes it carries (`notes`).
+ * `Squash`), with the notes it carries (`notes`). An action's step holds its
+ * sentence (its label when none is given: an action that says none,
+ * `sentenceOf` in `actions/catalog.js`) and its views; a step of another kind
+ * holds neither.
  *
  * A squash of consecutive steps (cause `steps`) gives the squashed step the
  * id of the range's last step: the one exception to ids never being reused,
@@ -2008,20 +2114,22 @@ export function createBranch({ id: branchId, name, base, tip, createdAt, by, lan
  * is rewritten (`checkSquashEntry` holds its journal entry to it).
  *
  * @param {{id: string, parent: string, branch: string, kind?: string, type?: string|null, params?: object|null,
- *   v?: number|null, code?: string|null, label: string, by: object, at: number|null, until?: number|null,
- *   merged?: number, ms?: number|null, touches: string[], before: object, after: object, reads?: object,
+ *   v?: number|null, code?: string|null, label: string, sentence?: string|null, by: object, at: number|null,
+ *   until?: number|null, merged?: number, ms?: number|null, touches: string[], views?: string[], before: object,
+ *   after: object, reads?: object,
  *   outcome?: object|null, coalesceKey?: string|null, replayOf?: object|null, squashed?: object|null,
  *   group?: string|null}} fields
  */
 export function createStep({
-  id: stepId, parent, branch, kind = 'action', type = null, params = null, v = null, code = null, label, by, at,
-  until = at, merged = 1, ms = null, touches, before, after, reads = {}, outcome = null, coalesceKey = null,
+  id: stepId, parent, branch, kind = 'action', type = null, params = null, v = null, code = null, label, sentence = label, by, at,
+  until = at, merged = 1, ms = null, touches, views = [], before, after, reads = {}, outcome = null, coalesceKey = null,
   replayOf = null, squashed = null, group = null, notes = [],
 }) {
   if (parent === null) fail('A step made by an action has a parent; createTracker makes the root');
   return validateRecord('Step', {
-    id: stepId, parent, children: [], branch, kind, type, params, v, code, label, by, at, until, merged, ms,
-    touches: [...touches], before: { ...before }, after: { ...after }, reads: { ...reads },
+    id: stepId, parent, children: [], branch, kind, type, params, v, code, label,
+    ...(kind === 'action' ? { sentence } : {}), by, at, until, merged, ms,
+    touches: [...touches], ...(kind === 'action' ? { views: [...views] } : {}), before: { ...before }, after: { ...after }, reads: { ...reads },
     status: 'applied', reason: null, outcome, coalesceKey, replayOf,
     squashed: squashed === null ? null : {
       ...squashed, by: [...squashed.by], carried: { notes: [...squashed.carried.notes], bookmarks: [...squashed.carried.bookmarks] },
@@ -2150,7 +2258,7 @@ const INVARIANTS = Object.freeze({
     'kind is root exactly for the root, s0: no parent, no action (type, params, v, code null; touches, before, reads empty; merged 1; ms null; status applied; no group).',
     'Every other step\'s id is greater than its parent\'s.',
     'An action names its type, its parameters and their version (v); an outside change its type (history.outside-change) and parameters; a squashed step none of them (type, params, v, code, coalesceKey, replayOf null) and says what it stands for (squashed).',
-    'squashed is set exactly for kind squashed; v only for kind action.',
+    'squashed is set exactly for kind squashed; v only for kind action; sentence and views are there exactly for kind action.',
     'touches are distinct, in domain order, and before and after hold exactly those domains.',
     'unapplicable steps say why (reason).',
     'until is not before at.',
@@ -2246,7 +2354,12 @@ export function historyModelDocument() {
       ...SAME_NUMBERS_RULE,
       examples: SAME_NUMBERS_EXAMPLES,
     },
+    'x-highlightColumns': {
+      ...HIGHLIGHT_COLUMN_RULE,
+      examples: HIGHLIGHT_COLUMN_EXAMPLES.map(group => [group, highlightColumn(...group)]),
+    },
     'x-domains': [...DOMAIN_IDS],
+    'x-methodDomains': DOMAIN_IDS.filter(domain => METHOD_DOMAINS.has(domain)),
     'x-readInputs': [...ACTION_READ_INPUTS],
     'x-journalOps': [...JOURNAL_OPS],
     'x-trackerPatchFields': [...TRACKER_PATCH_FIELDS],

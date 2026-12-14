@@ -16,6 +16,12 @@
  * - `node scripts/sync-shared-files.mjs` makes every home that has a
  *   generator and writes every copy (`--check` names what is stale).
  *
+ * What only the two packages share has its home in cellucid-python and a copy
+ * in cellucid-r (`PACKAGE_SHARED_FILES`). The packages' tests compare those
+ * copies, and cellucid-python's also holds each pair it compares to this list,
+ * so `sync-shared-files.mjs`, which writes their copies too, is the one
+ * command that makes every copy of every shared file agree.
+ *
  * A sibling repository is found where its variable says, else beside this
  * checkout. One that is not there is named and skipped, unless
  * `CELLUCID_REQUIRE_SIBLINGS=1` (each repository's CI) makes that a failure.
@@ -150,6 +156,50 @@ export const SHARED_FILES = Object.freeze([
     'cellucid-python': `${PYTHON_FIXTURES}/older_anndata/${name}`,
   })),
 ]);
+
+/** One file only the two packages share: `home` in cellucid-python, its copy `copy` in cellucid-r. */
+function packageShared(home, copy) {
+  return Object.freeze({
+    repository: 'cellucid-python',
+    env: SIBLING_REPOSITORIES['cellucid-python'],
+    home,
+    copies: Object.freeze([Object.freeze({ repository: 'cellucid-r', env: SIBLING_REPOSITORIES['cellucid-r'], file: copy })]),
+  });
+}
+
+/**
+ * The files only the two packages share: each home, a path of
+ * cellucid-python, and its copy's place in cellucid-r. A home is kept as it
+ * is there, or made there by its own script
+ * (`scripts/generate_transition_drift_conformance.py` for the transition-drift
+ * fixture), and `sync-shared-files.mjs` copies it as it stands.
+ */
+export const PACKAGE_SHARED_FILES = Object.freeze([
+  // The notebook widget's front end, which both packages serve.
+  packageShared('src/cellucid/jupyter/static/widget.js', 'inst/widget/widget.js'),
+  packageShared('src/cellucid/jupyter/static/widget.css', 'inst/widget/widget.css'),
+  // The agents folder, record and words both packages' `cellucid mcp` share.
+  packageShared(`${PYTHON_FIXTURES}/local_agents.json`, `${R_FIXTURES}/local_agents.json`),
+  // Which answers of the two packages' servers carry the cross-origin isolation headers.
+  packageShared(`${PYTHON_FIXTURES}/isolation_headers_conformance.json`, `${R_FIXTURES}/isolation_headers_conformance.json`),
+  // `T E - E` of a transition matrix, as both packages compute it.
+  packageShared(`${PYTHON_FIXTURES}/transition_drift_conformance.json`, `${R_FIXTURES}/transition_drift_conformance.json`),
+  // The harness both packages run against each other's MuData stores.
+  packageShared('tests/cross_writer_mudata.py', 'tests/testthat/python/cross_writer_mudata.py'),
+  // The reason codes of the notes prepare() and cellucid_prepare() say.
+  packageShared('src/cellucid/prepare_note_reasons.json', 'inst/prepare_note_reasons.json'),
+]);
+
+/**
+ * Where `entry`'s home is: a path of this repository for a `SHARED_FILES`
+ * entry; of its repository's checkout for a `PACKAGE_SHARED_FILES` one, null
+ * when that repository is not there.
+ */
+export function homePath(entry, env = process.env) {
+  if (entry.repository === undefined) return path.join(ROOT, entry.home);
+  const root = siblingRoot(entry.repository, env);
+  return root === null ? null : path.join(root, entry.home);
+}
 
 /**
  * Files held here whose home is another repository: `file` here is a

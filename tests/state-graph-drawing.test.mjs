@@ -98,7 +98,7 @@ class StandInElement {
     this._scrollTop = Math.max(0, Math.min(top, total - this.clientHeight));
   }
   /** A row's height: one line, or what the stand-in document says a row's label wraps to. */
-  get offsetHeight() { laidOut(); measures.push(this); return this.ownerDocument.rowHeight?.(this) ?? 28; }
+  getBoundingClientRect() { laidOut(); measures.push(this); return { height: this.ownerDocument.rowHeight?.(this) ?? 28 }; }
   get firstChild() { return this.children[0] ?? null; }
   get nextSibling() {
     const siblings = this.parentElement?.children ?? [];
@@ -256,7 +256,7 @@ test('a row is written again as soon as anything it shows changes: its Details b
   t.after(() => graph.destroy());
   const layout = graph.render(view, { effectOf: () => 'state' });
   const rowElement = key => container.children[0].children.find(element => element.dataset.key === key);
-  // A row is its line: the rail, its words (the toggle, the flags, the label, …) and its buttons.
+  // A row is its line: the rail, its words (the label's lead: the toggle, the flags, the label; then a count or a badge) and its buttons.
   const detailsButton = key => rowElement(key).children[0].children[2].children.find(element => element.dataset.action === 'details');
   const click = target => container.listeners.get('click')({ target, shiftKey: false, preventDefault() {} });
   const groupRow = layout.rows.find(row => row.kind === 'group');
@@ -273,13 +273,13 @@ test('a row is written again as soon as anything it shows changes: its Details b
   assert.equal(button.getAttribute('aria-expanded'), 'false', 'closed details are said closed');
 
   // A note on the group (no word of its row changes): its row shows the note's mark at once.
-  const flags = () => rowElement(groupRow.key).children[0].children[1].children[1];
-  assert.equal(flags().textContent, '');
+  const flags = () => rowElement(groupRow.key).children[0].children[1].children[0].children[1];
+  assert.equal(flags().dataset.marks, '');
   const noted = structuredClone(b.build());
   noted.groups[0].notes.push(createNote({ id: idOf('note', noted.nextNote), text: 'Checked', by: noted.groups[0].by, at: start }));
   noted.nextNote += 1;
   graph.render(createTrackerView(noted), { effectOf: () => 'state' });
-  assert.equal(flags().textContent, '✎', 'the group\'s row shows its note');
+  assert.equal(flags().dataset.marks, 'note', 'the group\'s row shows its note');
 });
 
 test('a step taken lays the page out twice in the graph\'s frame, its box and then the rows it wrote, and scrolls the step shown into view', async t => {

@@ -28,8 +28,11 @@ const SIZES = [120, 100, 80, 60, 4, 9];
 const CELLS = SIZES.reduce((sum, size) => sum + size, 0);
 const GENES = Array.from({ length: 12 }, (_, gene) => `G${gene}`);
 
-/** Gene g marks group floor(g / 2); every other count is low with zeros. Counts, so the values can be normalized. */
-function fixture() {
+/**
+ * Gene g marks group floor(g / 2); every other count is low with zeros. Counts, so the values can be normalized.
+ * `colors`: the file's own colors of `cluster` (`uns['cluster_colors']`), else none.
+ */
+function fixture({ colors = null } = {}) {
   const codes = new Int8Array(CELLS);
   let cell = 0;
   SIZES.forEach((size, group) => { for (let i = 0; i < size; i++) codes[cell++] = group; });
@@ -50,12 +53,12 @@ function fixture() {
     obsm: {
       X_umap: { data: Float32Array.from({ length: CELLS * 2 }, (_, i) => Math.sin(i * 0.37) * 4), columns: 2 },
     },
-    uns: { cellucid: { schema: 1, id: DATASET, name: 'Marker genes fixture' } },
+    uns: { cellucid: { schema: 1, id: DATASET, name: 'Marker genes fixture' }, ...(colors === null ? {} : { cluster_colors: colors }) },
   });
 }
 
-async function serve(page) {
-  const bytes = fixture();
+async function serve(page, options = {}) {
+  const bytes = fixture(options);
   const file = `${DATASET}.zarr.zip`;
   const catalog = JSON.stringify({ schema: 2, default: DATASET, datasets: [{ id: DATASET, path: file }] });
   const prefix = new URL(ROOT).pathname;
@@ -88,8 +91,8 @@ function observeProductErrors(page) {
   return errors;
 }
 
-async function openMarkers(page) {
-  await serve(page);
+async function openMarkers(page, options = {}) {
+  await serve(page, options);
   await page.goto(`/?sampleCatalog=${encodeURIComponent(ROOT)}&dataset=${DATASET}`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await page.waitForFunction(count => window._comparisonModule?.state?.pointCount === count, CELLS);
@@ -343,6 +346,70 @@ test('marker gene options: small groups said on one line with each group and why
     expect(await errorsSaid(page, errors)).toEqual([]);
   });
 });
+
+// The file's colors and Cellucid's own: each is what the view draws a group's cells in.
+for (const colors of [['#e41a1c', '#377eb8', '#4daf4a', '#984ea3', '#ff7f00', '#a65628'], null]) {
+  test(`each group wears the color the view draws its cells in: the group pickers and the result (${colors === null ? 'Cellucid\'s colors' : 'the file\'s colors'})`, async ({ page }) => {
+    const errors = observeProductErrors(page);
+    const panel = await openMarkers(page, { colors });
+    await page.locator('#categorical-field').selectOption({ label: 'cluster' });
+    const legend = page.locator('#legend .legend-item');
+    await expect(legend).toHaveCount(GROUPS.length);
+    // Every color as the page resolves it, so a hex and an rgb() of one color are one.
+    const resolved = colors => page.evaluate(values => values.map(value => {
+      const probe = document.createElement('span');
+      probe.style.color = value;
+      document.body.appendChild(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }), colors);
+    const legendColors = Object.fromEntries(await legend.evaluateAll(rows => rows.map(row => [
+      row.querySelector('.legend-label-main').textContent,
+      getComputedStyle(row.querySelector('.legend-swatch')).getPropertyValue('--legend-swatch-color').trim(),
+    ])));
+    const viewColors = Object.fromEntries(GROUPS.map((group, at) => [group, legendColors[group]]));
+    const drawn = await resolved(GROUPS.map(group => viewColors[group]));
+    if (colors !== null) expect(drawn).toEqual(await resolved(colors));
+
+    // The group picker, as a person opens it.
+    await panel.getByRole('combobox', { name: 'Group by', exact: true }).selectOption('cluster');
+    await panel.locator('.analysis-more-options > .disclosure-header').click();
+    for (const group of await panel.locator('.analysis-options-group > .disclosure-header-row > .disclosure-header').all()) {
+      if (await group.getAttribute('aria-expanded') !== 'true') await group.click();
+    }
+    const toggle = panel.locator('.group-picker-toggle').first();
+    await toggle.scrollIntoViewIfNeeded();
+    await toggle.click();
+    const sheet = page.locator('.group-picker-panel:popover-open');
+    await expect(sheet.locator('.group-picker-row')).toHaveCount(GROUPS.length);
+    const picked = Object.fromEntries(await sheet.locator('.group-picker-row').evaluateAll(rows => rows.map(row => [
+      row.querySelector('.group-picker-name').textContent,
+      getComputedStyle(row.querySelector('.group-picker-swatch')).backgroundColor,
+    ])));
+    expect(GROUPS.map(group => picked[group])).toEqual(drawn);
+    await sheet.getByRole('button', { name: 'Done' }).click();
+
+    // The result's groups (its heatmap's group bars).
+    await run(panel);
+    const resultColors = await page.evaluate(() => Object.fromEntries(window._comparisonModule.getUI('genesPanel')._lastResult.stats.groups
+      .map(group => [String(group.groupName), group.color])));
+    const testedGroups = Object.keys(resultColors);
+    expect(testedGroups.length).toBeGreaterThan(1);
+    expect(await resolved(testedGroups.map(group => resultColors[group])))
+      .toEqual(testedGroups.map(group => drawn[GROUPS.indexOf(group)]));
+
+    // Dot plot's "Groups to show", read as its picker lists them.
+    await page.locator('#analysis-header-dotplot').click();
+    const dotplotGroups = await page.waitForFunction(() => {
+      const groups = window._comparisonModule.getUI('dotplot')?._fieldGroups?.groups('cluster') ?? [];
+      return groups.length === 0 ? null : groups.map(group => [group.name, group.color]);
+    });
+    const dotplotColors = Object.fromEntries(await dotplotGroups.jsonValue());
+    expect(await resolved(GROUPS.map(group => dotplotColors[group]))).toEqual(drawn);
+    expect(await errorsSaid(page, errors)).toEqual([]);
+  });
+}
 
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });

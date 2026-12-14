@@ -22,7 +22,7 @@
 import { defineAction } from '../catalog.js';
 import { CELLS, EMBEDDING, VIEW, VIEW_NAME } from './params.js';
 import { PER_VIEW_DOMAINS } from '../domains.js';
-import { formatCountOf } from '../../../utils/format-units.js';
+import { countNoun, formatCompactCount, formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { viewWords } from '../targets/views.js';
 
@@ -69,7 +69,8 @@ export const viewActions = Object.freeze([
     // With a branch, that branch's last step.
     reads: ['history'],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Kept the view${params.branch === undefined ? '' : ` of branch ${quote(params.branch)}`}`
+    describe: (params, outcome, quote = PLAIN_QUOTE) => (outcome?.view === undefined ? 'Kept the view' : `Kept ${viewWords(outcome.view, params.name, quote)}`),
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Kept the view${params.branch === undefined ? '' : ` of branch ${quote(params.branch)}`}`
       + `${outcome?.view === undefined ? (params.name === undefined ? '' : ` as ${quote(params.name)}`) : ` as ${viewWords(outcome.view, params.name, quote)}`}`,
     code: params => {
       const args = [
@@ -92,7 +93,8 @@ export const viewActions = Object.freeze([
     touches: VIEW_SET_TOUCHES,
     reads: [],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed ${quote.bare(params.view)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Removed ${viewWords(params.view, outcome?.label, quote)}`,
     code: params => `remove_view(${JSON.stringify(params.view)})`,
   }),
   defineAction({
@@ -113,7 +115,8 @@ export const viewActions = Object.freeze([
     effect: 'view',
     // Typing a name and correcting it is one step per view.
     coalesce: params => params.view,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => (params.name === null
+    describe: (params, outcome, quote = PLAIN_QUOTE) => (params.name === null ? `Unnamed ${quote.bare(params.view)}` : `Named ${quote.bare(params.view)} ${quote(params.name)}`),
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => (params.name === null
       ? `Took the name off ${viewWords(params.view, outcome?.was ?? null, quote)}`
       : `Named ${quote.bare(params.view)} ${quote(params.name)}`),
     code: params => `rename_view(${JSON.stringify(params.view)}, ${params.name === null ? 'None' : JSON.stringify(params.name)})`,
@@ -127,7 +130,8 @@ export const viewActions = Object.freeze([
     touches: VIEW_SET_TOUCHES,
     reads: [],
     effect: 'view',
-    describe: (params, outcome) => (
+    describe: () => 'Removed kept views',
+    sentence: (params, outcome) => (
       `Removed every kept view${outcome?.views === undefined ? '' : ` (${formatCountOf(outcome.views, 'view')})`}`
     ),
     code: () => 'clear_views()',
@@ -144,7 +148,8 @@ export const viewActions = Object.freeze([
     touches: ['views'],
     reads: [],
     effect: 'view',
-    describe: params => (params.layout === 'grid' ? 'Showed the views side by side' : 'Showed the selected view alone'),
+    describe: params => (params.layout === 'grid' ? 'Views: side by side' : 'Views: one at a time'),
+    sentence: params => (params.layout === 'grid' ? 'Showed the views side by side' : 'Showed the selected view alone'),
     code: params => `set_view_layout(${JSON.stringify(params.layout)})`,
   }),
   defineAction({
@@ -162,7 +167,8 @@ export const viewActions = Object.freeze([
     effect: 'view',
     // Clicking through panes is one step.
     coalesce: () => 'focus',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Selected ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Selected ${quote.bare(params.view)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Selected ${viewWords(params.view, outcome?.label, quote)}`,
     code: params => `select_view(${JSON.stringify(params.view)})`,
   }),
   defineAction({
@@ -178,7 +184,8 @@ export const viewActions = Object.freeze([
     touches: VIEW_SHOWS_TOUCHES,
     reads: [],
     effect: 'view',
-    describe: params => (params.linked ? 'Linked the cameras of views of one embedding' : 'Gave each view its own camera'),
+    describe: params => (params.linked ? 'Cameras: linked' : 'Cameras: separate'),
+    sentence: params => (params.linked ? 'Linked the cameras of views of one embedding' : 'Gave each view its own camera'),
     code: params => `link_cameras(${params.linked ? 'True' : 'False'})`,
   }),
   defineAction({
@@ -197,7 +204,8 @@ export const viewActions = Object.freeze([
     effect: 'view',
     supersede: true,
     // As the picker names it ("UMAP · 2D", the outcome's), else by its obsm key and columns.
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Showed ${quote.bare(outcome?.embedding ?? embeddingText(params.embedding))} in ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Showed ${quote.bare(outcome?.embedding ?? embeddingText(params.embedding))}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Showed ${quote.bare(outcome?.embedding ?? embeddingText(params.embedding))} in ${viewWords(params.view, outcome?.label, quote)}`,
     code: params => `show_embedding(${JSON.stringify(params.view)}, ${JSON.stringify(params.embedding.key)}, [${params.embedding.columns.join(', ')}])`,
   }),
   defineAction({
@@ -214,7 +222,8 @@ export const viewActions = Object.freeze([
     context: ['mapping'],
     effect: 'view',
     supersede: true,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Showed the ${params.dimension}D default${outcome?.embedding === undefined ? '' : ` (${quote.bare(outcome.embedding)})`} in ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => (outcome?.embedding === undefined ? `Showed ${params.dimension}D default` : `Showed ${quote.bare(outcome.embedding)}`),
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Showed the ${params.dimension}D default${outcome?.embedding === undefined ? '' : ` (${quote.bare(outcome.embedding)})`} in ${viewWords(params.view, outcome?.label, quote)}`,
     code: params => `show_default_embedding(${JSON.stringify(params.view)}, ${params.dimension})`,
   }),
   defineAction({
@@ -230,7 +239,8 @@ export const viewActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Showed ${outcome?.embedding === undefined ? `the next ${params.dimension}D embedding` : quote.bare(outcome.embedding)} in ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Showed ${outcome?.embedding === undefined ? `the next ${params.dimension}D` : quote.bare(outcome.embedding)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Showed ${outcome?.embedding === undefined ? `the next ${params.dimension}D embedding` : quote.bare(outcome.embedding)} in ${viewWords(params.view, outcome?.label, quote)}`,
     code: params => `next_embedding(${JSON.stringify(params.view)}, ${params.dimension})`,
   }),
   defineAction({
@@ -254,6 +264,10 @@ export const viewActions = Object.freeze([
     context: ['views', 'cells'],
     effect: 'state',
     describe: (params, outcome) => {
+      const count = outcome?.cells ?? (params.cells === null ? null : params.cells.length);
+      return `${params.visible ? 'Showed' : 'Hid'} ${params.cells === null ? 'every cell' : `${formatCompactCount(count)} ${countNoun(count, 'cell')}`}`;
+    },
+    sentence: (params, outcome) => {
       const count = outcome?.cells ?? (params.cells === null ? null : params.cells.length);
       return `${params.visible ? 'Showed' : 'Hid'} ${params.cells === null ? 'every cell' : formatCountOf(count, 'cell')}`;
     },

@@ -41,6 +41,7 @@ import { recipeRows } from '../assets/js/app/compute/describe.js';
 import { METHODS, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { PRICED_ONCE_OPEN, createResolver } from '../assets/js/app/compute/resolve.js';
 import { chainOf, chainSplit, priceOfPlans } from '../assets/js/app/compute/price.js';
+import { stepsPlanned } from '../assets/js/numerics/engine/chain.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
 import { removeComputedResults } from '../assets/js/data/kept/computed-results.js';
 import { defineMethod } from '../assets/js/app/compute/methods/define-method.js';
@@ -238,7 +239,7 @@ test('a result is presented in the place of an element a copy recorded of a resu
   assert.deepEqual(Array.from(await call('readObsmColumns', 'X_diffmap', [0])), [0, 0.3, 0.6, 0.9, 1.2, 1.5].map(Math.fround));
   // The file's own column is never presented over.
   const own = await keep('c'.repeat(64), { slot: 'obs', key: 'groups', column: { kind: 'categorical', codes: Int8Array.of(1, 1, 1, 0, 0, 0), categories: ['a', 'b'], ordered: false } });
-  await assert.rejects(call('mount', [own]), /obs\['groups'\] is part of the dataset as stored/);
+  await assert.rejects(call('mount', [own]), error => error.code === 'stored-key');
 });
 
 // ---------------------------------------------------------------------------
@@ -430,7 +431,8 @@ test('DPT runs: from the earliest cell of a category, on a diffusion map made fi
   const { n } = page;
   const outcome = await page.act('compute.dpt', { root: rootOf('alpha') });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(',')[0]), ['Computed a diffusion map of 15 components on 480 cells', `Computed DPT from cell ${outcome.root_cell}`]);
+  assert.deepEqual(stepsOf(page.history).map(([label, group, type]) => [type, label, group]), [['compute.diffmap', 'Diffusion map: 15D', 'Compute DPT'], ['compute.dpt', 'Computed DPT', 'Compute DPT']]);
+  assert.match(stepsOf(page.history)[0][3], /^Computed a diffusion map of 15 components.*, for Compute DPT$/);
   assert.equal(outcome.root_cell % GROUPS.length, 0, 'an alpha cell');
   // The planted groups are apart in the graph: alpha's part alone is reached.
   assert.deepEqual({ reached: outcome.reached, unreached: outcome.unreached }, { reached: n / GROUPS.length, unreached: n - n / GROUPS.length });
@@ -449,7 +451,7 @@ test('DPT runs: from the earliest cell of a category, on a diffusion map made fi
   const stored = await groupsPage(t, { graph: true, latent: 'X_diffmap', uns: { diffmap_evals: array(EVALS, { dtype: '<f4' }) } });
   const read = await stored.act('compute.dpt', { root: rootOf('beta', 5), n_dcs: LATENT.width });
   await stored.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(stored.history).map(([label]) => label), ['Computed DPT from cell 5 of beta (cell_type): 120 cells reached']);
+  assert.deepEqual(stepsOf(stored.history).map(([, , type]) => type), ['compute.dpt']);
   assert.equal(read.root_cell, 5);
   const values = (await readElement(stored, read.result, 'obs', 'dpt_pseudotime')).parts.values;
   assert.equal(values[5], 0);
@@ -515,7 +517,7 @@ test('a UMAP started from a stored PAGA runs, each cell near its group, and is p
   const page = await groupsPage(t, { graph: true, uns: { paga: pagaOfGroups() } });
   const outcome = await page.act('compute.umap', { init_pos: 'paga', maxiter: 20 });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(',')[0]), ['Computed UMAP in 2D from PAGA: X_umap']);
+  assert.deepEqual(stepsOf(page.history).map(([, , type]) => type), ['compute.umap']);
   assert.deepEqual({ groups: outcome.start_groups, ungrouped: outcome.start_ungrouped, laid: outcome.start_laid_out }, { groups: 4, ungrouped: 0, laid: false });
   const layout = (await readElement(page, outcome.result, 'obsm', 'X_umap')).parts.values;
   assert.ok(layout.every(Number.isFinite));
@@ -530,9 +532,7 @@ test('a ForceAtlas2 layout started from a stored PAGA runs through the page in 2
   const flat = await page.act('compute.draw-graph', { init_pos: 'paga', maxiter: 20 });
   const deep = await page.act('compute.draw-graph', { init_pos: 'paga', maxiter: 20, n_components: 3 });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(',')[0]), [
-    'Computed a ForceAtlas2 layout in 2D from PAGA: X_draw_graph_fa', 'Computed a ForceAtlas2 layout in 3D from PAGA: X_draw_graph_fa_3d',
-  ]);
+  assert.deepEqual(stepsOf(page.history).map(([label]) => label), ['ForceAtlas2: 2D', 'ForceAtlas2: 3D']);
   // The record's places in 2D; laid out by the start in 3D, by the rule PAGA lays its own out with.
   assert.deepEqual([flat.start_groups, flat.start_ungrouped, flat.start_laid_out, flat.iterations], [4, 0, false, 20]);
   assert.deepEqual([deep.start_groups, deep.start_laid_out, deep.dimensions], [4, true, 3]);
@@ -647,22 +647,22 @@ const storedComponents = n => dense(Float32Array.from({ length: n * LATENT.width
 test('a set a modality stores is found in the modality\'s groups, named as the page names it, after the dataset\'s own', async t => {
   const evals = array(EVALS, { dtype: '<f4' });
   const read = async (dataset, input) => storedResultKeys((await openSource(t, plantedDataset(dataset), ['adt', 'hto'])).file, TRAJECTORY, input, {});
-  const modality = { adt: 40, modalityGroups: true, modalityElements: { obsm: { X_diffmap: storedComponents(480) }, uns: { diffmap_evals: evals, paga: pagaOfGroups() } } };
+  const modality = { adt: 40, modalityGroups: true, modalityElements: { hto: { obsm: { X_diffmap: storedComponents(480) }, uns: { diffmap_evals: evals, paga: pagaOfGroups() } } } };
   assert.deepEqual(await read(modality, reading(['components', 'eigenvalues'])), {
     keys: { components: { slot: 'obsm', key: 'hto:X_diffmap', modality: null }, eigenvalues: { slot: 'uns', key: 'diffmap_evals', modality: 'hto' } }, modality: 'hto',
   });
   assert.deepEqual(await read(modality, reading(['abstraction'])), { keys: { abstraction: { slot: 'uns', key: 'paga', modality: 'hto' } }, modality: 'hto' });
   // The dataset's own first; a set in part in a modality (no eigenvalues there) is none.
   assert.deepEqual((await read({ ...modality, uns: { paga: pagaOfGroups() } }, reading(['abstraction'])))?.modality, null);
-  assert.equal(await read({ adt: 40, modalityElements: { obsm: { X_diffmap: storedComponents(480) } }, uns: { diffmap_evals: evals } }, reading(['components', 'eigenvalues'])), null);
+  assert.equal(await read({ adt: 40, modalityElements: { hto: { obsm: { X_diffmap: storedComponents(480) } } }, uns: { diffmap_evals: evals } }, reading(['components', 'eigenvalues'])), null);
   // A graph of groups by a column the modality does not have is none, said of the modality's element.
-  const other = await read({ adt: 40, modalityElements: { uns: { paga: pagaOfGroups() } } }, reading(['abstraction']));
+  const other = await read({ adt: 40, modalityElements: { hto: { uns: { paga: pagaOfGroups() } } } }, reading(['abstraction']));
   assert.deepEqual([other.keys, other.modality, other.refused.ref], [null, 'hto', { slot: 'uns', key: 'paga', modality: 'hto' }]);
   assert.ok(other.refused.why.length > 0 && storedRefusalWords(other.refused).includes("mod['hto'].uns['paga']"), 'the modality\'s element refused, and why');
 });
 
 test('DPT from a diffusion map a modality stores reads it of the modality and is the modality\'s, made again alike from its recipe', async t => {
-  const page = await groupsPage(t, { graph: true, adt: 40, modalityElements: { obsm: { X_diffmap: storedComponents(480) }, uns: { diffmap_evals: array(EVALS, { dtype: '<f4' }) } } });
+  const page = await groupsPage(t, { graph: true, adt: 40, modalityElements: { hto: { obsm: { X_diffmap: storedComponents(480) }, uns: { diffmap_evals: array(EVALS, { dtype: '<f4' }) } } } });
   const [own, ...rest] = await dptPlans(page).plan({ root: rootOf('alpha'), n_dcs: LATENT.width });
   assert.deepEqual(rest, [], 'no diffusion map is made');
   assert.equal(own.modality, 'hto');
@@ -681,7 +681,7 @@ test('DPT from a diffusion map a modality stores reads it of the modality and is
 });
 
 test('a UMAP started from a PAGA a modality stores reads it of the modality, by the modality\'s column, and is the modality\'s', async t => {
-  const page = await groupsPage(t, { graph: true, adt: 40, modalityGroups: true, modalityElements: { uns: { paga: pagaOfGroups() } } });
+  const page = await groupsPage(t, { graph: true, adt: 40, modalityGroups: true, modalityElements: { hto: { uns: { paga: pagaOfGroups() } } } });
   const [started] = await umapPlans(page).plan({ init_pos: 'paga' });
   assert.equal(started.modality, 'hto');
   assert.deepEqual([started.inputs.paga.key, started.inputs.paga.modality, started.inputs.paga.resultModality], ['paga', 'hto', 'hto']);
@@ -696,13 +696,43 @@ test('a UMAP started from a PAGA a modality stores reads it of the modality, by 
   assert.deepEqual([again.modality, again.inputs.paga.abstraction], ['hto', { paga: 'hto:cell_type' }]);
 });
 
+test('a UMAP started from a PAGA a modality of some cells stores, with no graph anywhere, is the modality\'s: its graph is made first on every cell and read stored, sized before it is made by what its maker declares', async t => {
+  const page = await groupsPage(t, { adt: 40, modalityGroups: 'adt', modalityElements: { adt: { uns: { paga: pagaOfGroups() } } } });
+  const plans = await umapPlans(page).plan({ init_pos: 'paga' });
+  assert.deepEqual(plans.map(plan => [plan.method.id, plan.modality, plan.scope.n]), [['neighbors', null, page.n], ['umap', 'adt', 40]]);
+  const [, umap] = plans;
+  assert.deepEqual([umap.inputs.paga.key, umap.inputs.paga.modality, umap.inputs.paga.abstraction], ['paga', 'adt', { paga: 'adt:cell_type' }]);
+  // A graph of every cell is not handed row for row to a plan of the modality's cells: it is stored first, and read
+  // stored on those cells.
+  assert.deepEqual(umap.feeds, { graph: { method: 0, output: 'connectivities', stored: true } });
+  const { now, later } = chainSplit(plans);
+  assert.deepEqual([now.map(plan => plan.method.id), later.map(plan => plan.method.id)], [['neighbors'], ['umap']]);
+  // Priced before the graph is made, the layout reads it at the entries its maker declares: as many as a UMAP of every
+  // cell is handed by the same graph made in its own chain.
+  const layoutOf = chain => {
+    const priced = chainOf(chain);
+    return { steps: priced.steps, layout: priced.steps[priced.methods.at(-1).steps.at(-1)] };
+  };
+  const stored = layoutOf(plans).layout;
+  const linked = layoutOf(await umapPlans(await groupsPage(t, {})).plan());
+  const handed = input => {
+    const { step, output } = linked.layout.links[input];
+    return stepsPlanned(linked.steps, { transport: 'shared', workers: 1 })[step].specs[output].length;
+  };
+  assert.deepEqual([stored.inputLengths.indptr, stored.inputLengths.indices], [41, handed('indices')]);
+  const outcome = await page.act('compute.umap', { init_pos: 'paga', maxiter: 20 });
+  await page.compute.queue.whenIdle();
+  assert.deepEqual({ groups: outcome.start_groups, ungrouped: outcome.start_ungrouped, cells: outcome.cells }, { groups: 4, ungrouped: 0, cells: 40 });
+  assert.deepEqual(outcome.arrays.map(array => [array.key, array.modality]), [['X_umap', 'adt'], ['umap', 'adt']]);
+});
+
 test('Palantir from diffusion maps a modality stores is the modality\'s, and gene trends along its pseudotime follow its fates by the names the page gives them', async t => {
   const n = 480;
   // One line through every cell, the groups along it: every cell reachable from the first.
   const line = width => dense(Float32Array.from({ length: n * width }, (_, at) => (at % width === 0 ? 1 : at % width === 1 ? Math.floor(at / width) / n : 0.01 * Math.sin(at))), [n, width]);
   const page = await groupsPage(t, {
     adt: 40, genes: ['g0', 'g1', 'g2'], X: dense(Float32Array.from({ length: n * 3 }, (_, at) => (at * 7) % 5), [n, 3]),
-    modalityElements: { obsm: { DM_EigenVectors: line(3), DM_EigenVectors_multiscaled: line(3) }, uns: { DM_EigenValues: array(Float32Array.of(1, 0.9, 0.8), { dtype: '<f4' }) } },
+    modalityElements: { hto: { obsm: { DM_EigenVectors: line(3), DM_EigenVectors_multiscaled: line(3) }, uns: { DM_EigenValues: array(Float32Array.of(1, 0.9, 0.8), { dtype: '<f4' }) } } },
   });
   const palantir = await page.act('compute.palantir', { root: rootOf('alpha', 0), terminal_states: { field: 'cell_type', categories: ['beta', 'gamma'] }, num_waypoints: 40, knn: 10 });
   await page.compute.queue.whenIdle();
@@ -784,7 +814,7 @@ test('a layout of a stored graph starts from the latent its record names (X_pca 
 
   // A modality's graph is of the modality's own latent spaces: the one its record names; else the mapped one where it is
   // the modality's, else the modality's best by its name, never the dataset's mapped latent.
-  const modalLatents = { obsm: { ...pca(5), [LATENT.key]: dense(planted, [n, LATENT.width]) } };
+  const modalLatents = { hto: { obsm: { ...pca(5), [LATENT.key]: dense(planted, [n, LATENT.width]) } } };
   const modal = await groupsPage(t, { graph: true, adt: 40, modalityGraph: true, modalityElements: modalLatents });
   await mapLatent(modal, 'hto:X_pca');
   assert.deepEqual(await startsOf(modal, { graph: 'hto:connectivities' }), everyStart({ key: `hto:${LATENT.key}`, columns: null, followed: false }));

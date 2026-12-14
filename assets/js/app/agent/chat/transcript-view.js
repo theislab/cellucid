@@ -50,6 +50,7 @@ import { RESULT_DATA_TAGS } from '../bridge/relay-protocol.js';
 import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../data-scope.js';
 import { selectionLabel, selectionTitle } from './selection.js';
 import { bindDisclosure, buttonClassName } from '../../ui/components/controls.js';
+import { shapedText } from '../../ui/components/shape.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { formatCount, formatCountOf, formatRemaining } from '../../../utils/format-units.js';
 import { namedCall, toolRowText, turnFoldOf, workSummaryText } from './work.js';
@@ -523,7 +524,7 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
       root.dataset.turn = turn;
       const row = doc.createElement('div');
       row.className = 'agent-turn-row';
-      // "3 steps ↗": the turn's steps, opened and selected in the history's graph.
+      // "3 steps" and an arrow: the turn's steps, opened and selected in the history's graph.
       const steps = smallButton('', 'agent-turn-steps', 'Show this turn\'s steps in the history', () => {
         if (parts.last) onRevealStep(parts.last);
       });
@@ -549,8 +550,13 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     // Only its own steps undone (others acted after it): they went to Recently deleted, where they can be restored.
     const deleted = facts.inTree === 0 && (facts.deleted ?? 0) > 0;
     const words = deleted ? `${formatCountOf(facts.deleted, 'step')} in Recently deleted`
-      : facts.inTree === 0 ? 'No steps' : undone ? `${formatCountOf(facts.inTree, 'step')} undone ↗` : `${formatCountOf(facts.onPath, 'step')} ↗`;
-    if (parts.steps.textContent !== words) parts.steps.textContent = words;
+      : facts.inTree === 0 ? 'No steps' : undone ? `${formatCountOf(facts.inTree, 'step')} undone` : formatCountOf(facts.onPath, 'step');
+    // Steps still in the history open there: their words are marked so.
+    const opens = !deleted && facts.inTree > 0;
+    if (parts.steps.dataset.shown !== `${opens}\n${words}`) {
+      parts.steps.dataset.shown = `${opens}\n${words}`;
+      parts.steps.replaceChildren(...(opens ? shapedText('arrow-up-right', words, { at: 'end' }) : [words]));
+    }
     parts.steps.title = deleted
       ? `This turn's ${formatCountOf(facts.deleted, 'step')} went to Recently deleted (State panel), where they can be restored`
       : 'Show this turn\'s steps in the history';

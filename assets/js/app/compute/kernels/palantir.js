@@ -216,7 +216,7 @@ export const PALANTIR_KERNEL = Object.freeze({
       {
         program: ORDERED_GRAPH,
         params: {},
-        inputLengths: {},
+        inputLengths: { selfWeight: 0 },
         links: {
           indptr: { step: at.weights, output: 'indptr' }, indices: { step: at.weights, output: 'indices' }, data: { step: at.weights, output: 'data' },
           perm: { step: at.order, output: 'perm' }, inv: { step: at.order, output: 'inv' },

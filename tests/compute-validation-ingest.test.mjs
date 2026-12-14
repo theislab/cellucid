@@ -714,8 +714,9 @@ test('ingest planned and run as the page runs it, onto a reference with latent s
   const codes = direct.element['labels.0'].column.codes;
   for (let cell = 0; cell < codes.length; cell++) if (codes[cell] === split.queryCodes[cell]) right++;
   t.diagnostic(`on the components made on the reference: accuracy ${right / codes.length}`);
-  // A latent named that holds no loadings is refused, in the method's words.
-  await assert.rejects(page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: ['cell_type'], reference_pcs: 'X_scVI' }), /holds no principal components with their loadings/);
+  // A latent named that holds no loadings is refused by the kernel's refusal of a basis with none.
+  await assert.rejects(page.act(INGEST.action, { ...INGEST.options.defaults(), reference: 'pancreas reference', labels: ['cell_type'], reference_pcs: 'X_scVI' }),
+    error => error instanceof ActionRefused && error.code === 'bad-params' && error.cause?.code === 'no-basis' && error.cause.facts.loadings === false);
 });
 
 /**

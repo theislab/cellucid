@@ -1,8 +1,10 @@
 /**
  * @fileoverview The numbers of the method `diffmap`: the programs that find
- * a diffusion map of a neighbor graph (the graph's locality order, then the
- * leading eigenpairs of its density-normalised operator), with which
- * parameters, and what the result holds.
+ * a diffusion map of a neighbor graph (the graph's locality order, the
+ * graph laid out in it, then the leading eigenpairs of its
+ * density-normalised operator), with which parameters, and what the result
+ * holds. The graph as it is read is let go once it is laid out: the
+ * eigenpairs' solve holds the laid-out graph alone.
  *
  * This module and what it imports are the method's code fingerprint (kind
  * `compute:diffmap`): a change here makes every kept result of the method
@@ -16,6 +18,7 @@ import { shapeOf } from '../../../numerics/program.js';
 import { exampleGraph } from '../../../numerics/programs/graph-input.js';
 import { GRAPH_EIGEN } from '../../../numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER } from '../../../numerics/programs/graph-order.js';
+import { ORDERED_GRAPH } from '../../../numerics/programs/ordered-graph.js';
 import { DIFFUSION_EIGEN, SMALL_SEGMENT } from './eigen-recipe.js';
 
 /** The operator: scanpy's density-normalised transitions, made symmetric (the one choice this method has). */
@@ -27,7 +30,7 @@ function eigenOf(params, seed) {
 }
 
 export const DIFFMAP_KERNEL = Object.freeze({
-  programs: Object.freeze([GRAPH_ORDER, GRAPH_EIGEN]),
+  programs: Object.freeze([GRAPH_ORDER, ORDERED_GRAPH, GRAPH_EIGEN]),
 
   /**
    * @param {{n_comps: number, random_state: number}} params - The method's options
@@ -44,7 +47,7 @@ export const DIFFMAP_KERNEL = Object.freeze({
     };
     // The program's own check of its parameters and of a run of this size, before anything is read.
     shapeOf(GRAPH_EIGEN, eigenOf(resolved.params, resolved.seed), {
-      indptr: shape.cells + 1, indices: 0, data: 0, selfWeight: 0, perm: shape.cells, inv: shape.cells, label: shape.cells, segStart: shape.cells + 1,
+      rowStart: shape.cells + 1, column: 0, weight: 0, rowSelf: 0, perm: shape.cells, inv: shape.cells, label: shape.cells, segStart: shape.cells + 1,
     });
     return resolved;
   },
@@ -62,10 +65,17 @@ export const DIFFMAP_KERNEL = Object.freeze({
         // The locality order reads which cells are joined, not the weights.
         { program: GRAPH_ORDER, params: {}, inputLengths: { indptr: n + 1, indices: entries, selfWeight: n }, links: {} },
         {
+          program: ORDERED_GRAPH,
+          params: {},
+          inputLengths: { indptr: n + 1, indices: entries, data: entries, selfWeight: n },
+          links: { perm: { step: 0, output: 'perm' }, inv: { step: 0, output: 'inv' } },
+        },
+        {
           program: GRAPH_EIGEN,
           params: eigenOf(resolved.params, resolved.seed),
-          inputLengths: { indptr: n + 1, indices: entries, data: entries, selfWeight: n },
+          inputLengths: {},
           links: {
+            rowStart: { step: 1, output: 'rowStart' }, column: { step: 1, output: 'column' }, weight: { step: 1, output: 'weight' }, rowSelf: { step: 1, output: 'rowSelf' },
             perm: { step: 0, output: 'perm' }, inv: { step: 0, output: 'inv' }, label: { step: 0, output: 'label' }, segStart: { step: 0, output: 'segStart' },
           },
         },
@@ -77,8 +87,8 @@ export const DIFFMAP_KERNEL = Object.freeze({
           { step: 1, parts: { indptr: 'indptr', indices: 'indices', data: 'data' }, optional: { diagonal: 'selfWeight' } },
         ],
       },
-      gives: { components: { step: 1, parts: { values: 'vectors' } } },
-      reads: { evals: { step: 1, output: 'values' } },
+      gives: { components: { step: 2, parts: { values: 'vectors' } } },
+      reads: { evals: { step: 2, output: 'values' } },
     };
   },
 
@@ -109,7 +119,7 @@ export const DIFFMAP_KERNEL = Object.freeze({
    * @param {{shape: {cells: number}, summaries: Array<Record<string, number>>, read: {evals: Float64Array}}} made
    */
   summary({ shape, summaries, read }) {
-    const eigen = summaries[1];
+    const eigen = summaries[2];
     const { evals } = read;
     // The first eigenvalue that is no connected part's own 1: of a graph with none, 0 (a cell with no edge's).
     let second = 0;

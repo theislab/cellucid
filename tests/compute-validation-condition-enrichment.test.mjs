@@ -332,17 +332,18 @@ test('condition enrichment on a page: the condition\'s codes read before anythin
     Object.assign(field, { categories, codes: Int8Array.from({ length: n }, (_, cell) => codeOf(cell)), loaded: true });
   }
   const condition = { field: 'cell_type', categories: [GROUPS[0], GROUPS[1]] };
-  // Each `leiden` sample holds two categories of cell_type (0 and 2, or 1 and 3): refused from the codes, in its words,
+  // Each `leiden` sample holds two categories of cell_type (0 and 2, or 1 and 3): refused from the codes, by its kernel's code,
   // before the neighbors it needs first are made, and its price says so too.
   const asked = { condition, sample_key: 'leiden' };
-  await assert.rejects(page.compute.priceRun('compute.condition-enrichment', asked), error => /holds cells of two categories of "cell_type"/.test(error.message));
-  await assert.rejects(page.act('compute.condition-enrichment', asked), error => /holds cells of two categories of "cell_type"/.test(error.message));
+  const twoConditions = error => error.cause?.code === 'sample-two-conditions' && error.cause.facts.field === 'cell_type' && error.cause.facts.samplesField === 'leiden';
+  await assert.rejects(page.compute.priceRun('compute.condition-enrichment', asked), twoConditions);
+  await assert.rejects(page.act('compute.condition-enrichment', asked), twoConditions);
   await page.compute.queue.whenIdle();
   assert.deepEqual(page.computed.value().results.map(result => result.method), [], 'nothing made for the run refused');
   // No samples: the log-ratio, on the neighbors made before; the keys, the record.
   const outcome = await page.act('compute.condition-enrichment', { condition, sample_key: false });
   await page.compute.queue.whenIdle();
-  assert.equal(stepsOf(page.history).at(-1)[0].split(' ').slice(0, 2).join(' '), 'Computed condition');
+  assert.equal(stepsOf(page.history).at(-1)[2], 'compute.condition-enrichment');
   assert.deepEqual(outcome.arrays, [
     { slot: 'obs', key: 'cell_type_enrichment_logfc' }, { slot: 'uns', key: 'cell_type_enrichment' }, { slot: 'uns', key: 'cell_type_enrichment_index' },
   ]);

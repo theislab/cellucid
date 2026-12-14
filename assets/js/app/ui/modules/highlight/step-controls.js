@@ -24,6 +24,7 @@ import {
 import { selectBarNotice } from './mode-copy.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
+import { shapeMarkup } from '../../components/shape.js';
 
 /** Every tool that owns a step-control block, in toolbelt order. */
 export const STEP_CONTROL_TOOLS = Object.freeze([
@@ -216,14 +217,14 @@ export function showStepControls(options) {
     controls = documentOwner.createElement('div');
     controls.id = controlsId;
     controls.className = 'lasso-step-controls';
-    // The glyph buttons carry no readable text, so their accessible name has to
+    // The mark buttons carry no readable text, so their accessible name has to
     // come from aria-label; a title alone leaves a screen reader announcing the
-    // arrow character. Cancel advertises Escape because that is now a real
+    // mark. Cancel advertises Escape because that is now a real
     // binding and nothing else in the panel would reveal it.
     controls.innerHTML = `
         <button type="button" class="btn btn-compact btn-primary lasso-confirm" id="${tool}-confirm-btn" title="Save this selection to the active highlight page">Confirm</button>
-        <button type="button" class="btn btn-compact btn-undo" id="${tool}-undo-btn" aria-label="Undo last selection step" title="Undo last selection step">↩</button>
-        <button type="button" class="btn btn-compact btn-redo" id="${tool}-redo-btn" aria-label="Redo last selection step" title="Redo last selection step">↪</button>
+        <button type="button" class="btn btn-compact btn-undo" id="${tool}-undo-btn" aria-label="Undo last selection step" title="Undo last selection step">${shapeMarkup('undo')}</button>
+        <button type="button" class="btn btn-compact btn-redo" id="${tool}-redo-btn" aria-label="Redo last selection step" title="Redo last selection step">${shapeMarkup('redo')}</button>
         <button type="button" class="btn btn-compact lasso-cancel" id="${tool}-cancel-btn" aria-keyshortcuts="Escape" title="Discard this selection (Esc)">Cancel</button>
       `;
     parent.appendChild(controls);

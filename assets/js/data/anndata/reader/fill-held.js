@@ -19,9 +19,10 @@
  *   one coming, each `SLAB_BYTES` of decoded values (a row at least), the
  *   two never more than the element holds whole; the one handed out a
  *   second time as numbers where the element stores 64-bit integers
- *   (`values.js` `asNumbers`). A share of the cells reads the stretches
- *   of the element that hold its rows in the same slabs and keeps its rows
- *   in place in them (`values.js` `readKeptRows`): no more than every cell.
+ *   (`values.js` `asNumbers`). A share of the cells reads its rows in the
+ *   same slabs: by runs where the store reads them so, else the stretches
+ *   of the element that hold them, its rows kept in place in them
+ *   (`values.js` `readKeptRows`): no more than every cell.
  * - **The pieces under way** to the computation: as many as the receiver
  *   grants credit for (`HANDOFF_WINDOW`) and the one being made, each whole
  *   rows of about `HANDOFF_PIECE_BYTES` (`numerics/engine/handoff.js`
@@ -146,7 +147,8 @@ export const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
  * its check (`compute-reads.js` `scopedGraph`): nothing before its lines
  * are read (`entries` null), then the stored lines' row pointers (read
  * whole, a number a line and one more), the entries its reads under way
- * asked for (`reader/graphs.js` `_graphLineOptions`: an index, as stored and
+ * asked for (as many as its plan's judgement of the link reads ahead,
+ * `compute-reads.js` `graphReadAhead`: an index, as stored and
  * as the `i32` a wider one is made, and a weight as it is decoded; never
  * more than the lines read hold, as its slabs are of those lines alone,
  * `graph-lines.js` `slabs`, whatever the link could keep asked for), and the
@@ -155,15 +157,34 @@ export const GRAPH_PIECE_ELEMENTS = pieceLength(Int32Array, 1);
  *
  * @param {StoredGraph} stored
  * @param {number|null} entries - The entries of the lines read (the scope's), null before they are read
- * @param {number} inFlightEntries - What its reads keep asked for at once (`AnnDataReader._graphReadAhead`)
+ * @param {number} inFlightEntries - What its reads keep asked for at once (its plan's, `compute-reads.js` `graphReadAhead`)
  */
 export function graphLinesHeldBytes(stored, entries, inFlightEntries) {
   if (entries === null) return 0;
-  const { lines, dense, indexBytes, valueBytes, decodedValueBytes } = stored;
+  const { lines, dense, indexBytes, valueBytes } = stored;
   const entryBytes = dense ? lines * valueBytes : indexBytes + valueBytes;
-  const askedBytes = dense ? 0 : indexBytes + (indexBytes > Int32Array.BYTES_PER_ELEMENT ? Int32Array.BYTES_PER_ELEMENT : 0) + decodedValueBytes;
   const pointerBytes = dense ? 0 : Float64Array.BYTES_PER_ELEMENT * (lines + 1);
-  return fillHeldBytes({ whole: pointerBytes + askedBytes * Math.min(inFlightEntries, entries), read: { bytes: (dense ? lines : entries) * entryBytes, rowBytes: entryBytes } });
+  return fillHeldBytes({ whole: pointerBytes + graphAskedBytes(stored, entries, inFlightEntries), read: { bytes: (dense ? lines : entries) * entryBytes, rowBytes: entryBytes } });
+}
+
+/**
+ * Of what a fill of a graph holds (`graphLinesHeldBytes`), the entries its
+ * reads under way asked for: an index, as stored and as the `i32` a wider
+ * one is made, and a weight as it is decoded, for as many entries as it
+ * reads ahead, never more than the lines read hold (none of a dense
+ * graph's, read by rows whole). This part does not shrink with a share of
+ * the cells while the share's entries are more than it reads ahead, so a
+ * price of a share made from every cell's size keeps it whole
+ * (`app/compute/resolve.js` `graphSize`).
+ *
+ * @param {StoredGraph} stored
+ * @param {number} entries - The entries of the lines read
+ * @param {number} inFlightEntries - What its reads keep asked for at once (its plan's)
+ */
+export function graphAskedBytes(stored, entries, inFlightEntries) {
+  const { dense, indexBytes, decodedValueBytes } = stored;
+  const askedBytes = dense ? 0 : indexBytes + (indexBytes > Int32Array.BYTES_PER_ELEMENT ? Int32Array.BYTES_PER_ELEMENT : 0) + decodedValueBytes;
+  return askedBytes * Math.min(inFlightEntries, entries);
 }
 
 /**

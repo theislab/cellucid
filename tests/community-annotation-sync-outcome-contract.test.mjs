@@ -21,7 +21,7 @@ test('only a completed sync outcome produces the success text', () => {
       { status: 'failed', error: 'Sign in required.' },
       'Publish complete.'
     ),
-    '⚠ Sign in required.'
+    'Sign in required.'
   );
   assert.throws(
     () => describeSyncOutcome(undefined, 'Publish complete.'),

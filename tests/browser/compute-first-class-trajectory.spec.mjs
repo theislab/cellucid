@@ -32,13 +32,13 @@ import { closeContextWithApplicationRetirement, expect, test } from './helpers/t
 import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs';
 import { anndataZarrZip, mudataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
-import { TRAJECTORY_CELLS, TRAJECTORY_FIXTURE } from './helpers/compute-first-class.mjs';
+import { TRAJECTORY_CELLS, TRAJECTORY_FIXTURE, fixturesOf } from './helpers/compute-first-class.mjs';
 import {
   act, field, firstClassTests, fixturePath, offered, openFixture, openPicked, rowsOf, runFixture, settled, undoneAndReread,
 } from './helpers/compute-first-class-walks.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 
-firstClassTests(test, [TRAJECTORY_FIXTURE]);
+firstClassTests(test, fixturesOf(import.meta.url));
 
 /** Each action taken in order, none refused; what each answered. */
 async function taken(page, actions) {

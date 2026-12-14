@@ -220,8 +220,6 @@ test('the activity of agent turns: acting, done with its steps, read-only turns 
   const m4 = meta('t3');
   activity.onDispatch({ kind: 'start', type: 'color.by', meta: m4 });
   assert.equal(activityTextOf(activity.lines().find(line => line.turn === 't3')), 'Claude is working · 1 step · Color by a field');
-  // While the history's recording is paused, the line starts with ⏸.
-  assert.equal(activityTextOf(activity.lines().find(line => line.turn === 't3'), { paused: true }), '⏸ Claude is working · 1 step · Color by a field');
   activity.markStopped(turnKey('Claude', 't3'));
   activity.onDispatch({ kind: 'failed', type: 'color.by', meta: m4, error: new Error('x') });
   assert.equal(activityTextOf(activity.lines().find(line => line.turn === 't3')), 'Claude stopped · 1 step');

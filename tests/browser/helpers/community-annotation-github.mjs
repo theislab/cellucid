@@ -29,6 +29,9 @@ import {
   ANNOTATION_USER_FILE_VERSION,
 } from '../../../assets/js/app/community-annotations/wire-contract.js';
 import {
+  AUTH_FLAG_PARAM,
+  AUTH_TOKEN_EXPIRES_PARAM,
+  AUTH_TOKEN_PARAM,
   OPERATION_ID_HEADER,
   OPERATION_OUTCOME_HEADER,
   WORKER_CONTRACT_VERSION,
@@ -163,6 +166,13 @@ export async function installAnnotationRepository(target, {
     state.requests.push(`${method} ${url.pathname}`);
     const json = (body, status = 200, headers = {}) => fulfillWorkerJson(route, body, status, headers);
     if (method === 'GET' && url.pathname === '/') return json(capability());
+    // A sign-in GitHub grants at once: back to the page with the token in the fragment, after the state it was
+    // sent with, as the Worker's callback sends it. A page that moves on, since Playwright's WebKit cannot fulfil
+    // a redirect.
+    if (method === 'GET' && url.pathname === '/auth/login') {
+      const back = `${url.searchParams.get('return_to')}&${AUTH_FLAG_PARAM}=1&${AUTH_TOKEN_PARAM}=synthetic-token&${AUTH_TOKEN_EXPIRES_PARAM}=28800`;
+      return route.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><script>location.replace(${JSON.stringify(back)})</script>` });
+    }
     if (method === 'POST' && url.pathname === '/auth/revoke') return route.fulfill({ status: 204 });
     // One page each, as the Worker answers a collection.
     if (method === 'GET' && url.pathname === '/auth/installations') {
@@ -223,4 +233,11 @@ export async function signedIn(target) {
     window.__CELLUCID_GITHUB_WORKER_ORIGIN__ = origin;
     sessionStorage.setItem('cellucid:github-app-auth:session', JSON.stringify({ expiresAt: 4102444800000, token: 'synthetic-token', user }));
   }, { origin: WORKER_ORIGIN, user: AUTH_USER });
+}
+
+/** The page talks to this Worker, signed out: a sign-in it starts goes through `/auth/login` and comes back as `AUTH_USER`. */
+export async function signedOut(target) {
+  await target.addInitScript(origin => {
+    window.__CELLUCID_GITHUB_WORKER_ORIGIN__ = origin;
+  }, WORKER_ORIGIN);
 }

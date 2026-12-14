@@ -36,7 +36,6 @@ import { PieceSender, placeArrays } from '../../../../../utils/large-arrays.js';
 import { registerIdleWorkers } from '../../../../../workers/idle-retirement.js';
 import { fromWire } from '../../../../../utils/error-wire.js';
 import { abortReason, awaitWithSignal, onAbort } from '../../../../../utils/abort.js';
-import { SHADER_QUALITY_TRAITS } from '../../../../../rendering/shader-quality.js';
 
 function createDefaultWorker() {
   return noteWorkerScript(startWorker(figureExportWorkerScript(), { type: 'module' }), figureExportWorkerScript());
@@ -484,21 +483,21 @@ export function requestDrawnCells(session, {
  * The paper a plot's point pass is drawn over (`rasterizePointsWebgl`'s
  * `paper`): the figure's background, when nothing else lies beneath the
  * points (an opaque background, and no reference layer: grid, studio
- * backdrop or backdrop look) and the look resolves a density over what lies
- * beneath (the density ink, as the screen resolves it over its background).
- * Null otherwise: the pass is drawn over transparent and composited.
+ * backdrop or backdrop look). Every look then draws over it as the screen
+ * draws over its background, so a plot of a pane is the pane's pixels. Null
+ * otherwise: the pass is drawn over transparent and composited over what
+ * lies beneath.
  *
  * @param {object} options
- * @param {{shaderQuality: string, bgColor: Float32Array}} options.renderState -
+ * @param {{bgColor: Float32Array}} options.renderState -
  *   the render state the points are drawn with (its `bgColor` the figure's
- *   paper, `applyExportBackgroundToRenderState`)
+ *   paper, `figurePaperRenderState`)
  * @param {string} options.background - the figure's background choice
  * @param {object|null} options.referenceGrid - the reference layer's
  *   appearance (`readActiveReferenceGridAppearance`), null for none
  * @returns {Float32Array|null}
  */
 export function pointPassPaper({ renderState, background, referenceGrid }) {
-  if (!SHADER_QUALITY_TRAITS[renderState.shaderQuality].ink) return null;
   if (background === 'transparent' || referenceGrid !== null) return null;
   return renderState.bgColor;
 }

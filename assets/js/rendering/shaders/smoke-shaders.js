@@ -16,7 +16,7 @@ import { OCCUPANCY_BLOCK } from './density-shaders.js';
 
 // Largest sample count one ray may take. With empty-space skipping the bound
 // is reached only by rays that cross the whole occupied volume at Ultra.
-export const MAX_SMOKE_MARCH_STEPS = 512;
+const MAX_SMOKE_MARCH_STEPS = 512;
 
 export const SMOKE_VS_SOURCE = `#version 300 es
 precision highp float;

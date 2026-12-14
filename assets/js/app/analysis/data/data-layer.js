@@ -47,6 +47,7 @@ import {
 } from '../shared/page-derivation-utils.js';
 import { priorityPrefix } from '../../../data/cell-priority.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
+import { fieldCategoryCss } from '../../utils/category-state.js';
 import { sameKind } from '../../../utils/large-arrays.js';
 import {
   isCategoricalCodes,
@@ -2405,7 +2406,7 @@ export class DataLayer {
    * @param {boolean} [options.silent=true] - Suppress notifications
    * @param {AbortSignal|null} [options.signal=null] - Ends this caller's wait
    *   (the load goes on for other callers)
-   * @returns {Promise<{ fieldIndex: number, kind: string, codes?: Uint8Array|Uint16Array|Uint32Array, categories?: string[], values?: Float32Array, colors?: Object }>}
+   * @returns {Promise<{ fieldIndex: number, kind: string, codes?: Uint8Array|Uint16Array|Uint32Array, categories?: string[], categoryCss?: (index: number) => string, values?: Float32Array }>}
    *   Categorical codes are the field's own array, at its own width (read its
    *   missing code with `missingCategoryCode`); callers must not modify it.
    */
@@ -2446,7 +2447,9 @@ export class DataLayer {
         kind: 'category',
         codes: requireAnalysisCategoryCodes(field.codes, obsKey),
         categories: field.categories || [],
-        colors: field.colors || {}
+        // The color each category is drawn in, read when asked
+        // (`fieldCategoryCss`): a group's swatch or bar matches the view's.
+        categoryCss: index => fieldCategoryCss(field, index)
       };
     } else {
       return {

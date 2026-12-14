@@ -223,6 +223,9 @@ export function createFakeHistory({ dispatcher, build = () => {}, now = () => Da
         squashed: { cause: 'steps', count: run.length, by: [user], carried: { notes: run.slice(0, -1).flatMap(each => each.notes.map(n => n.id)), bookmarks: run.slice(0, -1).map(each => each.bookmark).filter(Boolean) } },
         notes: run.flatMap(each => each.notes), bookmark: last.bookmark,
       });
+      // A squashed step records no action: no sentence, no views.
+      delete last.sentence;
+      delete last.views;
       const parent = step(first.parent);
       parent.children = parent.children.map(child => (child === first.id ? last.id : child));
       const gone = new Set(run.slice(0, -1).map(each => each.id));

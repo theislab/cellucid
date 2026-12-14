@@ -260,7 +260,7 @@ precision highp sampler2D;
 
 uniform sampler2D u_coloured;
 uniform sampler2D u_lower;
-// 1×1: (Σ S, Σ S ln(S/n)) over the pane's blocks.
+// 1×1: (sum of S, sum of S ln(S/n)) over the pane's blocks.
 uniform sampler2D u_typical;
 // The ink's strength, 1 for the typical cell at TYPICAL_INK.
 uniform float u_strength;

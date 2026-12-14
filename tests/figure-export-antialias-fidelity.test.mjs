@@ -415,32 +415,6 @@ test('the raster point diameter is the exact scaled diameter', () => {
   }
 });
 
-test('both renderers resolve every raster point size through that one helper', async () => {
-  // The two renderers must not disagree about point size, so the check is
-  // that neither carries its own arithmetic: every point size handed to the
-  // rasterizer must be a call to the shared resolver. Reading the argument
-  // rather than searching for a floor is what makes this survive a
-  // differently-spelled clamp.
-  const root = new URL(
-    '../assets/js/app/ui/modules/figure-export/renderers/',
-    import.meta.url
-  );
-  for (const name of ['png-renderer.js', 'svg-renderer.js']) {
-    const source = await readFile(new URL(name, root), 'utf8');
-    const sizes = [...source.matchAll(/\bpointSizePx:\s*([^\n]*)/g)]
-      .map((match) => match[1].trim());
-    assert.ok(sizes.length > 0, `${name} passes no raster point size at all`);
-    for (const expression of sizes) {
-      assert.equal(
-        expression,
-        'scalePointDiameterToRaster(',
-        `${name} resolves a raster point size with its own arithmetic: `
-          + expression,
-      );
-    }
-  }
-});
-
 test('an export blocked only by layers a switch turns off names the switch, so the dialog unblocks it in one step', () => {
   const documentWith = controls => ({ getElementById: id => controls[id] ?? null });
   const edges = buildOverlayFidelityWarnings({

@@ -11,9 +11,9 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: '771883a07b7b8756',
+  store: 'f906a0d2dcd7d710',
   /** Gene indexes. */
-  index: '5ae739312df635a4',
+  index: '1fa3ab8700619bf7',
   /** Files downloaded whole. */
   download: '9d2d71d628635067',
   /** The downloaded parts of files. */
@@ -27,11 +27,11 @@ export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** What the method dendrogram computes. */
   'compute:dendrogram': '2f0e32d2b1abeea8',
   /** What the method diffmap computes. */
-  'compute:diffmap': 'cd2d969588e13397',
+  'compute:diffmap': 'f322922a988ce5d7',
   /** What the method dpt computes. */
   'compute:dpt': '4df49564f878841d',
   /** What the method draw-graph computes. */
-  'compute:draw-graph': 'f91947e0df602b22',
+  'compute:draw-graph': '4f088c08cee688f0',
   /** What the method embedding-density computes. */
   'compute:embedding-density': '83922674b38a4ee6',
   /** What the method gene-trends computes. */
@@ -57,9 +57,9 @@ export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** What the method paga computes. */
   'compute:paga': 'e09e774188bafd69',
   /** What the method palantir computes. */
-  'compute:palantir': '8dddb47e4f20c527',
+  'compute:palantir': '599306054140ff06',
   /** What the method palantir-diffmap computes. */
-  'compute:palantir-diffmap': '8070513384dddfd6',
+  'compute:palantir-diffmap': '26bb14851ec11a22',
   /** What the method pca computes. */
   'compute:pca': '33d4683483f1557f',
   /** What the method qc-flags computes. */
@@ -67,13 +67,13 @@ export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** What the method qc-metrics computes. */
   'compute:qc-metrics': '72ae91220c310449',
   /** What the method score-genes computes. */
-  'compute:score-genes': '074d47b7af167a08',
+  'compute:score-genes': '4d1b288e0d533193',
   /** What the method score-genes-cell-cycle computes. */
-  'compute:score-genes-cell-cycle': '47434b43c9879a32',
+  'compute:score-genes-cell-cycle': '504b8ba885d51050',
   /** What the method scrublet computes. */
   'compute:scrublet': '44a54897157a4fbc',
   /** What the method tsne computes. */
-  'compute:tsne': '17a9b6d02dd151e4',
+  'compute:tsne': '9395aac7ac2051b3',
   /** What the method umap computes. */
-  'compute:umap': '293905047293fe71',
+  'compute:umap': 'e851d71e5e4ea628',
 });

@@ -24,7 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
-import { CLUSTERING_FIXTURE } from './helpers/compute-first-class.mjs';
+import { CLUSTERING_FIXTURE, fixturesOf } from './helpers/compute-first-class.mjs';
 import { act, firstClassTests, openFixture, rowsOf, settled, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
@@ -38,7 +38,7 @@ const CHECK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'
 const PANCREAS_CELLS = 3696;
 const PANCREAS_GENES = ['Ins1', 'Ins2', 'Gcg', 'Sst', 'Ghrl', 'Neurog3', 'Sox9'];
 
-firstClassTests(test, [CLUSTERING_FIXTURE]);
+firstClassTests(test, fixturesOf(import.meta.url));
 
 test('every computation of the clusterings and scores is taken back and brought again, and the cells read again under a view that wears what was computed', async ({ page }) => {
   test.setTimeout(300_000);

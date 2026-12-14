@@ -18,7 +18,7 @@ import { clickSaveSession } from './helpers/session-buttons.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=actions-camera-path`;
-const LOOP_BACK = '↩ Return to start';
+const LOOP_BACK = 'Return to start';
 
 function observeProductErrors(page) {
   const errors = [];
@@ -492,7 +492,7 @@ test('a looping path played and stopped by the person, then by an agent', async 
         // camera, read once the play has answered, may already be a frame or
         // more along the path on a slow machine.)
         await history.idle();
-        const playStep = steps().slice(before).find(step => step.label === 'Played the camera path on a loop');
+        const playStep = steps().slice(before).find(step => step.label === 'Played on a loop');
         const atStart = playStep === undefined ? null : history.pool.get(playStep.after.camera).views[0].orbit;
         const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
         // While the loop plays: the history's settle (run before every move of
@@ -534,13 +534,13 @@ test('a looping path played and stopped by the person, then by an agent', async 
         };
       }, actor);
       expect(run.ended).toBe('looping');
-      expect(run.playStep, 'the loop is a step: it put the camera at the first keyframe').toBe('Played the camera path on a loop');
+      expect(run.playStep, 'the loop is a step: it put the camera at the first keyframe').toBe('Played on a loop');
       expect(run.atStart.radius, 'the loop\'s step holds the first keyframe\'s camera').toBeCloseTo(outcome.whole.camera.orbit.radius, 4);
-      expect(run.whilePlaying, 'nothing but the play while the loop plays').toEqual(['Played the camera path on a loop']);
+      expect(run.whilePlaying, 'nothing but the play while the loop plays').toEqual(['Played on a loop']);
       expect(run.stopped).toEqual({ stopped: true });
       expect(run.after, 'the stop is recorded once, where the camera rests, by who stopped it').toEqual([
-        `${actor.origin}: Played the camera path on a loop`,
-        `${actor.origin}: Moved the camera of View 1`,
+        `${actor.origin}: Played on a loop`,
+        `${actor.origin}: Moved the camera`,
       ]);
       expect(run.turns).toEqual([actor.turn ?? null, actor.turn ?? null]);
       expect(run.headCamera.radius).toBeCloseTo(run.camera.radius, 6);

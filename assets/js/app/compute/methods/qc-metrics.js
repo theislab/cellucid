@@ -114,7 +114,8 @@ export const QC_METRICS_METHOD = defineMethod({
       reads: { elements: ['total_counts', 'n_genes_by_counts', 'pct_counts_qc.mt'] }, axes: { x: 'total_counts', y: 'n_genes_by_counts', color: 'pct_counts_qc.mt' },
     },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Computed QC metrics',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     // The median is one cell's total (`cellValue`): said where the outcome holds it.
     const median = typeof outcome?.median_total === 'number' ? `, median ${formatSignificant(outcome.median_total, 4)} counts` : '';
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}${median}` : '';

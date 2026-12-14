@@ -278,11 +278,12 @@ test('what an action requires is done first, each a step of its own; by the pers
   assert.deepEqual([page.state.b, page.state.theme, page.state.c], [3, 'dark', 23]);
   const steps = pathOf(history).slice(1);
   assert.deepEqual(steps.map(each => each.type), ['base.run', 'mark.set', 'sum.run']);
-  // A required step says what it did and what it was for; the outer step what it did.
+  // A required step's label says what it did, its sentence also what it was for; the outer step what it did.
   for (const [required, did] of [[steps[0], 'b from a'], [steps[1], 'theme switched']]) {
-    assert.ok(required.label.startsWith(did) && required.label.endsWith(SUM.title), required.label);
+    assert.equal(required.label, did);
+    assert.equal(required.sentence, `${did}, for ${SUM.title}`);
   }
-  assert.equal(steps[2].label, 'c from both');
+  assert.deepEqual([steps[2].label, steps[2].sentence], ['c from both', 'c from both']);
   assert.equal(steps[2].id, made.id);
   const group = history.active.groups.get(steps[0].group);
   assert.equal(group.name, SUM.title);
@@ -319,13 +320,13 @@ test('a chain the person acted between, an agent\'s chain and a second chain: ea
   }
   assert.equal(names[0], SUM.title);
   assert.ok(names[1] !== names[0] && names[1].startsWith(SUM.title), names[1]);
-  // An agent's chain is its turn's steps: no group, each step saying what it was for.
+  // An agent's chain is its turn's steps: no group, each step's sentence saying what it was for.
   await step('a.set', { v: 4 });
   const turn = dispatcher.dispatch('sum.run', { mark: 'yes' }, AGENT);
   (await work()).release();
   const { step: agents } = await turn;
   assert.equal(agents.group, null);
-  assert.ok(history.active.steps.get(agents.parent).label.endsWith(SUM.title));
+  assert.ok(history.active.steps.get(agents.parent).sentence.endsWith(`, for ${SUM.title}`));
   assert.equal(historyProblem(history), null);
 });
 
@@ -444,7 +445,7 @@ test('a replay prepares each step again in order, and a step that requires an ac
   assert.deepEqual(made.map(each => [each.type, each.replayOf?.step ?? null, each.by.origin, each.group]), [
     ['a.set', 's1', 'replay', null], ['base.run', null, 'replay', null], ['sum.run', recorded.id, 'replay', null],
   ]);
-  assert.ok(made[1].label.endsWith(SUM.title), made[1].label);
+  assert.equal(made[1].sentence, `b from a, for ${SUM.title}`);
   assert.equal(page.state.c, 23);
   assert.equal(historyProblem(history), null);
 });

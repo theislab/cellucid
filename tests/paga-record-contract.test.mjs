@@ -215,7 +215,7 @@ test('a step reads a graph of groups as the parts its record\'s reader answers, 
   const placeless = await pagaRecord(pagaValue({ pos: false }), { key: 'paga' });
   assert.equal(partOf(placeless, 'pos'), null);
   assert.deepEqual(sizeOf(placeless), { groups: 4, edges: 4, dimensions: null });
-  assert.throws(() => partOf(record, 'codes'), /read as edgeA, edgeB, edgeW, pos, not 'codes'/);
+  assert.throws(() => partOf(record, 'codes'), error => error.code === 'unknown-part');
   // Before it is made: its rows' entries hold each edge both ways, and no more edges than its pairs of groups.
   const lengths = { indptr: CONNECTIVITIES.indptr.length, indices: CONNECTIVITIES.indices.length, pos: 8 };
   assert.deepEqual(sizeMost(lengths), { groups: 4, edges: 4, dimensions: 2 });

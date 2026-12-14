@@ -1,7 +1,8 @@
 /**
  * The scale spec's measurement of a Compute run (`browser/helpers/compute-run-measure.mjs`), run against a page
  * stand-in whose clock, frames, queue and memory model the test drives: the memory model is never read inside a
- * frame the measurement times, it is read at each change of what it counts (a part held for an instant is counted),
+ * frame the measurement times, its working set's parts are read at each change of what it counts (a part held for an
+ * instant is counted) and the whole report, which sums every holder, only for the room the run is planned in;
  * the run's frames are watched until they are ended, and the main-thread frames an engine says (the Long Animation
  * Frames API) are each counted under what the run was doing when the frame started; asked, the longest the page's
  * thread went without answering a message to itself is timed, in every engine. The room a run is planned in is read
@@ -22,7 +23,7 @@ const ALLOWANCE_BYTES = 100_000;
 /**
  * A page for `measureRun`: `script` is what the run does once dispatched, each item one task of the page given the
  * page's controls (`frameAt`, `emit`, `setComputeBytes`, which the memory model announces as its pages' does);
- * `readMs`: what one read of its memory model takes.
+ * `readMs`: what one read of its working set's parts takes.
  */
 function standInPage(script, { readMs = 0, longFrames = false, reference = false } = {}) {
   let now = 0;
@@ -33,7 +34,8 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
   const listeners = new Set();
   const memoryListeners = new Set();
   let computeBytes = 0;
-  const reads = { all: 0, inFrame: 0 };
+  /** The reads of the working set's parts, those inside a frame, and the reads of the whole report. */
+  const reads = { parts: 0, inFrame: 0, report: 0 };
   /** The engine's main-thread frames observer, where it has one: what it has not delivered yet. */
   const observers = new Set();
   /** The message ports open, and the messages posted to each not yet answered. */
@@ -130,6 +132,11 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
       ports.add(this.port2);
     }
   }
+  /** What the model counts drawn, by part, as the page's `workingSetParts` answers it. */
+  const workingSetParts = () => ({
+    cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7,
+    ...(reference ? { 'reference-5: compute read matrix 1': computeBytes / 8, 'reference-5: computed maps 1': 11 } : {}),
+  });
   const scope = {
     PerformanceObserver,
     MessageChannel,
@@ -148,12 +155,15 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
       memoryListeners.add(listener);
       return () => memoryListeners.delete(listener);
     },
-    _cellucidMemory() {
-      reads.all += 1;
+    _cellucidWorkingSet() {
+      reads.parts += 1;
       now += readMs;
       if (inFrame) reads.inFrame += 1;
-      const referenceParts = reference ? { 'reference-5: compute read matrix 1': computeBytes / 8, 'reference-5: computed maps 1': 11 } : {};
-      const workingSet = { cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7, ...referenceParts };
+      return workingSetParts();
+    },
+    _cellucidMemory() {
+      reads.report += 1;
+      const workingSet = workingSetParts();
       return { workingSet, workingSetBytes: Object.values(workingSet).reduce((sum, bytes) => sum + bytes, 0), allowanceBytes: ALLOWANCE_BYTES };
     },
     _cellucidCompute: {
@@ -230,8 +240,10 @@ test('the memory model is read only outside the frames the measurement times, wh
   page.frameAt(8 * FRAME_MS + 40);
   page.frameAt(9 * FRAME_MS + 40);
   const frames = endFrames(null, scope);
-  assert.ok(reads.all > 0, 'the memory model is sampled');
+  assert.ok(reads.parts > 0, 'the working set is sampled');
   assert.equal(reads.inFrame, 0, 'no frame callback reads the memory model');
+  // The whole report, which sums every holder of every thread, is read once: for the room the run is planned in.
+  assert.equal(reads.report, 1, 'the sampling never reads the whole report');
   // Each frame is the interval between two frames and nothing else, under what the run was doing then.
   assert.deepEqual(frames, {
     longestFrameMs: FRAME_MS + 40, longestFrameWhile: 'after the run',
@@ -301,7 +313,7 @@ test('a part held for an instant between two of the queue\'s events is counted, 
   ], { readMs: 0.25 });
   const measured = await measureRun({ type: 'compute.qc-flags', params: {} }, scope);
   assert.equal(measured.countedBytes, 10_000);
-  assert.equal(measured.sampledMs, 0.25, 'what one read of the memory model cost the page is said');
+  assert.equal(measured.sampledMs, 0.25, 'what one read of the working set cost the page is said');
 });
 
 test('each main-thread frame the engine says is counted under what the run was doing when it started, the last ones taken at the end', async () => {

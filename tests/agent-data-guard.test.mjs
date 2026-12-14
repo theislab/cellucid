@@ -19,7 +19,7 @@ import { createActionCatalog, defineAction, isSteplessEffect } from '../assets/j
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
 import {
   CELL_LEVEL_READS, OUTSIDE_RESULTS, SAID_FOR_THE_READER, SINGLE_CELL_COLUMN, SINGLE_CELL_STATISTICS, SUMMARY_READS,
-  earlierResultContent, resultDataOf as classOf, shapedInputReads, shapedRefusal, summariesOnlyRefusal, withoutSingleCellStatistics,
+  earlierResultContent, resultDataOf as classOf, shapedInputReads, shapedRefusal, stepAsSent, summariesOnlyRefusal, withoutSingleCellStatistics,
 } from '../assets/js/app/agent/bridge/data-guard.js';
 import { refusalText, resultDataOf, toolResultOf } from '../assets/js/app/agent/bridge/mcp-content.js';
 import { ActionRefused, createActionDispatcher } from '../assets/js/app/actions/dispatcher.js';
@@ -31,12 +31,13 @@ import { providePersistenceActions } from '../assets/js/app/history/persistence-
 import { createHistorySharing } from '../assets/js/app/ui/modules/state/share.js';
 import { trackerView } from '../assets/js/app/ui/modules/state/history-source.js';
 import { describeProvenance, staleReasons } from '../assets/js/app/analysis/shared/result-provenance.js';
-import { quoteName } from '../assets/js/app/actions/targets/names.js';
+import { plainSentence, quoteName } from '../assets/js/app/actions/targets/names.js';
 import { toolIndexOf } from '../assets/js/app/agent/bridge/mcp-tools.js';
 import { runToolCall } from '../assets/js/app/agent/bridge/tool-call.js';
 import { createAgentCalls } from '../assets/js/app/agent/bridge/agent-calls.js';
 import { viewCardStep } from '../assets/js/app/agent/bridge/relay-client.js';
 import { setCurrentHistory } from '../assets/js/app/history/current.js';
+import { historySeen, historySinceSentence } from '../assets/js/app/agent/history-link.js';
 import { stepName } from '../assets/js/app/history/model.js';
 import { createPictureReads } from '../assets/js/app/reads/pictures.js';
 import { withDefaults } from '../assets/js/app/actions/schema.js';
@@ -329,18 +330,25 @@ test('names and summaries only: a number the guard withholds reaches an agent by
   }
   assert.deepEqual(gaps, [], gaps.join('\n'));
 
-  // A step of Expression values: its label says the median it froze to a person, and no number to an agent.
+  // A step of Expression values: its label holds no number (one line of the history's narrowest row); its sentence
+  // and what it answers say the median it froze to a person, and no number to an agent.
   const transform = catalog.get('expression.transform.set');
   const value = { normalize: true, log1p: true, target: MEDIAN_TARGET };
   const asked = { target: 'median' };
   const person = await sentOfStep(transform, asked, transformOutcome(value, value), OFF);
   const agent = await sentOfStep(transform, asked, transformOutcome(value, value), ON);
-  assert.ok(holdsNumber(person.label, MEDIAN_TARGET.sum) && holdsNumber(person.text, MEDIAN_TARGET.sum), person.label);
+  assert.equal(person.label, 'Normalized · log1p');
+  assert.ok(holdsNumber(person.text, MEDIAN_TARGET.sum), person.text);
   assert.ok(!holdsNumber(agent.text, MEDIAN_TARGET.sum), agent.text);
   assert.ok(holdsNumber(agent.text, MEDIAN_TARGET.cells), 'the cells it was taken over are a count, and stay');
+  const outcome = transformOutcome(value, value);
+  const sentence = transform.sentence(asked, outcome);
+  assert.ok(holdsNumber(sentence, MEDIAN_TARGET.sum), sentence);
+  const sent = stepAsSent(transform, { label: person.label, sentence, params: asked, outcome });
+  assert.ok(!holdsNumber(sent.sentence, MEDIAN_TARGET.sum) && holdsNumber(sent.sentence, MEDIAN_TARGET.cells), sent.sentence);
   // The fixed target is a setting: said under the switch too.
   const fixed = await sentOfStep(transform, { target: 'fixed' }, transformOutcome({ ...value, target: FIXED_TARGET }, { ...value, target: FIXED_TARGET }), ON);
-  assert.ok(holdsNumber(fixed.text, FIXED_TARGET.sum), fixed.text);
+  assert.match(fixed.text, /"target":"fixed"/);
 
   // The dataset's summary: a median target's total and the words that say it leave; its rule and cells stay.
   const values = { normalize: true, log1p: true, target: { ...MEDIAN_TARGET }, shown: 'Normalized to the median (2,471.5) · log1p', offered: true, reason: null, totals: { stored: false, field: null, over: null, genes_summed: 200 } };
@@ -416,10 +424,10 @@ async function historyPage() {
   await history.startTracker();
   const tools = toolIndexOf(catalog);
   const nameOf = type => [...tools].find(([, definition]) => definition.type === type)[0];
-  /** One agent's tool call, under the switch (`on`) or not: what it is sent, in words. */
-  const call = async (type, args, on) => {
+  /** One agent's tool call in `turn`, under the switch (`on`) or not: what it is sent, in words. */
+  const call = async (type, args, on, turn = 'turn-1') => {
     const { result } = await runToolCall({
-      actions: dispatcher, tools, name: nameOf(type), args, agent: 'Claude', turn: 'turn-1', connection: { id: 'c1', kind: 'chat' }, signal: null,
+      actions: dispatcher, tools, name: nameOf(type), args, agent: 'Claude', turn, connection: { id: 'c1', kind: 'chat' }, signal: null,
       scopeOf: on ? ON : OFF,
     });
     return { isError: result.isError, text: sentText(result) };
@@ -433,7 +441,7 @@ const ONE_CELL = 7777.25;
 /** A time of the history's clock in which the digits of `ONE_CELL` and of the median target stand inside a longer number. */
 const CLOCK_START = 1_777_724_710_000;
 
-test('names and summaries only: the history said to an agent says each step as the guard lets it out: no read, text, report, replay or name holds a number the guard withholds, which each holds with the switch off', async () => {
+test('names and summaries only: the history said to an agent says each step as the guard lets it out: no read, text, report, replay or name holds a number the guard withholds under the switch, which a step\'s sentence holds with it off; no step\'s label holds one at all', async () => {
   const { dispatcher, history, call, stop } = await historyPage();
   const act = (type, params = {}) => dispatcher.dispatch(type, params);
   // QC metrics (its median total), gene selection normalized to 10,000, the median target (2,471.5), and gene
@@ -462,11 +470,15 @@ test('names and summaries only: the history said to an agent says each step as t
     ['history.methods', {}],
   ];
   const gaps = [];
+  // A step's label holds no per-cell number (one line of the history's narrowest row: developer doc 35); its
+  // sentence does, so with the switch off a read that says steps in full holds one (the steps listed, a step, the
+  // methods text), as a diff's changed values do.
+  const saysValues = new Set(['history.get', 'history.diff', 'history.step', 'history.methods']);
   for (const [type, args] of reads) {
     const off = await call(type, args, false);
     const on = await call(type, args, true);
     if (off.isError || on.isError) gaps.push(`${type} ${JSON.stringify(args)} failed: ${off.text} ${on.text}`);
-    if (!holdsAny(off.text)) gaps.push(`${type} ${JSON.stringify(args)} holds no withheld number with the switch off, so this walk sees nothing: ${off.text}`);
+    if (saysValues.has(type) && !holdsAny(off.text)) gaps.push(`${type} ${JSON.stringify(args)} holds no withheld number with the switch off, so this walk sees nothing: ${off.text}`);
     if (holdsAny(on.text)) gaps.push(`${type} ${JSON.stringify(args)} sends a withheld number under the switch: ${on.text}`);
   }
   // A search matches what it answers: the number is found in no step for such a reader.
@@ -482,7 +494,6 @@ test('names and summaries only: the history said to an agent says each step as t
   // The stale reasons a computed result's row gives (`compute/results.js`, `compute.list` and `compute.result`) quote
   // the step that changed its input as the history says it to such a reader.
   const reasonsOf = withheldFor => history.stale(null, { withheld: withheldFor }).flatMap(entry => historyStaleReasons(entry)).join(' ');
-  if (!holdsAny(reasonsOf(false))) gaps.push('no stale reason quotes a withheld number with the switch off, so this walk sees nothing');
   if (holdsAny(reasonsOf(true))) gaps.push(`a computed result's stale reasons quote a withheld number under the switch: ${reasonsOf(true)}`);
   // The step a connector's view card says its picture is after leaves the browser with the result (`_meta`, read by
   // the host and the relay): said as the call's reader is sent it, named as the chat's figure cards name it. Through
@@ -508,7 +519,7 @@ test('names and summaries only: the history said to an agent says each step as t
       if (holdsAny(on.label)) gaps.push(`the card says step ${id} with a withheld number under the switch: ${on.label}`);
       if (off.name !== stepName(id) || on.name !== stepName(id)) gaps.push(`the card names step ${id} ${off.name}, not as the chat does`);
     }
-    if (![qc, median].every(id => holdsAny(history.active.steps.get(id).label))) gaps.push('the steps\' labels hold no withheld number, so this walk sees nothing');
+    if ([qc, median, selected].some(id => holdsAny(history.active.steps.get(id).label))) gaps.push('a step\'s label holds a withheld number');
   } finally {
     agentDataStore().setSummariesOnly('demo', false);
     setCurrentHistory(null);
@@ -520,7 +531,7 @@ test('names and summaries only: the history said to an agent says each step as t
     await act('history.jump', { step: main });
     const without = await call('history.branch.without', { step: median }, on);
     if (without.isError) gaps.push(`history.branch.without failed: ${without.text}`);
-    else if (holdsAny(without.text) === on) gaps.push(`history.branch.without (switch ${on ? 'on' : 'off'}): ${without.text}`);
+    else if (holdsAny(without.text)) gaps.push(`history.branch.without (switch ${on ? 'on' : 'off'}): ${without.text}`);
   }
   assert.deepEqual(gaps, [], gaps.join('\n'));
 
@@ -531,9 +542,32 @@ test('names and summaries only: the history said to an agent says each step as t
     jump: async () => {}, datasetFacts: () => ({ name: 'Demo' }), pictures: null, reportDom: null, run: task => task(),
   });
   const report = async withheldFor => (await sharing.report({ pictures: 'none', withheld: withheldFor })).html;
+  // Its steps are said in full (their sentences): a withheld number to a person, none to an agent under the switch.
   assert.ok(holdsNumber(await report(false), MEDIAN_TARGET.sum) && holdsNumber(await report(false), ONE_CELL));
   assert.ok(!holdsAny(await report(true)), 'the report as text an agent reads under the switch');
   sharing.destroy();
+
+  // The step an agent's change made, as its result names it (and the chat keeps it), says what it did in full: the
+  // median it froze with the switch off, none under it. The note on what changed since the agent's last turn says
+  // each step by its sentence too, as an agent under the switch reads it whatever the switch is when it is told.
+  await act('history.jump', { step: qc });
+  const seen = historySeen(history.active);
+  let fixedStep = null;
+  // The person sets 10,000 (on a branch of their own), then the agent the median.
+  const madeStep = async on => {
+    await act('expression.transform.set', { normalize: true, log1p: true, target: 'fixed' });
+    fixedStep ??= history.active.steps.get(history.active.headId);
+    const sent = await call('expression.transform.set', { target: 'median' }, on, `turn-median-${on}`);
+    return { said: JSON.parse(resultDataOf(sent.text)).step, step: history.active.steps.get(history.active.headId) };
+  };
+  const off = await madeStep(false);
+  assert.deepEqual(off.said, { id: off.step.id, label: off.step.label, sentence: off.step.sentence, turn: 'turn-median-false' });
+  assert.ok(off.said.label !== off.said.sentence && holdsNumber(off.said.sentence, MEDIAN_TARGET.sum), off.said.sentence);
+  const on = await madeStep(true);
+  assert.ok(on.said.sentence.startsWith('Expression values') && !holdsAny(JSON.stringify(on.said)), JSON.stringify(on.said));
+  const told = plainSentence(historySinceSentence(history.active, seen, new Set(['turn-median-false', 'turn-median-true'])));
+  assert.ok(told.includes(`The person's steps "${fixedStep.sentence}" (2 times)`) && fixedStep.sentence !== fixedStep.label, told);
+  assert.ok(told.includes(`Your steps "${on.said.sentence}" (2 times)`) && !holdsAny(told), told);
   stop();
   history.destroy();
 });

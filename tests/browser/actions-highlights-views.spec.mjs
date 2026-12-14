@@ -306,12 +306,12 @@ test('every Highlighting control dispatches one action named by page and group, 
   expect(await takeDispatched(page)).toEqual([{
     type: 'highlight.page.combine', params: { pages: ['T cells', 'Page 1'], operation: 'union' },
   }]);
-  expect(await readTabs(page)).toEqual([['Page 1', false], ['T cells', false], ['T cells ∪ Page 1', true]]);
+  expect(await readTabs(page)).toEqual([['Page 1', false], ['T cells', false], ['T cells or Page 1', true]]);
   expect((await readHighlights(page))[2].groups[0].cells).toEqual([...alpha, ...beta].sort((a, b) => a - b));
 
   // × deletes the page: no notification offers a second Undo (the history undoes it).
-  await tab(page, 'T cells ∪ Page 1').locator('.highlight-page-tab-delete').click();
-  expect(await takeDispatched(page)).toEqual([{ type: 'highlight.page.delete', params: { pages: ['T cells ∪ Page 1'] } }]);
+  await tab(page, 'T cells or Page 1').locator('.highlight-page-tab-delete').click();
+  expect(await takeDispatched(page)).toEqual([{ type: 'highlight.page.delete', params: { pages: ['T cells or Page 1'] } }]);
   expect(await readTabs(page)).toEqual([['Page 1', true], ['T cells', false]]);
   await expect(page.locator('.notification-center .notification-message', { hasText: /removed/ })).toHaveCount(0);
 
@@ -339,7 +339,7 @@ test('the legend highlight button (annotation mode) dispatches highlight.categor
     const { getCommunityAnnotationSession } = await import('/assets/js/app/community-annotations/session.js');
     getCommunityAnnotationSession().setFieldAnnotated('cell_type', true);
   });
-  const annotatedOption = page.locator('#categorical-field option', { hasText: /cell_type$/ });
+  const annotatedOption = page.locator('#categorical-field option', { hasText: /cell_type \(voting\)$/ });
   await expect(annotatedOption).toHaveCount(1);
   await page.locator('#categorical-field').selectOption(await annotatedOption.getAttribute('value'));
   const button = page.locator('.legend-item', {

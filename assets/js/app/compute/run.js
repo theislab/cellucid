@@ -658,8 +658,11 @@ export function createComputeRun({
                 held.filled ??= Promise.resolve().then(() => {
                   ticket.say(`Reading ${input.key}`);
                   const elements = Object.values(held.targets).reduce((sum, part) => sum + part.length, 0);
-                  // A neighbors result's distances are read as the directed graph they are (`resolve.js`).
-                  return timed(kind, elements, () => from.adapter.fillGraph(input.key, { scope: from.scope, targets: held.targets, signal: stop, owner: ticket.owner, directed: input.directed === true }));
+                  // A neighbors result's distances are read as the directed graph they are (`resolve.js`), and its lines as far
+                  // ahead as its plan judged the link and priced it (`readAhead`), whatever the link is judged now.
+                  return timed(kind, elements, () => from.adapter.fillGraph(input.key, {
+                    scope: from.scope, targets: held.targets, signal: stop, owner: ticket.owner, directed: input.directed === true, readAhead: input.readAhead,
+                  }));
                 }).then(answered);
                 return held.filled;
               };

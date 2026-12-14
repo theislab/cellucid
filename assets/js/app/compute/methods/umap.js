@@ -79,11 +79,6 @@ export const UMAP = defineMethod({
     // scanpy's keys: a name the person gave is the key of both; the usual name's record leaves the prefix off.
     keys: (base, given) => ({ embedding: base, umap: given ? base : basisName(base) }),
   },
-  version: 2,
-  upgrade: {
-    // Version 1 had no choice of start: every layout started from the principal components.
-    1: params => ({ ...params, init_pos: LAYOUT_STARTS.pca, init_paga: null }),
-  },
   kernel: UMAP_KERNEL,
   refusals: START_REFUSALS,
   recorded: {
@@ -100,7 +95,8 @@ export const UMAP = defineMethod({
   ],
   notes: startNotes,
   diagnostics: [],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `Computed ${params.n_components === 3 ? '3D' : '2D'} UMAP`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';
     return `Computed UMAP in ${params.n_components === 3 ? '3D' : '2D'}${startWords(params)}${cellsWords(params.cells, quote)}${name}${made}`;

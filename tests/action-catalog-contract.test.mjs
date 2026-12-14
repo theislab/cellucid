@@ -2,16 +2,17 @@
  * The page's whole action catalog (`assets/js/app/actions/definitions/`):
  * every action, whatever area defines it, has parameters whose own example
  * is valid (what an agent's tool description and the docs show), a one-line
- * past-tense label and pseudocode for that example, known domains, and a
- * result schema when it reads. An area's own tests check its semantics; this
+ * past-tense label, sentence and pseudocode for that example, known domains,
+ * and a result schema when it reads; one whose steps the methods text lists
+ * says its own sentence. An area's own tests check its semantics; this
  * one fails when a new action anywhere falls behind.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { getActionCatalog } from '../assets/js/app/actions/index.js';
-import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
-import { ACTION_CONFIRMS, isSteplessEffect } from '../assets/js/app/actions/catalog.js';
+import { DOMAIN_IDS, METHOD_DOMAINS } from '../assets/js/app/actions/domains.js';
+import { ACTION_CONFIRMS, isSteplessEffect, sentenceOf } from '../assets/js/app/actions/catalog.js';
 import { exampleOf, schemaProblem } from '../assets/js/app/actions/schema.js';
 
 test('every action\'s own example is valid and labelled in one line with one line of pseudocode', () => {
@@ -21,7 +22,7 @@ test('every action\'s own example is valid and labelled in one line with one lin
   for (const definition of definitions) {
     const example = exampleOf(definition.params);
     assert.equal(schemaProblem(definition.params, example), null, `${definition.type} example ${JSON.stringify(example)}`);
-    for (const [what, text] of [['describe', definition.describe(example, null)], ['code', definition.code(example)]]) {
+    for (const [what, text] of [['describe', definition.describe(example, null)], ['sentence', sentenceOf(definition, example, null)], ['code', definition.code(example)]]) {
       assert.equal(typeof text, 'string', `${definition.type} ${what}`);
       assert.ok(text.length > 0 && !text.includes('\n') && text.trim() === text, `${definition.type} ${what}: ${JSON.stringify(text)}`);
     }
@@ -33,6 +34,11 @@ test('every action\'s own example is valid and labelled in one line with one lin
       assert.notEqual(definition.result, null, `${definition.type} says what it returns`);
     } else {
       assert.ok(definition.touches.length > 0, `${definition.type} changes state, so it names what`);
+      // Its step's sentence is what the methods text lists of it: what was done, on which cells and fields, with
+      // which inputs and results, which its one-line label leaves to the details (`catalog.js` `sentence`).
+      if (definition.touches.some(domain => METHOD_DOMAINS.has(domain))) {
+        assert.equal(typeof definition.sentence, 'function', `${definition.type} changes ${definition.touches.filter(domain => METHOD_DOMAINS.has(domain)).join(', ')}, which the methods text lists, so it says its step in a sentence`);
+      }
     }
   }
 });

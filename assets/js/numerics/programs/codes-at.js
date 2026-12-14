@@ -62,7 +62,8 @@ export const CODES_AT = defineProgram({
   work: S => [{ phase: 'pick', count: S.cells, calls: S.cells === 0 ? 0 : 1 }],
 
 
-  // One worker's nanoseconds a cell, for a price before this machine has run it: a few reads (developer doc 40).
+  // One worker's nanoseconds a cell, for a price before this machine has run it: a stated rate for a few reads a cell,
+  // not a measured one. The first run's own rate takes its place.
   rates: {
     shared: { pick: 5 },
     handed: { pick: 5 },

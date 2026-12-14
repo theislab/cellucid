@@ -2,10 +2,11 @@
  * @fileoverview The details a graph row opens with its `›` button: only the
  * facts that apply, then the row's own actions.
  *
- * - **A step:** who acted (the agent and its model, the turn ↗), when, how
+ * - **A step:** its sentence in full (when it says more than its label),
+ *   who acted (the agent and its model, a link to the turn), when, how
  *   long it took, its branch; why it is stale or flagged (with Run again
  *   when the action brings its result up to date: `rerun`);
- *   its code (⧉ copies it); what it changed (What changed › compares it with
+ *   its code (a button copies it); what it changed (What changed › compares it with
  *   the step before); a squashed step's count and authors; Show this
  *   step's view (its camera, the history not moved); its notes; then
  *   Show, Branch here, Compare…, and More… (the row's menu: Bookmark…,
@@ -27,9 +28,10 @@
 
 import { outsideOfTurn } from '../../../agent/history-link.js';
 import { outsideText } from '../../../agent/presence/activity.js';
-import { authorOf, flagOf, runLabel } from './model.js';
+import { authorOf, flagOf, runChanges } from './model.js';
 import { notesBlock } from './notes.js';
 import { createButton } from '../../components/controls.js';
+import { createShape, shapedText } from '../../components/shape.js';
 import { idNumber } from '../../../history/model.js';
 import { parameterFacts } from '../../../history/exports/step-text.js';
 import { staleReasons } from '../../../history/provenance.js';
@@ -63,12 +65,13 @@ function fact(doc, label, value, className = '') {
 // A row's details sit nested inside the history list: their actions are
 // quiet (`.btn-quiet`), the main one accent text — never pills or a filled
 // button louder than the panel around them (`components/_buttons.css`).
-function button(label, run, { title = null, disabled = false, primary = false, ariaLabel = null } = {}) {
+function button(label, run, { title = null, disabled = false, primary = false, ariaLabel = null, shape = null } = {}) {
   const element = createButton({
     label,
     variant: primary ? 'quiet-primary' : 'quiet',
     ...(title ? { title } : {}),
     ...(ariaLabel ? { ariaLabel } : {}),
+    ...(shape ? { shape } : {}),
   });
   element.disabled = disabled;
   element.addEventListener('click', event => {
@@ -85,11 +88,19 @@ function actions(doc, ...buttons) {
   return row;
 }
 
-function line(doc, text, className = 'history-detail-line') {
+function line(doc, text, className = 'history-detail-line', shape = null) {
   const p = doc.createElement('p');
   p.className = className;
-  p.textContent = text;
+  if (shape === null) p.textContent = text;
+  else p.append(...shapedText(shape, text, { doc }));
   return p;
+}
+
+/** Words with a mark before them, as a fact's value: a bookmark's name after its star. */
+function marked(doc, shape, text) {
+  const span = doc.createElement('span');
+  span.append(...shapedText(shape, text, { doc }));
+  return span;
 }
 
 /**
@@ -117,7 +128,7 @@ function byLine(doc, by, type, { turn = null, ops }) {
   span.textContent = by?.origin === 'agent' && by.model ? `${author.name} (${by.model})` : author.name;
   if (turn !== null && ops.canOpenChat(turn)) {
     span.append(' · ');
-    span.append(button('turn ↗', () => ops.openChat(turn), { ariaLabel: 'Show this turn in the chat' }));
+    span.append(button('turn', () => ops.openChat(turn), { ariaLabel: 'Show this turn in the chat', shape: 'arrow-up-right' }));
   }
   return span;
 }
@@ -125,6 +136,9 @@ function byLine(doc, by, type, { turn = null, ops }) {
 function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
   const step = row.step;
   const out = [];
+  // Its sentence, the methods text's words for it, when they say more than its row's label: the cells, fields and
+  // inputs it acted on, its results, the views it changed and what it was for.
+  if (typeof step.sentence === 'string' && step.sentence !== step.label) out.push(fact(doc, 'In full', step.sentence));
   if (step.parent !== null) out.push(fact(doc, 'By', byLine(doc, step.by, step.type, { turn: step.by?.turn ?? null, ops })));
   const when = [formatStepTime(step.at, now())];
   if (step.merged > 1) when.push(`${step.merged} changes`);
@@ -135,7 +149,7 @@ function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
     // Each input that changed with its own cause, as history.stale and history.step say it.
     const box = doc.createElement('div');
     box.className = 'history-detail-warning';
-    box.append(line(doc, `⚠ Stale: ${staleReasons(row.stale, { quote: text => `“${text}”` }).join(' ')}`));
+    box.append(line(doc, `Stale: ${staleReasons(row.stale, { quote: text => `“${text}”` }).join(' ')}`, 'history-detail-line', 'warning'));
     // Only an action whose dispatch again brings this result up to date
     // (`rerun` in the catalog); another adds a second of what it made, or
     // changes nothing.
@@ -145,7 +159,7 @@ function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
     out.push(box);
   }
   const flag = flagOf(step);
-  if (flag !== null) out.push(line(doc, `⚠ ${flag.text}`, 'history-detail-warning'));
+  if (flag !== null) out.push(line(doc, flag.text, 'history-detail-warning', 'warning'));
   if (step.kind === 'squashed') {
     const sq = step.squashed;
     const who = (sq?.by ?? []).map(each => authorOf(each, null).name);
@@ -157,7 +171,10 @@ function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
     const code = doc.createElement('span');
     const text = doc.createElement('code');
     text.textContent = step.code;
-    code.append(text, ' ', button('⧉', () => ops.copyCode(step), { ariaLabel: 'Copy the code', title: 'Copy the code' }));
+    const copy = button('Copy the code', () => ops.copyCode(step), { title: 'Copy the code' });
+    copy.replaceChildren(createShape('squares', doc));
+    copy.setAttribute('aria-label', 'Copy the code');
+    code.append(text, ' ', copy);
     out.push(fact(doc, 'Code', code, 'history-detail-code'));
   } else if (step.kind === 'action' || step.kind === 'outside') {
     const definition = step.type !== null && catalog?.has?.(step.type) ? catalog.get(step.type) : null;
@@ -171,7 +188,7 @@ function stepDetails(row, { doc, view, act, catalog, domainName, now, ops }) {
   } else if (step.parent !== null && step.kind !== 'squashed') {
     out.push(fact(doc, 'Changed', step.reason ?? 'Nothing'));
   }
-  if (step.bookmark) out.push(fact(doc, 'Bookmark', `★ ${step.bookmark}`));
+  if (step.bookmark) out.push(fact(doc, 'Bookmark', marked(doc, 'star', step.bookmark)));
   // Its camera, as the step kept it, without moving the history:
   // applied even while camera moves are not recorded, as it is asked for).
   if (ops.canShowView()) {
@@ -200,8 +217,12 @@ function branchDetails(row, { doc, view, act, now, ops }) {
   out.push(fact(doc, 'From', base === undefined ? '—' : `step ${idNumber(base.id)}, “${base.label}”`));
   out.push(fact(doc, 'Steps', `${formatCountOf(row.count, 'step')}${row.continues ? ' after the fork' : ''}, last change ${formatStepTime(row.last, now())}`));
   out.push(fact(doc, 'By', authorOf(branch.by, null).name));
-  const flags = [branch.id === view.mainBranch ? '★ Main' : null, branch.locked ? '🔒 Locked' : null].filter(Boolean);
-  if (flags.length > 0) out.push(fact(doc, 'Is', flags.join(' · ')));
+  const flags = [branch.id === view.mainBranch ? ['star', 'Main'] : null, branch.locked ? ['lock', 'Locked'] : null].filter(Boolean);
+  if (flags.length > 0) {
+    const is = doc.createElement('span');
+    flags.forEach(([shape, words], index) => is.append(...(index > 0 ? [' · '] : []), ...shapedText(shape, words, { doc })));
+    out.push(fact(doc, 'Is', is));
+  }
   const notes = doc.createElement('div');
   notes.append(notesBlock({ doc, notes: branch.notes ?? [], target: { branch: branch.id }, act, now }));
   out.push(fact(doc, 'Notes', notes));
@@ -258,7 +279,7 @@ function groupDetails(row, { doc, view, act, now, domainName, ops }) {
   out.push(fact(doc, 'Steps', `${formatCountOf(row.count, 'step')}: ${kinds(view, row.stepIds, domainName)}`));
   out.push(fact(doc, 'By', authors(view, row.stepIds)));
   out.push(fact(doc, 'When', `${formatStepTime(row.first, now())}–${formatStepTime(row.last, now())}`));
-  if (row.forksInside > 0) out.push(fact(doc, 'Branches', `⑂ ${formatCountOf(row.forksInside, 'branch', 'branches')} start inside`));
+  if (row.forksInside > 0) out.push(fact(doc, 'Branches', marked(doc, 'fork', `${formatCountOf(row.forksInside, 'branch', 'branches')} start inside`)));
   const notes = doc.createElement('div');
   notes.append(notesBlock({ doc, notes: group.notes ?? [], target: { group: group.id }, act, now }));
   out.push(fact(doc, 'Notes', notes));
@@ -275,7 +296,7 @@ function runDetails(row, { doc, view, domainName, now, ops }) {
   const out = [];
   out.push(fact(doc, 'Steps', `${formatCountOf(row.count, 'step')}: ${row.filtered ? 'not matching the search' : kinds(view, row.stepIds, domainName)}`));
   out.push(fact(doc, 'When', `${formatStepTime(row.first, now())}–${formatStepTime(row.last, now())}`));
-  if (!row.filtered) out.push(line(doc, `${runLabel(row)}: folded for reading. Undo still goes step by step.`, 'history-detail-hint'));
+  if (!row.filtered) out.push(line(doc, `${runChanges(row)}${row.off ? ' · not recorded now' : ''}: folded for reading. Undo still goes step by step.`, 'history-detail-hint'));
   out.push(actions(doc,
     button(row.expanded ? 'Fold' : 'Expand', () => ops.toggleRow(row)),
     button('Group…', () => ops.group(row.stepIds[0], row.stepIds[row.stepIds.length - 1])),

@@ -48,9 +48,8 @@ import { fileURLToPath } from 'node:url';
 
 import { INPUT_FORMATS } from '../assets/js/data/input-formats.js';
 import { priorityPositions } from '../assets/js/data/anndata/priority-layout.js';
-import { highlightColumn } from '../assets/js/app/history/exports/anndata-copy.js';
+import { highlightColumn, uniqueColumnName } from '../assets/js/app/history/model.js';
 import { categoryLabelText } from '../assets/js/app/history/model.js';
-import { HIGHLIGHT_PREFIX } from '../assets/js/data/anndata/reserved-names.js';
 import { GROUPINGS } from '../assets/js/data/anndata/structure-homes.js';
 import { valuesAtStep, openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { structuresDocument } from '../assets/js/app/compute/structures.js';
@@ -339,8 +338,8 @@ function coveredCells(values, n) {
  * not the copy's sum of the entries applied up to it (`elements`, the copy's elements, give each column's values).
  * Every obs field the page lists: the dataset's own columns (under the name the step gives one, a column it deletes
  * absent), each computed result's obs columns the step holds, and the person's fields; the embedding the page opens
- * on; and each enabled group of the page that holds `highlight` (`cellucid_highlight__<page>__<group>`, the copy's
- * name of it) under its id (`cellucid_highlight__<group id>`, as every export and `cellucid.pull` name a group). A
+ * on; and each enabled group of the page that holds `highlight`, under the name every writer gives it
+ * (`cellucid_highlight__<page>__<group>`, `history/model.js` `highlightColumn`), made unique among the page's. A
  * computed column is written as the page holds it (`form: 'viewer'`: its numbers float32,
  * `data/continuous-values.js`; its flags a categorical of booleans), one made again by the page (`made`) as present.
  * The export writes the genes as its var index (no var column) and no `uns['cellucid']` record.
@@ -376,8 +375,10 @@ async function exportedElements(session, expected, entry, elements, highlight) {
   }
   for (const field of overlays.userFields) if (!field.deleted) out.set(`obs/${field.key}`, heldOf(field.key));
   out.set('obsm/X_umap', elements.get('obsm/X_umap'));
+  const taken = new Set();
   for (const group of page.groups.filter(each => each.enabled !== false)) {
-    out.set(`obs/${HIGHLIGHT_PREFIX}${group.id}`, { content: 'domain', domain: 'highlights', kind: 'highlight', row: highlightColumn(page.name, page.id, group.label, group.id) });
+    const row = highlightColumn(page.name, page.id, group.label, group.id);
+    out.set(`obs/${uniqueColumnName(row, taken)}`, { content: 'domain', domain: 'highlights', kind: 'highlight', row });
   }
   return { elements: out, absent };
 }
@@ -698,7 +699,7 @@ export async function roundTripCases() {
    * What the highlighted cells' `.h5ad` export (`app/exports/cell-exports.js`) writes of an input no session ran on:
    * the highlighted cells' rows (`slice`), in ascending original position, of every obs column the input holds, of
    * the expression matrix (cell-major float32), and of the embedding the page opens on; and the highlight's group
-   * under its id, every row of it in the group.
+   * under the name every writer gives it (the slice's `highlight`), every row of it in the group.
    */
   const exportedOf = input => {
     const id = `exported:${input}`;
@@ -709,7 +710,7 @@ export async function roundTripCases() {
       if (name === 'X') elements.set(name, { content: 'own', from: 'input', key: name, dtype: 'float32', major: 'cell' });
       else if (name.startsWith('obs/') || name === 'obsm/X_umap') elements.set(name, { content: 'own', from: 'input', key: name });
     }
-    elements.set(`obs/${HIGHLIGHT_PREFIX}highlight_1`, { content: 'exported', kind: 'highlight' });
+    elements.set(`obs/${slices.highlighted.highlight}`, { content: 'exported', kind: 'highlight' });
     const sorted = map => Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
     const value = { writer: 'cell-export', input, slice: 'highlighted', plan: null, records: false, elements: sorted(elements), absent: {} };
     expectations[id] = value;

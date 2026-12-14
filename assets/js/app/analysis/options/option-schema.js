@@ -75,11 +75,18 @@
  *             null reads (`automatic`: `'counts'`, the default, the counts
  *             else the mapped matrix; `'mapped'`, the mapped matrix)
  *   label     sentence case, no colon
+ *   stepLabel the shorter name a history step's label gives it ("Min %"
+ *             for "Min % expressing in either group"), sentence case: an
+ *             options step says what it set on one line of the history's
+ *             narrowest row ("Min %: 10"); left out where the label is
+ *             short already. The label stays the step's sentence's word
  *   tip       the (i) tip registry key (`ui/components/info-tips.js`)
  *   group     'essentials' (always shown) or the id of a declared group
  *   default   the value, or `(context) => value` when it depends on the data
- *   choices   select / segmented / flags: `[{value, label, unusable?}]`,
- *             or `(context, record) => [{value, label, unusable?}]`. A
+ *   choices   select / segmented / flags: `[{value, label, stepLabel?, unusable?}]`,
+ *             or `(context, record) => [{value, label, unusable?}]`
+ *             (`stepLabel`: as an option's, the shorter name a step's
+ *             label gives the choice: "Exact (R)"). A
  *             choice the data rules out says why with `unusable(context,
  *             record) => string|null` (a clause: "needs counts"): it stays
  *             a choice, drawn disabled with its reason and refused with it.
@@ -304,6 +311,18 @@ function requireText(value, what) {
   return value;
 }
 
+/**
+ * A step label (`stepLabel`): exact text shorter than the label it stands
+ * for; an option's in sentence case, as its label is (a choice's follows
+ * its label's case: "t-test (Welch)").
+ */
+function requireStepLabel(stepLabel, label, what, sentenceCase) {
+  requireText(stepLabel, `${what} stepLabel`);
+  if ((sentenceCase && !isSentenceCase(stepLabel)) || stepLabel.length >= label.length) {
+    throw new ContractError('option-step-label', `${what} stepLabel "${stepLabel}" is a ${sentenceCase ? 'sentence-case ' : ''}name shorter than its label "${label}"`);
+  }
+}
+
 /** Sentence case: a capital first letter, no colon, no Title Case words after it. */
 export function isSentenceCase(label) {
   if (typeof label !== 'string' || label.length === 0) return false;
@@ -343,6 +362,7 @@ function validateEntry(entry, groupIds, keys) {
   requireText(entry.label, `Option "${key}" label`);
   if (!isSentenceCase(entry.label)) throw new ContractError('option-label-case', `Option "${key}" label "${entry.label}" must be sentence case`);
   requireText(entry.tip, `Option "${key}" tip`);
+  if (entry.stepLabel !== undefined) requireStepLabel(entry.stepLabel, entry.label, `Option "${key}"`, true);
   if (entry.group !== ESSENTIALS && !groupIds.has(entry.group)) {
     throw new ContractError('option-group', `Option "${key}" names unknown group ${entry.group}`);
   }
@@ -357,6 +377,7 @@ function validateEntry(entry, groupIds, keys) {
           throw new ContractError('option-choice-shape', `Option "${key}" choices are { value: string, label }`);
         }
         requireText(choice.label, `Option "${key}" choice label`);
+        if (choice.stepLabel !== undefined) requireStepLabel(choice.stepLabel, choice.label, `Option "${key}" choice "${choice.value}"`, false);
         requireAliases(choice, key);
         if (choice.reads !== undefined && (typeof choice.reads !== 'string' || choice.reads.length === 0)) {
           throw new ContractError('option-choice-reads', `Option "${key}" choice "${choice.value}" reads names the state domain its meaning follows, or is left out`);

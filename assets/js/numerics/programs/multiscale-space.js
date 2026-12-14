@@ -208,9 +208,8 @@ export const MULTISCALE_SPACE = defineProgram({
   ],
 
   // One worker's nanoseconds for one count of each phase's work, for a price before this machine has run the
-  // program: the choice as Suo's diffusion map measured it in Chromium (its one call's cost, spread over its
-  // count), and `latent-columns`' copy for a value scaled, the same walk with one product more, which a run at Suo
-  // finishes under the timer's resolution (developer doc 40). The first run's own rates take their place.
+  // program, stated rates: the choice's one call spread over its count, and `latent-columns`' copy for a value
+  // scaled, the same walk with one product more. The first run's own rates take their place.
   rates: {
     shared: { choose: 35000, scale: 1.5 },
     handed: { choose: 35000, scale: 2 },

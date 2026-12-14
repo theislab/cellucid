@@ -4,24 +4,6 @@ import test from 'node:test';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
-import {
-  HP_FS_FULL,
-  HP_FS_FULL_NO_DEPTH,
-  HP_FS_HIGHLIGHT,
-  HP_FS_LIGHT,
-  HP_FS_LIGHT_NO_DEPTH,
-  HP_FS_SCULPTED,
-  HP_FS_SCULPTED_NO_DEPTH,
-  HP_FS_ULTRALIGHT,
-  HP_VS_FULL,
-  HP_VS_HIGHLIGHT,
-  HP_VS_LIGHT,
-} from '../assets/js/rendering/shaders/high-perf-shaders.js';
-import {
-  CENTROID_FS,
-  CENTROID_VS,
-} from '../assets/js/rendering/shaders/centroid-shaders.js';
-
 /**
  * Hidden points must be rejected before rasterization.
  *
@@ -41,6 +23,14 @@ import {
  *
  * So the rejection belongs in the vertex shader, on `gl_Position`, for every
  * vertex shader a live program uses.
+ *
+ * What a hidden cell draws is read back from the GPU in
+ * `tests/browser/point-sprite-pixels.spec.mjs`: every live point vertex
+ * shader draws not one pixel of it, even with a fragment shader that writes
+ * every pixel it is given, and the fragment shaders of the passes that write
+ * depth discard it behind that, leaving the depth they found. This file holds
+ * the rule over the whole tree, for every module that carries GLSL, the
+ * velocity overlay's included.
  *
  * The sweep is about the *assignment*, not a spelling: it starts from every
  * `gl_PointSize = 0.0` in every module in the tree that carries GLSL, finds the
@@ -255,144 +245,8 @@ function describe(site) {
 }
 
 // =============================================================================
-// Every point vertex shader that hides a point, with no exceptions
-// =============================================================================
-
-/**
- * The shaders a live point program can use, each of which hides a point.
- *
- * Every entry gets the same per-shader assertions. `SHADER_MODULES` below then
- * checks that this list is the whole of what the shaders directory contains, so
- * a new point shader cannot be covered only by the weaker tree-wide sweep.
- */
-const LIVE_POINT_VERTEX_SHADERS = Object.freeze({
-  HP_VS_FULL,
-  HP_VS_LIGHT,
-  HP_VS_HIGHLIGHT,
-  CENTROID_VS,
-});
-
-/**
- * The fragment shader each hidden-point vertex shader is paired with.
- *
- * Their discards are no longer the only thing stopping a hidden point from
- * writing depth — the vertex rejection is — but they are still the second line
- * of defense, and `HP_FS_ULTRALIGHT`'s deliberate lack of one is what makes
- * `HP_VS_LIGHT`'s rejection a correctness fix rather than only a cost fix.
- */
-const DISCARDING_FRAGMENT_SHADERS = Object.freeze({
-  HP_FS_FULL,
-  HP_FS_SCULPTED,
-  HP_FS_LIGHT,
-  HP_FS_HIGHLIGHT,
-  CENTROID_FS,
-});
-
-/** The modules that own a point program's vertex shader. */
-const SHADER_MODULES = Object.freeze([
-  'assets/js/rendering/shaders/high-perf-shaders.js',
-  'assets/js/rendering/shaders/centroid-shaders.js',
-]);
-
-// =============================================================================
 // Tests
 // =============================================================================
-
-test('every live point vertex shader rejects a hidden vertex from the clip volume', () => {
-  for (const [name, source] of Object.entries(LIVE_POINT_VERTEX_SHADERS)) {
-    const sites = findZeroedPointSizes({ relativePath: name, source });
-    assert.equal(sites.length, 1, `${name} has no hidden-point branch at all`);
-    const [site] = sites;
-    assert.ok(
-      site.branch !== null,
-      `${name} zeroes gl_PointSize unconditionally`,
-    );
-    assert.ok(
-      site.rejection !== null,
-      `${name} must move a hidden vertex outside the clip volume, not only `
-        + `shrink it; its branch is:\n${site.branch}`,
-    );
-    assert.ok(
-      site.rejection.outside,
-      `${name} rejects to (${site.rejection.x}, ${site.rejection.y}, `
-        + `${site.rejection.z}, ${site.rejection.w}), which is inside the clip `
-        + 'volume',
-    );
-  }
-});
-
-test('the rejected position is genuinely outside the clip volume for w = 1', () => {
-  // Clip test is -w <= c <= w. Whatever constant the shaders use must fail it
-  // by a wide margin, since a point sprite is clipped on its center.
-  for (const [name, source] of Object.entries(LIVE_POINT_VERTEX_SHADERS)) {
-    const rejection = clipRejection(source);
-    assert.ok(rejection, `${name} has no rejected position constant`);
-    assert.equal(rejection.w, 1, `${name} must keep w finite and non-zero`);
-    for (const component of ['x', 'y', 'z']) {
-      assert.ok(
-        Math.abs(rejection[component]) > rejection.w,
-        `${name} ${component}=${rejection[component]} is inside the clip volume `
-          + `for w=${rejection.w}`,
-      );
-    }
-  }
-});
-
-test('the fragment shaders that discard still do, and the one that does not is named', () => {
-  // The vertex-side rejection is a performance fix where the fragment shader
-  // discards and a correctness fix where it does not. Both facts are load
-  // bearing, so both are pinned.
-  for (const [name, source] of Object.entries(DISCARDING_FRAGMENT_SHADERS)) {
-    // The hidden-point test may share its discard with the disc test
-    // (`if (v_alpha < 0.01 || r2 > 1.0) discard;`): one discard site costs
-    // measurably less than two, and discards the same fragments.
-    assert.match(
-      source,
-      /if \(v_alpha < 0\.01(?: \|\| [^)]+)?\) discard;/,
-      `${name} is the second line of defence behind its vertex shader's `
-        + 'rejection; losing it would put a hidden point one code change away '
-        + 'from writing depth over a visible one again',
-    );
-  }
-  assert.doesNotMatch(
-    HP_FS_ULTRALIGHT,
-    /discard/,
-    'HP_FS_ULTRALIGHT discarding would change why the vertex rejection matters there',
-  );
-});
-
-test('the no-depth shaders blend a hidden point to nothing instead of discarding it', () => {
-  // HP_FS_LIGHT_NO_DEPTH runs only in passes without depth, where a
-  // zero-alpha fragment under the straight-alpha blend leaves the pixel as it
-  // was. Its second line of defense is therefore a zero output under exactly
-  // HP_FS_LIGHT's discard conditions, and it must never discard: the absence
-  // of a discard is the whole reason it exists.
-  // The disc test is the antialiased rim's coverage: zero exactly where
-  // HP_FS_LIGHT's `r2 > 1.0` would discard a whole pixel's worth of disc.
-  for (const [name, source] of Object.entries({
-    HP_FS_LIGHT_NO_DEPTH,
-    HP_FS_FULL_NO_DEPTH,
-    HP_FS_SCULPTED_NO_DEPTH,
-  })) {
-    assert.doesNotMatch(source, /\bdiscard\b/, `${name} must never discard`);
-    assert.match(
-      source,
-      /bool covered = v_alpha >= 0\.01 && coverage > 0\.0;/,
-      `${name} must blend a hidden point to nothing`,
-    );
-    assert.match(
-      source,
-      /fragColor = covered \? vec4\([^;]*\) : vec4\(0\.0\);/,
-      `${name} must output zero for an uncovered fragment`,
-    );
-  }
-  assert.match(
-    HP_FS_LIGHT_NO_DEPTH,
-    /fragColor = covered \? vec4\(v_color, v_alpha \* coverage\) : vec4\(0\.0\);/,
-  );
-  assert.match(HP_FS_LIGHT, /if \(v_alpha < 0\.01 \|\| r2 > 1\.0\) discard;/);
-  assert.match(HP_FS_LIGHT, /fragColor = vec4\(v_color, v_alpha\);/);
-});
 
 test('no shader in the tree hides a point by shrinking it alone', async () => {
   const modules = await readGlslModules(JS_ROOT);
@@ -426,32 +280,6 @@ test('no shader in the tree hides a point by shrinking it alone', async () => {
     `${offenders.join(', ')} hide a point by shrinking it, which the driver `
       + 'clamps back to one rasterised pixel. Reject the vertex from the clip '
       + 'volume in the same branch, as HP_VS_FULL does.',
-  );
-});
-
-test('no point shader hides a point outside the per-shader contract above', async () => {
-  // The tree sweep checks the rule; the per-shader tests check the margin, the
-  // finite w, and that the branch exists at all. A new point shader that only
-  // the sweep covers would be held to the weaker of the two, so the two sets
-  // are pinned equal.
-  const owners = new Set();
-  for (const relativePath of SHADER_MODULES) {
-    const source = await readFile(path.join(REPOSITORY_ROOT, relativePath), 'utf8');
-    for (const site of findZeroedPointSizes({ relativePath, source })) {
-      assert.notEqual(
-        site.shader,
-        null,
-        `${describe(site)} hides a point outside any exported shader`,
-      );
-      owners.add(site.shader);
-    }
-  }
-  assert.deepEqual(
-    [...owners].sort(),
-    Object.keys(LIVE_POINT_VERTEX_SHADERS).sort(),
-    'every shader in the shaders directory that hides a point must be listed '
-      + 'in LIVE_POINT_VERTEX_SHADERS, and every listed shader must still hide '
-      + 'one',
   );
 });
 

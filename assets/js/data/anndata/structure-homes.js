@@ -190,9 +190,11 @@ export const STRUCTURE_HOMES = Object.freeze(Object.fromEntries(Object.entries(R
 })])));
 
 /**
- * @typedef {{calls: ReadonlyArray<string>, key: string | null,
+ * @typedef {{title: string, calls: ReadonlyArray<string>, key: string | null,
  *   names: ReadonlyArray<ReadonlyArray<string>>, holds: ReadonlyArray<ReadonlyArray<string>>}} Grouping
- *   A kind of scanpy record that names an obs column: the scanpy calls that
+ *   A kind of scanpy record that names an obs column: `title`, the words a
+ *   person reads it by in the note of a renamed column (`renamedColumnNote`;
+ *   two kinds of one record, PAGA's and its sizes, share theirs); the scanpy calls that
  *   read a record of the kind, the first of them the column back by that
  *   name (`CONSUMERS.scanpy`); `key`, the root
  *   `uns` key scanpy names the record by the column (`<column>` its name),
@@ -222,20 +224,36 @@ const GROUPING_COLUMN = '<column>';
  * @type {Readonly<Record<string, Grouping>>}
  */
 export const GROUPINGS = Object.freeze(Object.fromEntries(Object.entries({
-  rank_genes_groups: { calls: ['pl.rank_genes_groups(key=)', 'get.rank_genes_groups_df(key=)'], key: null, names: [['params', 'groupby']], holds: [['names']] },
-  dendrogram: { calls: ['pl.dendrogram(groupby=)'], key: `dendrogram_${GROUPING_COLUMN}`, names: [['groupby']], holds: [['linkage']] },
-  paga: { calls: ['pl.paga'], key: null, names: [['groups']], holds: [['connectivities']] },
-  paga_sizes: { calls: ['pl.paga'], key: `${GROUPING_COLUMN}_sizes`, names: [], holds: [] },
-  embedding_density: { calls: ['pl.embedding_density(key=)'], key: null, names: [['covariate']], holds: [['components']] },
-  scrublet: { calls: ['pl.scrublet_score_distribution'], key: null, names: [['batched_by']], holds: [['batches']] },
+  rank_genes_groups: { title: 'marker genes', calls: ['pl.rank_genes_groups(key=)', 'get.rank_genes_groups_df(key=)'], key: null, names: [['params', 'groupby']], holds: [['names']] },
+  dendrogram: { title: 'dendrogram', calls: ['pl.dendrogram(groupby=)'], key: `dendrogram_${GROUPING_COLUMN}`, names: [['groupby']], holds: [['linkage']] },
+  paga: { title: 'PAGA', calls: ['pl.paga'], key: null, names: [['groups']], holds: [['connectivities']] },
+  paga_sizes: { title: 'PAGA', calls: ['pl.paga'], key: `${GROUPING_COLUMN}_sizes`, names: [], holds: [] },
+  embedding_density: { title: 'embedding density', calls: ['pl.embedding_density(key=)'], key: null, names: [['covariate']], holds: [['components']] },
+  scrublet: { title: 'doublet scores', calls: ['pl.scrublet_score_distribution'], key: null, names: [['batched_by']], holds: [['batches']] },
 }).map(([id, row]) => {
+  if (typeof row.title !== 'string' || row.title.trim() !== row.title || row.title === '') throw new TypeError(`Grouping '${id}' has no title a person reads it by.`);
   if (row.calls.length === 0) throw new TypeError(`Grouping '${id}' names no scanpy call that reads it.`);
   for (const call of row.calls) if (!Object.hasOwn(CONSUMERS.scanpy, call)) throw new TypeError(`Grouping '${id}': '${call}' is no scanpy call of CONSUMERS.`);
   if (row.key !== null && row.key.split(GROUPING_COLUMN).length !== 2) throw new TypeError(`Grouping '${id}': its key names the column once (${GROUPING_COLUMN}).`);
   if (row.names.length === 0 && row.key === null) throw new TypeError(`Grouping '${id}' names the column neither by a member nor by its key.`);
   const paths = list => Object.freeze(list.map(path => Object.freeze([...path])));
-  return [id, Object.freeze({ calls: Object.freeze([...row.calls]), key: row.key, names: paths(row.names), holds: paths(row.holds) })];
+  return [id, Object.freeze({ title: row.title, calls: Object.freeze([...row.calls]), key: row.key, names: paths(row.names), holds: paths(row.holds) })];
 })));
+
+/**
+ * What goes with a column an apply or a copy renames, the note of its
+ * `column-renamed` row: its colors, and the kinds of `GROUPINGS` by their
+ * titles, each once in the table's order, so a kind added there is named
+ * here. cellucid-python and cellucid-r make the same note from
+ * `computed-structures.json` `groupings`.
+ *
+ * @param {Readonly<Record<string, {title: string}>>} [groupings]
+ * @returns {string}
+ */
+export function renamedColumnNote(groupings = GROUPINGS) {
+  const titles = [...new Set(Object.values(groupings).map(row => row.title))];
+  return `Its colors and scanpy's records that name it (${titles.join(', ')}) name it anew; uns records of other structures are left as they are.`;
+}
 
 /**
  * The key a record under `key` moves to once the columns `names` renames

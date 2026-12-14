@@ -769,19 +769,32 @@ test('an activity knows how much is left: requests count when planned and when t
   assert.equal(snapshot.bytesTotal, 6000);
 
   // An operation that streams a whole array says so up front; the time left
-  // comes from steps when it counts them, else from bytes and the rate.
-  const streaming = new ReadActivity({ kind: 'index', label: 'X, indexed by gene' });
+  // comes from steps when it counts them, else from bytes and the rate. Its
+  // times are read from its clock (here one the test moves, so a busy
+  // machine changes nothing).
+  let now = 5000;
+  const streaming = new ReadActivity({ kind: 'index', label: 'X, indexed by gene', clock: () => now });
   streaming.expect(1_000_000);
-  streaming.startedAt -= 2000;
+  now += 2000;
   streaming.fetched(250_000);
   let estimate = streaming.snapshot();
   assert.equal(estimate.bytesTotal, 1_000_000);
-  assert.ok(Math.abs(estimate.remainingMs - 6000) < 100, `bytes: 3/4 left at the measured rate (${estimate.remainingMs})`);
+  assert.equal(estimate.elapsedMs, 2000);
+  assert.equal(estimate.remainingMs, 6000, 'bytes: 3/4 left at the measured rate');
   streaming.progress(50, 100);
   estimate = streaming.snapshot();
-  assert.ok(Math.abs(estimate.remainingMs - 2000) < 100, `steps: half done in 2 s (${estimate.remainingMs})`);
+  assert.equal(estimate.remainingMs, 2000, 'steps: half done in 2 s');
+  // A wait its host named counts down on the same clock.
+  streaming.waiting({ text: 'the host is busy', untilMs: 1500 });
+  now += 500;
+  assert.deepEqual(streaming.snapshot().waiting, { text: 'the host is busy', untilMs: 1000 });
+  streaming.waiting(null);
   streaming.finish();
-  assert.equal(streaming.snapshot().remainingMs, null, 'nothing is left once it ends');
+  now += 1000;
+  estimate = streaming.snapshot();
+  assert.equal(estimate.remainingMs, null, 'nothing is left once it ends');
+  assert.equal(estimate.elapsedMs, 2500, 'its time stops when it ends');
+  assert.throws(() => new ReadActivity({ kind: 'index', label: 'a read', clock: 0 }), TypeError);
 });
 
 test('a planned request cancelled before it is sent no longer counts as left to read', async () => {

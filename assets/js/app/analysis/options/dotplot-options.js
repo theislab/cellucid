@@ -61,6 +61,7 @@ export const dotplotOptions = defineOptions({
       key: 'groups',
       kind: 'groups',
       label: 'Groups to show',
+      stepLabel: 'Groups',
       tip: 'dotplot-groups',
       group: 'groups',
       default: { mode: 'all' }
@@ -85,9 +86,9 @@ export const dotplotOptions = defineOptions({
       group: 'values',
       default: 'none',
       choices: [
-        { value: 'none', label: 'Mean expression' },
-        { value: 'var', label: 'Mean, scaled 0–1 per gene' },
-        { value: 'z', label: 'Mean, z-score per gene' }
+        { value: 'none', label: 'Mean expression', stepLabel: 'Mean' },
+        { value: 'var', label: 'Mean, scaled 0–1 per gene', stepLabel: 'Scaled 0–1' },
+        { value: 'z', label: 'Mean, z-score per gene', stepLabel: 'Z-score' }
       ]
     },
     {
@@ -102,6 +103,7 @@ export const dotplotOptions = defineOptions({
       key: 'meanOnlyExpressing',
       kind: 'boolean',
       label: 'Mean of expressing cells only',
+      stepLabel: 'Expressing only',
       tip: 'dotplot-values',
       group: 'values',
       default: false
@@ -123,6 +125,7 @@ export const dotplotOptions = defineOptions({
       key: 'swapAxes',
       kind: 'boolean',
       label: 'Genes down, groups across',
+      stepLabel: 'Swap axes',
       tip: 'dotplot-layout',
       group: 'layout',
       default: false
@@ -131,6 +134,7 @@ export const dotplotOptions = defineOptions({
       key: 'groupOrder',
       kind: 'select',
       label: 'Group order',
+      stepLabel: 'Order',
       tip: 'dotplot-layout',
       group: 'layout',
       default: 'field',
@@ -161,7 +165,7 @@ export const dotplotOptions = defineOptions({
       group: 'layout',
       default: 'auto',
       choices: [
-        { value: 'auto', label: 'Automatic' },
+        { value: 'auto', label: 'Automatic', stepLabel: 'Auto' },
         { value: '12', label: '12 px' },
         { value: '18', label: '18 px' },
         { value: '24', label: '24 px' },

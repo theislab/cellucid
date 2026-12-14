@@ -2,14 +2,14 @@
  * The published sample presets (`anndata/<id>.cellucid-session`, session
  * format 4 starting views: one tracker of one root, `published-default.js`)
  * record the *complete* settings control inventory in their root's `settings`
- * value (`app/state/domains/settings.js`), so adding one identified input to
- * the sidebar invalidates every preset that was saved before it existed. The
- * settings domain refuses the value with `Session UI state is
- * missing current control "<id>"`, the starting view fails as a whole, and the
- * visible result is that the advertised camera never applies and no field is
- * colored. Removing a control is equally fatal in the other direction: the
- * preset then carries a key the interface no longer has, and the domain
- * refuses with `... does not exist in the current interface`.
+ * value (`app/state/domains/settings.js`). A stale preset applies what fits
+ * and says what it skipped (`readSavedControls`): a control added to the
+ * sidebar since the preset was saved keeps the page's value, so the sample no
+ * longer sets it; a control removed since, a value the control no longer
+ * offers and a type the control no longer has are skipped, and every visitor
+ * who opens the sample is told "N saved settings could not be used". Neither
+ * is what a published sample should do, so the presets we ship are held to
+ * the inventory here.
  *
  * The advertised-default browser spec builds its session bundle at runtime
  * from the page it just loaded, so its bundle and its markup can never
@@ -202,25 +202,29 @@ test('every sidebar section\'s open state is the layout\'s, a section whose cont
 });
 
 /**
- * The refusal the settings domain raises for this candidate against this
- * markup (its restore validates the controls first, `restoreUIControls`).
- *
- * `validateCompleteControls()` compares the two key sets in full before it
- * inspects a single record, so a candidate whose keys disagree always fails on
- * the key comparison. That is the only situation this is called in, which is
- * what keeps the statically undecidable value checks out of reach.
+ * How the settings domain's restore reads this candidate against this markup
+ * (`readSavedControls`): the complete record it restores, and each saved
+ * control it skips (`unread`), which the person is told.
  */
-function loaderRefusalFor(markup, candidateControls) {
-  try {
-    withParsedDocument(
-      markup.documentRoot,
-      () => createUiControlSerializer({ sidebar: markup.sidebar, domains: PRESET_CONTROL_DOMAINS })
-        .validateUIControls(candidateControls),
-    );
-  } catch (error) {
-    return error.message;
-  }
-  return null;
+function restoreReadingOf(markup, candidateControls) {
+  return withParsedDocument(
+    markup.documentRoot,
+    () => createUiControlSerializer({ sidebar: markup.sidebar, domains: PRESET_CONTROL_DOMAINS })
+      .readSavedControls(candidateControls),
+  );
+}
+
+/**
+ * The ids the restore skips when today's markup reads its own inventory back:
+ * none but the values only a browser supplies (a color input with no `value`
+ * attribute reads as empty in parsed markup). A stale preset is judged by what
+ * it skips beyond these.
+ */
+const skippedByMarkupAlone = () => restoreReadingOf(currentMarkup, currentInventory).unread.map(({ id }) => id);
+
+/** The ids a reading skips, each with its reason, one per line. */
+function skippedLines(reading) {
+  return reading.unread.map(({ id, reason }) => `${id}: ${reason}`).join('; ') || '(none)';
 }
 
 /* ------------------------------------------------------------------ *
@@ -443,16 +447,15 @@ test('every published preset records the current control inventory', async (t) =
     );
 
     if (missingFromPreset.length > 0 || absentFromMarkup.length > 0) {
-      const refusal = loaderRefusalFor(currentMarkup, preset.controls);
       assert.fail(
         `${preset.label} no longer records the control inventory index.html `
-          + 'produces, so the sample refuses the whole document and neither the '
-          + 'advertised camera nor the advertised coloring applies.\n'
+          + 'produces: the sample leaves each control it lacks as the page shows it, '
+          + 'and tells every visitor it skipped each control it holds that the page lacks.\n'
           + `  controls the markup has and the preset lacks: `
           + `${missingFromPreset.join(', ') || '(none)'}\n`
           + `  controls the preset has and the markup lacks: `
           + `${absentFromMarkup.join(', ') || '(none)'}\n`
-          + `  the loader refuses it with: ${refusal ?? '(no refusal reproduced)'}\n`
+          + `  the restore skips: ${skippedLines(restoreReadingOf(currentMarkup, preset.controls))}\n`
           + '  re-save and repin every published preset; see the header of this file.\n'
           + '  a control the preset has and the markup lacks has one other '
           + 'possible cause: a module that creates it inside the sidebar at '
@@ -469,8 +472,8 @@ test('every published preset records the current control inventory', async (t) =
       typeDisagreements,
       [],
       `${preset.label} declares a control type the markup no longer has; the `
-        + 'loader refuses each of these with `must declare current type`, and '
-        + 'the preset has to be re-saved and repinned',
+        + 'restore skips each of these and says so, and the preset has to be '
+        + 're-saved and repinned',
     );
   }
 });
@@ -478,15 +481,15 @@ test('every published preset records the current control inventory', async (t) =
 /**
  * A control marked `data-session-preference` records a preference its owner
  * keeps rather than the value it shows (`holdsPreference` in `ui-controls.js`),
- * and the loader checks that record in full whatever the control's range is
+ * and the restore checks that record in full whatever the control's range is
  * now — so, unlike other values, it is decidable from the markup. A save taken
  * before the preference was recorded holds the value the slider showed, `0`
  * while no graph is read; restored, it would switch edges on with none shown,
- * and the loader refuses it instead. This asks the loader about each preset's
- * preference records against a sidebar of exactly those controls, as
+ * and the restore skips it instead. This reads each preset's preference
+ * records as the restore does, against a sidebar of exactly those controls, as
  * `index.html` declares them, so no other control's runtime value is judged.
  */
-test('every published preset records each preference the loader accepts', async (t) => {
+test('every published preset records each preference the restore uses', async (t) => {
   const presets = await readPublishedPresets(t);
   if (presets === null) return;
   // Every key of the settings inventory is a control's id (accordion
@@ -516,16 +519,16 @@ test('every published preset records each preference the loader accepts', async 
     const candidate = Object.fromEntries(
       preferenceElements.map(element => [element.id, preset.controls[element.id]]),
     );
-    assert.equal(
-      loaderRefusalFor(preferenceMarkup, candidate),
-      null,
-      `${preset.label} records a preference the loader refuses; re-save and `
+    assert.deepEqual(
+      restoreReadingOf(preferenceMarkup, candidate).unread,
+      [],
+      `${preset.label} records a preference the restore skips; re-save and `
         + 'repin every published preset (see the header of this file)',
     );
   }
 });
 
-test('a control added to the markup fails the guard and is named', () => {
+test('a control added to the markup: a preset saved before it keeps the page\'s value for it and skips nothing', () => {
   assert.ok(
     currentMarkup.documentRoot.getElementById(PROBE_ID) === null,
     `index.html must not already carry #${PROBE_ID}`,
@@ -551,15 +554,21 @@ test('a control added to the markup fails the guard and is named', () => {
   );
 
   // A preset saved before the control existed is exactly today's inventory.
-  const stalePreset = currentInventory;
-  assert.equal(
-    loaderRefusalFor(added, stalePreset),
-    `Session UI state is missing current control "${PROBE_ID}".`,
-    'the loader must name the control the stale preset lacks',
+  const reading = restoreReadingOf(added, currentInventory);
+  assert.deepEqual(
+    reading.unread.map(({ id }) => id),
+    skippedByMarkupAlone(),
+    'every control the stale preset holds still fits',
+  );
+  assert.deepEqual(Object.keys(reading.controls).sort(), Object.keys(added.controls).sort());
+  assert.deepEqual(
+    reading.controls[PROBE_ID],
+    added.controls[PROBE_ID],
+    'the control the stale preset lacks keeps the page\'s value',
   );
 });
 
-test('a control removed from the markup fails the guard and is named', () => {
+test('a control removed from the markup: a preset saved before applies the rest and names the one it skips', () => {
   const removedId = anchorInput.id;
   const reduced = deriveInventory(removeTagOf(indexHtml, removedId));
 
@@ -577,14 +586,18 @@ test('a control removed from the markup fails the guard and is named', () => {
       + 'disturbed the surrounding markup',
   );
 
-  // A preset saved while the control still existed carries a key the interface
-  // no longer has. That is equally stale, and equally fatal.
-  const stalePreset = currentInventory;
-  assert.equal(
-    loaderRefusalFor(reduced, stalePreset),
-    `Session UI control "${removedId}" does not exist in the current interface.`,
-    'the loader must name the control the stale preset still carries',
+  // A preset saved while the control still existed carries a key the
+  // interface no longer has: every other control applies, and that one is
+  // skipped and said.
+  const reading = restoreReadingOf(reduced, currentInventory);
+  assert.deepEqual(
+    reading.unread.map(({ id }) => id).sort(),
+    [...skippedByMarkupAlone(), removedId].sort(),
   );
+  assert.deepEqual(Object.keys(reading.controls).sort(), Object.keys(reduced.controls).sort());
+  for (const [id, record] of Object.entries(reading.controls)) {
+    if (!skippedByMarkupAlone().includes(id)) assert.deepEqual(record, currentInventory[id], `${id} applies from the stale preset`);
+  }
 });
 
 test('a control inside a skip-marked subtree does not trip the guard', () => {

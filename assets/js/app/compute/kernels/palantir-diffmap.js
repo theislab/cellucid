@@ -9,8 +9,9 @@
  * itself counted, as `neighbors` searches: `./neighbors.js` `searchRecipe`);
  * Palantir's adaptive kernel of the lists (`neighbor-weights`, `adaptive`:
  * each cell's scale its distance to its `⌊knn/3⌋`-th neighbor,
- * `exp(−d/σ)`, the kernel plus its transpose); the graph's locality order;
- * the leading eigenpairs of the transitions `D⁻¹K` as their right
+ * `exp(−d/σ)`, the kernel plus its transpose); the graph's locality order,
+ * and the graph laid out in it (`ordered-graph`; the kernel graph as made is
+ * let go then); the leading eigenpairs of the transitions `D⁻¹K` as their right
  * eigenvectors, each of unit length (`graph-eigen`, `symmetric`, `right`);
  * and the multiscale space of the diffusion components (`multiscale-space`).
  * The kernel graph is no element: what is written is the eigenvectors, the
@@ -32,6 +33,7 @@ import { MULTISCALE_SPACE } from '../../../numerics/programs/multiscale-space.js
 import { NEIGHBOR_EXACT, exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
 import { NEIGHBOR_SEARCH } from '../../../numerics/programs/neighbor-search.js';
 import { NEIGHBOR_WEIGHTS } from '../../../numerics/programs/neighbor-weights.js';
+import { ORDERED_GRAPH } from '../../../numerics/programs/ordered-graph.js';
 import { DIFFUSION_EIGEN, SMALL_SEGMENT } from './eigen-recipe.js';
 import { searchOf, searchRecipe } from './neighbors.js';
 import { PALANTIR_METRIC, listedOf } from './palantir-knn.js';
@@ -56,7 +58,7 @@ function eigenOf(params, seed) {
 const weightsOf = params => ({ nNeighbors: params.knn, kernel: params.kernel, scaleNeighbor: params.scale_neighbor });
 
 export const PALANTIR_DIFFMAP_KERNEL = Object.freeze({
-  programs: Object.freeze([NEIGHBOR_SEARCH, NEIGHBOR_EXACT, NEIGHBOR_WEIGHTS, LATENT_COLUMNS, GRAPH_ORDER, GRAPH_EIGEN, MULTISCALE_SPACE]),
+  programs: Object.freeze([NEIGHBOR_SEARCH, NEIGHBOR_EXACT, NEIGHBOR_WEIGHTS, LATENT_COLUMNS, GRAPH_ORDER, ORDERED_GRAPH, GRAPH_EIGEN, MULTISCALE_SPACE]),
 
   /**
    * @param {{n_components: number, knn: number, n_eigs: number|null, random_state: number}} params - The method's options
@@ -83,7 +85,7 @@ export const PALANTIR_DIFFMAP_KERNEL = Object.freeze({
     shapeOf(program, searched, { latent: shape.cells * shape.width });
     shapeOf(NEIGHBOR_WEIGHTS, weightsOf(resolved.params), { knnIndices: listed, knnDistances: listed });
     shapeOf(GRAPH_EIGEN, eigenOf(resolved.params, resolved.seed), {
-      indptr: shape.cells + 1, indices: 0, data: 0, selfWeight: 0, perm: shape.cells, inv: shape.cells, label: shape.cells, segStart: shape.cells + 1,
+      rowStart: shape.cells + 1, column: 0, weight: 0, rowSelf: 0, perm: shape.cells, inv: shape.cells, label: shape.cells, segStart: shape.cells + 1,
     });
     shapeOf(MULTISCALE_SPACE, { nEigs: n_eigs }, { vectors: shape.cells * n_components, values: n_components, segmentOf: n_components });
     return resolved;
@@ -107,7 +109,8 @@ export const PALANTIR_DIFFMAP_KERNEL = Object.freeze({
     const at = steps.length;
     const weights = at + 1;
     const order = at + 2;
-    const eigen = at + 3;
+    const ordered = at + 3;
+    const eigen = at + 4;
     steps.push(
       { program: search.program, params: search.params, inputLengths: copied ? {} : { latent: n * d }, links: copied ? { latent: { step: 0, output: 'latent' } } : {} },
       {
@@ -119,11 +122,20 @@ export const PALANTIR_DIFFMAP_KERNEL = Object.freeze({
       // The kernel graph holds no weight of a cell to itself.
       { program: GRAPH_ORDER, params: {}, inputLengths: { selfWeight: 0 }, links: { indptr: { step: weights, output: 'indptr' }, indices: { step: weights, output: 'indices' } } },
       {
-        program: GRAPH_EIGEN,
-        params: eigenOf(params, seed),
+        program: ORDERED_GRAPH,
+        params: {},
         inputLengths: { selfWeight: 0 },
         links: {
           indptr: { step: weights, output: 'indptr' }, indices: { step: weights, output: 'indices' }, data: { step: weights, output: 'data' },
+          perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' },
+        },
+      },
+      {
+        program: GRAPH_EIGEN,
+        params: eigenOf(params, seed),
+        inputLengths: { rowSelf: 0 },
+        links: {
+          rowStart: { step: ordered, output: 'rowStart' }, column: { step: ordered, output: 'column' }, weight: { step: ordered, output: 'weight' },
           perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' }, label: { step: order, output: 'label' }, segStart: { step: order, output: 'segStart' },
         },
       },
@@ -175,7 +187,7 @@ export const PALANTIR_DIFFMAP_KERNEL = Object.freeze({
    * @param {{shape: {cells: number}, summaries: Array<Record<string, number>>, read: {evals: Float64Array}}} made
    */
   summary({ shape, summaries, read }) {
-    const [search, , , eigen, space] = summaries.slice(-5);
+    const [search, , , , eigen, space] = summaries.slice(-6);
     const { evals } = read;
     // The first diffusion eigenvalue: the first below a connected part's own 1, of a map with none 0.
     let first = 0;

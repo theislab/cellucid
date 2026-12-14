@@ -8,12 +8,21 @@
       "n_iterations": 2,
       "random_state": 0,
       "resolution": 1,
+      "resolutions": [
+        1
+      ],
+      "restrict_to": {
+        "categories": [
+          "T cells"
+        ],
+        "field": "x"
+      },
       "show": false
     },
     {
       "cells": {
         "categories": [
-          "x"
+          "T cells"
         ],
         "field": "x"
       },
@@ -23,6 +32,15 @@
       "n_iterations": 2,
       "random_state": 0,
       "resolution": 1,
+      "resolutions": [
+        1
+      ],
+      "restrict_to": {
+        "categories": [
+          "T cells"
+        ],
+        "field": "x"
+      },
       "show": false
     }
   ],
@@ -100,6 +118,46 @@
         "default": 1,
         "exclusiveMinimum": 0,
         "type": "number"
+      },
+      "resolutions": {
+        "default": null,
+        "items": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        "minItems": 1,
+        "type": [
+          "array",
+          "null"
+        ],
+        "uniqueItems": true
+      },
+      "restrict_to": {
+        "additionalProperties": false,
+        "default": null,
+        "properties": {
+          "categories": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "field": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "categories"
+        ],
+        "type": [
+          "object",
+          "null"
+        ]
       },
       "show": {
         "default": false,

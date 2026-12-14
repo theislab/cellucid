@@ -48,6 +48,7 @@ import { getPageColor } from '../../core/plugin-contract.js';
 import { isPlainRecord, requireExactKeys } from '../../../../utils/exact-record.js';
 import { PLACES } from '../../../../words/place-names.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
+import { createShape } from '../../../ui/components/shape.js';
 
 /** What the Dynamic chip does: its hover title and part of its accessible name. */
 const DYNAMIC_MODE_DESCRIPTION = 'Follows the active highlight page.';
@@ -342,10 +343,8 @@ export class PageSelectorComponent {
     tab.className = 'chip insights-dynamic-tab';
     tab.dataset.pageId = PAGE_MODE.DYNAMIC;
 
-    const icon = document.createElement('span');
-    icon.className = 'insights-dynamic-icon';
-    icon.textContent = '⟳';
-    icon.setAttribute('aria-hidden', 'true');
+    const icon = createShape('refresh');
+    icon.classList.add('insights-dynamic-icon');
     tab.appendChild(icon);
 
     const nameSpan = document.createElement('span');

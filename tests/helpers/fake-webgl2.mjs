@@ -4,8 +4,10 @@
  * The renderers and the viewer are driven in Node through it: every call is
  * accepted and answered as a conforming context with no errors answers it
  * (objects made, bound and deleted; the state the code reads back; shaders
- * that compile and programs that link; queries done, and fences passed
- * unless the test holds them, `setGpuBusy`), and
+ * that compile and programs that link; a uniform's location for a name the
+ * linked program's shaders declare, and null for any other, as a browser
+ * answers a name no shader declares; queries done, and fences passed unless
+ * the test holds them, `setGpuBusy`), and
  * the calls are kept in order (`calls`) so a test asserts what was submitted
  * to the GPU. Nothing is rasterized: what a frame looks like is a browser
  * spec's question.
@@ -33,6 +35,23 @@ export const WEBGL2_CONSTANTS = (() => {
   }
   return Object.freeze(constants);
 })();
+
+/**
+ * The uniform names a GLSL source declares (`uniform highp float u_a, u_b;`,
+ * an array by its name), its comments left out. A uniform block's members are
+ * not looked up by name, and no source here declares one.
+ *
+ * @param {string} source
+ * @returns {string[]}
+ */
+export function declaredUniforms(source) {
+  const code = source.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/\/\/.*$/gm, '');
+  const names = [];
+  for (const [, declarators] of code.matchAll(/\buniform\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+([^;{]+);/g)) {
+    for (const declarator of declarators.split(',')) names.push(declarator.trim().replace(/\s*\[[^\]]*\]$/, ''));
+  }
+  return names;
+}
 
 /** Extensions answered with these constants when a test turns them on. */
 const EXTENSION_CONSTANTS = Object.freeze({
@@ -162,7 +181,11 @@ export function createFakeWebGl2(canvas, { extensions = [], maxSamples = 4, limi
     getShaderInfoLog: () => '',
     getProgramInfoLog: () => '',
     getShaderPrecisionFormat: () => ({ rangeMin: 127, rangeMax: 127, precision: 23 }),
-    getUniformLocation: (program, name) => ({ kind: 'uniform', program, name }),
+    // A name the linked program declares, an element of a declared array
+    // (`u_a[2]`) included; null for any other, and for a program not linked.
+    getUniformLocation: (program, name) => (
+      linkedUniforms.get(program)?.has(String(name).replace(/\[\d+\]$/, '')) ? { kind: 'uniform', program, name } : null
+    ),
     getAttribLocation: (_program, name) => attributeIndex(name),
     getUniformBlockIndex: () => 0,
     getFragDataLocation: () => 0,
@@ -258,6 +281,11 @@ export function createFakeWebGl2(canvas, { extensions = [], maxSamples = 4, limi
     if (!attachedShaders.has(program)) attachedShaders.set(program, []);
     attachedShaders.get(program).push(shader);
   };
+  // The uniforms each program declares, as its shaders said them when it was linked.
+  const linkedUniforms = new Map();
+  base.linkProgram = program => {
+    linkedUniforms.set(program, new Set((attachedShaders.get(program) ?? []).flatMap(shader => declaredUniforms(shaderSources.get(shader) ?? ''))));
+  };
   // Copied as a literal: what the fake keeps is no array a test counts.
   const four = value => [value[0], value[1], value[2], value[3]];
   // Every draw, with the state it ran under.
@@ -348,6 +376,10 @@ export function createFakeWebGl2(canvas, { extensions = [], maxSamples = 4, limi
     },
     /** The vertex array bound now. */
     boundVertexArray: () => bindings.get(C.VERTEX_ARRAY_BINDING) ?? null,
+    /** The uniform names a program declares, as it was linked (empty for one never linked). */
+    programUniforms(program) {
+      return [...(linkedUniforms.get(program) ?? [])].sort();
+    },
     /** The sources a program was linked from, in the order attached. */
     programSources(program) {
       return (attachedShaders.get(program) ?? []).map(shader => shaderSources.get(shader) ?? '');

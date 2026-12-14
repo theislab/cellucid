@@ -8,7 +8,7 @@
  */
 
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
-import { categoriesWords } from '../../actions/definitions/params.js';
+import { categoriesInSentence } from '../../actions/definitions/params.js';
 import { RECALL_BAR } from '../../../numerics/programs/neighbor-search.js';
 import { countNoun, formatCount, formatCountOf, formatPercent } from '../../../utils/format-units.js';
 import { PALANTIR_KERNEL } from '../kernels/palantir.js';
@@ -101,11 +101,6 @@ export const PALANTIR = defineMethod({
     { role: 'waypoints', structure: 'uns.cells', final: true },
   ],
   name: { form: 'set', keys: { ...PALANTIR_KEYS } },
-  version: 2,
-  upgrade: {
-    // Version 2 also names the root cell by its obs name; a cell version 1 named by its position is the same cell.
-    1: params => params,
-  },
   kernel: PALANTIR_KERNEL,
   refusals: {
     'terminal-is-root': ({ category, field }) => `${quoteName(category)} (${quoteName(field)}) is the root's category, where the process starts: it is no terminal state of it.`,
@@ -176,9 +171,10 @@ export const PALANTIR = defineMethod({
     { id: 'by-group', title: 'Pseudotime by group', plot: 'boxplot', reads: { elements: ['pseudotime', 'entropy'], inputs: ['root'] } },
     { id: 'fates', title: 'Fates by group', plot: 'gene-heatmap', reads: { elements: ['fates', 'pseudotime'], inputs: ['root'] } },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Computed Palantir',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const ends = params.terminal_states === null || params.terminal_states === undefined
-      ? '' : ` to ${categoriesWords(params.terminal_states.categories, quote)} of ${quote.bare(params.terminal_states.field)}`;
+      ? '' : ` to ${categoriesInSentence(params.terminal_states.categories, quote)} of ${quote.bare(params.terminal_states.field)}`;
     const found = typeof outcome?.terminal_states === 'number' ? `: ${formatCountOf(outcome.terminal_states, 'terminal state')}` : '';
     return `Computed Palantir${rootWords(params.root, outcome, quote)}${ends}${cellsWords(params.cells, quote)}${found}`;
   },

@@ -56,6 +56,7 @@ import {
   resolveFigureInk,
 } from '../assets/js/app/ui/modules/figure-export/utils/figure-ink.js';
 import { buildInkFidelityWarnings } from '../assets/js/app/exports/figure/ink-fidelity.js';
+import { ContractError } from '../assets/js/utils/errors.js';
 import {
   renderFigureToSvgBlob,
 } from '../assets/js/app/ui/modules/figure-export/renderers/svg-renderer.js';
@@ -841,15 +842,19 @@ test('a figure in density ink is drawn as PNG and Hybrid, blocked as circles, an
   for (const strategy of ['full-vector', 'optimized-vector']) {
     assert.throws(() => assertFigureExportPayload(inInk(strategy)), /choose Hybrid, or PNG/, strategy);
   }
-  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, values: new Float32Array(3) })), /values/);
-  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, mix: 'colors' })), /mix of values/);
+  const brokenRule = code => error => error instanceof ContractError && error.code === code;
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, values: new Float32Array(3) })), brokenRule('ink-values'));
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, values: Array.from(values) })), brokenRule('ink-values'));
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, mix: 'colors' })), brokenRule('ink-map-without-values'));
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, colorMap: [[0, 0, 0.5]] })), brokenRule('ink-color-map'));
+  assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, colorMap: [[0, 0, 0.5], [1, 1]] })), brokenRule('ink-color-map'));
   assert.throws(() => assertFigureExportPayload(inInk('hybrid', { ...ink, strength: -1 })), RangeError);
   const { neutral: _neutral, ...missing } = ink;
   assert.throws(() => assertFigureExportPayload(inInk('hybrid', missing)), /neutral/);
   // Any other look carries no ink.
   const full = gridPayload({ referenceGrid: null, strategy: 'hybrid' });
   full.views[0].renderState.ink = ink;
-  assert.throws(() => assertFigureExportPayload(full), /must be null for the full look/);
+  assert.throws(() => assertFigureExportPayload(full), brokenRule('ink-without-the-look'));
 });
 
 // ---------------------------------------------------------------------------

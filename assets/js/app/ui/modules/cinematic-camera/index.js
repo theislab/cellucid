@@ -57,6 +57,7 @@ import { onAbort } from '../../../../utils/abort.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
 import { defineControlReadout } from '../../../utils/control-readout.js';
 import { positionsRefusal, positionsUnavailableReason } from '../../../dataset/positions-availability.js';
+import { shapeMarkup } from '../../components/shape.js';
 
 // Keyframe action glyphs. They are drawn at the shared icon-button size
 // (`.icon-btn svg`); delete uses the one shared delete glyph.
@@ -64,7 +65,7 @@ const SVG_UP = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 const SVG_DOWN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
 const SVG_GOTO = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const SVG_DELETE = ICONS.delete.replace('<svg ', '<svg aria-hidden="true" ');
-const LOOP_BACK_LABEL = '\u21A9 Return to start';
+const LOOP_BACK_LABEL = 'Return to start';
 const NOTICE_CATEGORY = 'cinematic';
 /**
  * The parts of the Camera Path's own state (`exportPath`): the required
@@ -726,7 +727,7 @@ export function initCinematicCamera({
         const dur = kf.transitionDuration;
         const val = dur != null ? dur : '';
         html += `
-  <span class="cinematic-timing-label" title="${escapeHtml(kf.label)} → ${escapeHtml(keyframes[i + 1].label)}">→</span>
+  <span class="cinematic-timing-label" title="${escapeHtml(kf.label)} to ${escapeHtml(keyframes[i + 1].label)}">${shapeMarkup('arrow-right')}</span>
   <input type="text" inputmode="decimal" class="obs-select cinematic-duration-input" autocomplete="off" spellcheck="false"
          value="${val}" placeholder="auto" data-pair-index="${i}" aria-label="Seconds from ${escapeHtml(kf.label)} to ${escapeHtml(keyframes[i + 1].label)}" title="Duration in seconds (leave empty for auto)" />
   <span class="cinematic-timing-unit">s</span>`;

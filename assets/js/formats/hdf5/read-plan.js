@@ -35,7 +35,7 @@ import { unfilter, unsupportedFilters, filterName, filterFamily, reviveHdf5Error
 import { decodeChunkBytes } from '../io/decode-pool.js';
 import { SharedWork, onAbort, abortReason, throwIfAborted } from '../../utils/abort.js';
 import { Hdf5FormatError, Hdf5UnsupportedError } from './errors.js';
-import { selectionSize } from '../store.js';
+import { copyRowsByRuns, rowCopyRuns, rowRunBands, selectionSize } from '../store.js';
 import { CHUNK_GROUP_BYTES } from './context.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
@@ -473,15 +473,120 @@ export class DatasetReader {
     const { chunks, missing } = await this.chunksFor(selection, signal, activity);
     if (missing) fillWith(target, this.fillPattern());
     if (chunks.length === 0) return;
+    const chunkDims = this.layout.chunkDims;
+    const size = this.elementSize;
+    const shape = this.shape;
+    await this.placeChunks(chunks, {
+      place: (chunk, bytes) => copyIntersection(bytes, chunk.coords.map((c, d) => c * chunkDims[d]), chunkDims, target, selection, size),
+      // Decoded chunks are kept for reads that may want them again: a chunk
+      // this read used only part of (the rest of a gene strip, the next
+      // slab's first rows). Not a chunk it used whole (its caller now holds
+      // all of it: a streamed field or index pass never fills the cache).
+      keep: chunk => chunk.coords.some((c, d) =>
+        c * chunkDims[d] < selection[d][0] || Math.min((c + 1) * chunkDims[d], shape[d]) > selection[d][1]),
+      runOf: chunk => this.chunkRun(chunk, selection),
+      readRuns: runs => this.readChunkRuns(runs, target, selection, signal, activity),
+    }, signal, activity);
+  }
+
+  /**
+   * The rows `runs` names (`formats/store.js`, `readRows`; checked by the
+   * caller), one run after another, of the later dimensions `tail` (a
+   * normalized `[start, stop]` each), as their element bytes, row-major, in
+   * a new buffer: the chunks they lie in, each fetched and decoded once
+   * (`placeChunks`, within the file's memory budget), its rows copied out as
+   * it is decoded and the chunk let go. No chunk is kept in the file's
+   * cache: a read by runs asks for each once. A chunk's index entries are
+   * read for the runs of neighboring bands of chunks the rows lie in, not
+   * for the bands between them.
+   *
+   * @param {{count: number, starts: ArrayLike<number>, ends: ArrayLike<number>}} runs
+   * @param {number} total - The rows they hold
+   * @param {Array<[number, number]>} tail - The later dimensions read
+   * @param {{signal?: AbortSignal|null, activity?: Object|null}} [options]
+   * @returns {Promise<Uint8Array>}
+   */
+  async readRows(runs, total, tail, { signal = null, activity = null } = {}) {
+    this.requireReadable();
+    throwIfAborted(signal);
+    if (this.layout.class !== 'chunked') throw new TypeError(`${this.label} is not stored in chunks; its rows are read by read().`);
+    const size = this.elementSize;
+    const rowBytes = tail.reduce((product, [start, stop]) => product * (stop - start), size);
+    const target = allocateTypedArray(Uint8Array, total * rowBytes, this.label);
+    if (target.length === 0) return target;
+    const chunkDims = this.layout.chunkDims;
+    const bands = rowRunBands(runs, chunkDims[0]);
+    const byBand = new Map(bands.map(band => [band.band, band]));
+    // The chunks of each run of neighboring bands the rows lie in.
+    const reaches = [];
+    for (const { band } of bands) {
+      const last = reaches.length > 0 ? reaches[reaches.length - 1] : null;
+      if (last !== null && last[1] === band - 1) last[1] = band;
+      else reaches.push([band, band]);
+    }
+    const found = await Promise.all(reaches.map(([first, last]) => this.chunksFor(
+      [[first * chunkDims[0], Math.min(this.shape[0], (last + 1) * chunkDims[0])], ...tail], signal, activity)));
+    if (found.some(({ missing }) => missing)) fillWith(target, this.fillPattern());
+    const chunks = found.flatMap(({ chunks: list }) => list);
+    if (chunks.length === 0) return target;
+    // Rows are copied a word at a time where the elements are whole words and the chunk's bytes start at one.
+    const words = size % 4 === 0 ? new Uint32Array(target.buffer, target.byteOffset, target.byteLength / 4) : null;
+    const chunkStrides = stridesOf(chunkDims);
+    const tailStrides = stridesOf([total, ...tail.map(([start, stop]) => stop - start)]);
+    await this.placeChunks(chunks, {
+      place: (chunk, bytes) => {
+        const { pieces, at } = byBand.get(chunk.coords[0]);
+        const blockStart = chunk.coords.map((c, d) => c * chunkDims[d]);
+        // One row of the chunk's block within `tail`, copied alike for every row asked for.
+        const lo = tail.map(([start], d) => Math.max(start, blockStart[d + 1]));
+        const hi = tail.map(([, stop], d) => Math.min(stop, blockStart[d + 1] + chunkDims[d + 1]));
+        let sourceTail = 0;
+        let targetTail = 0;
+        for (let d = 0; d < tail.length; d++) {
+          sourceTail += (lo[d] - blockStart[d + 1]) * chunkStrides[d + 1];
+          targetTail += (lo[d] - tail[d][0]) * tailStrides[d + 1];
+        }
+        const byWords = words !== null && bytes.byteOffset % 4 === 0;
+        const source = byWords ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4) : bytes;
+        const into = byWords ? words : target;
+        const unit = byWords ? size / 4 : size;
+        const runs = rowCopyRuns(lo.map((from, d) => hi[d] - from), chunkStrides.slice(1), tailStrides.slice(1), unit);
+        for (let p = 0, row = at; p < pieces.length; row += pieces[p + 1] - pieces[p], p += 2) {
+          const sourceAt = ((pieces[p] - blockStart[0]) * chunkStrides[0] + sourceTail) * unit;
+          copyRowsByRuns(source, sourceAt, chunkStrides[0] * unit, into, (row * tailStrides[0] + targetTail) * unit, tailStrides[0] * unit, pieces[p + 1] - pieces[p], runs);
+        }
+      },
+      keep: () => false,
+    }, signal, activity);
+    return target;
+  }
+
+  /**
+   * Put each of `chunks` (`chunksFor`) in its place (`place(chunk, bytes)`,
+   * its decoded bytes): one the file's cache holds at once; one another read
+   * is fetching once that read's group is decoded; an unfiltered chunk whose
+   * part is one run of its bytes (`runOf`) by that run alone
+   * (`readRuns`); the rest fetched and decoded in groups of neighbors,
+   * within the file's memory budget. A decoded chunk is kept in the file's
+   * cache where `keep(chunk)` says so, unless the read's chunks would fill
+   * the cache on their own (they would only evict each other and everything
+   * else).
+   *
+   * @param {Array<Object>} chunks
+   * @param {{place: (chunk: Object, bytes: Uint8Array) => void, keep: (chunk: Object) => boolean,
+   *   runOf?: (chunk: Object) => (Object|null), readRuns?: ((runs: Array<Object>) => Promise<void>)|null}} how
+   * @param {AbortSignal|null} signal
+   * @param {Object|null} activity
+   */
+  async placeChunks(chunks, { place: placeBytes, keep, runOf = () => null, readRuns = null }, signal, activity) {
     const layout = this.layout;
     const chunkDims = layout.chunkDims;
     const chunkBytes = chunkDims.reduce((a, b) => a * b, 1) * layout.elementSize;
-    const size = this.elementSize;
     const file = this.file;
     // This thread's time placing each chunk is the read's (`activity.spent`).
     const place = (chunk, bytes) => {
       const placedAt = performance.now();
-      copyIntersection(bytes, chunk.coords.map((c, d) => c * chunkDims[d]), chunkDims, target, selection, size);
+      placeBytes(chunk, bytes);
       activity?.spent?.(performance.now() - placedAt);
     };
 
@@ -500,12 +605,12 @@ export class DatasetReader {
       if (cached !== undefined) place(chunk, cached);
       else if (sharedGroup(chunk.address) !== undefined) others.push(chunk);
       else {
-        const run = this.chunkRun(chunk, selection);
+        const run = runOf(chunk);
         if (run !== null) runs.push({ chunk, run });
         else own.push(chunk);
       }
     }
-    const runsDone = runs.length === 0 ? null : this.readChunkRuns(runs, target, selection, signal, activity);
+    const runsDone = runs.length === 0 ? null : readRuns(runs);
     runsDone?.catch(() => {});
     if (own.length === 0 && others.length === 0) {
       await runsDone;
@@ -531,20 +636,11 @@ export class DatasetReader {
       }
     }
 
-    // Decoded chunks are kept for reads that may want them again: a chunk
-    // this read used only part of (the rest of a gene strip, the next slab's
-    // first rows). Not a chunk it used whole (its caller now holds all of
-    // it: a streamed field or index pass never fills the cache), nor when the
-    // read's chunks would fill the cache on their own (they would only evict
-    // each other and everything else).
-    const shape = this.shape;
-    const partial = chunk => chunk.coords.some((c, d) =>
-      c * chunkDims[d] < selection[d][0] || Math.min((c + 1) * chunkDims[d], shape[d]) > selection[d][1]);
     const counts = {
       chunks: 0,
       bytes: 0,
       cache: chunks.length * chunkBytes <= file.cache.budget,
-      keep: partial,
+      keep,
       // A pass no one waits for (a gene index building) decodes behind every other read (its activity's `background`).
       activity,
     };

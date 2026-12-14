@@ -12254,7 +12254,7 @@
     ]
    },
    "provenance": {
-    "session_sha256": "8acc79bd671ccd9dd2d04ee94408c673dd1315b6632f3a9e5c57392371b4a235",
+    "session_sha256": "be0ba18aed8186cbd07da3ac8bae4b8501a49f70b999dd4b7f6a5a113b3b3dd1",
     "tracker": "t-0b7c6f0e-3c1a-4a52-9d1e-5f2b8c4a7e10",
     "branch": "b0",
     "step": "s13",
@@ -15434,7 +15434,7 @@
      "from": "computed.elements",
      "form": "viewer"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "domain",
      "domain": "highlights",
      "kind": "highlight",
@@ -15738,7 +15738,7 @@
      "from": "input",
      "key": "obs/cell_type"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     },
@@ -15784,7 +15784,7 @@
      "from": "input",
      "key": "obs/cell_type"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     },
@@ -15820,7 +15820,7 @@
      "dtype": "float32",
      "major": "cell"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     }
@@ -15841,7 +15841,7 @@
      "dtype": "float32",
      "major": "cell"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     }
@@ -15862,7 +15862,7 @@
      "dtype": "float32",
      "major": "cell"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     }
@@ -15888,7 +15888,7 @@
      "from": "input",
      "key": "obs/cell_type"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     },
@@ -15929,7 +15929,7 @@
      "from": "input",
      "key": "obs/cell_type"
     },
-    "obs/cellucid_highlight__highlight_1": {
+    "obs/cellucid_highlight__QC__Doublets": {
      "content": "exported",
      "kind": "highlight"
     },

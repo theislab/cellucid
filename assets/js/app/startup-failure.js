@@ -8,6 +8,7 @@ import {
 } from './ui/onboarding/welcome-modal.js';
 import { DataSourceError, isExplainedFailure } from '../data/data-source.js';
 import { STARTUP_STALL_CODE } from './startup-phase.js';
+import { createShape } from './ui/components/shape.js';
 import { isContextLostError, isContextRefusedError } from '../rendering/gl-errors.js';
 import { failureText } from '../utils/errors.js';
 
@@ -308,8 +309,9 @@ function actionRow(documentOwner, href, title, primary) {
     primary ? 'welcome-btn welcome-btn-primary' : 'welcome-btn welcome-btn-link'
   );
   row.setAttribute('href', href);
-  const icon = element(documentOwner, 'span', 'welcome-btn-icon', primary ? '\u21bb' : '\u2192');
+  const icon = element(documentOwner, 'span', 'welcome-btn-icon');
   icon.setAttribute('aria-hidden', 'true');
+  icon.append(createShape(primary ? 'refresh' : 'arrow-right', documentOwner));
   const text = element(documentOwner, 'span', 'welcome-btn-text');
   text.append(element(documentOwner, 'span', 'welcome-btn-title', title));
   row.append(icon, text);

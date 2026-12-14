@@ -186,6 +186,7 @@ export const EXAMPLE_SPEC = Object.freeze({
     { id: 'trends', title: 'Trends by lineage', plot: 'histogram', reads: { elements: ['trend'] }, when: params => params.with_extra === true },
   ],
   describe: () => 'Computed an example',
+  sentence: () => 'Computed an example of every cell',
   code: params => (params.flavor === 'paper'
     ? `is_example(adata, percent_top=${JSON.stringify(params.percent_top)})`
     : `# R (Bioconductor scry)\nscry::exampleSelection(sce, flavor = "${params.flavor}", percent_top = c(${params.percent_top.join(', ')}))`),
@@ -284,6 +285,7 @@ export const EXAMPLE_LAYOUT_SPEC = Object.freeze({
   notes: () => [],
   diagnostics: [],
   describe: () => 'Computed an example layout',
+  sentence: () => 'Computed an example layout of every cell',
   code: params => `sc.tl.example_layout(adata, spread=${params.spread}, random_state=${params.random_state}${params.key_added ? `, key_added_ext=${JSON.stringify(params.key_added)}` : ''})`,
   cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
   differsFromReference: ['It is an example.'],
@@ -327,6 +329,7 @@ export const EXAMPLE_REFERENCE_SPEC = Object.freeze({
   notes: () => [],
   diagnostics: [],
   describe: () => 'Computed an example mapping',
+  sentence: () => 'Computed an example mapping of every cell',
   code: () => 'sc.tl.ingest(adata, reference, obs="labels")',
   cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
   differsFromReference: ['It is an example.'],

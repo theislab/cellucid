@@ -187,7 +187,7 @@ test('a marker run on a gene sample records each group\'s cells among it of its 
   controller._cache = { setIdentity() {}, get: () => ({ groups: [] }) };
   controller.dataLayer = {
     state: { pointCount: 20, getGeneSample: () => sample, varFieldLoader: null, getFields: () => [{ key: 'cell_type', categories: ['T', 'B', 'NK'] }] },
-    ensureObsFieldLoaded: async () => ({ fieldIndex: 0, kind: 'category', codes, categories: ['T', 'B', 'NK'] }),
+    ensureObsFieldLoaded: async () => ({ fieldIndex: 0, kind: 'category', codes, categories: ['T', 'B', 'NK'], categoryCss: () => 'rgb(0,0,0)' }),
     getGeneKeys: async () => ['G1', 'G2'],
     resolveExpressionMatrix: () => ({ matrix: 'X', read: null, label: 'Mapped (X)' }),
     matrixHoldsCounts: () => false,

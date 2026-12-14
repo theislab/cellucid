@@ -85,19 +85,19 @@ test('every example parameter set is valid and is described in one line, past te
       assert.ok(text.length > 0 && !text.includes('\n') && text.trim() === text, `${type} ${label}: ${JSON.stringify(text)}`);
     }
   }
-  assert.equal(catalog.get('color.by').describe({ field: { source: 'var', key: 'CD3E' } }, null), 'Colored by gene CD3E');
+  assert.equal(catalog.get('color.by').describe({ field: { source: 'var', key: 'CD3E' } }, null), 'Color: gene CD3E');
   assert.equal(catalog.get('color.by').code({ field: { source: 'obs', key: 'cell_type' } }), 'color_by("cell_type")');
-  assert.equal(catalog.get('color.by').describe({ field: null }, null), 'Cleared the coloring');
+  assert.equal(catalog.get('color.by').describe({ field: null }, null), 'Color: none');
   assert.equal(
     catalog.get('filter.category.visibility').describe({ field: { source: 'obs', key: 'leiden' }, categories: ['1', '2', '5'], visible: false }, null),
-    'Hid 1, 2 and 5 of leiden',
+    'Hid 3 categories',
   );
   assert.equal(
     catalog.get('filter.category.cell-count').describe({ field: { source: 'obs', key: 'cell_type' }, category: 'T cells', count: 1, seed: 0 }, null),
-    'Kept 1 cell of T cells in cell_type',
+    'Kept 1 of T cells',
   );
-  assert.equal(catalog.get('mapping.set').describe({ expression: 'raw', gene_names: 'column:symbol' }, null),
-    'Changed the data mapping: gene names, expression');
+  assert.equal(catalog.get('mapping.set').describe({ expression: 'raw', gene_names: 'column:symbol' }, null), 'Mapped 2 parts');
+  assert.equal(catalog.get('mapping.set').describe({ gene_names: 'column:symbol' }, null), 'Mapped gene names');
 });
 
 test('a step names fields, categories, genes and pages, never a position', () => {
@@ -420,7 +420,7 @@ test('the consensus column is a step that names the outcome of each category: it
   assert.equal(upserts.length, 2, 'a refused build changes nothing');
   const definition = getActionCatalog().get('field.consensus');
   assert.equal(definition.version, 2);
-  assert.equal(definition.describe(params, null), 'Built the consensus column community_cell_type of Cell type');
+  assert.equal(definition.describe(params, null), 'Built the consensus');
   assert.equal(definition.code(params), 'consensus_column("community_cell_type", of="Cell type", mapping={"T": "T cell", "B": "disputed"})');
 });
 
@@ -470,13 +470,8 @@ test('grouping categories is one step making a new field of groups; a category n
   await actions.dispatch('field.group', { field, groups: lineage, rest: 'Endocrine', name: 'two' });
   assert.equal(grouped[2].options.restLabel, 'Endocrine');
   const definition = getActionCatalog().get('field.group');
-  assert.equal(definition.describe({ field, groups: lineage, rest: null }, { name: 'lineage' }), 'Grouped clusters into Progenitor and Endocrine as lineage');
-  assert.equal(definition.describe({ field, groups: lineage, rest: 'Other' }, null), 'Grouped clusters into Progenitor, Endocrine and Other as clusters (grouped)');
-  // The rest joins a group it names: listed once.
-  assert.equal(definition.describe({ field, groups: lineage, rest: 'Endocrine' }, null), 'Grouped clusters into Progenitor and Endocrine as clusters (grouped)');
-  // Past three, the groups are counted as groups ("into 4 groups and non-epithelial", not "into 4 categories ...").
-  const four = ['airway', 'distal tip', 'stalk', 'alveolar'].map(label => ({ label, categories: [label] }));
-  assert.equal(definition.describe({ field, groups: four, rest: 'non-epithelial', name: 'compartment' }, { name: 'compartment' }), 'Grouped clusters into 4 groups and non-epithelial as compartment');
+  // The field grouped; its groups and the new field's name are in the step's parameters and code.
+  assert.equal(definition.describe({ field, groups: lineage, rest: null }, { name: 'lineage' }), 'Grouped clusters');
   assert.equal(definition.code({ field, groups: lineage, rest: null, name: 'lineage' }),
     'group_categories("clusters", {"Progenitor": ["Ductal", "Ngn3 low EP"], "Endocrine": ["Alpha", "Beta"]}, name="lineage")');
 });
@@ -566,16 +561,16 @@ test('a category label given now is one line with no space at its ends, in every
 test('a color map step names the palette as the legend does', () => {
   const definition = getActionCatalog().get('color.continuous.colormap');
   const field = { source: 'var', key: 'Ins1' };
-  assert.equal(definition.describe({ field, colormap: 'plasma' }), 'Drew gene Ins1 in Plasma');
-  assert.equal(definition.describe({ field, colormap: 'rdbu' }).endsWith(' in RdBu'), true);
+  assert.equal(definition.describe({ field, colormap: 'plasma' }), 'Color map: Plasma');
+  assert.equal(definition.describe({ field, colormap: 'rdbu' }), 'Color map: RdBu');
 });
 
-test('a range step writes its bounds as the Filters list does, not as float32 widened to double', () => {
+test('a range step writes its bounds to three figures, thousands compacted, never as float32 widened to double', () => {
   const catalog = getActionCatalog();
   const field = { source: 'obs', key: 'G2M_score' };
   const min = Math.fround(-0.4487030208);
-  assert.equal(catalog.get('filter.continuous.range').describe({ field, min, max: -0.072 }), 'Showed G2M_score from -0.448703 to -0.072');
-  assert.equal(catalog.get('color.continuous.range').describe({ field, min, max: 1500 }), 'Spanned the colors of G2M_score over -0.448703 – 1500');
+  assert.equal(catalog.get('filter.continuous.range').describe({ field, min, max: -0.072 }), 'Range: -0.449–-0.072');
+  assert.equal(catalog.get('color.continuous.range').describe({ field, min, max: 1500 }), 'Colors: -0.449–1.5K');
   // The pseudocode keeps the exact bound.
   assert.match(catalog.get('filter.continuous.range').code({ field, min, max: -0.072 }), /-0\.44870302081108093/);
 });

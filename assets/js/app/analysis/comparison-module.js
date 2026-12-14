@@ -35,6 +35,7 @@ import { failureDetails, sayFailure } from '../../utils/errors.js';
 import { isCancellation } from '../../utils/abort.js';
 import { GeneUnavailableError, describeUnavailableGene } from '../utils/gene-lookup.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { createShape } from '../ui/components/shape.js';
 
 /** @typedef {import('./ui/analysis-ui-manager.js').AnalysisUIManager} AnalysisUIManager */
 /** @typedef {import('./options/analysis-rows.js').AnalysisRow} AnalysisRow */
@@ -347,6 +348,7 @@ export class ComparisonModule {
       const copy = document.createElement('button');
       copy.type = 'button';
       copy.className = 'analysis-mode-copy-btn accordion-copy-btn';
+      copy.append(createShape('squares'));
       copy.setAttribute('aria-label', `Copy ${row.title} analysis window`);
       copy.title = `Copy ${row.title} analysis window`;
       headerRow.append(copy);

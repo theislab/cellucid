@@ -641,8 +641,7 @@ test('on a page: Automatic follows the dataset\'s pseudotime along the highly va
   const page = await openTrendsPage(t, n);
   await page.act('compute.gene-trends', {});
   await page.compute.queue.whenIdle();
-  const [[label]] = stepsOf(page.history);
-  assert.match(label, /^Computed gene trends along dpt_pseudotime: 4 genes$/);
+  assert.deepEqual(stepsOf(page.history).map(([label, , type]) => [type, label]), [['compute.gene-trends', 'Fitted gene trends']]);
   assert.deepEqual(page.loaded, ['Loading field: dpt_pseudotime'], 'the pseudotime is read for the open cells once, as any field');
   const held = indexOf(page.computed.value()).byKey.get('varm/gene_trends_all');
   assert.ok(held !== undefined, 'the trends of the one lineage are mounted');
@@ -694,7 +693,7 @@ test('on a page: a column of an obsm element is a pseudotime, recorded as its el
   await page.compute.queue.whenIdle();
   const along = indexOf(page.computed.value()).byKey.get('varm/gene_trends_all').result;
   assert.deepEqual(along.recipe.inputs.find(input => input.role === 'pseudotime'), { role: 'pseudotime', slot: 'obsm', key: 'X_diffmap', modality: null, from: { file: along.recipe.inputs.find(input => input.role === 'pseudotime').from.file }, columns: [1, 2] });
-  assert.match(stepsOf(page.history)[0][0], /along X_diffmap\[1\]/);
+  assert.equal(stepsOf(page.history)[0][2], 'compute.gene-trends');
   // The same values as an obs column: the same trends, bit for bit.
   await page.act('compute.gene-trends', { pseudotime: 'dpt_pseudotime' });
   await page.compute.queue.whenIdle();

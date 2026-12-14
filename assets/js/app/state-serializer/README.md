@@ -6,8 +6,8 @@ domain holds it. The session file is `app/session/` (`README.md` there); what ea
 holds is `app/state/domains/README.md`.
 
 **Entry points:** `createUiControlSerializer({sidebar, domains})` (`collectUIControls`,
-`restoreUIControls`, `validateUIControls`, and for settings
-`listSettings`, `readSetting`, `setSetting`, `settingKeyOf`); `controlDomainOf(key, type)`;
+`readSavedControls`, `restoreUIControls`, and for settings `listSettings`, `readSetting`, `setSetting`, `settingKeyOf`,
+`stepWords`); `controlDomainOf(key, type)`;
 `SETTING_CONTROL_DOMAINS`; `isApplyingControls()`.
 
 ## The inventory
@@ -38,6 +38,9 @@ markup. `setSetting` refuses a value in the control's words (outside its range, 
 one of its choices, a control another setting has switched off) and goes through the restore path
 below. `isApplyingControls()` is true while a restore or `setSetting` dispatches a control's
 event: a change heard then is the app putting a value back, never a person's, and is not recorded.
+`stepWords(id)` is a setting as its history step names it ("Shader: Density ink"): a control whose
+label or choice is too wide for one line of the history's narrowest row carries a shorter name in
+`data-step-label` (on the control, on an `<option>`), else its label and the value it shows.
 
 ## Page chrome: kept in sessions, outside the history
 
@@ -71,6 +74,14 @@ control leads.
 - **A control that refuses its restored value fails the restore.** After dispatching, the control
   is re-read; an owner that rolled the value back leaves a mismatch, which is raised (the history
   then puts back what was shown). Silence is never an outcome.
+
+A saved record (a session's, a dataset's starting view's, a history step's) is first read
+against the interface one control at a time (`readSavedControls`): a stale record applies what
+fits and says what it skipped. A control the record lacks (added since) keeps its value; a value
+the control refuses, and a control the interface no longer has, are skipped and named in
+`unread`, which the state domain says in one line with each control under Details
+(`state/domains/unread-settings.js`). The record it returns is complete, so `restoreUIControls`
+receives only what fits.
 
 `restoreUIControls` restores in a fixed order (accordions, checkboxes, selects, ranges, numbers,
 colors, texts). `deferControlIds` moves named controls to the end and returns the

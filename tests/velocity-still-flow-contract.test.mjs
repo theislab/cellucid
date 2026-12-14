@@ -17,8 +17,9 @@ import {
   trailChannelFades,
   VelocityOverlay,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
-import { PARTICLE_RENDER_FS } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
-import { repositoryPath, sourceFiles } from './helpers/source-files.mjs';
+import { createFakeWebGl2 } from './helpers/fake-webgl2.mjs';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+import { sourceFiles } from './helpers/source-files.mjs';
 
 
 /** A WebGL2 stand-in that accepts every call: constants are numbers. */
@@ -143,8 +144,8 @@ test('the still picture is a fixed trace: fixed steps at fixed times, from one r
   assert.ok(r > g && g > b, 'red lingers, blue goes first');
   // Equal settings give the equal plan, whatever the clock says.
   assert.deepEqual(stillFlowTrace(CONFIG), trace);
-  assert.match(PARTICLE_RENDER_FS, /uniform vec4 u_weight;/);
-  assert.match(PARTICLE_RENDER_FS, /fragColor = vec4\(particleColor \* intensity, intensity\) \* u_weight;/);
+  // That a step draws what a frame of the flow draws times its weight is read
+  // back from the GPU (`velocity-pass-pixels.spec`).
 });
 
 test('a still picture is traced once, held, and draws the same whatever the frame time', () => {
@@ -385,8 +386,66 @@ test('a still picture has no respawn epochs: it is drawn from the table that beg
   const overlay = Object.assign(Object.create(VelocityOverlay.prototype), { config: { spawnTableSize: 8 } });
   const build = overlay._createSpawnTableBuild(new Uint8Array(100).fill(1), 100, null, null, 130, true);
   assert.equal(build.start, 30);
-  const source = readFileSync(repositoryPath('assets/js/rendering/overlays/velocity/velocity-overlay.js'), 'utf8');
-  assert.match(source, /state\.tableStart = build\.start;\n\s*state\.tableEpoch \+= 1;/);
+});
+
+test('each published table says where its visits began and counts one table more: a first fill, a refill, the still picture\'s', t => {
+  recordNotices();
+  const scheduled = [];
+  const originalIdle = globalThis.requestIdleCallback;
+  globalThis.requestIdleCallback = fn => scheduled.push(fn);
+  t.after(() => {
+    if (originalIdle === undefined) delete globalThis.requestIdleCallback;
+    else globalThis.requestIdleCallback = originalIdle;
+  });
+  // The real overlay on a context that records its uploads: the tables are packed into textures as in a page.
+  const { gl, calls } = createFakeWebGl2({ width: 64, height: 64 });
+  const overlay = new VelocityOverlay(gl, { spawnTableSize: 1024, lifetime: 1 });
+  overlay.setEnabled(true);
+  const cells = 4096;
+  const transparency = new Uint8Array(cells).fill(1);
+  const positions = new Float32Array(cells * 3);
+  const ensure = (time, reducedMotion = false) => {
+    const state = overlay._ensureSpawnTable('live', {
+      layoutKey: '3d',
+      time,
+      reducedMotion,
+      getLodLevel: () => -1,
+      getLodMembership: () => null,
+      getViewTransparency: () => transparency,
+    }, cells, positions, 3);
+    // The build's idle slices, each with time to spare, until it has published.
+    while (scheduled.length > 0) scheduled.shift()({ didTimeout: false, timeRemaining: () => 50 });
+    assert.equal(state.building, false);
+    assert.equal(state.ready, true);
+    return state;
+  };
+  const uploads = () => calls.filter(([name]) => name === 'texSubImage3D' || name === 'texImage3D').length;
+
+  const first = ensure(0);
+  assert.equal(first.tableSize, 1024);
+  assert.equal(first.tableStart, 0, 'the first fill visits from the start of the order');
+  assert.equal(first.tableEpoch, 1);
+  const visitsNext = first.spawnNext;
+  assert.ok(visitsNext > 0 && first.coversAll === false, 'a table of a quarter of the cells leaves the rest for its refills');
+
+  // Within the epoch nothing is built.
+  const uploaded = uploads();
+  assert.equal(ensure(0.5), first);
+  assert.equal(first.tableEpoch, 1);
+  assert.equal(uploads(), uploaded);
+
+  // An epoch over: the refill begins where the last fill stopped, and is one table more.
+  ensure(1);
+  assert.equal(first.tableStart, visitsNext);
+  assert.equal(first.tableEpoch, 2);
+  assert.ok(uploads() > uploaded, 'the refill is uploaded');
+
+  // Under reduced motion a refill that is not the first is made again from the start of the order, once.
+  ensure(1.2, true);
+  assert.equal(first.tableStart, 0);
+  assert.equal(first.tableEpoch, 3);
+  ensure(9, true);
+  assert.equal(first.tableEpoch, 3, 'the still picture\'s table holds');
 });
 
 test('the app reads the reduced-motion preference in one place', () => {

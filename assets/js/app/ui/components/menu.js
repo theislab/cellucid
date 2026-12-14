@@ -30,6 +30,7 @@
 
 import { StyleManager } from '../../../utils/style-manager.js';
 import { createDomId } from '../../utils/dom-id.js';
+import { shapedText } from './shape.js';
 
 /**
  * Answer a key pressed in an open menu.
@@ -109,7 +110,9 @@ export function openMenu({ anchor, items, label, returnFocus = null, at = null }
     if (item.title) button.title = item.title;
     const text = doc.createElement('span');
     text.className = 'open-menu-item-label';
-    text.textContent = item.label;
+    // A ticked choice says so with a check mark before its words.
+    if (item.checked === true) text.append(...shapedText('check', item.label, { doc }));
+    else text.textContent = item.label;
     button.append(text);
     if (item.hint) {
       const hint = doc.createElement('span');

@@ -18,6 +18,7 @@ import { idNumber } from '../../../history/model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
+import { createShape } from '../../components/shape.js';
 
 /**
  * @param {object} options
@@ -89,7 +90,8 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
       const name = doc.createElement('button');
       name.type = 'button';
       name.className = 'history-map-name';
-      name.textContent = `${branch.name}${branch.id === current.mainBranch ? ' ★' : ''}${branch.locked ? ' 🔒' : ''}${branch.archived ? ' (archived)' : ''}`;
+      name.append(branch.name, ...(branch.id === current.mainBranch ? [' ', createShape('star', doc)] : []), ...(branch.locked ? [' ', createShape('lock', doc)] : []), branch.archived ? ' (archived)' : '');
+      name.setAttribute('aria-label', `${branch.name}${branch.id === current.mainBranch ? ', main' : ''}${branch.locked ? ', locked' : ''}${branch.archived ? ', archived' : ''}`);
       name.title = 'Select it in the graph; double-click to show it';
       name.addEventListener('click', () => {
         if (!branch.archived) graph.reveal(branch.tip);

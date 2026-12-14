@@ -30,7 +30,7 @@ export async function assertLadderRunsAlone(t, isolated) {
   assert.deepEqual(events, ['queued leiden action', 'started leiden action', 'progress leiden action', 'ended leiden action done'], 'one run, one place of the queue');
   const labels = stepsOf(history).map(([label]) => label);
   assert.equal(labels.length, 2, 'the graph, then the ladder: one step');
-  assert.ok(labels[1].startsWith('Computed Leiden clusters at 3 resolutions (0.5 to 2): leiden_r0.5 … leiden_r2'), labels[1]);
+  assert.equal(labels[1], 'Leiden: 3 resolutions');
 
   // The outcome: a rung a resolution, ascending, each a result of its own under its own name.
   assert.deepEqual(outcome.rungs.map(rung => [rung.resolution, rung.name, rung.result]), [

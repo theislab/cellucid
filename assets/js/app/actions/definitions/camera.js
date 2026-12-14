@@ -22,7 +22,6 @@ import { defineAction } from '../catalog.js';
 import { CATEGORY_FIELD, CATEGORY_LABEL, EMBEDDING, TRIMMED_NAME, VIEW } from './params.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
-import { viewWords } from '../targets/views.js';
 
 const CAMERA = 'Camera';
 const PATH = 'Camera path';
@@ -82,6 +81,17 @@ function secondsText(seconds) {
   return seconds === null ? 'automatic' : `${seconds} s`;
 }
 
+/** Each playback setting's name in a step's label, short enough for one line of the history's narrowest row. */
+const PLAYBACK_NAMES = Object.freeze({
+  autoplay: 'Autoplay',
+  captions: 'Captions',
+  easing: 'Easing',
+  loop: 'Loop',
+  position_interpolation: 'Path',
+  rotation_interpolation: 'Turning',
+  speed: 'Path speed',
+});
+
 /** A keyframe's hold: the seconds the camera rests there before moving on. */
 const HOLD = Object.freeze({
   type: 'number', minimum: 0,
@@ -105,7 +115,7 @@ export const cameraActions = Object.freeze([
     effect: 'view',
     // One gesture, and the gestures that follow on the same view, are one step.
     coalesce: params => params.view,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved the camera of ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: () => 'Moved the camera',
     code: params => `set_camera(${JSON.stringify(params.view)}, <camera>)`,
   }),
   defineAction({
@@ -121,7 +131,7 @@ export const cameraActions = Object.freeze([
     reads: [],
     context: ['views'],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Reset the camera of ${viewWords(params.view, outcome?.label, quote)}`,
+    describe: () => 'Reset the camera',
     code: params => `reset_camera(${JSON.stringify(params.view)})`,
   }),
   defineAction({
@@ -137,7 +147,7 @@ export const cameraActions = Object.freeze([
     reads: [],
     context: ['views'],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Navigated ${viewWords(params.view, outcome?.label, quote)} by ${{ orbit: 'orbit', planar: 'planar', free: 'free-fly' }[params.mode]}`,
+    describe: params => `Navigation: ${{ orbit: 'orbit', planar: 'planar', free: 'free-fly' }[params.mode]}`,
     code: params => `set_navigation_mode(${JSON.stringify(params.view)}, ${JSON.stringify(params.mode)})`,
   }),
   defineAction({
@@ -150,7 +160,7 @@ export const cameraActions = Object.freeze([
     reads: [],
     context: ['views'],
     effect: 'view',
-    describe: () => 'Reset the camera and display',
+    describe: () => 'Reset the display',
     code: () => 'reset_display()',
   }),
   defineAction({
@@ -180,7 +190,7 @@ export const cameraActions = Object.freeze([
     captures: ['camera'],
     context: ['views'],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Saved camera path keyframe ${quote(outcome?.keyframe ?? params.label ?? 'new')}${params.hold > 0 ? `, held ${secondsText(params.hold)}` : ''}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => ((outcome?.keyframe ?? params.label) === undefined ? 'Saved a keyframe' : `Saved keyframe ${quote.bare(outcome?.keyframe ?? params.label)}`),
     code: params => `add_keyframe(${[
       ...(params.label === undefined ? [] : [JSON.stringify(params.label)]),
       ...(params.hold === undefined ? [] : [`hold=${params.hold}`]),
@@ -198,7 +208,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Deleted camera path keyframe ${quote(params.keyframe)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Deleted ${quote.bare(params.keyframe)}`,
     code: params => `remove_keyframe(${JSON.stringify(params.keyframe)})`,
   }),
   defineAction({
@@ -216,7 +226,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved camera path keyframe ${quote(params.keyframe)} ${params.direction === 'up' ? 'earlier' : 'later'}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved ${quote.bare(params.keyframe)} ${params.direction === 'up' ? 'earlier' : 'later'}`,
     code: params => `move_keyframe(${JSON.stringify(params.keyframe)}, ${JSON.stringify(params.direction)})`,
   }),
   defineAction({
@@ -231,7 +241,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed camera path keyframe ${quote(params.keyframe)} to ${quote(params.label)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(params.label)}`,
     code: params => `rename_keyframe(${JSON.stringify(params.keyframe)}, ${JSON.stringify(params.label)})`,
   }),
   defineAction({
@@ -249,11 +259,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => (
-      params.keyframe === undefined
-        ? `Set every camera path transition to ${secondsText(params.seconds)}`
-        : `Set the camera path transition after ${quote(params.keyframe)} to ${secondsText(params.seconds)}`
-    ),
+    describe: params => `Transition: ${secondsText(params.seconds)}`,
     code: params => `set_keyframe_duration(${params.keyframe === undefined ? 'None' : JSON.stringify(params.keyframe)}, ${params.seconds === null ? 'None' : params.seconds})`,
   }),
   defineAction({
@@ -271,11 +277,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => (
-      params.keyframe === undefined
-        ? (params.seconds === 0 ? 'Removed every camera path hold' : `Held every camera path keyframe ${secondsText(params.seconds)}`)
-        : (params.seconds === 0 ? `Removed the hold at ${quote(params.keyframe)}` : `Held camera path keyframe ${quote(params.keyframe)} ${secondsText(params.seconds)}`)
-    ),
+    describe: params => (params.seconds === 0 ? 'Hold: none' : `Hold: ${secondsText(params.seconds)}`),
     code: params => `set_keyframe_hold(${params.keyframe === undefined ? 'None' : JSON.stringify(params.keyframe)}, ${params.seconds})`,
   }),
   defineAction({
@@ -290,7 +292,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: params => (params.enabled ? 'Ended the camera path with a return to its start' : 'Removed the camera path\'s return to its start'),
+    describe: params => `Return to start: ${params.enabled ? 'on' : 'off'}`,
     code: params => `set_keyframe_loop_back(${params.enabled ? 'True' : 'False'})`,
   }),
   defineAction({
@@ -302,9 +304,7 @@ export const cameraActions = Object.freeze([
     touches: ['camera-path'],
     reads: [],
     effect: 'view',
-    describe: (params, outcome) => (
-      `Cleared the camera path${outcome?.keyframes === undefined ? '' : ` (${formatCountOf(outcome.keyframes, 'keyframe')})`}`
-    ),
+    describe: () => 'Cleared keyframes',
     code: () => 'clear_camera_path()',
   }),
   defineAction({
@@ -332,10 +332,13 @@ export const cameraActions = Object.freeze([
     effect: 'view',
     // A speed slider drag is one step; each setting coalesces with itself.
     coalesce: params => Object.keys(params).sort().join(','),
+    // One setting by its short name and value ("Loop: on", "Path: catmull-rom"; a switch reads on or off, as the
+    // panel says it); several counted.
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
-      // A switch reads on or off, as the panel says it.
-      const parts = Object.entries(params).map(([key, value]) => `${key.replaceAll('_', ' ')} ${value === true ? 'on' : value === false ? 'off' : typeof value === 'string' ? quote.bare(value) : value}`);
-      return `Set camera path playback: ${parts.length === 0 ? 'unchanged' : parts.join(', ')}`;
+      const entries = Object.entries(params);
+      if (entries.length !== 1) return `Playback: ${entries.length === 0 ? 'unchanged' : formatCountOf(entries.length, 'setting')}`;
+      const [[key, value]] = entries;
+      return `${PLAYBACK_NAMES[key] ?? key}: ${value === true ? 'on' : value === false ? 'off' : typeof value === 'string' ? quote.bare(value) : value}`;
     },
     code: params => `set_camera_path_playback(${Object.entries(params).map(([key, value]) => `${key}=${typeof value === 'string' ? JSON.stringify(value) : value === true ? 'True' : value === false ? 'False' : value}`).join(', ')})`,
   }),
@@ -356,12 +359,12 @@ export const cameraActions = Object.freeze([
     keepsWhenStopped: true,
     describe: (params, outcome) => (
       outcome?.ended === 'stopped'
-        ? 'Played the camera path (stopped before its end)'
+        ? 'Played, then stopped'
         : outcome?.ended === 'looping'
-          ? 'Played the camera path on a loop'
+          ? 'Played on a loop'
           : outcome?.ended === 'reduced-motion'
-            ? 'Went to the end of the camera path at once (reduced motion)'
-            : 'Played the camera path'
+            ? 'Jumped to the end'
+            : 'Played the path'
     ),
     code: () => 'play_camera_path()',
   }),

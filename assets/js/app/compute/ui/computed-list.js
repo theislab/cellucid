@@ -681,7 +681,7 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
           const [shows] = offered;
           buttons.append(createButton({ label: shows.label, variant: 'quiet-primary', ariaLabel: `${shows.label}: ${row.result}`, onClick: () => actShows(now(shows, 0)) }));
         } else if (offered.length > 0) {
-          const use = createButton({ label: 'Use ▾', variant: 'quiet-primary', ariaLabel: `Use ${row.result}` });
+          const use = createButton({ label: 'Use', variant: 'quiet-primary', ariaLabel: `Use ${row.result}`, shape: 'caret-down' });
           use.setAttribute('aria-haspopup', 'menu');
           use.setAttribute('aria-expanded', 'false');
           use.addEventListener('click', () => {

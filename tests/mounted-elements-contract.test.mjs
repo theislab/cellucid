@@ -122,9 +122,10 @@ const readScopes = () => [null, Uint32Array.from({ length: N }, (_, i) => i).fil
 /** A graph among a scope's cells, filled as a computation asks for it: its rows, each row's entries by partner. */
 async function filledGraph(call, cells) {
   const scope = await call('defineScope', cells);
-  const shape = await call('graphShape', 'neighbors_graph', { scope: scope.digest });
+  const readAhead = await call('graphReadAhead');
+  const shape = await call('graphShape', 'neighbors_graph', { scope: scope.digest, readAhead });
   const targets = { indptr: target('i32', shape.n + 1), indices: target('i32', shape.nnzBound), data: target('f32', shape.nnzBound) };
-  const answer = await call('fillGraph', 'neighbors_graph', { scope: scope.digest, targets: Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, target.handoff])) });
+  const answer = await call('fillGraph', 'neighbors_graph', { scope: scope.digest, targets: Object.fromEntries(Object.entries(targets).map(([name, target]) => [name, target.handoff])), readAhead });
   const [indptr, indices, data] = await Promise.all([targets.indptr.taken(), targets.indices.taken(), targets.data.taken()]);
   return { n: shape.n, float32: shape.float32, answer, indptr, indices: indices.slice(0, answer.nnz), data: data.slice(0, answer.nnz) };
 }
@@ -154,6 +155,7 @@ const REQUESTS = {
   computedRecord: 'asks the computed store whether a result is kept, and reads no element',
   storedReadBytes: 'prices what reads of the file\'s own elements fetch from its store; a plan asks it of no computed element',
   computedRefer: 'records who refers to results',
+  graphReadAhead: 'judges the link, and reads no element',
   mount: 'is the mount',
   mounted: 'answers the mount',
   openRoute: 'opens a gene route',
@@ -225,7 +227,7 @@ const REQUESTS = {
       return filled;
     },
   },
-  graphShape: { calls: () => [['neighbors_graph', { scope: null }]], as: ({ n, float32 }) => ({ n, float32 }) },
+  graphShape: { calls: () => [['neighbors_graph', { scope: null, readAhead: 0 }]], as: ({ n, float32 }) => ({ n, float32 }) },
   fillGraph: {
     async run(call) {
       const filled = [];
@@ -438,7 +440,7 @@ test('a mount names the whole set: the reader applies the difference, the file\'
 
   // Refused whole, before anything changes: a key the file has, a key two results name, an unknown slot.
   const file = { ...first, elements: [{ slot: 'obs', key: 'batch', modality: null, about: {} }] };
-  await assert.rejects(call('mount', [file]), /obs\['batch'\] is part of the dataset as stored/);
+  await assert.rejects(call('mount', [file]), error => error.code === 'stored-key');
   await assert.rejects(call('mount', [first, { ...other, id: other.id }]), /obsm\['X_umap'\] is named by two results/);
   await assert.rejects(call('mount', [{ ...first, elements: [{ slot: 'layers', key: 'x', about: {} }] }]), /'layers'/);
   await assert.rejects(call('mount', [{ ...first, scope: { digest: 'f'.repeat(16) } }]), /cells of the scope f{16} are not known here/);

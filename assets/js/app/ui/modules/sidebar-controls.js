@@ -36,6 +36,7 @@ import { StyleManager } from '../../../utils/style-manager.js';
 import { computeLeftOcclusionRatio } from '../../../rendering/viewport-center.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { mediaMatches, onMediaChange } from '../../../utils/media-query.js';
+import { createShape } from '../components/shape.js';
 
 /** The sidebar a reveal is waiting for, and the promise every caller gets. */
 let pendingReveal = null;
@@ -247,7 +248,7 @@ export function initSidebarControls({ dom, onViewportOcclusionChange, actions })
     // each element added anywhere (assets/css/README.md).
     ownerDocument.documentElement.dataset.sidebar = isHidden ? 'hidden' : 'shown';
     sidebarToggle.classList.toggle('sidebar-open', !isHidden);
-    sidebarToggle.textContent = isHidden ? '☰' : '✕';
+    sidebarToggle.replaceChildren(createShape(isHidden ? 'menu' : 'cross', ownerDocument));
     sidebarToggle.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
     sidebarToggle.setAttribute('aria-label', isHidden ? 'Show sidebar' : 'Hide sidebar');
     sidebarToggle.title = isHidden ? 'Show sidebar' : 'Hide sidebar';

@@ -97,7 +97,7 @@ test('marker groups from a uint32 field carry the exact codes and cell counts', 
   const controller = Object.create(GenesPanelController.prototype);
   controller.dataLayer = {
     state: { obsData: { fields: [{ key: 'wide', loaded: true }] } },
-    ensureObsFieldLoaded: async () => ({ kind: 'category', codes, categories, colors: {} }),
+    ensureObsFieldLoaded: async () => ({ kind: 'category', codes, categories, categoryCss: () => 'rgb(0,0,0)' }),
   };
   const { groups, codes: groupCodes } = await controller.describeGroups('wide', null);
   assert.strictEqual(groupCodes, codes);

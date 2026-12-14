@@ -9,7 +9,6 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
@@ -21,6 +20,7 @@ import {
 } from '../assets/js/app/ui/modules/figure-export/utils/plot-fit.js';
 import { forEachProjectedPoint } from '../assets/js/app/ui/modules/figure-export/utils/point-projector.js';
 import { viewRectClipTransform } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
+import { requestPlotPoints } from '../assets/js/app/ui/modules/figure-export/renderers/plot-points.js';
 
 const IDENTITY = new Float32Array([
   1, 0, 0, 0,
@@ -183,20 +183,64 @@ test('the zoomed projection maps the crop onto the whole clip square', () => {
   close(bottom, -1);
 });
 
-test('every raster goes through the one plot plan', async () => {
-  const root = new URL('../assets/js/app/ui/modules/figure-export/', import.meta.url);
-  const [pngSource, svgSource, rasterSource] = await Promise.all([
-    readFile(new URL('renderers/png-renderer.js', root), 'utf8'),
-    readFile(new URL('renderers/svg-renderer.js', root), 'utf8'),
-    readFile(new URL('utils/webgl-point-rasterizer.js', root), 'utf8'),
-  ]);
-  // One prepare step plans every panel's raster; both layouts draw it.
-  assert.equal((pngSource.match(/= planPointRaster\(ctx, plotRect, crop, renderState, zoomLimit\)/g) ?? []).length, 1);
-  assert.equal((pngSource.match(/drawPointRaster\(ctx, raster, rasterPlan\)/g) ?? []).length, 2);
-  for (const source of [pngSource, svgSource]) {
-    assert.match(source, /planPlotRaster\(\{/);
-    assert.match(source, /viewRect01: (rasterPlan\.viewRect01|sourceRect01\(source\)),/);
+test('a plot\'s points are drawn at the plot plan, over the paper wherever nothing lies beneath them', async () => {
+  const requests = [];
+  const session = {
+    share: array => array,
+    request: async (name, args) => {
+      requests.push({ name, args });
+      return { width: args.outputWidthPx, height: args.outputHeightPx, close() {} };
+    },
+  };
+  const view = (shaderQuality) => ({
+    renderState: {
+      antialias: true, bgColor: new Float32Array([0.1, 0.2, 0.3]), cameraPosition: [0, 0, 1],
+      fogColor: new Float32Array([0.1, 0.2, 0.3]), fogDensity: 0, fogFar: 2, fogNear: 1, fov: 45, ink: null,
+      lightDir: new Float32Array([0, 0, 1]), lightingStrength: 0.5, modelMatrix: IDENTITY, mvpMatrix: IDENTITY,
+      pointSize: 4, pointSizeMax: 64, projectionMatrix: IDENTITY, shaderQuality, sizeAttenuation: 0,
+      viewMatrix: IDENTITY, viewportHeight: 500, viewportWidth: 1000,
+    },
+    data: {
+      positions: new Float32Array([0, 0, 0]), colors: new Uint8Array([255, 0, 0, 255]), transparency: new Uint8Array([255]),
+      centroidPositions: new Float32Array([0, 0, 0]), centroidColors: new Uint8Array([0, 0, 255, 255]),
+    },
+    scientificState: {
+      dimensionLevel: 3, lodMembership: null, drawOrder: null, lodSizeMultiplier: 1.5,
+      pointLayers: { readScale: 1, readEveryLevel: true },
+    },
+  });
+  const crop = { enabled: true, x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+  const draw = (look, figure) => requestPlotPoints(session, {
+    view: view(look), deviceWidth: 1000, deviceHeight: 500, zoomLimit: 4, crop, highlightArray: null,
+    emphasizeSelection: false, selectionMutedOpacity: 0.15, includeCentroidPoints: true,
+    background: 'custom', backgroundColor: '#ffffff', referenceGrid: null, ...figure,
+  });
+  for (const look of ['full', 'sculpted', 'light', 'ultralight']) {
+    requests.length = 0;
+    const drawn = await draw(look, {});
+    assert.deepEqual(requests.map(each => each.name), ['rasterizePoints'], look);
+    const [{ args }] = requests;
+    // 500x250 viewer pixels of crop onto 1000x500 device pixels: zoom 2.
+    assert.deepEqual([args.outputWidthPx, args.outputHeightPx], [1000, 500], look);
+    assert.deepEqual(args.viewRect01, { x: 0.25, y: 0.25, width: 0.5, height: 0.5 }, look);
+    assert.equal(args.pointSizePx, 4 * 1.5 * 2, `${look}: the pane's sprite at the plan's zoom`);
+    assert.equal(args.overlayPoints.pointSizePx, 4 * 4 * 2, `${look}: the centroids, four times the base size`);
+    assert.equal(drawn.exact, true);
+    assert.equal(drawn.centroidPointsRasterized, true);
+    // The figure's own paper: every look draws over it as the screen over its background.
+    assert.deepEqual(Array.from(args.paper), [1, 1, 1], `${look}: drawn over the paper`);
+    assert.deepEqual(Array.from(args.renderState.bgColor), [1, 1, 1], look);
   }
-  // The rasterizer always maps its source onto its whole canvas.
-  assert.match(rasterSource, /gl\.viewport\(0, 0, outW, outH\)/);
+  for (const [label, figure] of [
+    ['a transparent figure', { background: 'transparent' }],
+    ['a reference grid beneath the points', { referenceGrid: {} }],
+  ]) {
+    requests.length = 0;
+    await draw('full', figure);
+    assert.equal(requests[0].args.paper, null, `${label}: drawn over transparent, to be composited`);
+  }
+  requests.length = 0;
+  const limited = await draw('full', { zoomLimit: 1 });
+  assert.deepEqual([requests[0].args.outputWidthPx, requests[0].args.outputHeightPx, limited.exact], [500, 250, false],
+    'past the sprite range the raster is smaller, to be scaled up');
 });

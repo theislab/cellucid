@@ -1083,6 +1083,7 @@
   },
   "groupings": {
     "rank_genes_groups": {
+      "title": "marker genes",
       "calls": [
         "pl.rank_genes_groups(key=)",
         "get.rank_genes_groups_df(key=)"
@@ -1101,6 +1102,7 @@
       ]
     },
     "dendrogram": {
+      "title": "dendrogram",
       "calls": [
         "pl.dendrogram(groupby=)"
       ],
@@ -1117,6 +1119,7 @@
       ]
     },
     "paga": {
+      "title": "PAGA",
       "calls": [
         "pl.paga"
       ],
@@ -1133,6 +1136,7 @@
       ]
     },
     "paga_sizes": {
+      "title": "PAGA",
       "calls": [
         "pl.paga"
       ],
@@ -1141,6 +1145,7 @@
       "holds": []
     },
     "embedding_density": {
+      "title": "embedding density",
       "calls": [
         "pl.embedding_density(key=)"
       ],
@@ -1157,6 +1162,7 @@
       ]
     },
     "scrublet": {
+      "title": "doublet scores",
       "calls": [
         "pl.scrublet_score_distribution"
       ],

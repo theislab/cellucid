@@ -19,6 +19,7 @@ import {
 } from '../assets/js/app/ui/components/inline-editor.js';
 import { settleSessionsOnFields } from '../assets/js/app/ui/core/session-field-settlement.js';
 import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/abort.js';
+import { ContractError } from '../assets/js/utils/errors.js';
 
 function deferred() {
   let reject;
@@ -976,7 +977,7 @@ test('a session save and a session load wait for the gene list, then hold the fi
   releaseSave();
   releaseLoad();
   assert.deepEqual(events.slice(4), ['released', 'released']);
-  assert.throws(() => settleSessionsOnFields({ sessionSerializer: {}, state: {}, fieldSelector: {} }), /capture and restore settlement/);
+  assert.throws(() => settleSessionsOnFields({ sessionSerializer: {}, state: {}, fieldSelector: {} }), error => error instanceof ContractError && error.code === 'session-settlement-owner');
 });
 
 test('a field whose categories are found on load adopts them, renamed, and every later load reuses them', async () => {

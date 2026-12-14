@@ -94,13 +94,14 @@ const GROUP = 'History';
 
 /**
  * The steps one page of `history.get` holds when the caller names no
- * `limit`: a step is about 340 characters there, so 200 steps are about
- * 68,000 characters, well under what a connector's tool result carries
- * (`RESULT_TEXT_CHARS`; measured: 33_decisions_actions_domains_and_history.md).
- * Not a cap: any `limit` is answered.
+ * `limit`: a step with its label and its sentence is about 450 characters
+ * there, so 150 steps are about 68,000 characters, well under what a
+ * connector's tool result carries (`RESULT_TEXT_CHARS`; measured:
+ * 33_decisions_actions_domains_and_history.md). Not a cap: any `limit` is
+ * answered.
  */
-export const HISTORY_PAGE_STEPS = 200;
-if (HISTORY_PAGE_STEPS * 340 > RESULT_TEXT_CHARS / 2) throw new Error('A page of history_get must stay well under a tool result');
+export const HISTORY_PAGE_STEPS = 150;
+if (HISTORY_PAGE_STEPS * 450 > RESULT_TEXT_CHARS / 2) throw new Error('A page of history_get must stay well under a tool result');
 
 const NO_PARAMS = Object.freeze({ type: 'object', additionalProperties: false, properties: {} });
 
@@ -168,13 +169,14 @@ const NOTE = Object.freeze({
 
 const STEP = Object.freeze({
   type: 'object', additionalProperties: false,
-  required: ['id', 'parent', 'kind', 'squash', 'label', 'type', 'v', 'code', 'origin', 'agent', 'host', 'turn', 'at', 'status', 'note', 'touches', 'group', 'shown'],
+  required: ['id', 'parent', 'kind', 'squash', 'label', 'sentence', 'type', 'v', 'code', 'origin', 'agent', 'host', 'turn', 'at', 'status', 'note', 'touches', 'group', 'shown'],
   properties: {
     id: { type: 'string' },
     parent: { type: ['string', 'null'] },
     kind: { enum: [...STEP_KINDS], description: 'root (the opening step), action, outside (a change made outside an action) or squashed (several steps merged into one, or what changed while recording was paused).' },
     squash: { enum: [...SQUASH_CAUSES, null], description: 'Why a squashed step was made (paused, steps, clear, share); null for every other kind.' },
-    label: { type: 'string', description: 'What the step did, in a sentence.' },
+    label: { type: 'string', description: 'Its label, as its history row shows it: the act and its value in a few words.' },
+    sentence: { type: ['string', 'null'], description: 'What it did in full, as the methods text says it: on which cells and fields, with which inputs and results (null but for an action, whose label says it whole).' },
     type: { type: ['string', 'null'], description: 'The action it applied (null for the opening step and a squashed step).' },
     v: { type: ['integer', 'null'], description: 'The version of the action\'s parameters it was recorded with (null but for an action).' },
     code: { type: ['string', 'null'], description: 'The step as one line of pseudocode.' },
@@ -330,6 +332,9 @@ function stepWords(step, quote = PLAIN_QUOTE) {
   return HISTORY_ID_PATTERNS.step.test(step) ? `step ${idNumber(step)}` : `step ${quote(step)}`;
 }
 
+/** A revert's label and its sentence: "Reverted step 12". */
+const revertedWords = (params, outcome, quote = PLAIN_QUOTE) => `Reverted ${stepWords(params.step, quote)}`;
+
 /** Steps `from` to `to` as the person reads them ("steps 4 to 9"). */
 function stepsWords(from, to, quote = PLAIN_QUOTE) {
   return `steps ${stepWords(from, quote).slice(5)} to ${stepWords(to, quote).slice(5)}`;
@@ -470,18 +475,20 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.step',
     title: 'Read a step',
-    summary: 'One step in full: its parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale.',
+    summary: 'One step in full: its sentence, parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale.',
     group: GROUP,
     params: object(['step'], { step: ANY_STEP_ID, tracker: TRACKER }),
     reads: [],
     effect: 'read',
     result: object(
-      ['tracker', 'id', 'parent', 'children', 'branch', 'kind', 'type', 'v', 'label', 'code', 'params', 'by', 'at', 'until', 'merged', 'ms',
-        'touches', 'reads', 'status', 'reason', 'squashed', 'notes', 'bookmark', 'group', 'replay_of', 'stale', 'shown'],
+      ['tracker', 'id', 'parent', 'children', 'branch', 'kind', 'type', 'v', 'label', 'sentence', 'code', 'params', 'by', 'at', 'until', 'merged', 'ms',
+        'touches', 'views', 'reads', 'status', 'reason', 'squashed', 'notes', 'bookmark', 'group', 'replay_of', 'stale', 'shown'],
       {
         tracker: ID_NAME, id: { type: 'string' }, parent: { type: ['string', 'null'] },
         children: { type: 'array', items: { type: 'string' } }, branch: ID_NAME, kind: { enum: [...STEP_KINDS] },
-        type: { type: ['string', 'null'] }, v: { type: ['integer', 'null'] }, label: { type: 'string' }, code: { type: ['string', 'null'] },
+        type: { type: ['string', 'null'] }, v: { type: ['integer', 'null'] }, label: { type: 'string' },
+        sentence: { type: ['string', 'null'], description: 'What it did in full, as the methods text says it: on which cells and fields, with which inputs and results (null but for an action).' },
+        code: { type: ['string', 'null'] },
         params: {
           type: 'array', description: 'Its parameters as the details show them (cells as counts).',
           items: object(['label', 'value'], { label: { type: 'string' }, value: { type: 'string' } }),
@@ -491,6 +498,7 @@ export const historyActions = Object.freeze([
         merged: { type: 'integer', description: 'Changes merged into it (a drag, a gesture).' },
         ms: { type: ['number', 'null'], description: 'How long its action took.' },
         touches: { type: 'array', items: { enum: [...DOMAIN_IDS] } },
+        views: { type: 'array', items: { type: 'string' }, description: 'The views it changed, when several were open and it changed some of them, not all.' },
         reads: { type: 'array', items: { type: 'string' }, description: 'The inputs its result depends on.' },
         status: { enum: [...STEP_STATUSES] }, reason: { type: ['string', 'null'] }, squashed: SQUASHED,
         notes: { type: 'array', items: NOTE }, bookmark: { type: ['string', 'null'] },
@@ -563,7 +571,7 @@ export const historyActions = Object.freeze([
   defineAction({
     type: 'history.search',
     title: 'Search the history',
-    summary: 'The steps whose label, parameters, notes or bookmark match, filtered by who took them, their kind, the part of the state they changed, notes, bookmarks and flags.',
+    summary: 'The steps whose label, sentence, parameters, notes or bookmark match, filtered by who took them, their kind, the part of the state they changed, notes, bookmarks and flags.',
     group: GROUP,
     params: object([], {
       text: { type: 'string', minLength: 1, description: 'Words to find (any case).' },
@@ -916,7 +924,8 @@ export const historyActions = Object.freeze([
     reads: [],
     context: ['history'],
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Reverted ${stepWords(params.step, quote)}`,
+    describe: revertedWords,
+    sentence: revertedWords,
     code: params => `revert_step(${JSON.stringify(params.step)})`,
   }),
   defineAction({

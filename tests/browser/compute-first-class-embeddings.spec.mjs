@@ -25,7 +25,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
-import { EMBEDDINGS_FIXTURE } from './helpers/compute-first-class.mjs';
+import { EMBEDDINGS_FIXTURE, fixturesOf } from './helpers/compute-first-class.mjs';
 import { act, firstClassTests, openFixture, rowsOf, settled, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
 import { saveSession } from './helpers/compute-workflow.mjs';
@@ -36,7 +36,7 @@ import { SKIP as PYTHON_SKIP, python } from '../helpers/anndata-copy-python.mjs'
 const TRAJECTORY = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'compute', 'trajectory-reference', 'trajectory.json'), 'utf8'));
 const PANCREAS = TRAJECTORY.datasets.pancreas;
 
-firstClassTests(test, [EMBEDDINGS_FIXTURE]);
+firstClassTests(test, fixturesOf(import.meta.url));
 
 test('every computation of the embeddings is taken back and brought again, and the cells read again under a view that wears what was computed', async ({ page }) => {
   test.setTimeout(300_000);

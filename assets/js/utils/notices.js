@@ -57,7 +57,6 @@ export const NOTICE_AFTER_MS = 1000;
  * @property {(name: string, category?: string) => string} startCalculation
  * @property {(id: string, message: string, duration?: number|null) => void} completeCalculation
  * @property {(id: string, message: string, options?: {details?: string}) => void} failCalculation
- * @property {(category: string, icon: string) => void} registerCategory
  * @property {(name: string, totalBytes?: number|null, options?: Object) => string} startDownload
  * @property {(id: string, loadedBytes: number, totalBytes?: number|null) => void} updateDownload
  * @property {(id: string, doing: string) => void} phaseDownload
@@ -97,7 +96,6 @@ const PUBLISHING_METHODS = {
   startCalculation: true,
   completeCalculation: true,
   failCalculation: true,
-  registerCategory: true,
   startDownload: true,
   updateDownload: true,
   phaseDownload: true,

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Searching a tracker's steps (`history.search`):
- * words in a step's label, its parameters, its
+ * words in a step's label and sentence, its parameters, its
  * notes and its bookmark (any case, every word), and filters by who took it,
  * what its action changes, the domain it changed, notes, bookmarks, flags,
  * and a time range. One pass over the steps; the State panel's search box
@@ -31,7 +31,7 @@ function searchKindOf(step, effectOf) {
 }
 
 function textOf(step) {
-  const parts = [step.label, step.bookmark ?? '', ...(step.squashed?.carried.bookmarks ?? []), step.code ?? '', ...step.notes.map(note => note.text)];
+  const parts = [step.label, step.sentence ?? '', step.bookmark ?? '', ...(step.squashed?.carried.bookmarks ?? []), step.code ?? '', ...step.notes.map(note => note.text)];
   if (step.params !== null) {
     try { parts.push(JSON.stringify(step.params)); } catch { /* parameters are JSON */ }
   }

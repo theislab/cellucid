@@ -21,6 +21,7 @@ import { requireExactKeys } from '../../../../utils/exact-record.js';
 import { countNoun, formatCompactCount } from '../../../../utils/format-units.js';
 import { dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
+import { createShape } from '../../components/shape.js';
 
 /**
  * @param {object} options
@@ -220,7 +221,7 @@ export function initHighlightPagesUI(options) {
       for (const operation of ['intersection', 'union']) {
         const isIntersection = operation === 'intersection';
         items.push({
-          label: `${isIntersection ? '∩ Intersection' : '∪ Union'} with ${targetPage.name}`,
+          label: `${isIntersection ? 'Intersection' : 'Union'} with ${targetPage.name}`,
           title: isIntersection
             ? `Create a page with cells in both ${sourcePage.name} and ${targetPage.name}`
             : `Create a page with cells in either ${sourcePage.name} or ${targetPage.name}`,
@@ -650,7 +651,7 @@ export function initHighlightPagesUI(options) {
         const combineBtn = documentOwner.createElement('button');
         combineBtn.type = 'button';
         combineBtn.className = 'highlight-page-tab-combine';
-        combineBtn.textContent = '⋈';
+        combineBtn.append(createShape('bowtie', documentOwner));
         combineBtn.title = 'Combine with another page';
         combineBtn.setAttribute('aria-expanded', 'false');
         combineBtn.setAttribute('aria-haspopup', 'menu');

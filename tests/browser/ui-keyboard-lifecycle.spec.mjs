@@ -196,7 +196,7 @@ test('the welcome, the highlight page tabs, the analysis dialog and the licence 
     tabs = tablist.getByRole('tab');
     await expect(tabs).toHaveCount(3);
     const combinedTab = tabs.filter({
-      has: page.getByText('Activated cells ∪ Page 2', { exact: true })
+      has: page.getByText('Activated cells or Page 2', { exact: true })
     });
     await expect(combinedTab).toHaveAttribute('aria-selected', 'true');
     await expect(combinedTab).toBeFocused();
@@ -1888,6 +1888,55 @@ test('the signed-in community panel names its legend, its settings and its GitHu
     ).toHaveAttribute('aria-label', 'Auto pull interval');
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toHaveCount(0);
+
+    expect(productErrors).toEqual([]);
+  });
+  await test.step('the consensus column is built under the Min annotators typed: a count its voters reach agrees, one they do not leaves the category pending, and what the field cannot mean keeps the count in force', async () => {
+    const section = page.locator('#community-annotation-section');
+    await section.evaluate(element => {
+      element.open = true;
+    });
+    // Another annotator's published file, as a Pull reads it for this dataset: a label for alpha, voted up by them
+    // alone (one voter).
+    await page.evaluate(async () => {
+      const { getCommunityAnnotationSession } = await import('/assets/js/app/community-annotations/session.js');
+      const session = getCommunityAnnotationSession();
+      const at = '2026-07-29T00:00:00.000Z';
+      session.mergeFromUserFiles([{
+        version: 1, username: 'ghid_51', githubUserId: 51, updatedAt: at,
+        datasets: { [session.getDatasetId()]: { fieldsToAnnotate: ['cell_type'], lastAccessedAt: at } },
+        suggestions: { 'cell_type:alpha': [{ id: 'ghid_51_alpha-1', label: 'Alpha cell', proposedBy: 'ghid_51', proposedAt: at }] },
+        votes: { 'ghid_51_alpha-1': 'up' },
+      }]);
+    });
+    const derived = section.locator('.disclosure').filter({
+      has: page.locator('.disclosure-title', { hasText: /^Consensus column$/i })
+    });
+    const opener = derived.getByRole('button', { name: /^consensus column/i });
+    if ((await opener.getAttribute('aria-expanded')) !== 'true') await opener.click();
+    await derived.locator('.control-block > select.obs-select').first().selectOption({ label: 'cell_type' });
+    const minInput = derived.locator('.community-annotation-settings input[type="number"]');
+    const build = derived.getByRole('button', { name: 'Build derived column' });
+    const builtCategories = () => page.evaluate(() => {
+      const column = window._cellucidState.getFields().find(field => field?.key === 'community_cell_type');
+      return column === undefined ? null : [...column.categories];
+    });
+    await minInput.fill('1');
+    await minInput.blur();
+    await expect(minInput).toHaveValue('1');
+    await build.click();
+    await expect.poll(builtCategories).toContain('Alpha cell');
+    for (const typed of ['2.5', '-1']) {
+      await minInput.fill(typed);
+      await minInput.blur();
+      await expect(minInput, typed).toHaveValue('1');
+    }
+    await minInput.fill('100');
+    await minInput.blur();
+    await expect(minInput).toHaveValue('100');
+    await build.click();
+    await expect.poll(builtCategories).not.toContain('Alpha cell');
+    expect(await builtCategories()).not.toBeNull();
 
     expect(productErrors).toEqual([]);
   });

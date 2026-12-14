@@ -16,7 +16,8 @@
  *   spatial coordinates stored as x, y and 0) is refused once its
  *   covariance is solved (`latent-rank`), where the start would put every
  *   cell in one plane.
- * - `spectral`: the graph's locality order (`graph-order.js`), the leading
+ * - `spectral`: the graph's locality order (`graph-order.js`), the graph
+ *   laid out in it (`ordered-graph.js`), the leading
  *   eigenvectors of its normalised adjacency on each connected part, one an
  *   axis of the layout whatever the latent's width (`graph-eigen.js`, a
  *   fixed amount of work: `START_EIGEN`), and each part laid out by them at
@@ -53,6 +54,7 @@ import { GRAPH_ORDER } from '../../../numerics/programs/graph-order.js';
 import { LATENT_COLUMNS } from '../../../numerics/programs/latent-columns.js';
 import { LATENT_START } from '../../../numerics/programs/latent-start.js';
 import { exampleLatent } from '../../../numerics/programs/neighbor-exact.js';
+import { ORDERED_GRAPH } from '../../../numerics/programs/ordered-graph.js';
 import { PAGA_START } from '../../../numerics/programs/paga-start.js';
 import { PAGA_THRESHOLD } from '../../../numerics/programs/paga.js';
 import { SPECTRAL_START } from '../../../numerics/programs/spectral-start.js';
@@ -65,7 +67,7 @@ export const LAYOUT_STARTS = Object.freeze({ pca: 'pca', spectral: 'spectral', p
 export const LATENT_START_PROGRAMS = Object.freeze([LATENT_COLUMNS, LATENT_START]);
 
 /** The programs the starts run, each method's kernel lists them before its layout's. */
-export const START_PROGRAMS = Object.freeze([...LATENT_START_PROGRAMS, GRAPH_ORDER, GRAPH_EIGEN, SPECTRAL_START, PAGA_START]);
+export const START_PROGRAMS = Object.freeze([...LATENT_START_PROGRAMS, GRAPH_ORDER, ORDERED_GRAPH, GRAPH_EIGEN, SPECTRAL_START, PAGA_START]);
 
 /**
  * The spectral start's eigen solve, every recipe alike: a block of 8
@@ -220,7 +222,7 @@ export function checkStart(params, seed, shape) {
   checkLatentStart(shape, components, leastOf(params, components));
   if (params.init_pos === LAYOUT_STARTS.spectral) {
     shapeOf(GRAPH_EIGEN, eigenOf(params, seed), {
-      indptr: n + 1, indices: 0, data: 0, selfWeight: 0, perm: n, inv: n, label: n, segStart: n + 1,
+      rowStart: n + 1, column: 0, weight: 0, rowSelf: 0, perm: n, inv: n, label: n, segStart: n + 1,
     });
   }
 }
@@ -293,16 +295,25 @@ function startChain(params, seed, shape, fed) {
       // the operator, handed apart from its rows by whoever reads a stored graph.
       steps.push({ program: GRAPH_ORDER, params: {}, inputLengths: { indptr: n + 1, indices: entries, selfWeight: n }, links: {} });
       graph.push({ step: order, parts: { indptr: 'indptr', indices: 'indices' }, optional: { diagonal: 'selfWeight' } });
+      // The graph laid out in the order, which the eigenpairs read: the graph as read is let go once it is.
+      const ordered = steps.length;
+      steps.push({
+        program: ORDERED_GRAPH,
+        params: {},
+        inputLengths: { indptr: n + 1, indices: entries, data: entries, selfWeight: n },
+        links: { perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' } },
+      });
+      graph.push({ step: ordered, parts: { indptr: 'indptr', indices: 'indices', data: 'data' }, optional: { diagonal: 'selfWeight' } });
       const eigen = steps.length;
       steps.push({
         program: GRAPH_EIGEN,
         params: eigenOf(params, seed),
-        inputLengths: { indptr: n + 1, indices: entries, data: entries, selfWeight: n },
+        inputLengths: {},
         links: {
+          rowStart: { step: ordered, output: 'rowStart' }, column: { step: ordered, output: 'column' }, weight: { step: ordered, output: 'weight' }, rowSelf: { step: ordered, output: 'rowSelf' },
           perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' }, label: { step: order, output: 'label' }, segStart: { step: order, output: 'segStart' },
         },
       });
-      graph.push({ step: eigen, parts: { indptr: 'indptr', indices: 'indices', data: 'data' }, optional: { diagonal: 'selfWeight' } });
       steps.push({
         program: SPECTRAL_START,
         params: { dim, components },

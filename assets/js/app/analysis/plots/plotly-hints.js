@@ -77,10 +77,9 @@ function forward(message) {
   if (shouldDedupe(text)) return;
 
   const nc = notices;
-  if (typeof nc.show !== 'function' || typeof nc.registerCategory !== 'function') {
-    throw new TypeError('NotificationCenter show and registerCategory are required');
+  if (typeof nc.show !== 'function') {
+    throw new TypeError('NotificationCenter show is required');
   }
-  nc.registerCategory('plot', '📊');
 
   const level = inferLevel(text);
   const type = level === 'warn' ? 'warning' : 'info';

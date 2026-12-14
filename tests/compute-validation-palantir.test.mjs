@@ -275,9 +275,9 @@ test('palantir on a planted Y: its two ends found, each named by its arm, each a
   const namedLeading = leadingFates(namedFates, codes, categories);
   assert.equal(namedLeading.up.lead, 'up');
   assert.equal(namedLeading.down.lead, 'down');
-  // The step's line names the root's cell and category, the terminal categories and how many terminal states were found.
-  const line = METHOD.describe({ ...METHOD.options.defaults(), ...asked }, named.summary);
-  for (const fact of [`cell ${named.summary.root_cell}`, 'start (place)', 'up and down of place', '2 terminal states']) assert.ok(line.includes(fact), `${fact}: ${line}`);
+  // The step's line is one line of the history's narrowest row: the root, the terminal categories and the states found
+  // are its outcome's (above), which its details show.
+  assert.equal(METHOD.describe({ ...METHOD.options.defaults(), ...asked }, named.summary), 'Computed Palantir');
 });
 
 test('palantir: fewer than two terminal states land with the outputs\' shape kept and say so', () => {

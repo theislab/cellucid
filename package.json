@@ -28,6 +28,9 @@
     "@playwright/test": "1.65.0",
     "esbuild": "0.28.2",
     "h5wasm": "0.10.3",
-    "typescript": "5.9.3"
+    "inter-ui": "4.1.1",
+    "plotly.js-dist-min": "2.27.0",
+    "typescript": "5.9.3",
+    "woff2-encoder": "2.0.0"
   }
 }

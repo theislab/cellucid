@@ -314,6 +314,20 @@ function cloneTypedOwner(owner, cache, Type) {
  */
 
 /**
+ * The copies one snapshot makes of the arrays its views borrow, by the
+ * array copied: views sharing an array share its copy (`cloneTypedOwner`).
+ */
+function newOwnedCopies() {
+  return {
+    colors: new WeakMap(),
+    drawOrder: new WeakMap(),
+    lodMembership: new WeakMap(),
+    positions: new WeakMap(),
+    transparency: new WeakMap(),
+  };
+}
+
+/**
  * @param {object} options
  * @param {import('../../../state/core/data-state.js').DataState} options.state
  * @param {object} options.viewer
@@ -865,6 +879,68 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
   }
 
   /**
+   * The highlighted cells a figure draws, read now: the page's highlight
+   * (its own copy), the name of the page it is of (the figure's legend names
+   * it, `utils/highlight-legend.js`), and how many are highlighted, and of
+   * them shown.
+   *
+   * @param {AbortSignal|null} signal
+   * @returns {{highlightArray: Uint8Array|null, pageName: string|null, totalCount: number, visibleCount: number}}
+   */
+  function figureSelection(signal) {
+    if (
+      typeof state.getTotalHighlightedCellCount !== 'function' ||
+      typeof state.getHighlightedCellCount !== 'function' ||
+      typeof state.getActivePage !== 'function'
+    ) {
+      throw new TypeError(
+        'Figure export state is missing exact highlight snapshot methods.'
+      );
+    }
+    const totalHighlighted = state.getTotalHighlightedCellCount();
+    const visibleHighlighted =
+      totalHighlighted === 0 ? 0 : state.getHighlightedCellCount();
+    throwIfFigureExportAborted(signal);
+    if (
+      !Number.isSafeInteger(totalHighlighted) ||
+      totalHighlighted < 0 ||
+      !Number.isSafeInteger(visibleHighlighted) ||
+      visibleHighlighted < 0 ||
+      visibleHighlighted > totalHighlighted
+    ) {
+      throw new TypeError(
+        'Figure export highlight counts must be exact non-negative integers.'
+      );
+    }
+    let highlightArray = null;
+    if (totalHighlighted > 0) {
+      const highlightOwner = state.highlightArray;
+      const highlightPointCount = state.pointCount;
+      throwIfFigureExportAborted(signal);
+      if (
+        !(highlightOwner instanceof Uint8Array) ||
+        highlightOwner.length !== highlightPointCount
+      ) {
+        throw new TypeError(
+          'Figure export highlights must own one Uint8 value per point.'
+        );
+      }
+      highlightArray = new Uint8Array(highlightOwner);
+    }
+    // The page whose cells are drawn highlighted: the figure's legend names
+    // it (`utils/highlight-legend.js`).
+    const highlightPageName = totalHighlighted > 0
+      ? String(state.getActivePage()?.name ?? '')
+      : null;
+    return {
+      highlightArray,
+      pageName: highlightPageName,
+      totalCount: totalHighlighted,
+      visibleCount: visibleHighlighted,
+    };
+  }
+
+  /**
    * Snapshot the views and render one file per job: the one renderer behind
    * a download (`runExport`) and a picture returned to its caller
    * (`renderFigure`). `viewId` draws that view instead of the active one
@@ -961,50 +1037,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       throw new Error('Figure export grid contains no published views.');
     }
 
-    if (
-      typeof state.getTotalHighlightedCellCount !== 'function' ||
-      typeof state.getHighlightedCellCount !== 'function' ||
-      typeof state.getActivePage !== 'function'
-    ) {
-      throw new TypeError(
-        'Figure export state is missing exact highlight snapshot methods.'
-      );
-    }
-    const totalHighlighted = state.getTotalHighlightedCellCount();
-    const visibleHighlighted =
-      totalHighlighted === 0 ? 0 : state.getHighlightedCellCount();
-    throwIfFigureExportAborted(signal);
-    if (
-      !Number.isSafeInteger(totalHighlighted) ||
-      totalHighlighted < 0 ||
-      !Number.isSafeInteger(visibleHighlighted) ||
-      visibleHighlighted < 0 ||
-      visibleHighlighted > totalHighlighted
-    ) {
-      throw new TypeError(
-        'Figure export highlight counts must be exact non-negative integers.'
-      );
-    }
-    let highlightArray = null;
-    if (totalHighlighted > 0) {
-      const highlightOwner = state.highlightArray;
-      const highlightPointCount = state.pointCount;
-      throwIfFigureExportAborted(signal);
-      if (
-        !(highlightOwner instanceof Uint8Array) ||
-        highlightOwner.length !== highlightPointCount
-      ) {
-        throw new TypeError(
-          'Figure export highlights must own one Uint8 value per point.'
-        );
-      }
-      highlightArray = new Uint8Array(highlightOwner);
-    }
-    // The page whose cells are drawn highlighted: the figure's legend names
-    // it (`utils/highlight-legend.js`).
-    const highlightPageName = totalHighlighted > 0
-      ? String(state.getActivePage()?.name ?? '')
-      : null;
+    const selection = figureSelection(signal);
 
     // Multisampling is fixed when the browser creates the viewer's drawing
     // buffer, and the user can turn it off. The figure must be rasterized with
@@ -1023,13 +1056,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
       );
     }
 
-    const ownedCopies = {
-      colors: new WeakMap(),
-      drawOrder: new WeakMap(),
-      lodMembership: new WeakMap(),
-      positions: new WeakMap(),
-      transparency: new WeakMap(),
-    };
+    const ownedCopies = newOwnedCopies();
     // The vector field each panel shows, read before the synchronous
     // snapshot (the reader's arrays are shared and fixed for these cells).
     const vectorFields = await readFigureVectorFields(views.map(view => view.id), signal);
@@ -1124,12 +1151,7 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
         datasetCells,
         views: provenanceViews,
       },
-      selection: {
-        highlightArray,
-        pageName: highlightPageName,
-        totalCount: totalHighlighted,
-        visibleCount: visibleHighlighted,
-      },
+      selection,
       views: payloadViews,
     };
 
@@ -1422,5 +1444,50 @@ export function createFigureExportEngine({ state, viewer, pagaOverlay, dataSourc
     return graphs.get(viewId) ?? null;
   }
 
-  return { exportFigure, exportFigures, renderFigure, cellsFrame, figureViewIds, figureVectorField, figurePagaGraph };
+  /**
+   * One view's points as a figure of it draws them (`renderers/plot-points.js`),
+   * at `deviceWidth` × `deviceHeight` pixels, from a snapshot of the view
+   * taken now: what the preview draws where its sketch of sampled dots would
+   * not show what the file holds (the density ink, a density of every cell).
+   *
+   * @param {string} viewId
+   * @param {object} request
+   * @param {number} request.deviceWidth
+   * @param {number} request.deviceHeight
+   * @param {object|null} request.crop - the framing crop, or null for the pane
+   * @param {string} request.background
+   * @param {string} request.backgroundColor
+   * @param {object|null} request.referenceGrid
+   * @param {boolean} request.emphasizeSelection
+   * @param {number} request.selectionMutedOpacity
+   * @param {boolean} request.includeCentroidPoints
+   * @param {AbortSignal|null} [request.signal]
+   * @returns {Promise<{raster: ImageBitmap, exact: boolean, centroidPointsRasterized: boolean}>} the caller closes
+   *   the raster
+   */
+  async function figurePlotPoints(viewId, { signal = null, emphasizeSelection, ...request }) {
+    const vid = assertFigureExportViewId(viewId);
+    const { requestPlotPointsAlone } = await loadAppCode(() => import('./renderers/plot-points.js'));
+    throwIfFigureExportAborted(signal);
+    const selection = figureSelection(signal);
+    const view = getViewSnapshot(
+      vid,
+      state.getDatasetGeneration(),
+      false,
+      newOwnedCopies(),
+      viewer.getAntialiasing(),
+      null,
+      null,
+      signal
+    );
+    return requestPlotPointsAlone({
+      ...request,
+      view,
+      highlightArray: selection.highlightArray,
+      emphasizeSelection: emphasizeSelection && selection.totalCount > 0,
+      signal,
+    });
+  }
+
+  return { exportFigure, exportFigures, renderFigure, cellsFrame, figureViewIds, figureVectorField, figurePagaGraph, figurePlotPoints };
 }

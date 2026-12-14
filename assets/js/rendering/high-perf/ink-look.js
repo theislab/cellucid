@@ -21,7 +21,7 @@
 import { deleteTextureTracked } from '../gl-utils.js';
 import { glStateOf } from '../gl-state-shadow.js';
 import { missingFloatAccumulation } from '../density/float-accumulation.js';
-import { InkPass } from '../ink/ink-pass.js';
+import { InkPass, inkTargetBytes } from '../ink/ink-pass.js';
 import { INK_MIXES } from '../ink/ink-shaders.js';
 import {
   CATEGORICAL_INK_COLORING,
@@ -153,7 +153,7 @@ export class InkLook {
    */
   _resize(pass, width, height) {
     if (width === this._width && height === this._height) return false;
-    const bytes = width * height * 24;
+    const bytes = inkTargetBytes(width, height);
     this._allocateGpu(
       `The density ink's targets for ${width}×${height} pixels (${formatBytes(bytes)}) could not be allocated on the GPU`,
       () => pass.resize(width, height)

@@ -12,7 +12,7 @@ function frozen(value) {
 export const RELAY_BUNDLE = frozen({
   "appVersion": "0.9.8",
   "appOrigin": "https://www.cellucid.com",
-  "catalogDigest": "sha256-d006c473f752712c65e586a011f4bd6fb05817969fa3fa24d3269330549712c2",
+  "catalogDigest": "sha256-eb944e165e66825f893b38330e74406e755701f25c5a9477cc458e8036a7e825",
   "protocol": {
     "version": 2,
     "subprotocol": "cellucid-relay.2",
@@ -10770,7 +10770,7 @@ export const RELAY_BUNDLE = frozen({
             "type": "string",
             "minLength": 1,
             "pattern": "^\\S(?:.*\\S)?$",
-            "description": "The new page's name; omitted, \"A ∩ B\" or \"A ∪ B\".",
+            "description": "The new page's name; omitted, \"A and B\" or \"A or B\".",
             "examples": [
               "Page 1"
             ]
@@ -11662,8 +11662,8 @@ export const RELAY_BUNDLE = frozen({
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "default": 200,
-            "description": "The steps of one page (200 when left out: well under what a tool result carries)."
+            "default": 150,
+            "description": "The steps of one page (150 when left out: well under what a tool result carries)."
           },
           "cursor": {
             "type": "string",
@@ -12691,7 +12691,7 @@ export const RELAY_BUNDLE = frozen({
     {
       "name": "history_search",
       "title": "Search the history",
-      "description": "The steps whose label, parameters, notes or bookmark match, filtered by who took them, their kind, the part of the state they changed, notes, bookmarks and flags. Reads only; changes nothing.",
+      "description": "The steps whose label, sentence, parameters, notes or bookmark match, filtered by who took them, their kind, the part of the state they changed, notes, bookmarks and flags. Reads only; changes nothing.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,
@@ -12966,7 +12966,7 @@ export const RELAY_BUNDLE = frozen({
     {
       "name": "history_step",
       "title": "Read a step",
-      "description": "One step in full: its parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale. Reads only; changes nothing.",
+      "description": "One step in full: its sentence, parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale. Reads only; changes nothing.",
       "inputSchema": {
         "type": "object",
         "additionalProperties": false,

@@ -38,7 +38,7 @@ import { memoryAllowanceBytes, setWorkingSet } from '../assets/js/data/memory-bu
 import {
   GESTURE_NEEDS, INPUT_KINDS, INPUT_PARTS, KERNEL_PARTS, MAKES_PARTS, METHOD_GESTURES, METHOD_PARTS, NAME_FORMS, SHARED_OPTIONS, SWEEP_PARTS, citesOf, defineMethod,
   gestureOptions, inputOfRole, inputsAt, isSharedOption, keysAt, makerParams,
-  normalizedWords, outputsOf, parameterGrid, referenceCall, referenceLanguage, referenceName, referenceOf, requireEveryInputKind, resolvedParams, rungParams, shownRung,
+  outputsOf, parameterGrid, referenceCall, referenceLanguage, referenceName, referenceOf, requireEveryInputKind, resolvedParams, rungParams, shownRung,
   stepTitle, supersetOf, sweepValues,
 } from '../assets/js/app/compute/methods/define-method.js';
 import {
@@ -1196,12 +1196,12 @@ test('gene selection offers the flavours of its table, rules out without counts 
       assert.deepEqual(method.ranked(params), { flag: 'highly_variable', by: order.map(key => key.by), order: order.map(key => (key.descending ? 'descending' : 'ascending')) }, `${id}: ranks as its row orders`);
     }
   }
-  // A step says the flavour its recipe took, in its row's words, and the total the values were normalized to.
+  // A step says the flavour its recipe took (Automatic as the run resolved it), in its short name; the total the values
+  // were normalized to is its recipe's (its outcome), which its details show.
   const definition = getActionCatalog().get(method.action);
   for (const { asked, shape, params } of recipesOf(method)) {
     const label = definition.describe(asked, { selected: 3, ...recipeOutcome(method, asked, method.kernel.resolve(asked, shape).params) });
     assert.ok(label.includes(flavorWords(params.flavor)), `${JSON.stringify(asked)}: "${label}" says the flavour its recipe took (${params.flavor}) in its row's words`);
-    if (params.target_sum !== undefined) assert.ok(label.includes(normalizedWords(params.target_sum)), `${JSON.stringify(asked)}: "${label}" says what its values were normalized to`);
   }
   // Automatic shows the options of the flavour it resolves to on the matrix the form says it reads.
   assert.equal(method.options.isVisible('n_bins', defaults, said(true)), false, 'Automatic on counts is the deviance, which reads no bins');
@@ -1448,4 +1448,29 @@ test('every structure a method writes has a row of the first-class matrix, and e
     if (!matrix.FIRST_CLASS_MATRIX.some(row => row.run === method.action)) gaps.push(`${method.id}: no first-class matrix row is made by ${method.action}`);
   }
   noGaps([...new Set(gaps)]);
+});
+
+test('every fixture of the first-class matrix is walked by one spec, and every row is made by a run of its fixture', async () => {
+  const { FIRST_CLASS_FIXTURES, FIRST_CLASS_MATRIX, FIRST_CLASS_SPECS } = await import('./browser/helpers/compute-first-class.mjs');
+  const gaps = [];
+  // Each spec listed is a file of the browser suite, and the fixtures they walk are the matrix's, each once.
+  const specsFolder = new URL('./browser/', import.meta.url);
+  for (const spec of Object.keys(FIRST_CLASS_SPECS)) {
+    if (!existsSync(new URL(spec, specsFolder))) gaps.push(`${spec}: listed in FIRST_CLASS_SPECS, and no such spec`);
+  }
+  const walked = Object.values(FIRST_CLASS_SPECS).flat();
+  for (const fixture of Object.keys(FIRST_CLASS_FIXTURES)) {
+    const walkers = Object.keys(FIRST_CLASS_SPECS).filter(spec => FIRST_CLASS_SPECS[spec].includes(fixture));
+    if (walkers.length !== 1) gaps.push(`${fixture}: walked by ${walkers.length === 0 ? 'no spec' : walkers.join(' and ')} (FIRST_CLASS_SPECS)`);
+  }
+  for (const fixture of new Set(walked)) {
+    if (!Object.hasOwn(FIRST_CLASS_FIXTURES, fixture)) gaps.push(`${fixture}: walked by a spec, and no fixture of FIRST_CLASS_FIXTURES`);
+  }
+  // A row is walked by the test of the run that makes its twin, so that run is one of its fixture's.
+  for (const row of FIRST_CLASS_MATRIX) {
+    const named = `${row.structure} ${row.computed.slot}/${row.computed.key} on ${row.fixture}`;
+    if (!Object.hasOwn(FIRST_CLASS_FIXTURES, row.fixture)) gaps.push(`${named}: no fixture of FIRST_CLASS_FIXTURES`);
+    else if (!FIRST_CLASS_FIXTURES[row.fixture].runs.some(run => run.type === row.run)) gaps.push(`${named}: ${row.run} is no run of its fixture`);
+  }
+  noGaps(gaps);
 });

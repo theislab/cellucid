@@ -27,7 +27,9 @@ import { createGroupPicker } from './group-picker.js';
 /**
  * @param {object} options
  * @param {string} options.label - The option's label; the field select is
- *   "<label>: field", the picker "<label>: categories"
+ *   "<label>: field", the picker's list "<label>: categories"
+ * @param {string} options.labelId - The id of the option's label the form
+ *   shows: with the state it shows, the picker's button's name
  * @param {() => string[]} options.fields - The categorical fields offered, by key
  * @param {(field: string) => Array<{id: string, name: string, count: number, color?: string}>} options.categoriesOf -
  *   A field's categories, or [] while they are counted
@@ -39,7 +41,7 @@ import { createGroupPicker } from './group-picker.js';
  *   choose: (field: string) => void, pending: () => (string|null), forget: () => void, refresh: () => void,
  *   destroy: () => void}}
  */
-export function createCategoriesPicker({ label, fields, categoriesOf, every, onChange }) {
+export function createCategoriesPicker({ label, labelId, fields, categoriesOf, every, onChange }) {
   for (const [name, value] of Object.entries({ fields, categoriesOf, onChange })) {
     if (typeof value !== 'function') throw new TypeError(`A categories picker's ${name} must be a function`);
   }
@@ -53,6 +55,7 @@ export function createCategoriesPicker({ label, fields, categoriesOf, every, onC
 
   const picker = createGroupPicker({
     label: `${label}: categories`,
+    labelId,
     noun: 'categories',
     groups: [],
     value: { mode: 'subset', ids: [] },

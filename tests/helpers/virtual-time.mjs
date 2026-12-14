@@ -26,6 +26,17 @@
  * clock would move while a chunk was still inflating, and requests its
  * decoded bytes lead to would be counted a round late on a machine that
  * inflates slowly.
+ *
+ * Nor does it list a message between two `MessagePort`s of this thread (the
+ * page's range cache and a reader in the same realm, a gang's channel): Node
+ * delivers one on a later turn of the loop than a `setImmediate` posted with
+ * it. So every message posted is counted (`postMessage`), and idle waits,
+ * whenever one was posted since it last looked, for a message of its own to
+ * go there and back on a channel of its own: messages posted before it are
+ * delivered by then, and whatever their handlers post is counted in turn.
+ * Without that the clock would move while a port's answer was still on its
+ * way, and a wait bounded by one round trip would end before an answer that
+ * takes no time.
  */
 
 import zlib from 'node:zlib';
@@ -65,16 +76,56 @@ zlibBase._transform = function countedTransform(chunk, encoding, callback) {
   });
 };
 
+/** Messages posted between ports of this thread, and how many idle has seen delivered. */
+let portMessagesPosted = 0;
+let portMessagesSeen = 0;
+const postPortMessage = MessagePort.prototype.postMessage;
+MessagePort.prototype.postMessage = function countedPostMessage(...args) {
+  portMessagesPosted += 1;
+  return postPortMessage.apply(this, args);
+};
+
+/** A message of idle's own, there and back on a channel of its own (its posts uncounted). */
+let echo = null;
+function portRoundTrip() {
+  if (echo === null) {
+    const { port1, port2 } = new MessageChannel();
+    port2.onmessage = event => postPortMessage.call(port2, event.data);
+    port1.onmessage = () => {
+      // Kept alive only while a wait is under way, as a pending `setImmediate` keeps the process.
+      port1.unref();
+      echo.waiting.splice(0).forEach(resolve => resolve());
+    };
+    port1.unref();
+    port2.unref();
+    echo = { port: port1, waiting: [] };
+  }
+  return new Promise(resolve => {
+    echo.waiting.push(resolve);
+    echo.port.ref();
+    postPortMessage.call(echo.port, null);
+  });
+}
+
 /** The wait for idle in progress, shared: two waits of their own would each see the other's callback pending. */
 let idle = null;
 
-/** Resolves on a later macrotask once no `setImmediate` callback is pending and zlib has no chunk in work. */
+/**
+ * Resolves on a later macrotask once no `setImmediate` callback is pending,
+ * zlib has no chunk in work and every message posted between ports of this
+ * thread has been delivered.
+ */
 export function settle() {
   idle ??= (async () => {
     try {
       for (let round = 0; round < IDLE_ROUNDS_LIMIT; round++) {
         if (zlibWorking > 0) await new Promise(resolve => { zlibIdle.push(resolve); });
         await new Promise(resolve => setImmediate(resolve));
+        if (portMessagesPosted !== portMessagesSeen) {
+          portMessagesSeen = portMessagesPosted;
+          await portRoundTrip();
+          continue;
+        }
         if (zlibWorking === 0 && !process.getActiveResourcesInfo().includes('Immediate')) return;
       }
       throw new Error(`the process never went idle in ${IDLE_ROUNDS_LIMIT} rounds of setImmediate`);

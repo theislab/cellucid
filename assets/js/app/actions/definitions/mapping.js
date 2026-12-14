@@ -15,8 +15,8 @@
  */
 
 import { defineAction } from '../catalog.js';
-import { formatCountOf } from '../../../utils/format-units.js';
-import { CELLS_TO_OPEN, cellsToOpenArguments, cellsToOpenWords } from './params.js';
+import { formatCompactCount, formatCountOf } from '../../../utils/format-units.js';
+import { CELLS_TO_OPEN, cellsToOpenArguments, cellsToOpenInSentence, cellsToOpenWords } from './params.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { transformLineWords, transformOfOutcome } from '../../state/domains/expression.js';
 
@@ -47,7 +47,8 @@ const MAPPING_GROUP_PARAMS = Object.freeze([
   ['vector_fields', 'vectorFields'],
 ]);
 
-const GROUP_WORDS = Object.freeze({
+/** Each group of the mapping in a step's sentence ("Changed the data mapping: neighbor graph"). */
+const GROUP_NAMES = Object.freeze({
   embeddings: 'embeddings',
   knn: 'neighbor graph',
   modality: 'modality',
@@ -56,6 +57,19 @@ const GROUP_WORDS = Object.freeze({
   log1p: 'log1p',
   highly_variable: 'highly variable genes',
   latent: 'latent space',
+  vector_fields: 'vector fields',
+});
+
+/** Each group of the mapping in a step's label ("Mapped graph"), short enough for one line of a history row. */
+const GROUP_WORDS = Object.freeze({
+  embeddings: 'embeddings',
+  knn: 'graph',
+  modality: 'modality',
+  gene_names: 'gene names',
+  expression: 'expression',
+  log1p: 'log1p',
+  highly_variable: 'HVGs',
+  latent: 'latent',
   vector_fields: 'vector fields',
 });
 
@@ -94,12 +108,26 @@ export function mappingParamsOf(current, next) {
   return params;
 }
 
-/** The expression values a step asked for, as it names them ("normalized · log1p"). */
+/** The expression values a step asked for, as its sentence names them ("normalized · log1p"). */
 function expressionWords(params) {
   const target = params.target === undefined ? null : `normalizing to ${params.target === 'median' ? 'the median of the cells\' totals' : '10,000'}`;
   if (params.normalize === undefined && params.log1p === undefined && target !== null) return target;
   const words = [params.normalize === true ? 'normalized' : null, params.log1p === true ? 'log1p' : null].filter(Boolean);
   return [words.length === 0 ? 'as stored' : words.join(' · '), ...(target === null ? [] : [target])].join(', ');
+}
+
+/**
+ * The expression values as a step's label names them: its switches
+ * ("Normalized · log1p", "Values: log1p", "Values as stored"), or the
+ * target alone when only it was asked ("Target: median"). The target's
+ * total is in the step's details (the expression domain's line), so the
+ * label stays one line of the history's narrowest row.
+ * @param {{normalize?: boolean, log1p?: boolean, target?: string}} switches
+ */
+function expressionLabel({ normalize, log1p, target }) {
+  if (normalize === undefined && log1p === undefined && target !== undefined) return `Target: ${target === 'median' ? 'median' : '10,000'}`;
+  if (normalize === true) return log1p === true ? 'Normalized · log1p' : 'Normalized';
+  return log1p === true ? 'Values: log1p' : 'Values as stored';
 }
 
 export const mappingActions = Object.freeze([
@@ -159,9 +187,14 @@ export const mappingActions = Object.freeze([
     effect: 'state',
     describe: p => {
       const groups = MAPPING_GROUP_PARAMS.map(([param]) => param).filter(param => Object.hasOwn(p, param));
+      if (groups.length === 0) return 'Applied the mapping';
+      return `Mapped ${groups.length === 1 ? GROUP_WORDS[groups[0]] : formatCountOf(groups.length, 'part')}`;
+    },
+    sentence: p => {
+      const groups = MAPPING_GROUP_PARAMS.map(([param]) => param).filter(param => Object.hasOwn(p, param));
       return groups.length === 0
         ? 'Applied the data mapping'
-        : `Changed the data mapping: ${groups.map(group => GROUP_WORDS[group]).join(', ')}`;
+        : `Changed the data mapping: ${groups.map(group => GROUP_NAMES[group]).join(', ')}`;
     },
     code: p => {
       const parts = MAPPING_GROUP_PARAMS.map(([param]) => param).filter(param => Object.hasOwn(p, param))
@@ -198,9 +231,14 @@ export const mappingActions = Object.freeze([
     touches: ['expression', 'filters', 'colors'],
     reads: [],
     effect: 'state',
+    // Once it ran, the value it set; before, what was asked.
+    describe: (p, outcome) => {
+      const set = transformOfOutcome(outcome);
+      return expressionLabel(set === null ? p : set);
+    },
     // Once it ran, the value it set in the words of its history line (`transformLineWords`: a median with its sum and
     // cells); before, what was asked.
-    describe: (p, outcome) => {
+    sentence: (p, outcome) => {
       const set = transformOfOutcome(outcome);
       return `Expression values: ${set === null ? expressionWords(p) : transformLineWords(set)}`;
     },
@@ -233,6 +271,7 @@ export const mappingActions = Object.freeze([
     // Another share chosen while what was shown is still coming back replaces it.
     supersede: true,
     describe: p => (p.mode === 'all' ? 'Opened every cell' : `Opened ${cellsToOpenWords(p)}`),
+    sentence: p => (p.mode === 'all' ? 'Opened every cell' : `Opened ${cellsToOpenInSentence(p)}`),
     code: p => (p.mode === 'all' ? 'open_cells("all")' : `open_cells(${cellsToOpenArguments(p).join(', ')})`),
   }),
   defineAction({
@@ -249,7 +288,7 @@ export const mappingActions = Object.freeze([
     effect: 'state',
     describe: (p, outcome) => {
       const cells = outcome?.cells ?? p.cells;
-      return `Read genes for ${formatCountOf(cells, 'cell')}${outcome?.stopped === true ? ' (stopped)' : ''}`;
+      return outcome?.stopped === true ? 'Read genes, stopped' : `Read genes: ${formatCompactCount(cells)}`;
     },
     code: p => `read_genes_for(${p.cells})`,
   }),

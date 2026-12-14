@@ -15,6 +15,20 @@
       "show": false
     },
     {
+      "cells": "all",
+      "diffmap": null,
+      "graph": null,
+      "if_exists": "replace",
+      "key_added": null,
+      "n_dcs": 10,
+      "root": {
+        "category": "T cells",
+        "cell": null,
+        "field": "x"
+      },
+      "show": false
+    },
+    {
       "cells": {
         "categories": [
           "T cells"
@@ -116,12 +130,21 @@
           },
           "cell": {
             "default": null,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-cell": true
+            "oneOf": [
+              {
+                "default": null,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "x-cell": true
+              },
+              {
+                "minLength": 1,
+                "type": "string"
+              }
+            ]
           },
           "field": {
             "minLength": 1,

@@ -33,7 +33,7 @@ import {
   extractConnectivityEdges,
   symmetricCsrFromLines,
 } from '../assets/js/data/connectivity-edges.js';
-import { fillGraph, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
+import { fillGraph, graphReadAhead, graphShape } from '../assets/js/data/anndata/reader/compute-reads.js';
 import { GRAPH_PIECE_ELEMENTS } from '../assets/js/data/anndata/reader/fill-held.js';
 import { memoryReport } from '../assets/js/data/memory-budget.js';
 import { bitsOf, graphTargets, openFixture, readerOf, scopeOf, target, unpacked } from './helpers/compute-reads.mjs';
@@ -42,13 +42,15 @@ import { bitsOf, graphTargets, openFixture, readerOf, scopeOf, target, unpacked 
 async function assertReference(fixture, entry, what) {
   const { call } = fixture;
   const scope = await scopeOf(fixture, entry.scope);
-  const shape = await call('graphShape', entry.key, { scope });
+  // Read as far ahead as a plan judges the link once (a file of this machine: none past the next slab).
+  const readAhead = await call('graphReadAhead');
+  const shape = await call('graphShape', entry.key, { scope, readAhead });
   assert.equal(shape.n, entry.n, `${what}: the scope's cells`);
   assert.ok(shape.nnzBound >= entry.nnz, `${what}: ${shape.nnzBound} bounds the ${entry.nnz} entries`);
   assert.equal(shape.exact, entry.scope === 'every', `${what}: the bound counts only entries between two cells of the scope when every cell is in it`);
   if (shape.exact) assert.equal(shape.nnzBound, entry.stored ?? entry.nnz, `${what}: the stored entries`);
   const given = graphTargets(shape.n, shape.nnzBound, { diagonal: true });
-  const filled = await call('fillGraph', entry.key, { scope, targets: given.targets });
+  const filled = await call('fillGraph', entry.key, { scope, targets: given.targets, readAhead });
   const graph = await given.taken();
   assert.equal(filled.nnz, entry.nnz, `${what}: entries written`);
   assert.equal(filled.diagonal, entry.own, `${what}: cells with an entry of their own`);
@@ -59,7 +61,7 @@ async function assertReference(fixture, entry, what) {
   assert.equal(filled.maxWeight, graph.data.reduce((most, weight) => Math.max(most, weight), 0), `${what}: the largest weight`);
   // The pattern alone (a step that reads which cells are joined): the same rows and columns, no weights handed over.
   const pattern = { indptr: target('i32', shape.n + 1), indices: target('i32', shape.nnzBound), diagonal: target('f32', shape.n) };
-  const patterned = await call('fillGraph', entry.key, { scope, targets: Object.fromEntries(Object.entries(pattern).map(([name, made]) => [name, made.handoff])) });
+  const patterned = await call('fillGraph', entry.key, { scope, targets: Object.fromEntries(Object.entries(pattern).map(([name, made]) => [name, made.handoff])), readAhead });
   assert.equal(patterned.nnz, entry.nnz, `${what}: the pattern's entries`);
   const [indptr, indices, diagonal] = await Promise.all([pattern.indptr.taken(), pattern.indices.taken(), pattern.diagonal.taken()]);
   assert.deepEqual([bitsOf(indptr), bitsOf(indices.subarray(0, entry.nnz)), bitsOf(diagonal)], [bitsOf(graph.indptr), bitsOf(graph.indices), bitsOf(graph.diagonal)], `${what}: the pattern`);
@@ -88,11 +90,17 @@ test('a file opened as a subsample gives its open cells\' graph, and any other s
   }
 });
 
-test('what a fill holds is counted while it runs, never more than its shape said a fill holds at its peak, and let go when it ends', async t => {
+test('what a fill holds is counted while it runs, never more than its shape said a fill holds at its peak, and let go when it ends: also where the link is judged slower between the two', async t => {
   for (const file of ['priority.zarr.zip', 'own-order.h5ad']) {
     const reader = await readerOf(t, file);
-    const shape = await graphShape(reader, 'connectivities');
+    // The plan judges the link once and sizes the graph by it.
+    const readAhead = graphReadAhead(reader);
+    const shape = await graphShape(reader, 'connectivities', { readAhead });
     assert.ok(shape.checkBytes > 0, `${file}: what a fill holds is said before it runs`);
+    // Then the link is judged slower than a disk (a web host measured near the line): a fill that judged again would
+    // keep every entry of the graph asked for ahead.
+    const judge = reader._graphReadAhead;
+    reader._graphReadAhead = () => shape.nnzBound;
     const given = graphTargets(shape.n, shape.nnzBound);
     const seen = [];
     const yieldToForeground = reader.yieldToForeground;
@@ -100,8 +108,9 @@ test('what a fill holds is counted while it runs, never more than its shape said
       seen.push(Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute read')));
       return yieldToForeground.call(this);
     };
-    await fillGraph(reader, 'connectivities', { targets: given.targets, signal: new AbortController().signal });
+    await fillGraph(reader, 'connectivities', { targets: given.targets, signal: new AbortController().signal, readAhead });
     reader.yieldToForeground = yieldToForeground;
+    reader._graphReadAhead = judge;
     const own = parts => parts.filter(([part]) => !part.startsWith('compute read scope rows'));
     assert.ok(seen.length > 0 && seen.every(parts => own(parts).length === 2 && parts.every(([, bytes]) => bytes > 0)), `${file}: its read of the lines and its check are each counted`);
     // The scope's rows, where the file stores its cells in another order, are counted apart, once.
@@ -116,10 +125,7 @@ test('what a fill holds is counted while it runs, never more than its shape said
 test('a fill holds of its pieces and of the reads under way no more than the graph\'s rows have: a small graph\'s size is its own, not a whole piece\'s or the link\'s', async t => {
   for (const file of ['priority.zarr.zip', 'own-order.h5ad']) {
     const reader = await readerOf(t, file);
-    const asking = entries => {
-      reader._graphReadAhead = () => entries;
-      return graphShape(reader, 'connectivities');
-    };
+    const asking = entries => graphShape(reader, 'connectivities', { readAhead: entries });
     const fromDisk = await asking(0);
     const ownEntries = await asking(fromDisk.nnzBound);
     // A web host's many connections, each filled: far more entries than this graph has.
@@ -128,18 +134,26 @@ test('a fill holds of its pieces and of the reads under way no more than the gra
     assert.ok(fromDisk.checkBytes < 12 * GRAPH_PIECE_ELEMENTS, `${file}: ${fromDisk.nnzBound} entries said to hold ${fromDisk.checkBytes} bytes`);
     assert.ok(ownEntries.checkBytes > fromDisk.checkBytes, `${file}: what reads under way asked for is counted`);
     assert.equal(overLink.checkBytes, ownEntries.checkBytes, `${file}: a link keeping more asked for reads no more than the graph's lines`);
+    // A share of the cells keeps as many entries asked for as every cell does while its entries are more: a price of a
+    // share made from every cell's size keeps that part whole (`resolve.js` `graphSize`).
+    const fixture = await openFixture(t, file);
+    const [every, share] = await Promise.all(['every', 'share'].map(async name => fixture.call('graphShape', 'connectivities', { scope: await scopeOf(fixture, name), readAhead: 4 })));
+    assert.ok(share.askedBytes > 0 && share.askedBytes === every.askedBytes, `${file}: a share asks ${share.askedBytes} bytes ahead, every cell ${every.askedBytes}`);
   }
 });
 
 test('a graph is refused by name, and an array that cannot hold it by size', async t => {
   const { call } = await openFixture(t, 'own-order.h5ad');
-  const shape = await call('graphShape', 'connectivities');
-  await assert.rejects(call('graphShape', 'absent'), /obsp\['absent'\] does not exist/);
-  await assert.rejects(call('fillGraph', 'distances', { targets: graphTargets(shape.n, 5 * shape.n).targets }), /exactly symmetric/, 'a matrix that is not symmetric does not pass the check');
-  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound - 2).targets }), /has room for/);
+  const readAhead = 0;
+  const shape = await call('graphShape', 'connectivities', { readAhead });
+  await assert.rejects(call('graphShape', 'absent', { readAhead }), /obsp\['absent'\] does not exist/);
+  await assert.rejects(call('fillGraph', 'distances', { targets: graphTargets(shape.n, 5 * shape.n).targets, readAhead }), /exactly symmetric/, 'a matrix that is not symmetric does not pass the check');
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound - 2).targets, readAhead }), /has room for/);
   const wrong = graphTargets(shape.n + 1, shape.nnzBound);
-  await assert.rejects(call('fillGraph', 'connectivities', { targets: wrong.targets }), /row pointers of this graph are/);
-  await assert.rejects(call('fillGraph', 'connectivities', { scope: 'feedfacefeedface', targets: wrong.targets }), /scope feedfacefeedface are not known here/);
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: wrong.targets, readAhead }), /row pointers of this graph are/);
+  await assert.rejects(call('fillGraph', 'connectivities', { scope: 'feedfacefeedface', targets: wrong.targets, readAhead }), /scope feedfacefeedface are not known here/);
+  // A read is handed how far ahead its plan reads: none judged, none read.
+  await assert.rejects(call('fillGraph', 'connectivities', { targets: graphTargets(shape.n, shape.nnzBound).targets }), { name: 'TypeError' });
 });
 
 // ---------------------------------------------------------------------------

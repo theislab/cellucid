@@ -31,8 +31,9 @@
  *   reply of their own, `usageOf`);
  * - `{role: 'tool', turn, results: [{id, name, title, content, isError,
  *   step, figure?}]}`: the results of one call's tool calls, `step` the history step
- *   a change made (`{id, label}`) or null, `figure` the id a picture was
- *   numbered (its note to the model, after the result's content, says it);
+ *   a change made (`{id, label, sentence}`: its row's label and what it did in
+ *   full) or null, `figure` the id a picture was numbered (its note to the
+ *   model, after the result's content, says it);
  * - `{role: 'note', turn, kind, text, otherCalls?}`: what the chat tells the person and
  *   never sends to a model (`stopped`, `error`, `refusal`, `limit`,
  *   `empty`: a reply with no words, `summary`, `saved`).
@@ -306,9 +307,9 @@ const INTERRUPTED_TURN_TEXT = 'The page closed during this turn, so it stopped h
  *
  * @param {object} conversation - continued from a transcript (`conversationFrom`): nothing of it was sent in this page
  * @param {{
- *   stepsOfTurn: (turn: string) => Array<{id: string, type: string, label: string}>,
+ *   stepsOfTurn: (turn: string) => Array<{id: string, type: string, label: string, sentence: string}>,
  *   toolOf: (name: string) => ({type: string, title: string}|undefined),
- * }} history - `stepsOfTurn`: the turn's steps in the tracker shown, oldest first;
+ * }} history - `stepsOfTurn`: the turn's steps in the tracker shown, oldest first, as the model may be sent them;
  *   `toolOf`: the action a tool name runs
  * @returns {number}
  */
@@ -334,10 +335,10 @@ export function closeInterrupted(conversation, { stepsOfTurn, toolOf }) {
       const step = at === -1 ? null : unnamed.splice(at, 1)[0];
       const text = step === null
         ? `${INTERRUPTED_LEAD} finished; nothing was applied.`
-        : `${INTERRUPTED_LEAD}'s answer was kept; it was applied: ${quoteName(step.label)}, a step of the history.`;
+        : `${INTERRUPTED_LEAD}'s answer was kept; it was applied: ${quoteName(step.sentence)}, a step of the history.`;
       return [call.id, {
         id: call.id, name: call.name, title: tool?.title ?? call.name, isError: step === null, interrupted: true,
-        step: step === null ? null : { id: step.id, label: step.label }, content: [{ type: 'text', text }],
+        step: step === null ? null : { id: step.id, label: step.label, sentence: step.sentence }, content: [{ type: 'text', text }],
       }];
     }));
     const results = calls.map(call => answered?.results.find(result => result.id === call.id) ?? answers.get(call.id));

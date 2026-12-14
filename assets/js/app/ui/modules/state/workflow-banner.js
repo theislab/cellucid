@@ -13,6 +13,7 @@
 
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
+import { shapedText } from '../../components/shape.js';
 
 /**
  * What the banner says of a tracker, or null when it says nothing.
@@ -60,7 +61,7 @@ export function createWorkflowBanner({ box, ops }) {
   const tour = doc.createElement('button');
   tour.type = 'button';
   tour.className = 'btn btn-compact';
-  tour.textContent = '▶ Tour';
+  tour.append(...shapedText('play', 'Tour', { doc }));
   tour.addEventListener('click', () => ops.tour());
   const methods = doc.createElement('button');
   methods.type = 'button';

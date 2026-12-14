@@ -1410,7 +1410,7 @@ test('owned state rewritten after its gather gives other bytes on handed-over bu
       read: { units: read.units, scratch: read.scratch, run: read.run, writes: read.writes, sends: read.sends },
     },
   });
-  assert.throws(() => runInline(stray, { params: {}, inputs, guard: true }), /its own part/);
+  assert.throws(() => runInline(stray, { params: {}, inputs, guard: true }), { code: 'owned-write-outside-part' });
 });
 
 test('a pair read after its other was written gives other bytes guarded and on handed-over buffers; a pair is declared and written as it says', async () => {
@@ -1446,10 +1446,10 @@ test('a pair read after its other was written gives other bytes guarded and on h
   refusedNaming(() => shaped(declared(() => ({}), {}, { wasm: true })), 'WebAssembly');
   // A unit writes its own part, of a phase of a unit a part and no weight.
   const run = toy => runInline(toy, { params, inputs: pairInputs, guard: true });
-  assert.throws(() => run(declared(() => ({}), { writes: (S, a, u, P, into) => into.write(a[0] % 2 === 0 ? 'B' : 'A', 10 * u, 10 * u + 12) })), /its own part/);
-  assert.throws(() => run(declared(() => ({}), { weight: () => 1 })), /no weight/);
-  assert.throws(() => run(declared(() => ({}), { units: S => S.units + 1 })), /a unit a part/);
-  assert.throws(() => run(declared(() => ({}), { writes: (S, a, u, P, into) => into.write(u === 1 ? 'A' : 'B', 10 * u, Math.min(2 * S.n, 10 * u + 10)) })), /one of a pair at most/);
+  assert.throws(() => run(declared(() => ({}), { writes: (S, a, u, P, into) => into.write(a[0] % 2 === 0 ? 'B' : 'A', 10 * u, 10 * u + 12) })), { code: 'pair-write-outside-part' });
+  assert.throws(() => run(declared(() => ({}), { weight: () => 1 })), { code: 'pair-phase-units' });
+  assert.throws(() => run(declared(() => ({}), { units: S => S.units + 1 })), { code: 'pair-phase-units' });
+  assert.throws(() => run(declared(() => ({}), { writes: (S, a, u, P, into) => into.write(u === 1 ? 'A' : 'B', 10 * u, Math.min(2 * S.n, 10 * u + 10)) })), { code: 'pair-call-writes-both' });
 });
 
 test('handed over, a member holds the pair\'s partner as its own parts only: the parts are the buffer once, and the plan counts each member\'s arena', () => {

@@ -29,6 +29,7 @@ import { authorOf } from './model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { createSegmented } from '../../components/controls.js';
+import { createShape } from '../../components/shape.js';
 import { PUSHED_METHOD, resultMethodOf } from '../../../compute/methods/index.js';
 import { formatBytes, formatCountOf } from '../../../../utils/format-units.js';
 import { figurePicturesOf } from '../../../session/session-figures.js';
@@ -151,7 +152,7 @@ export function createShareDialog({ dialog, act, history, viewOf, isResult, noti
           drawBranches();
           write();
         });
-        label.append(box2, ` ${branch.name}${branch.id === view.mainBranch ? ' ★' : ''}`);
+        label.append(box2, ` ${branch.name}`, ...(branch.id === view.mainBranch ? [' ', createShape('star', doc)] : []));
         list.append(label);
       }
       box.append(head, list);

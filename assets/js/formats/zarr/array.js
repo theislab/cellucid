@@ -28,7 +28,7 @@
  * @module formats/zarr/array
  */
 
-import { normalizeSelection, selectionSize } from '../store.js';
+import { copyRowsByRuns, normalizeSelection, rowCopyRuns, rowRunBands, rowRunsTotal, selectionSize } from '../store.js';
 import { ZarrFormatError } from './errors.js';
 import { decodeRaw, decodeRawField } from './dtypes.js';
 import { copyBox, copyItems, cStrides, decodeChunk, fillBox, ownedCopy, storageStrides, wordsOf } from './chunks.js';
@@ -422,6 +422,13 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     return output;
   }
 
+  /** A read of rows by runs (`readRows`) starts: the store open, the array readable, the read not canceled. */
+  function startRowRead(options) {
+    if (context.closed) throw new ZarrFormatError(`${what}: the store has been closed.`);
+    if (meta.unsupported) throw meta.unsupported;
+    if (options.signal?.aborted) throw abortReason(options.signal);
+  }
+
   /**
    * The rows `runs` names of a one-dimensional array of variable-length
    * items, one run after another (`formats/store.js`, `readRows`): the
@@ -436,54 +443,29 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
    *   `chunks`: decoded chunks the caller keeps (`formats/store.js`, `readRows`)
    * @returns {Promise<Array<unknown>>}
    */
-  async function readRows(runs, options = {}) {
-    if (context.closed) throw new ZarrFormatError(`${what}: the store has been closed.`);
-    if (meta.unsupported) throw meta.unsupported;
-    if (options.signal?.aborted) throw abortReason(options.signal);
-    const n = shape[0];
+  async function readItemRows(runs, options = {}) {
+    startRowRead(options);
     const rows = chunkShape[0];
-    let total = 0;
-    for (let r = 0; r < runs.count; r++) {
-      const start = runs.starts[r];
-      const end = runs.ends[r];
-      if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && end <= n) ||
-          (r > 0 && start < runs.starts[r - 1])) {
-        throw new RangeError(`${what}: rows ${start} to ${end} are not ascending rows of its ${n}.`);
-      }
-      total += end - start;
-    }
-    const out = new Array(total);
-    if (total === 0) return out;
+    const out = new Array(rowRunsTotal(runs, shape[0], what));
+    if (out.length === 0) return out;
     const hostServes = served?.() ?? null;
     hostServes?.catch(() => {});
-    // The chunks the runs touch, in order, each with its rows (`[from, to, ...]`) and their first output row.
-    const touched = [];
-    let at = 0;
-    for (let r = 0; r < runs.count; r++) {
-      for (let start = runs.starts[r]; start < runs.ends[r];) {
-        const chunk = Math.floor(start / rows);
-        const end = Math.min(runs.ends[r], (chunk + 1) * rows);
-        const last = touched.length > 0 ? touched[touched.length - 1] : null;
-        if (last !== null && last.chunk === chunk) last.pieces.push(start, end);
-        else touched.push({ chunk, pieces: [start, end], at });
-        at += end - start;
-        start = end;
-      }
-    }
+    // The chunks the runs touch, in order, each with its rows and their first output row.
+    const touched = rowRunBands(runs, rows);
     const tally = { chunks: 0, bytes: 0 };
     // Each chunk's items: kept with the caller's decoded chunks when it
     // keeps some (`options.chunks`: a subsample's growth reads other rows of
     // them), else read for this read alone.
     const chunks = options.chunks ?? null;
     const items = chunks === null
-      ? requestChunks(touched.map(item => [item.chunk]), touched.map(() => false), options, tally)
+      ? requestChunks(touched.map(item => [item.band]), touched.map(() => false), options, tally)
         .map(promise => promise.then(({ decoded }) => (decoded === null ? null : decoded.data)))
-      : touched.map(item => chunks.get(`${path}|items|${item.chunk}`, chunkOptions => requestChunks([[item.chunk]], [false], chunkOptions, tally)[0]
+      : touched.map(item => chunks.get(`${path}|items|${item.band}`, chunkOptions => requestChunks([[item.band]], [false], chunkOptions, tally)[0]
         .then(({ decoded }) => (decoded === null ? null : decoded.data)), options));
     await Promise.all(items.map((promise, k) => promise.then(data => {
-      const { chunk, pieces } = touched[k];
+      const { band, pieces } = touched[k];
       let to = touched[k].at;
-      const origin = chunk * rows;
+      const origin = band * rows;
       for (let p = 0; p < pieces.length; p += 2) {
         for (let row = pieces[p]; row < pieces[p + 1]; row++) out[to++] = data === null ? fill.value : data.at(row - origin);
       }
@@ -491,6 +473,70 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     if (hostServes !== null) await hostServes;
     if (tally.chunks > 0) options.activity?.decoded?.(tally.chunks, tally.bytes);
     return out;
+  }
+
+  /**
+   * The rows `runs` names of an array of numbers or booleans decoded a
+   * chunk at a time, one run after another (`formats/store.js`,
+   * `readRows`), of the columns `options.columns` (every one when null):
+   * each chunk they lie in asked for once, all at once as `read()` asks
+   * for a selection's (the backend batches them), and as it is decoded its
+   * rows copied straight into the one output and the chunk let go. No chunk
+   * is kept in the store's cache: a read by runs asks for each once.
+   *
+   * @param {{count: number, starts: ArrayLike<number>, ends: ArrayLike<number>}} runs
+   * @param {{columns?: [number, number]|null, signal?: AbortSignal|null, activity?: Object|null}} [options]
+   * @returns {Promise<ArrayLike<number>>}
+   */
+  async function readValueRows(runs, options = {}) {
+    startRowRead(options);
+    const { columns = null } = options;
+    if (columns !== null && rank < 2) throw new RangeError(`${what} has one dimension; it has no columns to read.`);
+    // The later dimensions read: `columns` of the second, every later one whole.
+    const tail = normalizeSelection(shape, columns === null ? null : [null, columns], what).slice(1);
+    const tailExtents = tail.map(([start, stop]) => stop - start);
+    const width = tailExtents.reduce((product, extent) => product * extent, 1);
+    const total = rowRunsTotal(runs, shape[0], what);
+    const output = allocate(total * width);
+    if (output.length === 0) return output;
+    const hostServes = served?.() ?? null;
+    hostServes?.catch(() => {});
+    const outStrides = cStrides([total, ...tailExtents]);
+    // Each band's chunks: a box of each, from the band's first row asked for (`chunksOf`).
+    const items = [];
+    for (const band of rowRunBands(runs, chunkShape[0])) {
+      for (const box of chunksOf([[band.pieces[0], band.pieces[band.pieces.length - 1]], ...tail]).list) items.push({ band, box });
+    }
+    const tally = { chunks: 0, bytes: 0 };
+    const pending = requestChunks(items.map(item => item.box.coords), items.map(() => false), options, tally);
+    const target = wordsOf(output);
+    const place = ({ band: { pieces, at }, box }, decoded) => {
+      if (decoded === null) {
+        if (fillZero) return;
+        for (let p = 0, row = at; p < pieces.length; row += pieces[p + 1] - pieces[p], p += 2) {
+          fillBox(output, row * width + box.dstStart, outStrides, [pieces[p + 1] - pieces[p], ...box.extents.slice(1)], fill.value, null);
+        }
+        return;
+      }
+      const source = wordsOf(decoded.data);
+      const unit = target.width;
+      // One row of the box, copied alike for every row asked for.
+      const runs = rowCopyRuns(box.extents.slice(1), chunkStrides.slice(1), outStrides.slice(1), unit);
+      for (let p = 0, row = at; p < pieces.length; row += pieces[p + 1] - pieces[p], p += 2) {
+        // The box's place at the band's first row asked for, moved to this piece's rows.
+        const sourceAt = (box.srcStart + (pieces[p] - pieces[0]) * chunkStrides[0]) * unit;
+        copyRowsByRuns(source.words, sourceAt, chunkStrides[0] * unit, target.words, (row * width + box.dstStart) * unit, width * unit, pieces[p + 1] - pieces[p], runs);
+      }
+    };
+    // This thread's time placing a chunk is the read's (`activity.spent`).
+    await Promise.all(pending.map((promise, k) => promise.then(({ decoded }) => {
+      const placedAt = performance.now();
+      place(items[k], decoded);
+      options.activity?.spent?.(performance.now() - placedAt);
+    })));
+    if (hostServes !== null) await hostServes;
+    if (tally.chunks > 0) options.activity?.decoded?.(tally.chunks, tally.bytes);
+    return output;
   }
 
   function scalarOrValues(values) {
@@ -663,6 +709,10 @@ export function createArrayNode({ path, name, attrs, meta, store, context, serve
     chunkIndexReads,
   };
   if (form === 'compound') node.readField = readField;
-  if (form === 'vlen' && rank === 1) node.readRows = readRows;
+  // Rows by runs (`formats/store.js`): a column of variable-length items, or
+  // numbers decoded a chunk at a time (a chunk read in part costs its own
+  // bytes and needs none).
+  if (form === 'vlen' && rank === 1) node.readRows = readItemRows;
+  else if ((form === 'numeric' || form === 'float16' || form === 'bool') && rank > 0 && !node.partialChunks) node.readRows = readValueRows;
   return Object.freeze(node);
 }

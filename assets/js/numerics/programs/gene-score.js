@@ -988,6 +988,22 @@ export const GENE_SCORE = defineProgram({
       params: { flavor: 'mean', values: 'stored' },
       inputs: rng => exampleOf(rng, { rows: 0, genes: 6, density: 0.5, set: [4, 1] }),
     },
+    // The flavours that read their stream more than once, each on no cell: every traversal of an empty stream.
+    {
+      name: 'a module score on no cell, normalised log1p values, read by a stream of every gene',
+      params: { flavor: 'module', values: 'normalized_log1p', targetSum: 1e4, ctrlSize: 2, nBins: 3, seed: 5, heldEntries: 0 },
+      inputs: rng => exampleOf(rng, { rows: 0, genes: 9, density: 0.5, set: [6, 1], totals: true, wide: true }),
+    },
+    {
+      name: 'the mean z-score on no cell',
+      params: { flavor: 'mean_z', values: 'log1p' },
+      inputs: rng => exampleOf(rng, { rows: 0, genes: 7, density: 0.5, set: [5, 0, 3] }),
+    },
+    {
+      name: 'UCell on no cell, of a set among every gene',
+      params: { flavor: 'ucell', values: 'stored', maxRank: 9 },
+      inputs: rng => exampleOf(rng, { rows: 0, genes: 8, density: 0.5, set: [7, 2], wide: true }),
+    },
   ],
 });
 

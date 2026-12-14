@@ -21,7 +21,6 @@
  */
 
 import { defineAction } from '../catalog.js';
-import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 
 const PANEL = Object.freeze({
@@ -38,11 +37,6 @@ const RECT_PROPERTIES = Object.freeze({
   width: { type: 'number', exclusiveMinimum: 0, description: 'Width in CSS pixels (kept at least its smallest working width).' },
   height: { type: 'number', exclusiveMinimum: 0, description: 'Height in CSS pixels (kept at least its header and first row).' },
 });
-
-/** A box as a timeline reads it. */
-function boxText({ left, top, width, height }) {
-  return `${Math.round(width)} × ${Math.round(height)} at ${Math.round(left)}, ${Math.round(top)}`;
-}
 
 /** The panel's title as the handler resolved it, else the name it was given. */
 function panelName(params, outcome, quote) {
@@ -76,7 +70,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Undocked ${panelName(params, outcome, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Floated ${panelName(params, outcome, quote)}`,
     code: params => `float_panel(${JSON.stringify(params.panel)}${params.left === undefined ? ''
       : `, left=${params.left}, top=${params.top}, width=${params.width}, height=${params.height}`})`,
   }),
@@ -104,9 +98,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
-    describe: (params, outcome) => (Array.isArray(outcome?.panels)
-      ? `Docked ${formatCountOf(outcome.panels.length, 'section')}`
-      : 'Docked every section'),
+    describe: () => 'Docked all sections',
     code: () => 'dock_all_panels()',
   }),
   defineAction({
@@ -124,7 +116,7 @@ export const layoutActions = Object.freeze([
     // A drag, a resize, arrow keys: one step per panel while it is the last
     // thing moved.
     coalesce: params => params.panel,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved ${panelName(params, outcome, quote)} to ${boxText(params)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved ${panelName(params, outcome, quote)}`,
     code: params => `place_panel(${JSON.stringify(params.panel)}, left=${params.left}, top=${params.top}, width=${params.width}, height=${params.height})`,
   }),
   defineAction({
@@ -157,7 +149,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout'],
     reads: [],
     effect: 'layout',
-    describe: params => (params.shown ? 'Showed the sidebar' : 'Hid the sidebar'),
+    describe: params => `Sidebar: ${params.shown ? 'shown' : 'hidden'}`,
     code: params => `show_sidebar(${params.shown ? 'True' : 'False'})`,
   }),
   defineAction({
@@ -173,7 +165,7 @@ export const layoutActions = Object.freeze([
     reads: [],
     effect: 'layout',
     coalesce: () => 'sidebar',
-    describe: params => `Made the sidebar ${formatCountOf(Math.round(params.width), 'pixel')} wide`,
+    describe: params => `Sidebar: ${Math.round(params.width)} px`,
     code: params => `sidebar_width(${params.width})`,
   }),
   defineAction({
@@ -190,7 +182,7 @@ export const layoutActions = Object.freeze([
     touches: ['layout', 'settings'],
     reads: [],
     effect: 'layout',
-    describe: params => `Chose the ${params.theme} theme`,
+    describe: params => `Theme: ${params.theme}`,
     code: params => `set_theme(${JSON.stringify(params.theme)})`,
   }),
   defineAction({

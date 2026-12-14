@@ -95,6 +95,7 @@ import { onAbort, abortReason, cancelled, cancel, throwIfAborted, awaitWithSigna
 import { getReadActivityLog } from './read-activity-log.js';
 import { formatCountOf, countNoun } from '../utils/format-units.js';
 import { copyLargeArray, copyTypedArray } from '../utils/large-arrays.js';
+import { folderChangesOf } from '../utils/error-wire.js';
 import { isContinuousValues } from './continuous-values.js';
 import { varAxisRoute } from './anndata/var-axes.js';
 import { geneAxisOfSlot, geneSlotOfMatrix, isGeneColumnSlot, matrixRef, presentedRef } from './anndata/element-slots.js';
@@ -2781,9 +2782,11 @@ export class BaseAnnDataAdapter {
    * meanwhile fails it. Once written, what the file says about itself
    * (`uns['cellucid']`: the results it holds, what saves into it wrote) is
    * read again, as the reader holds it after the save: the page then follows
-   * the file (`computed-data.js` `fileChanged`). A cancel is the reader's to
-   * answer (`AnnDataReaderClient.writeInPlace`); once the save resolved,
-   * nothing it reads after is stopped by it.
+   * the file (`computed-data.js` `fileChanged`). A save undone is followed
+   * so too before it fails (its failure's `folderChanges`,
+   * `utils/error-wire.js`). A cancel is the reader's to answer
+   * (`AnnDataReaderClient.writeInPlace`); once the save resolved or was
+   * undone, nothing it reads after is stopped by it.
    *
    * @param {FileSystemDirectoryHandle} folder - The folder, granted read and write
    * @param {Object} save - `InPlaceSave`
@@ -2792,17 +2795,40 @@ export class BaseAnnDataAdapter {
    */
   async writeInPlace(folder, save, { signal = null, owner = null, without = null } = {}) {
     const generation = this._captureLifecycleGeneration();
-    const result = await this._loader.writeInPlace(folder, save, { signal, owner, without });
+    let result;
+    try {
+      result = await this._loader.writeInPlace(folder, save, { signal, owner, without });
+    } catch (error) {
+      // Undone, the save changed the folder all the same (what it removed is gone): followed, then failed.
+      if (folderChangesOf(error) !== null) {
+        this._assertLifecycleGeneration(generation);
+        await this._followFolder(generation);
+      }
+      throw error;
+    }
     this._assertLifecycleGeneration(generation);
+    await this._followFolder(generation);
+    return result;
+  }
+
+  /**
+   * What the file says about itself, read again after a save into its folder
+   * or its undoing (`writeInPlace`), as the reader holds the folder now: its
+   * `uns['cellucid']` and the columns its saves wrote. Read whatever the
+   * save's signal says now: the folder holds what the save left, and the
+   * adapter follows it.
+   *
+   * @param {number} generation - The lifecycle generation the save began in
+   * @private
+   */
+  async _followFolder(generation) {
     const metadata = await this._loader.getDatasetMetadata();
     this._assertLifecycleGeneration(generation);
     this._fileMetadata = requireCellucidFileMetadata(metadata?.cellucid ?? null, this.constructor.sourceType ?? 'anndata');
     // The columns this save wrote are the person's: a launch that names the file's columns shows them beside.
-    // Read whatever the save's signal says now: the folder holds the save, and the adapter follows it.
     const written = await this._readWrittenObsKeys(null);
     this._assertLifecycleGeneration(generation);
     this._writtenObsKeys = written;
-    return result;
   }
 
   /**
@@ -3675,9 +3701,9 @@ export class BaseAnnDataAdapter {
 
   /**
    * Claim the waits on the person this dataset's reads meet while `claim`
-   * answers its wait for one (`AnnDataReaderClient.claimWaitsOnPerson`): an
-   * action reading the dataset claims them for as long as it reads. Returns
-   * the remover.
+   * answers its wait for one (`AnnDataReaderClient.claimWaitsOnPerson`):
+   * work reading the dataset outside a dispatch's own code (a computation's
+   * long work) claims them for as long as it reads. Returns the remover.
    *
    * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
    * @returns {() => void}
@@ -3840,6 +3866,11 @@ export class BaseAnnDataAdapter {
   /** What a computation's reads of the file's elements fetch from its store, in bytes. */
   storedReadBytes(refs, options) {
     return this._loader.storedReadBytes(refs, options);
+  }
+
+  /** Entries a computation's graph read keeps asked for ahead, as the reader judges its link now. */
+  graphReadAhead(options) {
+    return this._loader.graphReadAhead(options);
   }
 
   /** What a neighbor graph among a scope's cells takes to hold. */

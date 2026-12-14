@@ -321,10 +321,8 @@ test('embedding-density on a page: Automatic reads the dataset\'s embedding, the
   Object.assign(field, { categories: [...GROUPS], codes: Int8Array.from({ length: n }, (_, cell) => cell % GROUPS.length), loaded: true });
   const outcome = await page.act('compute.embedding-density', { groupby: 'cell_type' });
   await page.compute.queue.whenIdle();
-  // One step, naming the embedding it read, its groups and its cells.
-  const labels = stepsOf(page.history).map(([label]) => label);
-  assert.equal(labels.length, 1);
-  assert.ok(['X_umap_2d', 'cell_type', String(n)].every(fact => labels[0].includes(fact)), labels[0]);
+  // One step, naming the embedding it read (its groups and cells are its parameters and outcome).
+  assert.deepEqual(stepsOf(page.history).map(([label]) => label), ['Density: X_umap_2d']);
   assert.deepEqual(outcome.arrays, [{ slot: 'obs', key: 'umap_2d_density_cell_type' }, { slot: 'uns', key: 'umap_2d_density_cell_type_params' }]);
   const values = (await readElement(page, outcome.result, 'obs', 'umap_2d_density_cell_type')).parts.values;
   // scanpy's record as the computed store keeps it (what a session and the writers write): components are integers,

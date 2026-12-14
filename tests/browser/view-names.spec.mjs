@@ -149,7 +149,7 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
 
   // A step on a named view says its name.
   expect(await dispatch(page, 'view.focus', { view: 'View 2' })).toEqual({ outcome: { view: 'View 2', label: 'Early' } });
-  expect(await lastLabel(page)).toBe('Selected View 2 "Early"');
+  expect(await lastLabel(page)).toBe('Selected View 2');
   await expect(page.locator('#view-representation-label')).toHaveText(/^View 2 "Early" shows$/);
 
   // The views read names them beside their numbers.
@@ -168,7 +168,7 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
   const sessionPath = testInfo.outputPath('named-views.cellucid-session');
   await (await downloadPromise).saveAs(sessionPath);
   expect(await dispatch(page, 'view.rename', { view: 'View 2', name: null })).toEqual({ outcome: { view: 'View 2', was: 'Early' } });
-  expect(await lastLabel(page)).toBe('Took the name off View 2 "Early"');
+  expect(await lastLabel(page)).toBe('Unnamed View 2');
   expect(await viewNames(page)).toEqual(['Base', null, 'Late']);
   const chooserPromise = page.waitForEvent('filechooser');
   await clickLoadSession(page);

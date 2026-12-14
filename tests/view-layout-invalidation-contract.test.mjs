@@ -602,3 +602,26 @@ test('a switch between two layouts of one dimension moves picking, the level of 
   const kept = harness.keepView();
   assert.equal(viewer.getViewLayoutKey(kept), 'X_b');
 });
+
+test('a view changes layout only with that layout\'s positions published first', async t => {
+  const { harness, viewer, reversed } = await viewerOnTwoLayouts(t);
+  const picked = pickedAlongTheMiddle(viewer);
+  // Positions published for the layout shown, then a layout named with none of its own.
+  assert.throws(
+    () => viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_b' }),
+    /shows layout "X_b" only with its positions/,
+  );
+  assert.equal(viewer.getViewLayoutKey('live'), 'X_a', 'the refused switch changes nothing');
+  assert.deepEqual(pickedAlongTheMiddle(viewer), picked);
+  // The layout shown named again needs no new positions.
+  viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_a' });
+  viewer.setViewPositions('live', reversed, 2);
+  viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_b' });
+  assert.equal(viewer.getViewLayoutKey('live'), 'X_b');
+  // Those positions are X_b's now: going back takes X_a's again.
+  assert.throws(() => viewer.setViewEmbedding('live', { dimension: 2, layoutKey: 'X_a' }), /only with its positions/);
+  // A kept view starts on its source's layout and positions, and is held to the same rule.
+  const kept = harness.keepView();
+  assert.throws(() => viewer.setViewEmbedding(kept, { dimension: 2, layoutKey: 'X_a' }), /only with its positions/);
+  assert.equal(viewer.getViewLayoutKey(kept), 'X_b');
+});

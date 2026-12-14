@@ -385,6 +385,18 @@ export function setWorkingSet(part, bytes, object = null) {
   stateChanged('working set');
 }
 
+/**
+ * What is drawn, by part, as a copy (`setWorkingSet`; a worker's part under
+ * its worker's name, `connectMemoryWorker`). It reads the working set alone,
+ * none of the holders `memoryReport` sums, so a measurement that reads it at
+ * every change of the model adds next to nothing to the frames it measures.
+ *
+ * @returns {Record<string, number>}
+ */
+export function workingSetParts() {
+  return Object.fromEntries(workingSet);
+}
+
 /** Whether `object` is drawn (`setWorkingSet`): counted there, not by a cache that keeps it too. */
 export function isDrawn(object) {
   for (const drawn of drawnObjects.values()) if (drawn === object) return true;
@@ -940,7 +952,7 @@ export function memoryReport() {
     scale: currentScale(),
     refusedBytes: handed === null ? refusedBytes : handed.refusedBytes,
     workingSetBytes: workingSetBytes(),
-    workingSet: Object.fromEntries(workingSet),
+    workingSet: workingSetParts(),
     openCells: openCellCount(),
     cacheRoomBytes: cacheRoomBytes(),
     heldBytes: heldTotal,

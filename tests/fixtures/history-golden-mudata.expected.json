@@ -1,6 +1,6 @@
 {
   "about": "What reading and applying history-golden-mudata.cellucid-session must give (scripts/generate-history-golden.mjs).",
-  "sha256": "a152f4e62e79cb1185da92005e45faabda64c328e55f8a88a2ca18ddbdea499c",
+  "sha256": "8759f1671f375b0f290752cf10a7b7ea73012a5eac43d9001ede2c55e6d9f9d6",
   "dataset": {
     "id": "history_golden_mudata",
     "name": "History golden MuData",
@@ -52221,7 +52221,7 @@
     "created_at": "2026-11-04T12:00:00.000Z",
     "app": {
       "version": "0.9.6",
-      "catalog": "1f347824106738785c5b2aca479e8412c007fb2becfa2b694e2f1ad4b9603bcc"
+      "catalog": "3a550c4c22c822712e142c5ff1d64e103bb08355e4976c7c0c668921f97ae6b9"
     },
     "scope": {
       "trackers": [
@@ -52308,6 +52308,7 @@
           "type",
           "v",
           "label",
+          "sentence",
           "code",
           "origin",
           "agent",
@@ -52331,6 +52332,7 @@
             null,
             "Opened",
             null,
+            null,
             "user",
             null,
             null,
@@ -52350,6 +52352,7 @@
             "action",
             "compute.qc-metrics",
             1,
+            "Computed QC metrics",
             "Computed QC metrics: 600 cells, median 82 counts",
             "compute_qc_metrics()",
             "user",
@@ -52371,6 +52374,7 @@
             "action",
             "compute.pca",
             1,
+            "PCA: 5 components",
             "Computed PCA of values normalized to 10,000 · log1p: 5 components of 40 genes, 26.7% of the variance",
             "compute_pca(n_comps=5, use_mask=False)",
             "user",
@@ -52392,6 +52396,7 @@
             "action",
             "mapping.set",
             2,
+            "Mapped modality",
             "Changed the data mapping: modality",
             "set_data_mapping(modality=\"adt\")",
             "user",
@@ -52413,6 +52418,7 @@
             "action",
             "compute.highly-variable-genes",
             1,
+            "Genes by seurat",
             "Selected 5 genes by seurat dispersion of values normalized to 10,000 · log1p",
             "compute_highly_variable_genes(flavor=\"seurat\", n_top_genes=5)",
             "user",
@@ -52434,6 +52440,7 @@
             "action",
             "compute.neighbors",
             1,
+            "Neighbors: 15",
             "Computed neighbors of rna:X_pca (15 neighbors): 600 cells, recall 1",
             "compute_neighbors(use_rep=\"rna:X_pca\")",
             "user",
@@ -52455,6 +52462,7 @@
             "action",
             "compute.paga",
             1,
+            "PAGA: cell_type",
             "Computed PAGA by cell_type: 3 groups, 3 edges",
             "compute_paga(groups=\"rna:cell_type\")",
             "user",
@@ -52482,7 +52490,7 @@
             "mapping"
           ],
           "reasons": [
-            "Data mapping changed at step 3 (\"Changed the data mapping: modality\")."
+            "Data mapping changed at step 3 (\"Mapped modality\")."
           ]
         },
         {
@@ -52492,7 +52500,7 @@
             "mapping"
           ],
           "reasons": [
-            "Data mapping changed at step 3 (\"Changed the data mapping: modality\")."
+            "Data mapping changed at step 3 (\"Mapped modality\")."
           ]
         }
       ],

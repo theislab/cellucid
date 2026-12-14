@@ -143,89 +143,6 @@ async function keepItems(page) {
   });
 }
 
-test('the Stored row sums up what is kept, and its dialog lists it by dataset and removes what is chosen', async ({ page }) => {
-  const errors = collectBrowserErrors(page);
-  await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
-  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  test.skip(!(await pageWritesStorage(page)), 'this window gives a page no storage it can write');
-  // Nothing kept yet: the row is hidden, or names only the speed opening the sample measured of its host.
-  const measured = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('cellucid:host-link:v1') ?? '{}')).length);
-  if (measured === 0) await expect(page.locator('#kept-stores-line')).toBeHidden();
-  else await expect(page.locator('#kept-stores-text')).toHaveText(`${measured} connection speed${measured === 1 ? '' : 's'}`);
-  await rememberHosts(page);
-  // Written by hand below, without their keepers' locks: once the page's own idle collection has run.
-  await keptCollected(page);
-  await keepItems(page);
-  await expect(page.locator('#kept-stores-line')).toBeVisible();
-  // One line beside Manage… naming the datasets; every kind in its title.
-  await expect(page.locator('#kept-stores-text')).toHaveText('2 datasets · 11 MB kept');
-  await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', '2 datasets · 11 MB · 2 connection speeds');
-  expect(await page.locator('#kept-stores-text').evaluate(text => text.getClientRects().length)).toBe(1);
-
-  const manage = page.locator('#kept-stores-manage-btn');
-  await manage.click();
-  const dialog = page.locator('#kept-stores-dialog');
-  await expect(dialog).toBeVisible();
-  const sections = dialog.locator('.kept-dataset:not(.kept-hosts):not(.kept-library):not(.kept-pace)');
-  await expect(sections).toHaveCount(2);
-  await expect(dialog).not.toContainText('kept-by-other-code.rds');
-  await expect(dialog.locator('.kept-library .kept-dataset-facts')).toHaveText('1 dataset opened in this browser');
-  const atlas = sections.filter({ hasText: 'atlas.h5ad' });
-  await expect(atlas.locator('.kept-dataset-facts')).toHaveText('example.org · 8.0 MB');
-  await expect(atlas.locator('.select-item-name')).toHaveText(['Downloaded parts', 'Gene index (X, every cell)', 'Whole download']);
-  await expect(atlas.locator('[data-item-id^="parts:"]')).toContainText('saves 2.0 MB next open');
-  const indexRow = atlas.locator('[data-item-id^="gene-index:"]');
-  await expect(indexRow.locator('input')).toBeDisabled();
-  await expect(indexRow).toContainText('in use by this tab');
-  await expect(sections.filter({ hasText: 'pbmc3k.rds' }).locator('.kept-dataset-facts')).toHaveText('this computer · 3.0 MB');
-
-  // The hosts whose connection speed is remembered: one row, its own Remove.
-  const hosts = dialog.locator('.kept-hosts');
-  await expect(hosts.locator('.kept-dataset-name')).toHaveText('Connection speeds remembered (2 hosts)');
-  await expect(hosts.locator('.kept-dataset-facts')).toHaveText('datasets.example.org, 127.0.0.1:8765');
-  await expect(hosts.locator('.kept-dataset-facts')).toHaveAttribute('title', 'datasets.example.org: 244 ms round trip, 1.5 MB/s\n127.0.0.1:8765: 2 ms round trip, 100 MB/s');
-  await hosts.getByRole('button', { name: 'Forget the connection speeds of 2 hosts' }).click();
-  await expect(page.locator('#kept-stores-status')).toHaveText('Forgot the connection speeds of 2 hosts.');
-  await expect(hosts).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('cellucid:host-link:v1'))).toBeNull();
-
-  // Where it's kept: this site's private storage, the browser's figures.
-  const where = page.locator('#kept-stores-where');
-  const host = await page.evaluate(() => location.host);
-  await expect(where.locator('dt:text-is("Place") + dd')).toHaveText(`this browser's private storage for ${host}`);
-  await expect(where.locator('dt:text-is("Removed by") + dd')).toHaveText("this dialog, or the browser's Clear site data");
-
-  // Ticked rows go; the row in use stays.
-  await expect(page.locator('#kept-stores-remove-selected')).toBeDisabled();
-  await atlas.locator('[data-item-id]').filter({ hasText: 'Whole download' }).locator('input').check();
-  await page.locator('#kept-stores-remove-selected').click();
-  await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item.');
-  await expect(atlas.locator('[data-item-id]')).toHaveCount(2);
-  await expect(page.locator('#kept-stores-text')).toHaveText('2 datasets · 6.0 MB kept');
-  // One dataset's whole.
-  await sections.filter({ hasText: 'pbmc3k.rds' }).getByRole('button', { name: 'Remove what is kept of pbmc3k.rds' }).click();
-  await expect(sections).toHaveCount(1);
-  // Remove all: everything no tab uses, and the connection speeds remembered since.
-  await rememberHosts(page);
-  await page.keyboard.press('Escape');
-  await manage.click();
-  await expect(hosts).toHaveCount(1);
-  await page.locator('#kept-stores-remove-all').click();
-  await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item. Forgot 1 dataset of My datasets. Forgot the connection speeds of 2 hosts. 1 item in use by an open tab stays until that tab closes.');
-  await expect(dialog.locator('.kept-library')).toHaveCount(0);
-  await expect(hosts).toHaveCount(0);
-  await expect(atlas.locator('[data-item-id]')).toHaveCount(1);
-  expect(await page.evaluate(() => localStorage.getItem('cellucid:host-link:v1'))).toBeNull();
-  await expect(page.locator('#kept-stores-dialog .kept-dataset').getByRole('button', { name: /^Remove what is kept of/ })).toBeDisabled();
-  // Focus stays in the dialog; Escape closes it and gives it back to Manage….
-  expect(await page.evaluate(() => document.getElementById('kept-stores-dialog').contains(document.activeElement))).toBe(true);
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(manage).toBeFocused();
-  expect(errors).toEqual([]);
-});
-
 test('a host whose requests a visit starts spaced apart is a row of its own: the host, the spacing and when it was kept on one line, with its own Forget, which an agent has too', async ({ page }, testInfo) => {
   const errors = collectBrowserErrors(page);
   // What an earlier visit kept: a spacing for two hosts, a connection speed for another.
@@ -302,12 +219,125 @@ test.describe('in a window whose storage lasts', () => {
   // WebKit's ephemeral test contexts give a page no private storage (`helpers/test.mjs` `persistentStorage`).
   test.use({ persistentStorage: true });
 
+  test('the Stored row sums up what is kept, and its dialog lists it by dataset and removes what is chosen', async ({ page }) => {
+    const errors = collectBrowserErrors(page);
+    await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    expect(await pageWritesStorage(page), 'a window whose storage lasts gives the page storage it can write').toBe(true);
+    // Nothing kept yet: the row is hidden, or names only the speed opening the sample measured of its host.
+    const measured = await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem('cellucid:host-link:v1') ?? '{}')).length);
+    if (measured === 0) await expect(page.locator('#kept-stores-line')).toBeHidden();
+    else await expect(page.locator('#kept-stores-text')).toHaveText(`${measured} connection speed${measured === 1 ? '' : 's'}`);
+    await rememberHosts(page);
+    // Written by hand below, without their keepers' locks: once the page's own idle collection has run.
+    await keptCollected(page);
+    await keepItems(page);
+    await expect(page.locator('#kept-stores-line')).toBeVisible();
+    // One line beside Manage… naming the datasets; every kind in its title.
+    await expect(page.locator('#kept-stores-text')).toHaveText('2 datasets · 11 MB kept');
+    await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', '2 datasets · 11 MB · 2 connection speeds');
+    expect(await page.locator('#kept-stores-text').evaluate(text => text.getClientRects().length)).toBe(1);
+
+    const manage = page.locator('#kept-stores-manage-btn');
+    await manage.click();
+    const dialog = page.locator('#kept-stores-dialog');
+    await expect(dialog).toBeVisible();
+    const sections = dialog.locator('.kept-dataset:not(.kept-hosts):not(.kept-library):not(.kept-pace)');
+    await expect(sections).toHaveCount(2);
+    await expect(dialog).not.toContainText('kept-by-other-code.rds');
+    await expect(dialog.locator('.kept-library .kept-dataset-facts')).toHaveText('1 dataset opened in this browser');
+    const atlas = sections.filter({ hasText: 'atlas.h5ad' });
+    await expect(atlas.locator('.kept-dataset-facts')).toHaveText('example.org · 8.0 MB');
+    await expect(atlas.locator('.select-item-name')).toHaveText(['Downloaded parts', 'Gene index (X, every cell)', 'Whole download']);
+    await expect(atlas.locator('[data-item-id^="parts:"]')).toContainText('saves 2.0 MB next open');
+    const indexRow = atlas.locator('[data-item-id^="gene-index:"]');
+    await expect(indexRow.locator('input')).toBeDisabled();
+    await expect(indexRow).toContainText('in use by this tab');
+    await expect(sections.filter({ hasText: 'pbmc3k.rds' }).locator('.kept-dataset-facts')).toHaveText('this computer · 3.0 MB');
+
+    // The hosts whose connection speed is remembered: one row, its own Remove.
+    const hosts = dialog.locator('.kept-hosts');
+    await expect(hosts.locator('.kept-dataset-name')).toHaveText('Connection speeds remembered (2 hosts)');
+    await expect(hosts.locator('.kept-dataset-facts')).toHaveText('datasets.example.org, 127.0.0.1:8765');
+    await expect(hosts.locator('.kept-dataset-facts')).toHaveAttribute('title', 'datasets.example.org: 244 ms round trip, 1.5 MB/s\n127.0.0.1:8765: 2 ms round trip, 100 MB/s');
+    await hosts.getByRole('button', { name: 'Forget the connection speeds of 2 hosts' }).click();
+    await expect(page.locator('#kept-stores-status')).toHaveText('Forgot the connection speeds of 2 hosts.');
+    await expect(hosts).toHaveCount(0);
+    expect(await page.evaluate(() => localStorage.getItem('cellucid:host-link:v1'))).toBeNull();
+
+    // Where it's kept: this site's private storage, the browser's figures.
+    const where = page.locator('#kept-stores-where');
+    const host = await page.evaluate(() => location.host);
+    await expect(where.locator('dt:text-is("Place") + dd')).toHaveText(`this browser's private storage for ${host}`);
+    await expect(where.locator('dt:text-is("Removed by") + dd')).toHaveText("this dialog, or the browser's Clear site data");
+
+    // Ticked rows go; the row in use stays.
+    await expect(page.locator('#kept-stores-remove-selected')).toBeDisabled();
+    await atlas.locator('[data-item-id]').filter({ hasText: 'Whole download' }).locator('input').check();
+    await page.locator('#kept-stores-remove-selected').click();
+    await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item.');
+    await expect(atlas.locator('[data-item-id]')).toHaveCount(2);
+    await expect(page.locator('#kept-stores-text')).toHaveText('2 datasets · 6.0 MB kept');
+    // One dataset's whole.
+    await sections.filter({ hasText: 'pbmc3k.rds' }).getByRole('button', { name: 'Remove what is kept of pbmc3k.rds' }).click();
+    await expect(sections).toHaveCount(1);
+    // Remove all: everything no tab uses, and the connection speeds remembered since.
+    await rememberHosts(page);
+    await page.keyboard.press('Escape');
+    await manage.click();
+    await expect(hosts).toHaveCount(1);
+    await page.locator('#kept-stores-remove-all').click();
+    await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item. Forgot 1 dataset of My datasets. Forgot the connection speeds of 2 hosts. 1 item in use by an open tab stays until that tab closes.');
+    await expect(dialog.locator('.kept-library')).toHaveCount(0);
+    await expect(hosts).toHaveCount(0);
+    await expect(atlas.locator('[data-item-id]')).toHaveCount(1);
+    expect(await page.evaluate(() => localStorage.getItem('cellucid:host-link:v1'))).toBeNull();
+    await expect(page.locator('#kept-stores-dialog .kept-dataset').getByRole('button', { name: /^Remove what is kept of/ })).toBeDisabled();
+    // Focus stays in the dialog; Escape closes it and gives it back to Manage….
+    expect(await page.evaluate(() => document.getElementById('kept-stores-dialog').contains(document.activeElement))).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(manage).toBeFocused();
+    expect(errors).toEqual([]);
+  });
+
+  test('a saved state is listed under its dataset\'s name, and removed when chosen', async ({ page }) => {
+    const errors = collectBrowserErrors(page);
+    await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    // A window that keeps nothing says so on the row instead (the request-spacing test above holds it).
+    expect(await pageWritesStorage(page), 'a window whose storage lasts gives the page storage it can write').toBe(true);
+    // The dataset's history has begun once it opened; a named save of it is kept at once.
+    await waitForHistory(page);
+    await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Probe'));
+    // Heard by the row.
+    await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', /1 saved state/);
+    await page.locator('#kept-stores-manage-btn').click();
+    const saved = page.locator('#kept-stores-dialog .kept-saved-states');
+    await expect(saved.locator('.kept-dataset-name')).toHaveText('Saved states');
+    const row = saved.locator('[data-item-id^="saved:"]');
+    await expect(row.locator('.select-item-name')).toHaveText('Current UI fixture');
+    // What it is in the words of every list of saved states (`savedStateWords`), and when, as every
+    // list of the app says it (`formatAgo`): saved a moment ago.
+    await expect(row.locator('.select-item-meta')).toHaveText('"Probe" · 0 steps · saved just now');
+    await expect(page.locator('#kept-stores-where dt:text-is("Holds") + dd')).toHaveText('files, saved states, My datasets, connection speeds');
+    await row.locator('input').check();
+    await page.locator('#kept-stores-remove-selected').click();
+    await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item.');
+    await expect(saved).toHaveCount(0);
+    expect(await page.evaluate(async () => (await import('/assets/js/app/history/autosave.js')).listSavedStates().then(list => list.length))).toBe(0);
+    await expect(page.locator('#kept-stores-text')).not.toHaveAttribute('title', /saved state/);
+    expect(errors).toEqual([]);
+  });
+
   test('what other code kept is removed when the page idles after the app starts, of every kind; what this code kept stays', async ({ page }) => {
     const errors = collectBrowserErrors(page);
     await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
     await dismissWelcome(page);
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-    test.skip(!(await pageWritesStorage(page)), 'this window gives a page no storage it can write');
+    expect(await pageWritesStorage(page), 'a window whose storage lasts gives the page storage it can write').toBe(true);
     // One kept directory of every kind as other code left it, and one of this code's: written once this
     // page's own idle collection has run, so that it is the next visit's that meets them.
     await keptCollected(page);
@@ -411,7 +441,7 @@ test.describe('computed results, in a window whose storage lasts', () => {
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await keptCollected(page);
     const kept = await keepComputedResults(page);
-    test.skip(kept === null, 'this window gives a worker no storage that lasts');
+    expect(kept, 'a window whose storage lasts gives a worker storage that lasts').not.toBeNull();
     expect(await computedFiles(page)).toEqual([`${'a'.repeat(32)}.bin`]);
 
     await page.locator('#kept-stores-manage-btn').click();
@@ -448,34 +478,4 @@ test.describe('computed results, in a window whose storage lasts', () => {
     expect(await computedFiles(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
-});
-
-test('a saved state is listed under its dataset\'s name, and removed when chosen', async ({ page }) => {
-  const errors = collectBrowserErrors(page);
-  await page.goto(START_URL, { waitUntil: 'domcontentloaded' });
-  await dismissWelcome(page);
-  await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  // A window that keeps nothing says so on the row instead (covered by the last test).
-  test.skip(!(await pageWritesStorage(page)), 'this window gives a page no storage that lasts');
-  // The dataset's history has begun once it opened; a named save of it is kept at once.
-  await waitForHistory(page);
-  await page.evaluate(() => window._cellucidHistories.savedStates.saveAs('Probe'));
-  // Heard by the row.
-  await expect(page.locator('#kept-stores-text')).toHaveAttribute('title', /1 saved state/);
-  await page.locator('#kept-stores-manage-btn').click();
-  const saved = page.locator('#kept-stores-dialog .kept-saved-states');
-  await expect(saved.locator('.kept-dataset-name')).toHaveText('Saved states');
-  const row = saved.locator('[data-item-id^="saved:"]');
-  await expect(row.locator('.select-item-name')).toHaveText('Current UI fixture');
-  // What it is in the words of every list of saved states (`savedStateWords`), and when, as every
-  // list of the app says it (`formatAgo`): saved a moment ago.
-  await expect(row.locator('.select-item-meta')).toHaveText('"Probe" · 0 steps · saved just now');
-  await expect(page.locator('#kept-stores-where dt:text-is("Holds") + dd')).toHaveText('files, saved states, My datasets, connection speeds');
-  await row.locator('input').check();
-  await page.locator('#kept-stores-remove-selected').click();
-  await expect(page.locator('#kept-stores-status')).toHaveText('Removed 1 item.');
-  await expect(saved).toHaveCount(0);
-  expect(await page.evaluate(async () => (await import('/assets/js/app/history/autosave.js')).listSavedStates().then(list => list.length))).toBe(0);
-  await expect(page.locator('#kept-stores-text')).not.toHaveAttribute('title', /saved state/);
-  expect(errors).toEqual([]);
 });

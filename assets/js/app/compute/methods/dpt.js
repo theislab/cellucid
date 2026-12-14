@@ -57,11 +57,6 @@ export const DPT = defineMethod({
     { role: 'iroot', structure: 'uns.cell', final: true },
   ],
   name: { form: 'set', keys: { pseudotime: 'dpt_pseudotime', iroot: 'iroot' } },
-  version: 2,
-  upgrade: {
-    // Version 2 also names the root cell by its obs name; a cell version 1 named by its position is the same cell.
-    1: params => params,
-  },
   kernel: DPT_KERNEL,
   refusals: {
     'too-few-components': ({ components, asked }) => `The diffusion map holds ${formatCountOf(components, 'component')}, fewer than the ${asked} diffusion components asked for.`,
@@ -80,7 +75,8 @@ export const DPT = defineMethod({
     return [`${formatCountOf(summary.unreached, 'cell')} ${summary.unreached === 1 ? 'is' : 'are'} in no connected part of the graph with the root, and ${summary.unreached === 1 ? 'has' : 'have'} no pseudotime.`];
   },
   diagnostics: [{ id: 'by-group', title: 'Pseudotime by group', plot: 'boxplot', reads: { elements: ['pseudotime'], inputs: ['root'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Computed DPT',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const reached = typeof outcome?.reached === 'number' ? `: ${formatCountOf(outcome.reached, 'cell')} reached` : '';
     return `Computed DPT${rootWords(params.root, outcome, quote)}${cellsWords(params.cells, quote)}${reached}`;
   },

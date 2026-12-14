@@ -47,7 +47,8 @@ const XML_UNREPRESENTABLE =
  * @returns {string}
  */
 export function escapeXml(value) {
-  return escapeHtml(value).replace(XML_UNREPRESENTABLE, '\uFFFD');
+  // U+FFFD in the file written (an SVG), never drawn by the page: a code point, not interface text.
+  return escapeHtml(value).replace(XML_UNREPRESENTABLE, String.fromCodePoint(0xfffd));
 }
 
 /**

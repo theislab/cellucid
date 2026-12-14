@@ -13,7 +13,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
+import { createActionCatalog, defineAction, sentenceOf } from '../assets/js/app/actions/catalog.js';
 import { DOMAIN_IDS, domainName } from '../assets/js/app/actions/domains.js';
 import {
   createBranch, createBy, createGroup, createNote, createStep, createTracker, createTurn, squashedLabel, validateTracker,
@@ -50,7 +50,9 @@ const definitions = [
     type: 'filter.hide', title: 'Hide categories', summary: 'Hide categories of a field.', group: 'Filters',
     params: OBJECT({ field: FIELD, categories: { type: 'array', items: { type: 'string' }, minItems: 1 } }),
     touches: ['filters'], reads: [], effect: 'state',
-    describe: p => `Hid ${p.categories.join(' and ')} in ${p.field.key}`,
+    // Its label without the field (one line of a history row); its sentence, what the methods text says, with it.
+    describe: p => `Hid ${p.categories.join(' and ')}`,
+    sentence: p => `Hid ${p.categories.join(' and ')} in ${p.field.key}`,
     code: p => `hide_categories(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.categories)})`,
   }),
   defineAction({
@@ -98,7 +100,8 @@ function fixtureTracker() {
     const [before, after] = values(fields.touches);
     const step = createStep({
       kind: 'action', v: definition ? definition.version : null, code: definition ? definition.code(fields.params) : null,
-      label: definition ? definition.describe(fields.params) : fields.label, at: tick(), before, after, ...fields,
+      label: definition ? definition.describe(fields.params) : fields.label,
+      ...(definition ? { sentence: sentenceOf(definition, fields.params, null) } : {}), at: tick(), before, after, ...fields,
     });
     tracker.steps.find(s => s.id === fields.parent).children.push(step.id);
     tracker.steps.push(step);
@@ -347,7 +350,7 @@ test('report: abstract, notes, groups as headings, bookmarks, flags, picked pict
   ]);
   const [s3] = sections[1].entries.slice(1);
   assert.deepEqual(s3, {
-    id: 's3', number: 3, label: 'Hid NK and B in cell_type', kind: 'action', by: ['Claude'], at: s3.at,
+    id: 's3', number: 3, label: 'Hid NK and B', sentence: 'Hid NK and B in cell_type', kind: 'action', by: ['Claude'], at: s3.at,
     bookmarks: [{ name: 'Filtered', carried: false }],
     facts: [{ label: 'Action', value: 'Hide categories' }, { label: 'Field', value: 'cell_type' }, { label: 'Categories', value: 'NK, B' }],
     changed: ['Filters'], flag: null,
@@ -380,6 +383,8 @@ test('report: abstract, notes, groups as headings, bookmarks, flags, picked pict
   assert.match(html, /<h3>Figure 2<\/h3><p>The following 2 steps were applied/, 'the methods use the same headings');
   assert.doesNotMatch(html, /<p>Annotation of the fetal immune atlas[^<]*<\/p>[\s\S]*<h2>Methods<\/h2><p>Annotation/, 'the abstract is not repeated in the methods');
   assert.match(html, /<span class="step-bookmark">★ Filtered<\/span>/);
+  // A step whose sentence says more than its label says it under its label.
+  assert.match(html, /<span class="step-label">Hid NK and B<\/span>[\s\S]*?<p class="step-sentence">Hid NK and B in cell_type<\/p>/);
   assert.match(html, /<span class="step-bookmark" title="On a step merged into this one">★ Raw highlights \(merged\)<\/span>/);
   assert.match(html, /Three lassos, one highlight\. <span class="meta">· Person, on a merged step, /);
   assert.match(html, /NK and B are &lt;not&gt; of interest here\./);

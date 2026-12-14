@@ -239,10 +239,6 @@
 }
 
 
-.popup-menu .open-menu-item[role="menuitemcheckbox"][aria-checked="true"] .open-menu-item-label::before {
-  content: '✓ ';
-}
-
 .open-menu-item {
   display: flex;
   align-items: baseline;

@@ -57,7 +57,7 @@ conversion `app/analysis/shared/rank-genes-groups.js`), recorded in
 `reportDocument` + `reportEntries` + `reportPictureDefaults`, `formatWhen`,
 `originOf`, `originPhrase`, `squashPhrase`, `bookmarksOf`, `parameterFacts`, `branchPath`,
 `groupRuns`, `runHeadings`, `pathOf`; `chooseStep`, `planAnnDataCopy`,
-`unwritableName`, `highlightColumn`, `geneSetColumns`, `geneSetFrame`, `historyApplied` (`anndata-copy.js`: the
+`unwritableName`, `geneSetColumns`, `geneSetFrame`, `historyApplied` (`anndata-copy.js`: the
 dataset it plans against comes through a `CopyTarget`, the open cells as the
 cells the state is known on). Each export takes `{tracker, branch, to}`:
 a `Tracker` record, one of its branches (id or name; the main branch when
@@ -82,8 +82,9 @@ without being shown.
   group), `# --- QC ---` … `# --- end of QC ---` in the pseudocode.
 - No picture is read from a history (none is stored): the report shows only
   the pictures its caller passes, by step id.
-- A step is said from its recorded label, line and parameters (names, never
-  positions), so a shared history reads the same on any machine. Python
+- A step is said from its recorded sentence (`Step.sentence`: the methods text
+  and the report), label (the report's heading of it), line and parameters
+  (names, never positions), so a shared history reads the same on any machine. Python
   (`cellucid.history`) and R (`R/history.R`) write the same methods text and
   pseudocode, pinned by the golden history's `expected.methods` and
   `expected.pseudocode`.

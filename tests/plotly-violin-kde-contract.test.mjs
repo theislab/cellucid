@@ -1,69 +1,38 @@
 /**
- * The vendored Plotly bundle carries two local patches, both in the violin
- * kernel density estimate (`makeKDE`, module 60168 of plotly.js 2.27.0). The
- * second reads the density at the grid points from a table the trace carries
- * (`_precomputedKDE`, summed on the analysis workers by
- * assets/js/app/analysis/plots/plotly-violin-density.js with the same
- * arithmetic), only when its bandwidth and sample size are Plotly's own and
- * only for the grid points in order; the last test pins it. The first is the
- * kernel sum itself. Upstream evaluates the
- * Gaussian kernel once per sample value for every density point — about 300
- * million `Math.exp` calls for a one-million-cell violin, a 3.7 s main-thread
- * freeze. When runs of equal values make up at least half the sample, the
- * patch evaluates it once per run and skips values 39 or more bandwidths away,
- * whose kernel `exp(-0.5 x^2) / sqrt(2 pi)` is exactly 0, while still adding
- * every term in the original order; other samples keep the upstream loop.
+ * The violin kernel density estimate (`makeKDE`) as Cellucid's Plotly ships
+ * it (`scripts/plotly-patches/violin-kde.mjs`, which the build applies to the
+ * pristine upstream bundle). The patch reads the density at the grid points
+ * from a table the trace carries (`_precomputedKDE`, summed on the analysis
+ * workers by assets/js/app/analysis/plots/plotly-violin-density.js with the
+ * same arithmetic), only when its bandwidth and sample size are Plotly's own
+ * and only for the grid points in order; the last test holds it. Otherwise
+ * it sums the kernel. Upstream evaluates the Gaussian kernel once per sample
+ * value for every density point: hundreds of millions of `Math.exp` calls for
+ * a one-million-cell violin (developer doc 37 has the time). When runs of equal
+ * values make up at least half the sample, the patch evaluates it once per
+ * run and skips values 39 or more bandwidths away, whose kernel
+ * `exp(-0.5 x^2) / sqrt(2 pi)` is exactly 0, while still adding every term
+ * in the original order; other samples keep the upstream loop.
  *
- * The contract is bit-identity with upstream: every density value, compared
- * with `Object.is`, over the inputs Plotly hands it (sorted samples, which is
- * what violin `calc` and hover pass) and over inputs it never does (unsorted,
- * signed zeros, NaN, zero or infinite bandwidth), where the patch must fall
- * back to the plain ordered sum.
+ * The contract is bit-identity with upstream's `makeKDE`, the text the build
+ * replaces: every density value, compared with `Object.is`, over the inputs
+ * Plotly hands it (sorted samples, which is what violin `calc` and hover
+ * pass) and over inputs it never does (unsorted, signed zeros, NaN, zero or
+ * infinite bandwidth), where the patch must fall back to the plain ordered
+ * sum.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const BUNDLE = readFileSync(
-  new URL('../assets/external/plotly.min.js', import.meta.url),
-  'utf8'
-);
+import { KERNEL, PATCHED_MAKE_KDE, UPSTREAM_MAKE_KDE } from '../scripts/plotly-patches/violin-kde.mjs';
 
-/** plotly.js 2.27.0, src/traces/violin/helpers.js, as minified upstream. */
-const UPSTREAM_MAKE_KDE =
-  'e.makeKDE=function(t,e,r){var n=r.length,a=i,o=t.bandwidth,s=1/(n*o);'
-  + 'return function(t){for(var e=0,i=0;i<n;i++)e+=a((t-r[i])/o);return s*e}}';
-const UPSTREAM_KERNEL =
-  'i=function(t){return 1/Math.sqrt(2*Math.PI)*Math.exp(-.5*t*t)}';
-
-function vendoredMakeKdeSource() {
-  const start = BUNDLE.indexOf('e.makeKDE=function(t,e,r){');
-  assert.notEqual(start, -1, 'the bundle defines makeKDE');
-  assert.equal(
-    BUNDLE.indexOf('e.makeKDE=function(t,e,r){', start + 1),
-    -1,
-    'the bundle defines makeKDE exactly once'
-  );
-  // The original kernel sum is the makeKDE body's inner function `K`, which
-  // ends the definition with its returned evaluator.
-  const end = BUNDLE.indexOf('return s*e}}}', start);
-  assert.notEqual(end, -1, 'the makeKDE definition is complete');
-  // The kernel it closes over must still be upstream's.
-  const moduleStart = BUNDLE.lastIndexOf('60168:function', start);
-  assert.notEqual(moduleStart, -1, 'makeKDE lives in the violin helpers module');
-  assert.ok(
-    BUNDLE.slice(moduleStart, start).includes(UPSTREAM_KERNEL),
-    'the violin kernel is the upstream Gaussian'
-  );
-  return BUNDLE.slice(start, end + 'return s*e}}}'.length);
-}
-
+/** A `makeKDE` text compiled in its module's scope: the kernel it closes over, and the helpers object `e`. */
 function compile(source) {
-  return new Function(`var ${UPSTREAM_KERNEL};var e={};${source};return e.makeKDE;`)();
+  return new Function(`var ${KERNEL};var e={};${source};return e.makeKDE;`)();
 }
 
 const upstream = compile(UPSTREAM_MAKE_KDE);
-const vendored = compile(vendoredMakeKdeSource());
+const vendored = compile(PATCHED_MAKE_KDE);
 
 function lcg(seed) {
   let state = seed >>> 0;
@@ -212,8 +181,4 @@ test('precomputed grid densities are read back in order, and only when they matc
   ]) {
     assert.notEqual(mismatch(t[0]), -1);
   }
-});
-
-test('the patched bundle is still a valid script', () => {
-  assert.doesNotThrow(() => new Function(BUNDLE));
 });

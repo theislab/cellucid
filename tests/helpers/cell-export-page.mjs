@@ -32,7 +32,7 @@ import { createComputedData } from '../../assets/js/app/compute/computed-data.js
 import { forgetMeasured } from '../../assets/js/app/compute/price.js';
 import { highlightsH5ad } from '../../assets/js/app/exports/cell-exports.js';
 import { stageDatasetPositionPayload } from '../../assets/js/app/dataset-reload-outcome.js';
-import { highlightColumn } from '../../assets/js/app/history/exports/anndata-copy.js';
+import { highlightColumn } from '../../assets/js/app/history/model.js';
 import { CancellableJob } from '../../assets/js/app/jobs/cancellable-job.js';
 import { keepCarried } from '../../assets/js/app/session/session-serializer.js';
 import { DataState } from '../../assets/js/app/state/core/data-state.js';

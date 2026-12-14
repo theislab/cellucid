@@ -24,6 +24,7 @@ function shellDocument() {
   const listeners = [];
   const document = {
     getElementById: () => null,
+    createElement: () => new StandInElement(document),
     addEventListener: (...args) => listeners.push(args),
     removeEventListener() {},
     defaultView: {
@@ -66,6 +67,7 @@ class StandInElement {
   addEventListener(...args) { this.listeners.push(args); }
   removeEventListener() {}
   appendChild(child) { return child; }
+  replaceChildren() {}
 }
 
 function shellOf(document = shellDocument()) {

@@ -1046,8 +1046,8 @@ function* heldPlan(steps, plan, how, fits, allowed) {
 
 /**
  * The plan a price takes of steps whose lengths are the most they can be,
- * before a first part has made them: one no run of them takes longer, reads
- * more or holds more than, whatever the lengths turn out to be.
+ * before a first part has made them: one no run of them does more work,
+ * reads more or holds more than, whatever the lengths turn out to be.
  *
  * Planned at the lengths made, the run takes the most workers the room
  * then holds, and holds its streams where the room is left: with shorter
@@ -1170,7 +1170,7 @@ function* planFor(steps, { ownBytes = 0, bounded = false, whole = null, beside =
  * @property {number} mostBytes - The most it and what the reader holds beside it are together (the fills it hands a
  *   step); of a chain planned at the most its lengths can be (`bounded`), the most any run of it holds
  * @property {boolean} bounded - Whether it is planned at the most its lengths can be, before a first part made them
- *   (`ceilingPlan`): no run of it takes longer, reads more or holds more than its price says
+ *   (`ceilingPlan`): no run of it does more work, reads more or holds more than its price says
  * @property {number} workers
  * @property {'shared'|'handed'} transport
  * @property {32|64} memoryBits - The WebAssembly memory its kernels run in

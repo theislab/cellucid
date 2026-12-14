@@ -32,9 +32,10 @@
  *   `historySinceSentence`): the steps in effect as a turn ends are kept; the
  *   person's next message tells the model, in one sentence, which of them are
  *   no longer in effect (its own turn undone, a step removed) and which steps
- *   came in (the person's, another agent's, a notebook's), by their labels,
- *   so it never reports as standing what the person took back (after Undo
- *   turn, a model not told says "the Ductal cells are still hidden");
+ *   came in (the person's, another agent's, a notebook's), each by what it
+ *   did (its sentence, as the data guard lets it out), so it never reports
+ *   as standing what the person took back (after Undo turn, a model not
+ *   told says "the Ductal cells are still hidden");
  *   another history shown (a session file loaded beside, a saved state,
  *   another dataset) is said as which one, where from, and its latest
  *   steps. What an agent saw is kept with its conversation (chat) or
@@ -47,8 +48,9 @@ import { notices } from '../../utils/notices.js';
 import { originOf } from '../history/exports/step-text.js';
 import { turnFacts } from '../history/turns.js';
 import { pathTo } from '../history/tree.js';
+import { stepOfReader } from '../history/describe.js';
 import { quoteName } from '../actions/targets/names.js';
-import { getActions } from '../actions/index.js';
+import { getActionCatalog, getActions } from '../actions/index.js';
 import { countOutside, outsideText } from './presence/activity.js';
 import { countNoun, formatCountOf } from '../../utils/format-units.js';
 import { createListenerSet } from '../../utils/listener-set.js';
@@ -307,9 +309,9 @@ export async function undoAgentTurn(history, turn, { ask, run = task => task(), 
 /**
  * What a conversation knows of the history as its turn ends: the tracker
  * and branch shown, each step in effect (on the path to the step shown, the
- * opening left out) with its label and author, so a step removed later is
- * still named, and the tracker's next step number (the steps made since,
- * anywhere). Null without a tracker.
+ * opening left out) with what it did (`toldStep`) and its author, so a step
+ * removed later is still said, and the tracker's next step number (the
+ * steps made since, anywhere). Null without a tracker.
  *
  * A step someone else took while the turn ran (the person coloring
  * mid-turn: numbered from `from`, the tracker's next step number as the
@@ -330,11 +332,12 @@ export async function undoAgentTurn(history, turn, { ask, run = task => task(), 
  *   the tracker shown carries the record into the conversation it shows next)
  * @returns {{tracker: string, name: string, dataset: {id: string|null, name: string|null},
  *   branch: {id: string, name: string}|null, next: number,
- *   steps: Array<{id: string, label: string, by: object}>, during: string[]}|null}
+ *   steps: Array<{id: string, sentence: string, by: object}>, during: string[]}|null}
  */
 export function historySeen(tree, { from = null, ownTurns = new Set(), conversation = null } = {}) {
   if (!tree) return null;
-  const inEffect = pathTo(tree, tree.headId).filter(step => step.parent !== null).map(seenStep);
+  const catalog = getActionCatalog();
+  const inEffect = pathTo(tree, tree.headId).filter(step => step.parent !== null).map(step => toldStep(step, catalog));
   const tookDuring = step => from !== null && stepNumber(step.id) >= from && !(step.by.turn !== null && ownTurns.has(step.by.turn));
   const branch = tree.branches?.get?.(tree.activeBranch) ?? null;
   return {
@@ -367,7 +370,7 @@ export function isHistorySeen(value) {
     && dataset !== null && typeof dataset === 'object' && isTextOrNull(dataset.id) && isTextOrNull(dataset.name)
     && (branch === null || (typeof branch === 'object' && isText(branch.id) && isText(branch.name)))
     && Number.isInteger(next) && next >= 0
-    && Array.isArray(steps) && steps.every(step => step !== null && typeof step === 'object' && isText(step.id) && isText(step.label) && isBy(step.by))
+    && Array.isArray(steps) && steps.every(step => step !== null && typeof step === 'object' && isText(step.id) && isText(step.sentence) && isBy(step.by))
     && Array.isArray(during) && during.every(isText)
     && (conversation === undefined || (isText(conversation) && conversation.length > 0))
     && Object.keys(value).every(key => SEEN_KEYS.has(key));
@@ -378,8 +381,18 @@ function stepNumber(id) {
   return Number(String(id).slice(1));
 }
 
-function seenStep(step) {
-  return { id: step.id, label: step.label, by: { origin: step.by.origin, agent: step.by.agent ?? null, turn: step.by.turn ?? null } };
+/**
+ * A step as the history's notes tell it to an agent: its id, its author and
+ * what it did in full (`Step.sentence`; the label of a step that is no
+ * action, which says it whole), as an agent under names and summaries only
+ * is sent it (`history/describe.js` `stepOfReader`), whatever the dataset's
+ * switch is now: the record is kept and told at a later turn, when the switch
+ * may be on, and a step removed by then cannot be said again from its
+ * outcome. `history_step` gives a reader allowed it the whole step.
+ */
+function toldStep(step, catalog) {
+  const told = stepOfReader(step, catalog);
+  return { id: step.id, sentence: told.sentence ?? told.label, by: { origin: step.by.origin, agent: step.by.agent ?? null, turn: step.by.turn ?? null } };
 }
 
 /** Whether `stepId` is on the path to `tipId` (the branch shown's tip): an undo there is redone by redo. */
@@ -398,15 +411,15 @@ function authorOf(by, ownTurns) {
   return { key: `agent:${by.agent ?? ''}`, who: `${by.agent ?? 'Another agent'}'s`, name: by.agent ?? 'another agent' };
 }
 
-/** Labels quoted as data, one run of the same label said once with its count. */
-function labelList(steps) {
+/** Steps' sentences quoted as data, one run of the same sentence said once with its count. */
+function sentenceList(steps) {
   const runs = [];
   for (const step of steps) {
     const last = runs.at(-1);
-    if (last?.label === step.label) last.count += 1;
-    else runs.push({ label: step.label, count: 1 });
+    if (last?.sentence === step.sentence) last.count += 1;
+    else runs.push({ sentence: step.sentence, count: 1 });
   }
-  return runs.map(run => `${quoteName(run.label)}${run.count > 1 ? ` (${formatCountOf(run.count, 'time')})` : ''}`).join(', ');
+  return runs.map(run => `${quoteName(run.sentence)}${run.count > 1 ? ` (${formatCountOf(run.count, 'time')})` : ''}`).join(', ');
 }
 
 /** Steps grouped by author, in order of their first step. */
@@ -420,8 +433,8 @@ function byAuthor(steps, ownTurns) {
   return [...groups.values()];
 }
 
-/** How many labels of the steps in effect a switch names (the latest ones). */
-const SWITCH_LABELS = 5;
+/** How many of the steps in effect a switch says (the latest ones). */
+const SWITCH_STEPS = 5;
 
 /** A tracker and its dataset, as the model is told them. */
 function trackerWords(name, dataset, otherDataset) {
@@ -441,7 +454,7 @@ function startWords(tree) {
  * The history shown is another tracker than the one `seen` names (a session
  * file loaded beside, a saved state opened, another dataset or tracker
  * shown): which one, where it came from, and its steps in effect, compactly
- * (a count by author, the latest labels), so the model never takes the
+ * (a count by author, the latest steps), so the model never takes the
  * history before for this one (a "same questions please" would read as a
  * first look).
  */
@@ -455,9 +468,9 @@ function switchSentence(tree, seen, ownTurns, { conversation = null } = {}) {
     parts.push('no step is in effect there yet');
   } else {
     const groups = byAuthor(now.steps, ownTurns).map(group => `${group.name} ${group.steps.length}`);
-    const latest = now.steps.slice(-SWITCH_LABELS);
+    const latest = now.steps.slice(-SWITCH_STEPS);
     parts.push(`${formatCountOf(now.steps.length, 'step')} ${countNoun(now.steps.length, 'is', 'are')} in effect there (by ${groups.join(', ')}); `
-      + `the ${latest.length === now.steps.length ? countNoun(latest.length, 'step', 'steps') : `latest ${latest.length}`}: ${labelList(latest)}`);
+      + `the ${latest.length === now.steps.length ? countNoun(latest.length, 'step', 'steps') : `latest ${latest.length}`}: ${sentenceList(latest)}`);
   }
   if (conversation !== null && seen.conversation !== undefined && seen.conversation !== conversation) {
     parts.push(`this conversation is not the one of your last turn: that one stays with ${trackerWords(seen.name ?? '', seen.dataset?.name ?? null, now.dataset.name)}`);
@@ -468,7 +481,7 @@ function switchSentence(tree, seen, ownTurns, { conversation = null } = {}) {
 /**
  * What changed in the history since `seen` (`historySeen` as the agent's last
  * turn ended), as one sentence for the model, or null when nothing did. On
- * the same tracker: its steps undone, removed, taken by others (by label);
+ * the same tracker: its steps undone, removed, taken by others (each by what it did);
  * another tracker shown (a session loaded beside, a saved state, another
  * dataset): which, where from, and its steps in effect (`switchSentence`).
  * `ownTurns`: the turns of the agent's conversation (or connection);
@@ -490,9 +503,10 @@ export function historySinceSentence(tree, seen, ownTurns, options = {}) {
   const gone = seen.steps.filter(step => !nowIds.has(step.id));
   const came = now.filter(step => !seenIds.has(step.id));
   // Steps made since that are not in effect (taken on the branch the person then left).
+  const catalog = getActionCatalog();
   const offPath = [...tree.steps.values()]
     .filter(step => step.parent !== null && !nowIds.has(step.id) && stepNumber(step.id) >= seen.next)
-    .map(seenStep);
+    .map(step => toldStep(step, catalog));
   const switched = seen.branch !== null && nowSeen.branch !== null && seen.branch.id !== nowSeen.branch.id;
   if (gone.length === 0 && came.length === 0 && offPath.length === 0 && !switched) return null;
   const tip = tree.branches?.get?.(tree.activeBranch)?.tip ?? tree.headId;
@@ -507,7 +521,7 @@ export function historySinceSentence(tree, seen, ownTurns, options = {}) {
     const undone = live.filter(step => onPathTo(tree, step.id, tip));
     const elsewhere = live.filter(step => !onPathTo(tree, step.id, tip));
     const removed = group.steps.filter(step => !tree.steps.has(step.id));
-    if (undone.length > 0) parts.push(`${group.who} ${countNoun(undone.length, 'step')} ${labelList(undone)} ${countNoun(undone.length, 'was', 'were')} undone (kept for redo, no longer in effect)`);
+    if (undone.length > 0) parts.push(`${group.who} ${countNoun(undone.length, 'step')} ${sentenceList(undone)} ${countNoun(undone.length, 'was', 'were')} undone (kept for redo, no longer in effect)`);
     const onBranches = new Map();
     for (const step of elsewhere) {
       const name = branchName(step);
@@ -515,21 +529,21 @@ export function historySinceSentence(tree, seen, ownTurns, options = {}) {
       onBranches.get(name).push(step);
     }
     for (const [name, steps] of onBranches) {
-      parts.push(`${group.who} ${countNoun(steps.length, 'step')} ${labelList(steps)} ${countNoun(steps.length, 'stays', 'stay')} on ${name === null ? 'another branch' : `the branch ${quoteName(name)}`}, not in effect on the branch shown`);
+      parts.push(`${group.who} ${countNoun(steps.length, 'step')} ${sentenceList(steps)} ${countNoun(steps.length, 'stays', 'stay')} on ${name === null ? 'another branch' : `the branch ${quoteName(name)}`}, not in effect on the branch shown`);
     }
-    if (removed.length > 0) parts.push(`${group.who} ${countNoun(removed.length, 'step')} ${labelList(removed)} ${countNoun(removed.length, 'was', 'were')} removed (to Recently deleted, no longer in effect)`);
+    if (removed.length > 0) parts.push(`${group.who} ${countNoun(removed.length, 'step')} ${sentenceList(removed)} ${countNoun(removed.length, 'was', 'were')} removed (to Recently deleted, no longer in effect)`);
   }
   // Taken by others while the last turn ran (`historySeen` `during`), then the steps made since.
   const during = new Set(seen.during ?? []);
   for (const group of byAuthor(came.filter(step => during.has(step.id)), ownTurns)) {
-    parts.push(`${group.who} ${countNoun(group.steps.length, 'step')} ${labelList(group.steps)} ${countNoun(group.steps.length, 'was', 'were')} taken while your last turn ran and ${countNoun(group.steps.length, 'is', 'are')} in effect`);
+    parts.push(`${group.who} ${countNoun(group.steps.length, 'step')} ${sentenceList(group.steps)} ${countNoun(group.steps.length, 'was', 'were')} taken while your last turn ran and ${countNoun(group.steps.length, 'is', 'are')} in effect`);
   }
   for (const group of byAuthor(came.filter(step => !during.has(step.id)), ownTurns)) {
-    parts.push(`${group.who} ${countNoun(group.steps.length, 'step')} ${labelList(group.steps)} ${countNoun(group.steps.length, 'is', 'are')} now in effect`);
+    parts.push(`${group.who} ${countNoun(group.steps.length, 'step')} ${sentenceList(group.steps)} ${countNoun(group.steps.length, 'is', 'are')} now in effect`);
   }
   for (const group of byAuthor(offPath, ownTurns)) {
     const names = [...new Set(group.steps.map(branchName))];
-    parts.push(`${group.who} ${countNoun(group.steps.length, 'step')} ${labelList(group.steps)} ${countNoun(group.steps.length, 'was', 'were')} taken on ${names.length === 1 && names[0] !== null ? `the branch ${quoteName(names[0])}` : 'other branches'}, not the one shown`);
+    parts.push(`${group.who} ${countNoun(group.steps.length, 'step')} ${sentenceList(group.steps)} ${countNoun(group.steps.length, 'was', 'were')} taken on ${names.length === 1 && names[0] !== null ? `the branch ${quoteName(names[0])}` : 'other branches'}, not the one shown`);
   }
   return `Since your last turn the history changed: ${parts.join('; ')}. Rely on the state as it is now, not on what your earlier replies said.`;
 }

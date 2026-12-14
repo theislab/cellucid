@@ -157,22 +157,37 @@ function setOptions(select, children) {
   if (!same) select.replaceChildren(...children);
 }
 
-function labelBlock(entry, control) {
+function labelBlock(entry, control, labelId = createDomId(`option-${entry.key}`)) {
   // A label for a control that is not itself labelable (a segmented strip, a
-  // chip row, a picker): the label names the group by aria-labelledby.
+  // chip row, a picker): the label names the group by aria-labelledby. A
+  // control that names a part of itself by it passes the label's id.
   const block = document.createElement('div');
   block.className = 'control-block';
   const row = document.createElement('div');
   row.className = 'field-label-row';
   const label = document.createElement('span');
   label.className = 'field-label';
-  label.id = createDomId(`option-${entry.key}`);
+  label.id = labelId;
   label.textContent = entry.label;
   const info = createInfoTip({ tip: entry.tip, label: `About ${entry.label.toLowerCase()}` });
   row.append(label, info.button);
   block.append(row, info.popover, control);
   if (!control.hasAttribute('aria-label')) control.setAttribute('aria-labelledby', label.id);
   return block;
+}
+
+/**
+ * A field of `entry` around a select (`createField`), and the id of the label
+ * it shows: what a picker beside the select is named by.
+ *
+ * @param {{key: string, label: string, tip?: string}} entry
+ * @param {HTMLSelectElement} select
+ */
+function labelledSelectField(entry, select) {
+  const block = createField({ label: entry.label, control: select, tip: entry.tip, className: 'field-select' });
+  const label = /** @type {HTMLLabelElement} */ (block.querySelector('label'));
+  label.id = createDomId(`option-${entry.key}`);
+  return { block, labelId: label.id };
 }
 
 /**
@@ -620,8 +635,10 @@ export function renderOptionsForm({
         const CATEGORIES = 'categories';
         const which = createSelect({ name: key, options: [{ value: 'all', label: 'All open cells' }] });
         const fieldOf = value => (value !== null && typeof value === 'object' ? value.field : null);
+        const { block, labelId } = labelledSelectField(entry, which);
         const categories = createCategoriesPicker({
           label: entry.label,
+          labelId,
           fields: () => currentContext.cellsChoices().fields,
           categoriesOf: field => currentContext.categoriesOf(field),
           every: true,
@@ -671,7 +688,6 @@ export function renderOptionsForm({
           categories.root.hidden = false;
           categories.choose(currentContext.cellsChoices().fields[0]);
         }, { signal: abort.signal });
-        const block = createField({ label: entry.label, control: which, tip: entry.tip, className: 'field-select' });
         block.append(categories.root);
         refreshChoices();
         return { block, set: () => refreshChoices(), refreshChoices, focus: () => which.focus(), destroy: () => categories.destroy() };
@@ -689,8 +705,10 @@ export function renderOptionsForm({
         const which = createSelect({ name: key, options: [{ value: FOUND, label: entry.required === true ? CHOOSE_LABEL : describeValue(entry, null) }, { value: CATEGORIES, label: 'Categories of…' }] });
         which.options[0].disabled = entry.required === true;
         const fieldsOffered = () => currentContext.labelingChoices(entry, record).choices.map(choice => choice.value);
+        const { block, labelId } = labelledSelectField(entry, which);
         const categories = createCategoriesPicker({
           label: entry.label,
+          labelId,
           fields: fieldsOffered,
           categoriesOf: field => currentContext.labelingCategories(field),
           every: false,
@@ -733,7 +751,6 @@ export function renderOptionsForm({
           categories.root.hidden = false;
           categories.choose(field);
         }, { signal: abort.signal });
-        const block = createField({ label: entry.label, control: which, tip: entry.tip, className: 'field-select' });
         block.append(categories.root);
         refreshChoices();
         return { block, set: () => refreshChoices(), refreshChoices, focus: () => which.focus(), destroy: () => categories.destroy() };
@@ -792,8 +809,10 @@ export function renderOptionsForm({
       case 'groups': {
         const groupsFor = currentContext.groupsFor;
         if (typeof groupsFor !== 'function') throw new TypeError(`Option "${key}" needs context.groupsFor`);
+        const labelId = createDomId(`option-${entry.key}`);
         const picker = createGroupPicker({
           label: entry.label,
+          labelId,
           groups: groupsFor(entry, record),
           value: record[key],
           minCells: currentContext.minCellsFor?.(entry, record) ?? null,
@@ -805,7 +824,7 @@ export function renderOptionsForm({
           if (!sameOptionValue(next, record[key])) record = { ...record, [key]: next };
         };
         return {
-          block: labelBlock(entry, picker.root),
+          block: labelBlock(entry, picker.root, labelId),
           set: v => picker.setValue(v),
           refreshChoices,
           destroy: () => picker.destroy(),

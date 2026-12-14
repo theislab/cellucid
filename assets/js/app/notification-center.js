@@ -19,6 +19,7 @@ import { NotificationType, CategoryIcons } from './notification-center/constants
 import { downloadTrackingMethods } from './notification-center/download-tracking.js';
 import { benchmarkNotificationMethods } from './notification-center/benchmark-notifications.js';
 import { escapeHtml } from './utils/dom-utils.js';
+import { createShape, shapeMarkup } from './ui/components/shape.js';
 import { failureDetails, pointToDetails, sayFailure } from '../utils/errors.js';
 import { keepAboveModals } from './ui/components/app-dialog.js';
 import { isPlainRecord, requireKeys } from '../utils/exact-record.js';
@@ -134,7 +135,7 @@ function assertNotificationOptions(options, { partial = false } = {}) {
     requireCategoryName(options.category, 'Notification category');
     if (!Object.hasOwn(CategoryIcons, options.category)) {
       throw new TypeError(
-        `Unknown notification category "${options.category}". Register it before use.`
+        `Unknown notification category "${options.category}".`
       );
     }
   }
@@ -556,7 +557,7 @@ class NotificationCenter {
 
     // Build content
     let html = `
-      <div class="notification-icon">${icon}</div>
+      <div class="notification-icon">${shapeMarkup(icon)}</div>
       <div class="notification-content">
         ${safeTitle ? `<div class="notification-title">${safeTitle}</div>` : ''}
         ${safeMessage ? `<div class="notification-message">${safeMessage}</div>` : ''}
@@ -914,7 +915,7 @@ class NotificationCenter {
       if (iconElement === null) {
         throw new Error(`Notification "${id}" has no icon element.`);
       }
-      iconElement.textContent = CategoryIcons[options.category];
+      iconElement.replaceChildren(createShape(CategoryIcons[options.category]));
     }
 
     // Update message
@@ -1517,21 +1518,6 @@ class NotificationCenter {
     this.fail(id, errorMessage, options);
   }
 
-  // =========================================================================
-  // Extensibility
-  // =========================================================================
-
-  /**
-   * Register a new category for notifications
-   * Allows easy extension without modifying the core code
-   * @param {string} category - Category name
-   * @param {string} icon - Unicode icon character
-   */
-  registerCategory(category, icon) {
-    requireCategoryName(category, 'Notification category');
-    requireNonEmptyString(icon, 'Notification icon');
-    CategoryIcons[category] = icon;
-  }
 }
 
 applyMixin(NotificationCenter.prototype, downloadTrackingMethods);

@@ -15,7 +15,7 @@
  * @module app/actions/definitions/params
  */
 
-import { formatCountOf, formatPercent } from '../../../utils/format-units.js';
+import { countNoun, formatCompactCount, formatCountOf, formatPercent, formatSignificant } from '../../../utils/format-units.js';
 import { SUBSAMPLE_METHODS } from '../../../data/subsample.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 
@@ -305,8 +305,19 @@ export function namesCellsToOpen(params) {
   return params.count !== undefined || params.fraction !== undefined;
 }
 
-/** "10% of the cells", "56,195 cells": the size `CELLS_TO_OPEN` names, in a step's words. */
+/**
+ * The cells an opening reads, as a step's label names them: "10% of cells",
+ * "12.3K cells". How they are chosen (`method`, `seed`) is in the step's
+ * parameters, so the label stays one line of the history's narrowest row.
+ */
 export function cellsToOpenWords(params) {
+  return params.fraction === undefined
+    ? `${formatCompactCount(params.count)} ${countNoun(params.count, 'cell')}`
+    : `${formatPercent(params.fraction * 100, { figures: 6 })} of cells`;
+}
+
+/** "10% of the cells (blocks)", "56,195 cells": the cells an opening reads, as a step's sentence names them. */
+export function cellsToOpenInSentence(params) {
   const size = params.fraction === undefined
     ? formatCountOf(params.count, 'cell')
     : `${formatPercent(params.fraction * 100, { figures: 6 })} of the cells`;
@@ -334,13 +345,34 @@ export function fieldArgument(field) {
 }
 
 /**
- * "T cells", or "3 categories" past a few; `noun` counts them as something
- * else ("4 groups" for the groups a field is grouped into).
+ * Categories as a step's label names them: one by its name ("T cells"),
+ * more by their count ("3 categories"), so the label stays one line of the
+ * history's narrowest row; the step's parameters list them.
  */
-export function categoriesWords(labels, quote = PLAIN_QUOTE, noun = ['category', 'categories']) {
+export function categoriesWords(labels, quote = PLAIN_QUOTE) {
+  return labels.length === 1 ? quote.bare(labels[0]) : formatCountOf(labels.length, 'category', 'categories');
+}
+
+/**
+ * Categories as a step's sentence names them: "T cells", "T cells, B cells
+ * and NK", or past three counted ("4 categories"); `noun` counts them as
+ * something else ("4 groups" for the groups a field is grouped into).
+ */
+export function categoriesInSentence(labels, quote = PLAIN_QUOTE, noun = ['category', 'categories']) {
   if (labels.length === 1) return quote.bare(labels[0]);
   if (labels.length <= 3) return `${labels.slice(0, -1).map(quote.bare).join(', ')} and ${quote.bare(labels.at(-1))}`;
   return formatCountOf(labels.length, noun[0], noun[1]);
+}
+
+/**
+ * A range as a step's label names it, short enough for one line of the
+ * history's narrowest row: each bound to three significant figures, a
+ * thousand or more compacted ("0.253–3.51", "1.2K–25K"). The step's
+ * parameters hold the bounds exactly.
+ */
+export function rangeWords(min, max) {
+  const bound = value => (Math.abs(value) >= 1000 ? formatCompactCount(value) : formatSignificant(value, 3));
+  return `${bound(min)}–${bound(max)}`;
 }
 
 /** A coalescing key for steps on one field (a slider drag on its range). */

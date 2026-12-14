@@ -167,7 +167,8 @@ export const TSNE = defineMethod({
     return notes;
   },
   diagnostics: [{ id: 'by-iteration', title: 'KL divergence by iteration', plot: 'barplot', reads: { summary: ['kl_by_iteration', 'kl_iterations'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `t-SNE: perplexity ${formatSignificant(typeof params.perplexity_used === 'number' ? params.perplexity_used : params.perplexity)}`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';
     const perplexity = typeof params.perplexity_used === 'number' ? params.perplexity_used : params.perplexity;

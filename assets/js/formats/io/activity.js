@@ -34,6 +34,7 @@
 
 import { isCancellation } from '../../utils/abort.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { performanceNow } from './link.js';
 
 /**
  * @typedef {Object} ActivitySnapshot
@@ -55,7 +56,7 @@ import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
  * @property {number} cacheHits - Reads answered from the metadata cache
  * @property {number} chunks - Chunks decoded
  * @property {number} decodedBytes - Bytes those chunks decoded to
- * @property {number} startedAt - `performance.now()` when it started
+ * @property {number} startedAt - Its clock's time when it started (`performance.now()`)
  * @property {number} elapsedMs
  * @property {{done: number, total: number}|null} progress - Steps of a long operation
  * @property {{text: string, untilMs: number|null}|null} waiting - A wait a host named that the operation's
@@ -69,15 +70,19 @@ let nextActivityId = 1;
 
 export class ReadActivity {
   /**
-   * @param {{label: string, kind: string, owner?: string|null, keys?: string[]|null, background?: boolean, onUpdate?: (snapshot: ActivitySnapshot) => void}} options
+   * @param {{label: string, kind: string, owner?: string|null, keys?: string[]|null, background?: boolean, onUpdate?: (snapshot: ActivitySnapshot) => void, clock?: () => number}} options
    *   `owner`: the job the operation reads for. `keys`: the shared loads it
    *   reads for, which a job may join later. `background`: work nobody
    *   waits for yet (an index built ahead of need); its requests yield to
    *   every other read's. `onUpdate` is called after every change; throttle
-   *   it where it is costly.
+   *   it where it is costly. `clock`: what its times are read from, in
+   *   milliseconds (`performance.now`; a test gives a virtual one, so an
+   *   estimate never depends on how busy the machine is).
    */
-  constructor({ label, kind, owner = null, keys = null, background = false, onUpdate = null }) {
+  constructor({ label, kind, owner = null, keys = null, background = false, onUpdate = null, clock = performanceNow }) {
     if (typeof label !== 'string' || label.length === 0) throw new TypeError('An activity needs a label.');
+    if (typeof clock !== 'function') throw new TypeError('An activity\'s clock is a function of no arguments.');
+    this._clock = clock;
     this.id = nextActivityId++;
     this.label = label;
     this.kind = kind;
@@ -104,11 +109,11 @@ export class ReadActivity {
     this.decodedBytes = 0;
     /** Milliseconds the reading thread spent of its own on the operation's bytes (`spent`). */
     this.threadMs = 0;
-    this.startedAt = performance.now();
+    this.startedAt = clock();
     this.finishedAt = null;
     this.progressDone = null;
     this.progressTotal = null;
-    /** The wait a host named, while requests wait for it: `{text, until}` (`until` on `performance.now()`, or null). */
+    /** The wait a host named, while requests wait for it: `{text, until}` (`until` on its clock, or null). */
     this.waitingFor = null;
     this.detail = null;
     this._onUpdate = onUpdate;
@@ -151,7 +156,7 @@ export class ReadActivity {
   waiting(wait) {
     this.waitingFor = wait === null
       ? null
-      : { text: wait.text, until: Number.isFinite(wait.untilMs) ? performance.now() + wait.untilMs : null };
+      : { text: wait.text, until: Number.isFinite(wait.untilMs) ? this._clock() + wait.untilMs : null };
     this._changed();
   }
 
@@ -201,7 +206,7 @@ export class ReadActivity {
   /** The operation ended: done, failed (with the error) or cancelled. */
   finish(error = null) {
     if (this.status !== 'running') return;
-    this.finishedAt = performance.now();
+    this.finishedAt = this._clock();
     if (error === null) {
       this.status = 'done';
     } else if (isCancellation(error)) {
@@ -216,7 +221,7 @@ export class ReadActivity {
 
   /** @returns {ActivitySnapshot} */
   snapshot() {
-    const elapsedMs = (this.finishedAt ?? performance.now()) - this.startedAt;
+    const elapsedMs = (this.finishedAt ?? this._clock()) - this.startedAt;
     const total = Math.max(this.bytesPlanned, this.bytesExpected);
     const bytesTotal = total > 0 ? Math.max(total, this.bytesFetched) : null;
     // A rate needs some time and some bytes behind it to mean anything.
@@ -252,7 +257,7 @@ export class ReadActivity {
       progress: this.progressTotal === null ? null : { done: this.progressDone, total: this.progressTotal },
       waiting: this.status !== 'running' || this.waitingFor === null
         ? null
-        : { text: this.waitingFor.text, untilMs: this.waitingFor.until === null ? null : Math.max(0, this.waitingFor.until - performance.now()) },
+        : { text: this.waitingFor.text, untilMs: this.waitingFor.until === null ? null : Math.max(0, this.waitingFor.until - this._clock()) },
       detail: this.detail,
     };
   }

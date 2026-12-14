@@ -124,7 +124,8 @@ export const PALANTIR_DIFFMAP = defineMethod({
     return notes;
   },
   diagnostics: [],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `Palantir map: ${params.n_components}D`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const of = params.pca_key === null || params.pca_key === undefined ? '' : ` of ${quote.bare(params.pca_key)}`;
     const made = typeof outcome?.multiscale_components === 'number' ? `: ${formatCountOf(outcome.multiscale_components, 'multiscale component')}` : '';
     return `Computed Palantir diffusion maps${of} (${formatCountOf(params.n_components, 'component')}, ${formatCountOf(params.knn, 'neighbor')})${cellsWords(params.cells, quote)}${made}`;

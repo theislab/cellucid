@@ -28,10 +28,16 @@
  * makes it stale from the start, naming the step that changed it. A reading
  * keeps its values in the pool until it is released (`release`).
  *
+ * **A step's texts.** Its label is its action's `describe`, one line of a
+ * history row; its sentence is its action's `sentence` (`catalog.js`), with
+ * the views it changed and the action that required it, what the methods
+ * text and its details say. The views it changed are also its `views`,
+ * which its row shows beside the label (`stepTexts`).
+ *
  * **A chain** of required actions (`meta.chain`) records a step per action.
  * Consecutive steps of one chain, on one branch, by the person, are put in
  * one group named by the action that required them; a step of a chain says
- * what it was for in its label.
+ * what it was for in its sentence.
  *
  * **Paused** (`Tracker.paused`): changes apply and make no step;
  * the draft of what differs from the head is kept on the tracker (the
@@ -66,13 +72,13 @@
 
 import { DOMAIN_IDS, PER_VIEW_DOMAINS, REREADING_DOMAINS, domainName, withDerivedDomains } from '../actions/domains.js';
 import { ActionRefused } from '../actions/dispatcher.js';
-import { ParamsNotUpgradable, outsideActOf, upgradeParams } from '../actions/catalog.js';
+import { ParamsNotUpgradable, outsideActOf, sentenceOf, upgradeParams } from '../actions/catalog.js';
 import { abortReason, awaitWithSignal, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { claimWaitsOnPerson } from '../../utils/person-wait.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
   createBy, createGroup, createStep, HISTORY_ID_PATTERNS, HISTORY_SENTENCES, idNumber, idOf, nameKey, nameProblem, OUTSIDE_CHANGE_TYPE,
-  HistoryModelError, knownDomainsOnly, sameBy, squashedLabel, suffixedName, validateHistory, validateTracker,
+  HistoryModelError, NAMES_A_VIEW, knownDomainsOnly, sameBy, squashedLabel, stepSentence, suffixedName, validateHistory, validateTracker,
 } from './model.js';
 import {
   branchOf, commonAncestor, insertStep, isOnPath, liveTracker, newTracker, orderedDomains, redoTarget,
@@ -807,8 +813,9 @@ export function createHistory({
     const step = createStep({
       id, parent: tracker.headId, branch: where.branch, kind: fields.kind ?? 'action', type: fields.type ?? null,
       params: fields.params ?? null, v: fields.v ?? null, code: fields.code ?? null, label: domainLabel,
-      by: fields.by, at: fields.at, until: fields.until ?? fields.at, merged: fields.merged ?? 1, ms: fields.ms ?? null,
-      touches: fields.touches, before: fields.before, after: fields.after, reads: fields.reads ?? {},
+      sentence: fields.sentence ?? domainLabel, by: fields.by, at: fields.at, until: fields.until ?? fields.at,
+      merged: fields.merged ?? 1, ms: fields.ms ?? null, touches: fields.touches, views: fields.views ?? [],
+      before: fields.before, after: fields.after, reads: fields.reads ?? {},
       outcome: fields.outcome ?? null, coalesceKey: fields.coalesceKey ?? null, replayOf: fields.replayOf ?? null,
       squashed: fields.squashed ?? null, group: null,
     });
@@ -844,8 +851,8 @@ export function createHistory({
    * action that required them (`chain.of`). A group is consecutive steps of
    * one branch and holds whole turns (`model.js`), so a step the person's own
    * act came before, a step on another branch (the person moved meanwhile),
-   * and a step of an agent's turn or of a replay stand alone: each says what
-   * it was for in its label (`recordAction`).
+   * and a step of an agent's turn or of a replay stand alone; each says what
+   * it was for in its sentence (`stepTexts`).
    *
    * @param {object} tracker
    * @param {object} step - not yet in the tracker
@@ -871,10 +878,10 @@ export function createHistory({
     return { ...tail, group: step.group };
   }
 
-  /** `label` saying what a required action's step was for ("Built the graph, for Clusters"); any other step's as it is. */
-  function labelInChain(label, definition, meta) {
-    const of = meta.chain?.of ?? null;
-    return of === null || of === definition.type || !catalog.has(of) ? label : `${label}, for ${catalog.get(of).title}`;
+  /** The title of the action a required action's step was made for (`meta.chain`), or null for any other step. */
+  function chainPurpose(definition, meta) {
+    const of = meta?.chain?.of ?? null;
+    return of === null || of === definition.type || !catalog.has(of) ? null : catalog.get(of).title;
   }
 
   function squashedText(squashed, touches) {
@@ -922,43 +929,70 @@ export function createHistory({
   }
 
   /**
-   * A step's label naming the views it changed, when several views are open
-   * and it changed some of them, not all (with several views, "Colored
-   * by gene Sox9" in the history and the methods text must say which
-   * panel it changed). The views are found from what changed: each touched
-   * per-view domain (`PER_VIEW_DOMAINS`) compared view by view, and
-   * named as the Compare views list names them (`viewNameInValue`, with a
-   * view's label). A label that names a view already, a step that keeps or
-   * removes views (the count changes) and a domain of another shape are left
-   * as they are.
+   * The views a step changed, when several views are open and it changed
+   * some of them, not all (with several views, "Colored by gene Sox9" must
+   * say which panel it changed); none otherwise: each as the Compare views
+   * list numbers it (`numbered`, "View 2") and with its label (`named`,
+   * `View 2 "Early"`: `viewNameInValue`). The views are found from what
+   * changed: each touched per-view domain (`PER_VIEW_DOMAINS`) compared view
+   * by view. A step that keeps or removes views (the count changes) and a
+   * domain of another shape name none.
    *
-   * @param {string} label - `describe`'s
    * @param {string[]} touches
    * @param {Record<string, string>} before - hashes before the step
    * @param {Record<string, string>} after - hashes after it
+   * @returns {{numbered: string[], named: string[]}}
    */
-  function labelWithViews(label, touches, before, after) {
-    if (/\bView \d+\b|\blive view\b/.test(label)) return label;
+  function changedViews(touches, before, after) {
+    const none = { numbered: [], named: [] };
     // Shapes: which views differ is told from the values' structure, an array by its digest.
     const viewsHash = after.views ?? before.views;
     const views = viewsHash !== undefined && pool.has(viewsHash) ? pool.shape(viewsHash) : null;
     const count = Array.isArray(views?.views) ? views.views.length : 0;
-    if (count < 2) return label;
+    if (count < 2) return none;
     const changed = new Set();
     for (const id of touches) {
       if (!PER_VIEW_DOMAINS.includes(id)) continue;
       const a = before[id] !== undefined && pool.has(before[id]) ? pool.shape(before[id]) : null;
       const b = after[id] !== undefined && pool.has(after[id]) ? pool.shape(after[id]) : null;
-      if (!Array.isArray(a?.views) || !Array.isArray(b?.views) || a.views.length !== b.views.length || b.views.length !== count) return label;
+      if (!Array.isArray(a?.views) || !Array.isArray(b?.views) || a.views.length !== b.views.length || b.views.length !== count) return none;
       for (let i = 0; i < count; i++) if (!sameValue(a.views[i], b.views[i])) changed.add(i);
     }
     // The live view hidden has no row: a change only there names nothing a reader can find.
     const shownViews = views.liveHidden === true ? count - 1 : count;
-    if (changed.size === 0 || changed.size >= shownViews) return label;
+    if (changed.size === 0 || changed.size >= shownViews) return none;
     const labels = viewLabelsInValue(views);
-    const names = [...changed].sort((x, y) => x - y).map(index => viewNameInValue(index, views.liveHidden === true, labels));
-    const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-    return `${label} in ${listed}`;
+    const indices = [...changed].sort((x, y) => x - y);
+    return {
+      numbered: indices.map(index => viewNameInValue(index, views.liveHidden === true)),
+      named: indices.map(index => viewNameInValue(index, views.liveHidden === true, labels)),
+    };
+  }
+
+  /**
+   * A step's texts (`Step.label`, `Step.sentence`, `Step.views`): its
+   * action's label; its sentence followed by the views it changed, with
+   * their labels (`in View 2 "Early"`), and what it was for (", for Compute
+   * Leiden"); and the views it changed as the list numbers them, which its
+   * row shows beside its label. A text that names a view already keeps it as
+   * it is, and a label that does has no views beside it.
+   *
+   * @param {object} definition
+   * @param {object} params
+   * @param {unknown} outcome
+   * @param {object|null} meta - the dispatch's (`chain`)
+   * @param {string[]} touches
+   * @param {Record<string, string>} before
+   * @param {Record<string, string>} after
+   */
+  function stepTexts(definition, params, outcome, meta, touches, before, after) {
+    const label = definition.describe(params, outcome);
+    const views = changedViews(touches, before, after);
+    return {
+      label,
+      sentence: stepSentence(sentenceOf(definition, params, outcome), views.named, chainPurpose(definition, meta)),
+      views: NAMES_A_VIEW.test(label) ? [] : views.numbered,
+    };
   }
 
   async function recordAction(tracker, { definition, params, kept, meta, after, outcome, reads, startedAt, observed = false, unrecorded = /** @type {(why: 'paused'|'unchanged'|'off'|'retracted') => void} */ (() => {}) }) {
@@ -982,7 +1016,7 @@ export function createHistory({
         const at = now();
         head.params = kept;
         head.code = codeOf(definition, params);
-        head.label = labelWithViews(definition.describe(params, outcome), head.touches, head.before, head.after);
+        Object.assign(head, stepTexts(definition, params, outcome, meta, head.touches, head.before, head.after));
         head.outcome = summarizeOutcome(outcome) ?? head.outcome;
         head.until = at;
         head.merged += 1;
@@ -999,12 +1033,12 @@ export function createHistory({
     ])]);
     const values = { ...after, ...offNow };
     const at = now();
+    const before = Object.fromEntries(touches.map(id => [id, headValues[id]]));
+    const afterValues = Object.fromEntries(touches.map(id => [id, values[id]]));
     const fields = {
       kind: 'action', type: definition.type, params: kept, v: definition.version, code: codeOf(definition, params),
-      label: labelInChain(labelWithViews(definition.describe(params, outcome), touches, headValues, values), definition, meta),
-      by, at, until: at, ms: Math.max(0, at - startedAt), touches,
-      before: Object.fromEntries(touches.map(id => [id, headValues[id]])),
-      after: Object.fromEntries(touches.map(id => [id, values[id]])),
+      ...stepTexts(definition, params, outcome, meta, touches, headValues, values),
+      by, at, until: at, ms: Math.max(0, at - startedAt), touches, before, after: afterValues,
       reads, outcome: summarizeOutcome(outcome), coalesceKey: coalesceKeyOf(definition, params),
       replayOf: meta.replayOf ?? null,
     };
@@ -1049,6 +1083,8 @@ export function createHistory({
     head.params = fields.params;
     head.code = fields.code;
     head.label = fields.label;
+    head.sentence = fields.sentence;
+    head.views = fields.views;
     head.until = fields.until;
     head.merged += 1;
     head.ms = head.ms === null ? fields.ms : head.ms + fields.ms;
@@ -1109,7 +1145,7 @@ export function createHistory({
     step.before = Object.fromEntries(touches.map(id => [id, before[id]]));
     step.after = Object.fromEntries(touches.map(id => [id, after[id]]));
     step.reads = reads;
-    step.label = definition.describe(params, outcome);
+    Object.assign(step, stepTexts(definition, params, outcome, null, touches, before, after));
     step.params = kept;
     step.v = definition.version;
     step.code = codeOf(definition, params);
@@ -1650,7 +1686,8 @@ export function createHistory({
     const kept = appendRecord(tracker, {
       kind: step.kind === 'squashed' ? 'squashed' : 'action', type: step.kind === 'squashed' ? null : step.type,
       params: step.kind === 'squashed' ? null : await keptParams(step.params ?? {}), v: step.kind === 'squashed' ? null : (step.v ?? 1),
-      code: step.code ?? null, label: step.label, by: createBy({ origin: 'replay' }), at: now(), touches: [], before: {}, after: {},
+      code: step.code ?? null, label: step.label, sentence: step.sentence,
+      by: createBy({ origin: 'replay' }), at: now(), touches: [], before: {}, after: {},
       squashed: step.kind === 'squashed' ? { cause: step.squashed.cause, count: step.squashed.count, by: step.squashed.by.length ? step.squashed.by : [createBy({ origin: 'replay' })], carried: { notes: [], bookmarks: [] } } : null,
       // A squashed step names no action, so nothing it replays (the report names its source).
       replayOf: step.kind === 'squashed' ? null : replayOf,
@@ -1688,7 +1725,7 @@ export function createHistory({
     return { step: appendRecord(tracker, {
       kind: step.kind, type: outside ? OUTSIDE_CHANGE_TYPE : action ? step.type : null,
       params: outside ? { domains: touches } : action ? structuredClone(await keptParams(step.params ?? {})) : null,
-      ...(action ? { v: step.v ?? 1, code: step.code ?? null } : {}),
+      ...(action ? { v: step.v ?? 1, code: step.code ?? null, sentence: step.sentence, views: [...step.views] } : {}),
       by: outside ? { ...OUTSIDE_BY } : createBy({ origin: 'replay' }), at: now(), touches,
       before: Object.fromEntries(touches.map(id => [id, headValues[id]])), after,
       squashed: outside || action ? null : { ...structuredClone(step.squashed), carried: { notes: [], bookmarks: [] } },

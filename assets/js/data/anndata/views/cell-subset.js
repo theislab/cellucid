@@ -85,7 +85,7 @@
  */
 
 import { formatCountOf } from '../../../utils/format-units.js';
-import { isArrayNode, isGroup, normalizeSelection, numericDtype } from '../../../formats/store.js';
+import { isArrayNode, isGroup, normalizeSelection, numericDtype, readsAsTypedArray } from '../../../formats/store.js';
 import { AnnDataFormatError, attributeValue, elementBytes, encodingType } from '../elements.js';
 import { SLAB_BYTES } from '../values.js';
 import { valueArray, viewGroup } from './view-nodes.js';
@@ -1033,7 +1033,9 @@ export function gatheredArray(real, runs, { path = real.path, mergeGapBytes, chu
   const storedRowBytes = rowBytesOf(real, real.shape.slice(1).reduce((product, extent) => product * extent, 1));
   // A column of variable-length elements (strings) reads its kept rows
   // alone (`readRows`): what they need of its storage, those rows decoded.
-  const byRows = typeof real.readRows === 'function' && real.shape.length === 1;
+  // A column of numbers is read through whole decoded chunks (`waves`),
+  // kept for the next read of other rows of them.
+  const byRows = typeof real.readRows === 'function' && real.shape.length === 1 && !readsAsTypedArray(real.dtype);
   const plan = (pairs, gap, boxed = true, pieces = true) => {
     let width = 1;
     for (const [start, stop] of pairs.slice(1)) width *= stop - start;

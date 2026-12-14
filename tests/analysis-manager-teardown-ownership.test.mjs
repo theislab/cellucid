@@ -781,6 +781,10 @@ class WindowTestElement {
     return child;
   }
 
+  append(...nodes) {
+    for (const node of nodes) if (typeof node !== 'string') this.appendChild(node);
+  }
+
   setAttribute(name, value) {
     this.attributes.set(name, String(value));
   }

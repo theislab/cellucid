@@ -34,9 +34,9 @@
  */
 
 import {
-  actorsOf, branchPath, citationOf, groupRuns, METHOD_DOMAINS, originOf, originPhrase, runHeadings, squashPhrase,
+  actorsOf, branchPath, citationOf, groupRuns, originOf, originPhrase, runHeadings, squashPhrase,
 } from './step-text.js';
-import { domainName } from '../../actions/domains.js';
+import { METHOD_DOMAINS, domainName } from '../../actions/domains.js';
 import { countNoun, formatCount, formatCountOf, formatShare } from '../../../utils/format-units.js';
 import { lowerFirst, upperFirst } from '../../../utils/text-case.js';
 
@@ -101,7 +101,7 @@ function stepItem(step) {
     return `${lowerFirst(squashPhrase(step.squashed))}${step.touches.length > 0 ? ` (${lowerDomains(step.touches)})` : ''}`;
   }
   const cite = citationOf(step);
-  return `${lowerFirst(trimEnd(step.label))}${cite === null ? '' : ` [${trimEnd(cite)}]`}`;
+  return `${lowerFirst(trimEnd(step.sentence))}${cite === null ? '' : ` [${trimEnd(cite)}]`}`;
 }
 
 /** "Step 2 was taken by …, and steps 4–6 by …", or null when the person took them all. */

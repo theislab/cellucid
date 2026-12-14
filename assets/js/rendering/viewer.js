@@ -1513,6 +1513,11 @@ export function createViewer({
 	  // viewId -> { positions, dimension }: each view's published positions and
 	  // their components per point (data/position-layout.js).
 	  const viewPositionsCache = new Map();
+	  // The position records a view's layout key was bound to (`bindViewLayout`).
+	  // A record is made by each publication, so one still in here is positions
+	  // a layout already owns: a view changes layout only with positions
+	  // published since (`setViewEmbedding`).
+	  const layoutBoundPositions = new WeakSet();
 	  // Per-view render params (avoid per-frame allocations in multiview render loop)
 	  const renderParamsByView = new Map();   // viewId -> mutable params object passed to HighPerfRenderer
 	  // viewId -> the studio backdrop's per-view record: the geometry resolved
@@ -1868,6 +1873,12 @@ export function createViewer({
 	      viewId,
 	      Object.freeze({ positions, dimension })
 	    );
+	  }
+
+	  /** The layout a view's published positions belong to, from now on (null: the live view shows none). */
+	  function bindViewLayout(viewId, layoutKey) {
+	    viewLayoutKeys.set(viewId, layoutKey);
+	    layoutBoundPositions.add(getExactViewPositionRecord(viewId));
 	  }
 
 	  function getExactViewColors(viewId) {
@@ -2232,8 +2243,13 @@ export function createViewer({
   // Preallocated scratch vectors for updateFreefly() to avoid per-frame allocations
   const _freeflyMove = vec3.create();
   const _freeflyTargetVel = vec3.create();
-	  // Preallocated scratch vector for updateCamera() free-fly lookTarget to avoid per-frame allocation
-	  const _cameraLookTarget = vec3.create();
+	  // Scratch of `writeCameraView`, in float64: the eye, and in free fly the
+	  // look target, the forward, right and up axes.
+	  const _viewEye = [0, 0, 0];
+	  const _viewLookTarget = [0, 0, 0];
+	  const _viewForward = [0, 0, 0];
+	  const _viewRight = [0, 0, 0];
+	  const _viewUp = [0, 0, 0];
 	  // Preallocated array for render loop view list to avoid per-frame array allocation
 	  const _renderAllViews = [];
 	  const _renderVelocityViewIds = [];
@@ -3110,6 +3126,7 @@ export function createViewer({
             hpRenderer.getSnapshotPositions(snapshot.id),
             record.dimension
           );
+          bindViewLayout(snapshot.id, viewLayoutKeys.get(snapshot.id) ?? null);
         }
         if (snapshot.centroidPositions !== null) {
           createCentroidSnapshotBuffer(
@@ -4527,25 +4544,84 @@ export function createViewer({
 
   function updateCamera(width, height) {
     configureFullCanvasProjection(projectionMatrix, width / height);
-    if (navigationMode === 'free') {
-      const { forward, upVec } = getFreeflyAxes();
-      vec3.copy(eye, freeflyPosition);
-      // Use preallocated vector for lookTarget to avoid per-frame allocation
-      vec3.add(_cameraLookTarget, freeflyPosition, forward);
-      mat4.lookAt(viewMatrix, eye, _cameraLookTarget, upVec);
-    } else if (navigationMode === 'planar') {
-      // Planar mode: camera looks at the XY plane from the Z axis
-      // Camera positioned in front of the target on Z axis
-      eye[0] = target[0];
-      eye[1] = target[1];
-      eye[2] = target[2] + radius;  // Camera in front on Z axis
-      // Y-axis is up on screen
-      mat4.lookAt(viewMatrix, eye, target, up);
+    writeCameraView(
+      viewMatrix, eye, navigationMode,
+      target, radius, theta, phi,
+      freeflyPosition, freeflyYaw, freeflyPitch
+    );
+  }
+
+  /**
+   * A camera's view matrix and eye, from its pose: the one home of both, for
+   * the focused view (`updateCamera`, from the live camera) and every stored
+   * view (`computeViewMatrixFromState`, from its camera state). Both pass the
+   * same numbers (a camera state holds the live camera's values), and every
+   * step is taken here in float64, so a pane that stops following the live
+   * camera keeps its matrix to the bit. Orbit puts the eye at
+   * target + radius·(sinφ·cosθ, cosφ, sinφ·sinθ), y up; planar on the +z side
+   * of the target, looking down -z; free fly at its position, looking along
+   * (cos pitch·cos yaw, sin pitch, cos pitch·sin yaw), its up the world's y
+   * made square to that.
+   *
+   * @param {Float32Array} outViewMatrix
+   * @param {ArrayLike<number> & {[index: number]: number}|null} outEye - Written with the eye, when given
+   * @param {'orbit'|'planar'|'free'} navMode
+   * @param {ArrayLike<number>} orbitTarget
+   * @param {number} orbitRadius
+   * @param {number} orbitTheta
+   * @param {number} orbitPhi
+   * @param {ArrayLike<number>} freeflyPos
+   * @param {number} yaw
+   * @param {number} pitch
+   */
+  function writeCameraView(
+    outViewMatrix, outEye, navMode,
+    orbitTarget, orbitRadius, orbitTheta, orbitPhi,
+    freeflyPos, yaw, pitch
+  ) {
+    if (navMode === 'free') {
+      const cosPitch = Math.cos(pitch);
+      _viewForward[0] = cosPitch * Math.cos(yaw);
+      _viewForward[1] = Math.sin(pitch);
+      _viewForward[2] = cosPitch * Math.sin(yaw);
+      for (let axis = 0; axis < 3; axis++) {
+        _viewEye[axis] = freeflyPos[axis];
+        _viewLookTarget[axis] = freeflyPos[axis] + _viewForward[axis];
+      }
+      // right = forward × world up (0, 1, 0); straight up or down, +x.
+      _viewRight[0] = -_viewForward[2];
+      _viewRight[1] = 0;
+      _viewRight[2] = _viewForward[0];
+      const rightLength = Math.sqrt(_viewRight[0] * _viewRight[0] + _viewRight[2] * _viewRight[2]);
+      if (rightLength > 1e-6) {
+        _viewRight[0] /= rightLength;
+        _viewRight[2] /= rightLength;
+      } else {
+        _viewRight[0] = 1;
+        _viewRight[2] = 0;
+      }
+      // up = right × forward
+      _viewUp[0] = _viewRight[1] * _viewForward[2] - _viewRight[2] * _viewForward[1];
+      _viewUp[1] = _viewRight[2] * _viewForward[0] - _viewRight[0] * _viewForward[2];
+      _viewUp[2] = _viewRight[0] * _viewForward[1] - _viewRight[1] * _viewForward[0];
+      mat4.lookAt(outViewMatrix, _viewEye, _viewLookTarget, _viewUp);
     } else {
-      eye[0] = target[0] + radius * Math.sin(phi) * Math.cos(theta);
-      eye[1] = target[1] + radius * Math.cos(phi);
-      eye[2] = target[2] + radius * Math.sin(phi) * Math.sin(theta);
-      mat4.lookAt(viewMatrix, eye, target, up);
+      if (navMode === 'planar') {
+        _viewEye[0] = orbitTarget[0];
+        _viewEye[1] = orbitTarget[1];
+        _viewEye[2] = orbitTarget[2] + orbitRadius;
+      } else {
+        const sinPhi = Math.sin(orbitPhi);
+        _viewEye[0] = orbitTarget[0] + orbitRadius * sinPhi * Math.cos(orbitTheta);
+        _viewEye[1] = orbitTarget[1] + orbitRadius * Math.cos(orbitPhi);
+        _viewEye[2] = orbitTarget[2] + orbitRadius * sinPhi * Math.sin(orbitTheta);
+      }
+      mat4.lookAt(outViewMatrix, _viewEye, orbitTarget, up);
+    }
+    if (outEye !== null) {
+      outEye[0] = _viewEye[0];
+      outEye[1] = _viewEye[1];
+      outEye[2] = _viewEye[2];
     }
   }
 
@@ -8182,64 +8258,18 @@ export function createViewer({
     freeflyPitch = exactState.freefly.pitch;
   }
 
-  // Compute viewMatrix from cameraState WITHOUT modifying global state (for cached rendering)
-  function computeViewMatrixFromState(camState, outViewMatrix) {
+  // A stored view's matrix from its camera state, without touching the live
+  // camera (`writeCameraView`, the one home of a camera's matrix).
+  function computeViewMatrixFromState(camState, outViewMatrix, outEye = null) {
     const exactState = assertCameraState(
       camState,
       'Camera view-matrix state'
     );
-    const navMode = exactState.navigationMode;
-    if (navMode === 'free') {
-      const pos = exactState.freefly.position;
-      const yaw = exactState.freefly.yaw;
-      const pitch = exactState.freefly.pitch;
-      // Compute forward vector from yaw/pitch - must match getFreeflyAxes() convention
-      const cosPitch = Math.cos(pitch);
-      const forward = [
-        cosPitch * Math.cos(yaw),
-        Math.sin(pitch),
-        cosPitch * Math.sin(yaw)
-      ];
-      const lookTarget = [pos[0] + forward[0], pos[1] + forward[1], pos[2] + forward[2]];
-      // Up vector computed via cross products to match getFreeflyAxes()
-      const worldUp = [0, 1, 0];
-      // right = forward x worldUp
-      const right = [
-        forward[1] * worldUp[2] - forward[2] * worldUp[1],
-        forward[2] * worldUp[0] - forward[0] * worldUp[2],
-        forward[0] * worldUp[1] - forward[1] * worldUp[0]
-      ];
-      const rightLen = Math.sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
-      if (rightLen > 1e-6) {
-        right[0] /= rightLen; right[1] /= rightLen; right[2] /= rightLen;
-      } else {
-        right[0] = 1; right[1] = 0; right[2] = 0;
-      }
-      // upVec = right x forward
-      const upVec = [
-        right[1] * forward[2] - right[2] * forward[1],
-        right[2] * forward[0] - right[0] * forward[2],
-        right[0] * forward[1] - right[1] * forward[0]
-      ];
-      mat4.lookAt(outViewMatrix, pos, lookTarget, upVec);
-    } else if (navMode === 'planar') {
-      // Planar mode: camera looks at XY plane from the Z axis
-      const r = exactState.orbit.radius;
-      const tgt = exactState.orbit.target;
-      const eyePos = [tgt[0], tgt[1], tgt[2] + r];
-      mat4.lookAt(outViewMatrix, eyePos, tgt, up);
-    } else {
-      const r = exactState.orbit.radius;
-      const t = exactState.orbit.theta;
-      const p = exactState.orbit.phi;
-      const tgt = exactState.orbit.target;
-      const eyePos = [
-        tgt[0] + r * Math.sin(p) * Math.cos(t),
-        tgt[1] + r * Math.cos(p),
-        tgt[2] + r * Math.sin(p) * Math.sin(t)
-      ];
-      mat4.lookAt(outViewMatrix, eyePos, tgt, up);
-    }
+    writeCameraView(
+      outViewMatrix, outEye, exactState.navigationMode,
+      exactState.orbit.target, exactState.orbit.radius, exactState.orbit.theta, exactState.orbit.phi,
+      exactState.freefly.position, exactState.freefly.yaw, exactState.freefly.pitch
+    );
     return outViewMatrix;
   }
 
@@ -8255,7 +8285,8 @@ export function createViewer({
 	      cached = { viewMatrix: mat4.create(), radius: 0, cameraDistance: 0, cameraPosition: vec3.create() };
 	      cachedViewMatrices.set(vid, cached);
 	    }
-	    computeViewMatrixFromState(exactState, cached.viewMatrix);
+	    // The camera's position with its matrix (avoid per-frame mat4.invert in render loop).
+	    computeViewMatrixFromState(exactState, cached.viewMatrix, cached.cameraPosition);
 	    cached.radius = exactState.orbit.radius;
 	    // Cache camera distance based on view's navigation mode (for LOD/fog calculations)
 	    if (exactState.navigationMode === 'free') {
@@ -8265,29 +8296,6 @@ export function createViewer({
 	    } else {
 	      // Orbit mode: distance is the orbit radius
 	      cached.cameraDistance = cached.radius;
-	    }
-
-	    // Cache camera position for this view (avoid per-frame mat4.invert in render loop).
-	    const outPos = cached.cameraPosition;
-	    if (exactState.navigationMode === 'free') {
-	      const pos = exactState.freefly.position;
-	      outPos[0] = pos[0];
-	      outPos[1] = pos[1];
-	      outPos[2] = pos[2];
-	    } else if (exactState.navigationMode === 'planar') {
-	      const r = exactState.orbit.radius;
-	      const tgt = exactState.orbit.target;
-	      outPos[0] = tgt[0];
-	      outPos[1] = tgt[1];
-	      outPos[2] = tgt[2] + r;
-	    } else {
-	      const r = exactState.orbit.radius;
-	      const t = exactState.orbit.theta;
-	      const p = exactState.orbit.phi;
-	      const tgt = exactState.orbit.target;
-	      outPos[0] = tgt[0] + r * Math.sin(p) * Math.cos(t);
-	      outPos[1] = tgt[1] + r * Math.cos(p);
-	      outPos[2] = tgt[2] + r * Math.sin(p) * Math.sin(t);
 	    }
 	  }
 
@@ -8409,8 +8417,8 @@ export function createViewer({
       computePointBoundsFromPositions(NO_LAYOUT_POSITIONS, NO_LAYOUT_STORE_DIMENSION);
     }
     viewDimensionLevels.set(LIVE_VIEW_ID, storeDimension);
-    viewLayoutKeys.set(LIVE_VIEW_ID, layoutKey);
     publishViewPositions(LIVE_VIEW_ID, drawn ? positions : NO_LAYOUT_POSITIONS, storeDimension);
+    bindViewLayout(LIVE_VIEW_ID, layoutKey);
     publishViewDataGeneration(LIVE_VIEW_ID);
     // A pose belongs to the cells it framed. The outgoing dataset's camera
     // (its own preset's close-up, say) says nothing about the incoming
@@ -8454,8 +8462,8 @@ export function createViewer({
     highlightTools.retireSpatialInteractions(LIVE_VIEW_ID);
     positionsArray = positions;
     viewDimensionLevels.set(LIVE_VIEW_ID, dimensionLevel);
-    viewLayoutKeys.set(LIVE_VIEW_ID, layoutKey);
     publishViewPositions(LIVE_VIEW_ID, positions, dimensionLevel);
+    bindViewLayout(LIVE_VIEW_ID, layoutKey);
     computePointBoundsFromPositions(positions, dimensionLevel);
     // No highlight published for these cells yet: none of them is.
     const highlight = liveHighlight ?? { data: new Uint8Array(pointCount), indices: [] };
@@ -8723,10 +8731,13 @@ export function createViewer({
      * The layout, not the dimension, is the identity of a view's geometry:
      * switching between two layouts of one dimension changes LOD membership,
      * frustum culling, picking and vector spawn sources exactly as a
-     * dimension switch does, so every per-view cache derived from the
-     * geometry is invalidated whenever the layout key changes. The
-     * navigation default follows only a dimension change; every layout is
-     * normalized to the same extent, so the camera stays valid.
+     * dimension switch does. The positions' publication moves every per-view
+     * cache derived from the geometry to them, so a layout key that changes
+     * is refused unless the view's positions were published since its last
+     * layout. This call ends what was built for the layout (projectiles,
+     * the vector field's spawn sources). The navigation default follows only
+     * a dimension change; every layout is normalized to the same extent, so
+     * the camera stays valid.
      *
      * @param {string} viewId - View identifier
      * @param {{ dimension: number, layoutKey: string }} embedding
@@ -8757,6 +8768,15 @@ export function createViewer({
       const oldLevel = getPublishedDimensionLevel(vid);
       const oldLayoutKey = viewLayoutKeys.get(vid) ?? null;
       const layoutChanged = oldLayoutKey !== layoutKey;
+      // A layout is shown with its own positions: their publication
+      // (`setViewPositions`, `updatePositions`) is what moves every per-view
+      // cache derived from the geometry (level of detail, culling, picking,
+      // a gesture under way) to them.
+      if (layoutChanged && layoutBoundPositions.has(getExactViewPositionRecord(vid))) {
+        throw new Error(
+          `View "${vid}" shows layout "${layoutKey}" only with its positions: publish them before naming the layout.`
+        );
+      }
       if (vid === LIVE_VIEW_ID && layoutChanged) {
         cancelPendingProjectileBuild(
           'Projectile preparation was canceled because the live embedding changed.'
@@ -8774,18 +8794,13 @@ export function createViewer({
           `View "${vid}" publishes ${positionDimension}D positions; publish ${level}D positions before its ${level}D dimension.`
         );
       }
-      // Per-view LOD/frustum/picking caches describe the previous geometry.
-      if (layoutChanged) {
-        hpRenderer.invalidateViewState(vid);
-        highlightTools.retireSpatialInteractions(vid);
-      }
 
       // Linked cameras group views by representation: store the live camera
       // in its followers while they still follow it, so a view leaving the
       // group keeps what it showed.
       persistFocusedCamera();
       viewDimensionLevels.set(vid, level);
-      viewLayoutKeys.set(vid, layoutKey);
+      bindViewLayout(vid, layoutKey);
       if (snap) {
         snap.dimensionLevel = level;
       }
@@ -8892,8 +8907,8 @@ export function createViewer({
       positionsArray = null;
       computePointBoundsFromPositions(NO_LAYOUT_POSITIONS, NO_LAYOUT_STORE_DIMENSION);
       viewDimensionLevels.set(LIVE_VIEW_ID, NO_LAYOUT_STORE_DIMENSION);
-      viewLayoutKeys.set(LIVE_VIEW_ID, null);
       publishViewPositions(LIVE_VIEW_ID, NO_LAYOUT_POSITIONS, NO_LAYOUT_STORE_DIMENSION);
+      bindViewLayout(LIVE_VIEW_ID, null);
       publishViewDataGeneration(LIVE_VIEW_ID);
       vectorFieldOverlay?.markGeometryDirty?.(LIVE_VIEW_ID);
       smokeRenderer.clearVolume();
@@ -10583,8 +10598,8 @@ export function createViewer({
       snapshotViewsById.set(id, snapshot);
       certifiedCameraStateOwners.add(snapshot.cameraState);
       viewDimensionLevels.set(id, initialDimLevel);
-      viewLayoutKeys.set(id, viewLayoutKeys.get(sourceViewId) ?? null);
       publishViewPositions(id, snapshotPositions, initialDimLevel);
+      bindViewLayout(id, viewLayoutKeys.get(sourceViewId) ?? null);
       // A kept view navigates as its source does, in every dimension.
       navigationModeOwnership.copyView(sourceViewId, id);
       settleViewNavigationOwnership(id, inheritedMode);

@@ -62,8 +62,10 @@ for (const name of ['data-mapping-full.h5ad', 'data-mapping-full.zarr.zip']) {
     }, PICKED);
     await expect(page.locator('#export-highlights-h5ad')).toBeVisible();
 
-    // A header, a kind and a categories row, then one row per open cell; the picked ones true.
+    // A header, a kind and a categories row, then one row per open cell; the picked ones true. The group's column
+    // is named by its page and its label, as every writer names it.
     const csv = readFileSync(await saveDownload(page, '#export-highlights-csv', testInfo), 'utf8').trim().split('\n');
+    expect(csv[0]).toBe('obs_name,cellucid_highlight__Page_1__picked');
     expect(csv.length).toBe(3 + CELLS);
     expect(csv.filter(line => line.endsWith(',true')).length).toBe(PICKED.length);
 

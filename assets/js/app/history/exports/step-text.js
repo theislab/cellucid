@@ -22,15 +22,6 @@ import { upperFirst } from '../../../utils/text-case.js';
 /** The type of the step the history keeps for a change made outside an action (`model.js`). */
 export { OUTSIDE_CHANGE_TYPE };
 
-/**
- * Domains whose change is part of an analysis a methods section reports
- * (what the data means, what is shown of it, what was computed); the others
- * only present it (camera, panels, render settings, kept views, colors).
- */
-export const METHOD_DOMAINS = Object.freeze(new Set([
-  'computed', 'mapping', 'expression', 'field-overlays', 'gene-sets', 'active-field', 'filters', 'visibility', 'highlights', 'analysis',
-]));
-
 const AGENT_KEYS = new Map([['claude', 'claude'], ['chatgpt', 'chatgpt']]);
 const HOST_NAMES = new Map([['python', 'Python'], ['r', 'R']]);
 

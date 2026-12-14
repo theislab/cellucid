@@ -89,11 +89,11 @@ test('without rest, as before: the cells on no page take the uncovered label; a 
   assert.throws(() => new UserDefinedFieldsRegistry().createFromPages({ ...plain, rest: { ...REST, codes: Uint8Array.of(0) } }, pagesState()), /one code per open cell/);
 });
 
-test('the action names the kept field (version 2: a version-1 step reads the same) and says it in its step', () => {
+test('the action names the kept field (version 2: a version-1 step reads the same) and says it in its code', () => {
   const definition = getActionCatalog().get('field.create-from-pages');
   assert.equal(definition.version, 2);
   assert.deepEqual(definition.params.properties.rest.properties.source, { type: 'string', const: 'obs' });
   const params = { key: 'refined', pages: [{ page: 'A', label: 'x' }], rest: { source: 'obs', key: 'cell_type' } };
-  assert.equal(definition.describe(params, null), 'Made refined from 1 highlight page, the rest as cell_type');
+  assert.equal(definition.describe(params, null), 'Made column refined');
   assert.match(definition.code(params), /rest=/);
 });

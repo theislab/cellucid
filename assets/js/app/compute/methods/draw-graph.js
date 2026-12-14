@@ -167,7 +167,8 @@ export const DRAW_GRAPH = defineMethod({
     ...(summary.movement > MOVEMENT_NOTED ? [`The layout still moved ${formatPercent(summary.movement * 100, { figures: 2 })} of its size in its last iteration: more iterations would settle it further.`] : []),
   ],
   diagnostics: [{ id: 'by-iteration', title: 'Movement by iteration', plot: 'barplot', reads: { summary: ['movement_by_iteration', 'movement_iterations'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `ForceAtlas2: ${params.n_components === 3 ? '3D' : '2D'}`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.cells === 'number' ? `, ${formatCountOf(outcome.cells, 'cell')}` : '';
     return `Computed a ForceAtlas2 layout in ${params.n_components === 3 ? '3D' : '2D'}${startWords(params)}${cellsWords(params.cells, quote)}${name}${made}`;

@@ -1,0 +1,101 @@
+/* ========================================================================
+   Shapes: every mark the interface draws beside or instead of words
+   ===================================================================== */
+
+/* A mark is a shape in the text's colour, never a character: a symbol the
+   page's font (`base/_fonts.css`) does not hold has the engine search the
+   system's fonts for one that does, inside the layout that first shows it,
+   a frame's worth of work on a busy machine (developer doc 40, the page's
+   frames). Drawn, a mark looks the same on every system.
+
+   `<span class="shape" data-shape="name" aria-hidden="true"></span>`, made by
+   `ui/components/shape.js` `createShape` or written in a page: one em a
+   side, set on the text's baseline, decorative (the element it marks is
+   named in words). Each shape is 12 units a side, its alpha used as
+   the mask of a box filled with `currentColor`.
+
+   Each shape is a file of the site, `assets/img/shapes/<name>.svg`, named
+   below by its rule: a page whose policy allows images from the site alone
+   (`img-src 'self'`: the 404 page, the reading pages, the sign-in windows)
+   loads it as the app does, where an image written into the stylesheet
+   (`data:`) would be refused and draw nothing. Each rule writes its URL
+   itself, not through a custom property, so it resolves against this
+   stylesheet and a page at any depth names the same file. */
+.shape {
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.125em;
+  background-color: currentColor;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  /* The mask carries the shape; the colour is the text's, which a forced
+     palette sets already. */
+  forced-color-adjust: none;
+  /* A mark is never what the pointer meets: a press on it is its element's
+     (the button it draws on is the event's target). */
+  pointer-events: none;
+}
+
+/* The history's marks (`ui/modules/state/shared.js` ROW_MARKS) and the marks beside words. */
+.shape[data-shape="dot"] { -webkit-mask-image: url("../../img/shapes/dot.svg?v=de611d33cdc0"); mask-image: url("../../img/shapes/dot.svg?v=de611d33cdc0"); }
+.shape[data-shape="ring"] { -webkit-mask-image: url("../../img/shapes/ring.svg?v=6c7a586302b3"); mask-image: url("../../img/shapes/ring.svg?v=6c7a586302b3"); }
+.shape[data-shape="ring-dot"] { -webkit-mask-image: url("../../img/shapes/ring-dot.svg?v=cf88c79e8e74"); mask-image: url("../../img/shapes/ring-dot.svg?v=cf88c79e8e74"); }
+.shape[data-shape="half-circle"] { -webkit-mask-image: url("../../img/shapes/half-circle.svg?v=e24918ed5c9e"); mask-image: url("../../img/shapes/half-circle.svg?v=e24918ed5c9e"); }
+.shape[data-shape="squares"] { -webkit-mask-image: url("../../img/shapes/squares.svg?v=783f6752243d"); mask-image: url("../../img/shapes/squares.svg?v=783f6752243d"); }
+.shape[data-shape="fork"] { -webkit-mask-image: url("../../img/shapes/fork.svg?v=6fda96e96a4b"); mask-image: url("../../img/shapes/fork.svg?v=6fda96e96a4b"); }
+.shape[data-shape="diamond"] { -webkit-mask-image: url("../../img/shapes/diamond.svg?v=78efea60897d"); mask-image: url("../../img/shapes/diamond.svg?v=78efea60897d"); }
+.shape[data-shape="diamond-outline"] { -webkit-mask-image: url("../../img/shapes/diamond-outline.svg?v=22a7e9e09c0e"); mask-image: url("../../img/shapes/diamond-outline.svg?v=22a7e9e09c0e"); }
+.shape[data-shape="diamond-dot"] { -webkit-mask-image: url("../../img/shapes/diamond-dot.svg?v=1e33ebcf39d4"); mask-image: url("../../img/shapes/diamond-dot.svg?v=1e33ebcf39d4"); }
+.shape[data-shape="square-dot"] { -webkit-mask-image: url("../../img/shapes/square-dot.svg?v=c1f7486505d6"); mask-image: url("../../img/shapes/square-dot.svg?v=c1f7486505d6"); }
+.shape[data-shape="dots"] { -webkit-mask-image: url("../../img/shapes/dots.svg?v=c43549871a9c"); mask-image: url("../../img/shapes/dots.svg?v=c43549871a9c"); }
+.shape[data-shape="grip"] { -webkit-mask-image: url("../../img/shapes/grip.svg?v=f52fe56a224a"); mask-image: url("../../img/shapes/grip.svg?v=f52fe56a224a"); }
+.shape[data-shape="pause"] { -webkit-mask-image: url("../../img/shapes/pause.svg?v=5419662f7a0c"); mask-image: url("../../img/shapes/pause.svg?v=5419662f7a0c"); }
+.shape[data-shape="play"] { -webkit-mask-image: url("../../img/shapes/play.svg?v=5d19423b469f"); mask-image: url("../../img/shapes/play.svg?v=5d19423b469f"); }
+.shape[data-shape="stop"] { -webkit-mask-image: url("../../img/shapes/stop.svg?v=44cdef383d7b"); mask-image: url("../../img/shapes/stop.svg?v=44cdef383d7b"); }
+.shape[data-shape="star"] { -webkit-mask-image: url("../../img/shapes/star.svg?v=f8ffd7c26bbb"); mask-image: url("../../img/shapes/star.svg?v=f8ffd7c26bbb"); }
+.shape[data-shape="pencil"] { -webkit-mask-image: url("../../img/shapes/pencil.svg?v=7dacf80d53ff"); mask-image: url("../../img/shapes/pencil.svg?v=7dacf80d53ff"); }
+.shape[data-shape="warning"] { -webkit-mask-image: url("../../img/shapes/warning.svg?v=ad5c57902a45"); mask-image: url("../../img/shapes/warning.svg?v=ad5c57902a45"); }
+.shape[data-shape="lock"] { -webkit-mask-image: url("../../img/shapes/lock.svg?v=d4b18a5cfb35"); mask-image: url("../../img/shapes/lock.svg?v=d4b18a5cfb35"); }
+
+/* Pointers: a fold's toggle and a menu's caret, a count up or down. */
+.shape[data-shape="caret-right"] { -webkit-mask-image: url("../../img/shapes/caret-right.svg?v=5a42a3fe049a"); mask-image: url("../../img/shapes/caret-right.svg?v=5a42a3fe049a"); }
+.shape[data-shape="caret-down"] { -webkit-mask-image: url("../../img/shapes/caret-down.svg?v=3c23d9e89a75"); mask-image: url("../../img/shapes/caret-down.svg?v=3c23d9e89a75"); }
+.shape[data-shape="up"] { -webkit-mask-image: url("../../img/shapes/up.svg?v=9b81bb37f7ce"); mask-image: url("../../img/shapes/up.svg?v=9b81bb37f7ce"); }
+.shape[data-shape="down"] { -webkit-mask-image: url("../../img/shapes/down.svg?v=0499cfc58728"); mask-image: url("../../img/shapes/down.svg?v=0499cfc58728"); }
+
+/* Actions. */
+.shape[data-shape="check"] { -webkit-mask-image: url("../../img/shapes/check.svg?v=56f4d7c41a72"); mask-image: url("../../img/shapes/check.svg?v=56f4d7c41a72"); }
+.shape[data-shape="cross"] { -webkit-mask-image: url("../../img/shapes/cross.svg?v=87bc09e9429b"); mask-image: url("../../img/shapes/cross.svg?v=87bc09e9429b"); }
+.shape[data-shape="equals"] { -webkit-mask-image: url("../../img/shapes/equals.svg?v=a8be1c9ff75b"); mask-image: url("../../img/shapes/equals.svg?v=a8be1c9ff75b"); }
+.shape[data-shape="dash"] { -webkit-mask-image: url("../../img/shapes/dash.svg?v=7e77dc38d3ad"); mask-image: url("../../img/shapes/dash.svg?v=7e77dc38d3ad"); }
+.shape[data-shape="menu"] { -webkit-mask-image: url("../../img/shapes/menu.svg?v=4f4dce1982e2"); mask-image: url("../../img/shapes/menu.svg?v=4f4dce1982e2"); }
+.shape[data-shape="undo"] { -webkit-mask-image: url("../../img/shapes/undo.svg?v=b3810a412e99"); mask-image: url("../../img/shapes/undo.svg?v=b3810a412e99"); }
+.shape[data-shape="redo"] { -webkit-mask-image: url("../../img/shapes/redo.svg?v=119b8c447d2d"); mask-image: url("../../img/shapes/redo.svg?v=119b8c447d2d"); }
+.shape[data-shape="refresh"] { -webkit-mask-image: url("../../img/shapes/refresh.svg?v=c68b82eb06aa"); mask-image: url("../../img/shapes/refresh.svg?v=c68b82eb06aa"); }
+.shape[data-shape="arrow-right"] { -webkit-mask-image: url("../../img/shapes/arrow-right.svg?v=7637ffa31af8"); mask-image: url("../../img/shapes/arrow-right.svg?v=7637ffa31af8"); }
+.shape[data-shape="arrow-up-right"] { -webkit-mask-image: url("../../img/shapes/arrow-up-right.svg?v=a6a9402d42fd"); mask-image: url("../../img/shapes/arrow-up-right.svg?v=a6a9402d42fd"); }
+.shape[data-shape="arrow-down"] { -webkit-mask-image: url("../../img/shapes/arrow-down.svg?v=a513c8ef79b8"); mask-image: url("../../img/shapes/arrow-down.svg?v=a513c8ef79b8"); }
+.shape[data-shape="arrow-up"] { -webkit-mask-image: url("../../img/shapes/arrow-up.svg?v=8858aca2cb0c"); mask-image: url("../../img/shapes/arrow-up.svg?v=8858aca2cb0c"); }
+.shape[data-shape="expand"] { -webkit-mask-image: url("../../img/shapes/expand.svg?v=787917fc7bcb"); mask-image: url("../../img/shapes/expand.svg?v=787917fc7bcb"); }
+.shape[data-shape="crosshair"] { -webkit-mask-image: url("../../img/shapes/crosshair.svg?v=edb2c10a70ba"); mask-image: url("../../img/shapes/crosshair.svg?v=edb2c10a70ba"); }
+.shape[data-shape="sparkle"] { -webkit-mask-image: url("../../img/shapes/sparkle.svg?v=84eaa371f184"); mask-image: url("../../img/shapes/sparkle.svg?v=84eaa371f184"); }
+.shape[data-shape="ballot"] { -webkit-mask-image: url("../../img/shapes/ballot.svg?v=c8a732019eab"); mask-image: url("../../img/shapes/ballot.svg?v=c8a732019eab"); }
+.shape[data-shape="flag"] { -webkit-mask-image: url("../../img/shapes/flag.svg?v=14cbfd27c4ad"); mask-image: url("../../img/shapes/flag.svg?v=14cbfd27c4ad"); }
+
+/* The notification center's categories. */
+.shape[data-shape="sigma"] { -webkit-mask-image: url("../../img/shapes/sigma.svg?v=2ad2d7a038f8"); mask-image: url("../../img/shapes/sigma.svg?v=2ad2d7a038f8"); }
+.shape[data-shape="grid"] { -webkit-mask-image: url("../../img/shapes/grid.svg?v=8cbd4dc25f9e"); mask-image: url("../../img/shapes/grid.svg?v=8cbd4dc25f9e"); }
+.shape[data-shape="gear"] { -webkit-mask-image: url("../../img/shapes/gear.svg?v=27a94fe693d1"); mask-image: url("../../img/shapes/gear.svg?v=27a94fe693d1"); }
+.shape[data-shape="swap"] { -webkit-mask-image: url("../../img/shapes/swap.svg?v=2426993e385f"); mask-image: url("../../img/shapes/swap.svg?v=2426993e385f"); }
+.shape[data-shape="funnel"] { -webkit-mask-image: url("../../img/shapes/funnel.svg?v=8928dadf7645"); mask-image: url("../../img/shapes/funnel.svg?v=8928dadf7645"); }
+.shape[data-shape="arc"] { -webkit-mask-image: url("../../img/shapes/arc.svg?v=8dbac89d4e46"); mask-image: url("../../img/shapes/arc.svg?v=8dbac89d4e46"); }
+.shape[data-shape="stopwatch"] { -webkit-mask-image: url("../../img/shapes/stopwatch.svg?v=0ba993dad39b"); mask-image: url("../../img/shapes/stopwatch.svg?v=0ba993dad39b"); }
+.shape[data-shape="bowtie"] { -webkit-mask-image: url("../../img/shapes/bowtie.svg?v=fdfe8c8a3aba"); mask-image: url("../../img/shapes/bowtie.svg?v=fdfe8c8a3aba"); }
+.shape[data-shape="bars"] { -webkit-mask-image: url("../../img/shapes/bars.svg?v=44c4bdbbdda9"); mask-image: url("../../img/shapes/bars.svg?v=44c4bdbbdda9"); }
+.shape[data-shape="panes"] { -webkit-mask-image: url("../../img/shapes/panes.svg?v=819069813863"); mask-image: url("../../img/shapes/panes.svg?v=819069813863"); }

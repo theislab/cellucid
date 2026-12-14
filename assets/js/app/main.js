@@ -28,6 +28,7 @@
 import { createViewer } from '../rendering/viewer.js';
 import { keepSessionThroughGraphicsReset } from './graphics-reset-session.js';
 import { initSidebarLayout } from './ui/core/sidebar-layout.js';
+import { loadInterfaceFonts } from './ui/core/interface-fonts.js';
 import { initializeConnectivityControls } from './ui/modules/connectivity-controls.js';
 import { initializePagaOverlayControls } from './ui/modules/paga-overlay-controls.js';
 import { createDataState } from './state/index.js';
@@ -47,7 +48,7 @@ import { datasetFactsOf } from './ui/modules/state/dataset-facts.js';
 import { saveAnnDataQuestions } from './ui/modules/state/save-anndata-dialog.js';
 import { cellucidCitationReader } from './citation.js';
 import { getActions, getStateDomains } from './actions/index.js';
-import { memoryReport, onMemoryChange } from '../data/memory-budget.js';
+import { memoryReport, onMemoryChange, workingSetParts } from '../data/memory-budget.js';
 import { createDatasetHistories } from './history/dataset-history.js';
 import { listSavedStates, onSavedStatesRemoved } from './history/autosave.js';
 import { createPublishedDatasetState } from './dataset/published-state.js';
@@ -202,6 +203,7 @@ void analytics.load();
     // A browser older than the platform features Cellucid calls is told so
     // now, not in the middle of its first opening.
     requireBrowserFeatures();
+    loadInterfaceFonts();
     ThemeManager.init();
     publishWebBuildVersion();
 
@@ -479,9 +481,11 @@ void analytics.load();
     // nothing of this page.
     window._cellucidActions = getActions();
     window._cellucidMemory = memoryReport;
-    // Told at each change of what the memory model counts: a measurement of a run reads the model then, so a part held
-    // for less than any interval of a timer is counted too.
+    // Told at each change of what the memory model counts, and what it counts drawn by part then: a measurement of a
+    // run reads the parts at each change, so a part held for less than any interval of a timer is counted too, and
+    // the read sums no holder inside the frames it measures.
     window._cellucidMemoryChanges = onMemoryChange;
+    window._cellucidWorkingSet = workingSetParts;
 
     // Long reads of an AnnData file say how much is left while they run.
     actionOwners.push(showReadProgress({ notifications }));

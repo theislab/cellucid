@@ -35,7 +35,8 @@
  *   diagnostics,           // [{id, title, plot, reads: {summary?, elements?, inputs?, ranked?, dependants?, siblings?}, axes?, when?}]: the plots its details draw
  *   sweep?,                // {list, each}: several values of one option in one run, one result each (below)
  *   gestures?,             // ['cut', 'join', 'separate', 'scrub']: what its row offers to draw on the plot (below)
- *   describe(params, outcome, quote),   // the step's label
+ *   describe(params, outcome, quote),   // the step's label, one line of the history's narrowest row (`actions/catalog.js`)
+ *   sentence(params, outcome, quote),   // the step's sentence: what was computed, on which cells, of which values, with its results
  *   code(params, read?),   // the lines of its reference that ask for the same, of what its run read (`lines.js`)
  *   cite,                  // [{text, doi, when?}]
  *   differsFromReference,  // sentences: where its results differ from what it stands for
@@ -43,7 +44,9 @@
  * ```
  *
  * **What a step says is said of the recipe that ran.** Its label
- * (`describe`), the lines that ask for the same (`code`), what it stands
+ * (`describe`), its sentence (`sentence`, what the methods text says: the
+ * cells it ran on, `cellsWords`; the values it read, `normalizedWords`; its
+ * results), the lines that ask for the same (`code`), what it stands
  * for (`reference`) and what to cite (`cite`, each entry with `when(params)`
  * when it is of some recipes only: a flavour's paper) read `params` as
  * `resolvedParams` gives them: the recipe's params (`kernel.resolve`, every
@@ -57,8 +60,9 @@
  * or a number placed from such values) says so with `cellValue: true`. The
  * data guard withholds it from an agent while the dataset is set to names
  * and summaries only (`app/agent/bridge/data-guard.js`), in the step's
- * outcome, in `compute.result` and in the label said from the outcome
- * without it; so a method's describe reads it only from the outcome.
+ * outcome, in `compute.result` and in the label and sentence said from the
+ * outcome without it; so a method's describe and sentence read it only from
+ * the outcome.
  *
  * **A refusal** of a recipe by its kernel (no gene selected, a flavour
  * that models counts on a matrix of none), or of the data by a program of
@@ -270,7 +274,7 @@
  */
 
 import { choicesOf, defineOptions, isSentenceCase } from '../../analysis/options/option-schema.js';
-import { categoriesWords } from '../../actions/definitions/params.js';
+import { categoriesInSentence } from '../../actions/definitions/params.js';
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { PLACES } from '../../../words/place-names.js';
 import { countNoun } from '../../../utils/format-units.js';
@@ -292,17 +296,18 @@ export const COMPUTED_TIP = 'compute-computed';
 /**
  * The families methods are offered in, in the order their rows stand; a
  * family with no method has no row. `help` is the words of its row's (i)
- * tip, filed under `tip`.
+ * tip, filed under `tip`; `stepName`, the shorter name a history step gives
+ * a row whose title is too wide for the history's narrowest row.
  */
 export const METHOD_FAMILIES = Object.freeze([
   { id: 'prepare', title: 'Prepare', help: 'Get the expression matrix ready for what follows: the cells\' quality numbers and outlier flags, the genes that vary, and a latent space of their principal components.' },
-  { id: 'neighbors', title: 'Neighbors and embeddings', help: 'Find each cell\'s nearest cells in a latent space, and lay the cells out in two or three dimensions from that neighbor graph. What is computed is added to the dataset: an embedding can be shown in any view, a graph mapped and drawn.' },
+  { id: 'neighbors', title: 'Neighbors and embeddings', stepName: 'Embeddings', help: 'Find each cell\'s nearest cells in a latent space, and lay the cells out in two or three dimensions from that neighbor graph. What is computed is added to the dataset: an embedding can be shown in any view, a graph mapped and drawn.' },
   { id: 'clustering', title: 'Clustering', help: 'Group the cells into clusters from the neighbor graph, carry a labeling over to the cells that have none, and compare two labelings. The clusters are a new categorical field: color and filter by it, find its marker genes, rename and merge its categories.' },
   { id: 'trajectory', title: 'Trajectory', help: 'Order the cells along the paths the neighbor graph suggests: how groups connect, and how far each cell is from a start.' },
   { id: 'scores', title: 'Scores', help: 'Score each cell for a set of genes or a program, as a new numeric field to color and filter by.' },
   { id: 'quality', title: 'Quality', help: 'How well the cells are measured, laid out and mixed: how likely it is two cells read as one, how much of each cell\'s neighborhood a layout keeps, how well the samples mix among each cell\'s neighbors, and how cleanly a labeling\'s categories keep to themselves in the neighbor graph. Each is a number of each cell, to color and filter by.' },
   { id: 'conditions', title: 'Conditions', help: 'Compare conditions across samples: where in the neighbor graph the cells of one condition are more or fewer than those of another, each cell with the change of its neighborhoods and whether it is significant.' },
-  { id: 'reference', title: 'Reference mapping', help: 'Carry labels and positions over from a reference dataset to the cells of this one.' },
+  { id: 'reference', title: 'Reference mapping', stepName: 'Reference', help: 'Carry labels and positions over from a reference dataset to the cells of this one.' },
 ].map(family => Object.freeze({ ...family, tip: familyTipKey(family.id) })));
 
 /**
@@ -518,7 +523,7 @@ export const NAME_FORMS = Object.freeze(['named', 'set']);
 /** The parts a method declares (module overview); a part outside them is refused. */
 export const METHOD_PARTS = Object.freeze([
   'id', 'family', 'scanpy', 'reference', 'title', 'does', 'writes', 'tip', 'options', 'inputs', 'outputs', 'name',
-  'kernel', 'refusals', 'recorded', 'summary', 'ranked', 'notes', 'diagnostics', 'describe', 'code', 'cite', 'differsFromReference',
+  'kernel', 'refusals', 'recorded', 'summary', 'ranked', 'notes', 'diagnostics', 'describe', 'sentence', 'code', 'cite', 'differsFromReference',
   'version', 'upgrade', 'sweep', 'gestures',
 ]);
 
@@ -1711,7 +1716,7 @@ export function defineMethod(spec) {
   if (following !== undefined && inputs.filter(input => input.kind === 'labeling').length !== 1) {
     fail(id, 'output-by-labeling-one', `output '${following.role}' is by the categories of the labeling its result reads, so the method reads exactly one labeling.`);
   }
-  for (const part of ['describe', 'code', 'notes']) if (typeof spec[part] !== 'function') fail(id, 'method-functions', `${part} is a function.`);
+  for (const part of ['describe', 'sentence', 'code', 'notes']) if (typeof spec[part] !== 'function') fail(id, 'method-functions', `${part} is a function.`);
   if (spec.ranked !== undefined && typeof spec.ranked !== 'function') fail(id, 'method-ranked', 'ranked is a function of the recipe\'s params: ({flag, by, order}).');
   const kernel = spec.kernel;
   if (!isObjectRecord(kernel) || !Array.isArray(kernel.programs) || kernel.programs.length === 0
@@ -1778,6 +1783,7 @@ export function defineMethod(spec) {
     notes: spec.notes,
     diagnostics: /** @type {ReadonlyArray<Object>} */ ([]),
     describe: spec.describe,
+    sentence: spec.sentence,
     code: spec.code,
     cite: requireCite(id, spec.cite),
     differsFromReference: Object.freeze([...spec.differsFromReference]),
@@ -1974,7 +1980,7 @@ export function summaryOf(method, made) {
 }
 
 /**
- * The cells a step was computed on, as its label says them: nothing for
+ * The cells a step was computed on, as its sentence says them: nothing for
  * every open cell, else " on the visible cells", " on page …", " on … of …".
  *
  * @param {string|{field: string, categories: string[]}} cells - A `cells` option's value
@@ -1984,7 +1990,7 @@ export function cellsWords(cells, quote = PLAIN_QUOTE) {
   if (cells === 'all' || cells === undefined) return '';
   if (cells === 'visible') return ' on the visible cells';
   if (typeof cells === 'string') return ` on page ${quote.bare(cells.slice('page:'.length))}`;
-  return ` on ${categoriesWords(cells.categories, quote)} of ${quote.bare(cells.field)}`;
+  return ` on ${categoriesInSentence(cells.categories, quote)} of ${quote.bare(cells.field)}`;
 }
 
 /**
@@ -2021,7 +2027,7 @@ export function withheldParams(params) {
 }
 
 /**
- * The total a recipe's values are normalized to, as its label says it:
+ * The total a recipe's values are normalized to, as its sentence says it:
  * "normalized to 10,000", "normalized to 2,471.5" (the number exactly,
  * `targetSumWords`); "normalized to the median" where what it is said from
  * withholds the sum (null: the data guard's, `medianTargetSum`).

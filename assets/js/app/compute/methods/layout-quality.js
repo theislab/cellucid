@@ -153,7 +153,8 @@ export const LAYOUT_QUALITY = defineMethod({
   ].filter(note => note !== null),
   // By group, its share is `compute.result`'s table by any field (`by`): which cell types a layout keeps, which it tears.
   diagnostics: [],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Scored the layout',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const layout = typeof params.basis === 'string' ? ` of ${quote.bare(params.basis)}` : '';
     const against = !compares(params) ? '' : typeof params.basis2 === 'string' ? ` against ${quote.bare(params.basis2)}` : ' against its other dimension';
     const second = typeof outcome?.compared_share === 'number' ? `, ${formatSignificant(outcome.compared_share)} in the second` : '';

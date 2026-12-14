@@ -140,25 +140,43 @@
  * touches only the chunks the selection intersects, fetching them in
  * parallel and decoding each once.
  *
- * ## Rows of a column of variable-length elements
+ * ## Rows read by runs
  *
- * A one-dimensional array of variable-length elements (strings) whose
- * values a share of its rows can read for less than every row has
- * `readRows(runs, options)`: the rows `[runs.starts[r], runs.ends[r])`
- * (`runs.count` runs, ascending by start), one run after another, each value
- * what `read()` returns for it. It reads what those rows need and decodes
- * those rows alone: an HDF5 array the stored references of the chunks they
- * touch and then the global heap objects of those rows only (a heap is as
- * large as its column), a Zarr array the chunks they touch, each item of
- * them decoded only when a row asked for it is copied out. What it holds
- * meanwhile is a window of chunks and what the rows asked for, never every
- * row's value (`views/cell-subset.js` reads a subsample's kept rows of such
- * a column through it). `options.chunks`, when given, may keep what is
- * decoded whole per chunk for the next read of other rows of it (a Zarr
- * chunk's items as stored; an HDF5 column keeps nothing, its references
- * being a fraction of the heap a later read reads anyway):
- * `get(key, decode, options)`, as `data/anndata/decoded-chunks.js` keeps
- * decoded chunks.
+ * An array whose values a share of its rows can read for less than every
+ * row has `readRows(runs, options)`: the rows `[runs.starts[r],
+ * runs.ends[r])` (`runs.count` runs, ascending by start), one run after
+ * another, each value what `read()` returns for it. Two arrays have it:
+ *
+ * - **A one-dimensional array of variable-length elements** (strings). It
+ *   reads what those rows need and decodes those rows alone: an HDF5 array
+ *   the stored references of the chunks they touch and then the global heap
+ *   objects of those rows only (a heap is as large as its column), a Zarr
+ *   array the chunks they touch, each item of them decoded only when a row
+ *   asked for it is copied out. What it holds meanwhile is a window of
+ *   chunks and what the rows asked for, never every row's value
+ *   (`views/cell-subset.js` reads a subsample's kept rows of such a column
+ *   through it). `options.chunks`, when given, may keep what is decoded
+ *   whole per chunk for the next read of other rows of it (a Zarr chunk's
+ *   items as stored; an HDF5 column keeps nothing, its references being a
+ *   fraction of the heap a later read reads anyway): `get(key, decode,
+ *   options)`, as `data/anndata/decoded-chunks.js` keeps decoded chunks.
+ * - **An array of numbers or booleans decoded a chunk at a time** (`chunks`
+ *   set, `partialChunks` false: a compressed or filtered chunk is decoded
+ *   whole whatever part of it a read asks for). The value is the typed
+ *   array `read()` returns, the rows' values row-major; `options.columns`
+ *   (`[start, stop]`, of an array of two dimensions or more) reads those
+ *   of the second dimension, every later one whole. Each chunk the rows lie
+ *   in is fetched and decoded once, its rows copied out as it is decoded
+ *   and the chunk let go: what the read holds is the rows asked for and the
+ *   chunks being decoded, never the rows between them nor a chunk past its
+ *   copy. A chunk is not kept in the store's cache (a read by runs asks for
+ *   each chunk once; one already cached is read from there). An array read
+ *   byte by byte has none: a range of its rows costs its own bytes, so
+ *   `read()` of each run holds only those rows.
+ *
+ * `rowRunsTotal` checks `runs` and counts their rows, and `rowRunBands`
+ * cuts them where chunks along the first dimension end: the one reading of
+ * runs both stores share.
  *
  * @module formats/store
  */
@@ -285,6 +303,20 @@ export function valueArrayClass(dtype) {
     throw new TypeError(`Values of a ${dtype.name} type are not held in a typed array.`);
   }
   return constructor;
+}
+
+/** The kinds of element whose values are a typed array (`Values`): numbers, booleans and enums. */
+const TYPED_VALUE_KINDS = new Set(['int', 'uint', 'float', 'bool', 'enum']);
+
+/**
+ * Whether `read()` returns an array of elements of `dtype` as a typed array
+ * (`Values`): numbers, booleans or enums, one value an element.
+ *
+ * @param {Dtype} dtype
+ * @returns {boolean}
+ */
+export function readsAsTypedArray(dtype) {
+  return TYPED_VALUE_KINDS.has(dtype.kind);
 }
 
 /**
@@ -446,4 +478,126 @@ export async function loadBelow(group, specs, options, loadOwn) {
 export function isArrayNode(value) {
   return value !== null && typeof value === 'object' && value.kind === 'array' &&
     Array.isArray(value.shape) && typeof value.read === 'function';
+}
+
+/**
+ * The rows `runs` names (`readRows`), checked: each run `[starts[r],
+ * ends[r])` within an array of `n` rows, ascending by start.
+ *
+ * @param {{count: number, starts: ArrayLike<number>, ends: ArrayLike<number>}} runs
+ * @param {number} n - The array's rows
+ * @param {string} label - What is read, for messages
+ * @returns {number} How many rows they hold
+ */
+export function rowRunsTotal(runs, n, label) {
+  let total = 0;
+  for (let r = 0; r < runs.count; r++) {
+    const start = runs.starts[r];
+    const end = runs.ends[r];
+    if (!(Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && start <= end && end <= n) ||
+        (r > 0 && start < runs.starts[r - 1])) {
+      throw new RangeError(`${label}: rows ${start} to ${end} are not ascending rows of its ${n}.`);
+    }
+    total += end - start;
+  }
+  return total;
+}
+
+/**
+ * The rows `runs` names (checked, `rowRunsTotal`) by the band of
+ * `bandRows` rows along the first dimension each lies in (a chunk's rows),
+ * in order: `{band, pieces, at}`, the band's rows `[pieces[p],
+ * pieces[p + 1])` (`p` even), the first of them output row `at` of the
+ * read. A band two runs share is one entry.
+ *
+ * @param {{count: number, starts: ArrayLike<number>, ends: ArrayLike<number>}} runs
+ * @param {number} bandRows
+ * @returns {Array<{band: number, pieces: number[], at: number}>}
+ */
+export function rowRunBands(runs, bandRows) {
+  const bands = [];
+  let at = 0;
+  for (let r = 0; r < runs.count; r++) {
+    for (let start = runs.starts[r]; start < runs.ends[r];) {
+      const band = Math.floor(start / bandRows);
+      const end = Math.min(runs.ends[r], (band + 1) * bandRows);
+      const last = bands.length > 0 ? bands[bands.length - 1] : null;
+      if (last !== null && last.band === band) last.pieces.push(start, end);
+      else bands.push({ band, pieces: [start, end], at });
+      at += end - start;
+      start = end;
+    }
+  }
+  return bands;
+}
+
+/**
+ * How one row of a box is copied in a read by runs (`readRows`): the box's
+ * later dimensions `extents`, read with `sourceStrides` and written with
+ * `targetStrides` (in elements, each `unit` items of the arrays copied), as
+ * `[source, target, length]` triples of items from the row's first
+ * element, neighbors in both joined. Made once a chunk, it serves every row
+ * of it (`copyRowsByRuns`).
+ *
+ * @param {ReadonlyArray<number>} extents
+ * @param {ReadonlyArray<number>} sourceStrides
+ * @param {ReadonlyArray<number>} targetStrides
+ * @param {number} unit
+ * @returns {number[]}
+ */
+export function rowCopyRuns(extents, sourceStrides, targetStrides, unit) {
+  const runs = [];
+  const rank = extents.length;
+  if (extents.some(extent => extent === 0)) return runs;
+  const index = new Array(rank).fill(0);
+  let source = 0;
+  let target = 0;
+  for (;;) {
+    const last = runs.length - 3;
+    if (last >= 0 && runs[last] + runs[last + 2] === source * unit && runs[last + 1] + runs[last + 2] === target * unit) runs[last + 2] += unit;
+    else runs.push(source * unit, target * unit, unit);
+    let axis = rank - 1;
+    for (; axis >= 0; axis--) {
+      index[axis]++;
+      source += sourceStrides[axis];
+      target += targetStrides[axis];
+      if (index[axis] < extents[axis]) break;
+      source -= extents[axis] * sourceStrides[axis];
+      target -= extents[axis] * targetStrides[axis];
+      index[axis] = 0;
+    }
+    if (axis < 0) return runs;
+  }
+}
+
+/**
+ * Copy `rows` rows from `source` into `target` by one row's `runs`
+ * (`rowCopyRuns`): row `i` read from item `sourceAt + i * sourceRow` and
+ * written from item `targetAt + i * targetRow`. Rows whole and adjacent in
+ * both are one copy.
+ *
+ * @param {any} source - A typed array
+ * @param {number} sourceAt
+ * @param {number} sourceRow
+ * @param {any} target - A typed array of the same kind
+ * @param {number} targetAt
+ * @param {number} targetRow
+ * @param {number} rows
+ * @param {ReadonlyArray<number>} runs
+ */
+export function copyRowsByRuns(source, sourceAt, sourceRow, target, targetAt, targetRow, rows, runs) {
+  if (runs.length === 3 && runs[0] === 0 && runs[1] === 0 && runs[2] === sourceRow && sourceRow === targetRow) {
+    target.set(source.subarray(sourceAt, sourceAt + rows * sourceRow), targetAt);
+    return;
+  }
+  for (let i = 0; i < rows; i++, sourceAt += sourceRow, targetAt += targetRow) {
+    for (let r = 0; r < runs.length; r += 3) {
+      const from = sourceAt + runs[r];
+      const to = targetAt + runs[r + 1];
+      const length = runs[r + 2];
+      // A short run is cheaper copied item by item than through a view of it.
+      if (length > 16) target.set(source.subarray(from, from + length), to);
+      else for (let k = 0; k < length; k++) target[to + k] = source[from + k];
+    }
+  }
 }

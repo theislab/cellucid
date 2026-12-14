@@ -165,9 +165,9 @@ test('filters, the Active filters list and the legend agree', async ({ page }) =
       getCommunityAnnotationSession().setFieldAnnotated('cell_type', true);
     });
 
-    // An annotated field's option carries the voting badge before its key.
+    // An annotated field's option says it is open to voting after its key.
     const annotatedOption = page.locator('#categorical-field option', {
-      hasText: /cell_type$/,
+      hasText: /cell_type \(voting\)$/,
     });
     await expect(annotatedOption).toHaveCount(1);
     await page.locator('#categorical-field').selectOption(

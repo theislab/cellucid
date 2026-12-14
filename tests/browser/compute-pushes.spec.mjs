@@ -81,7 +81,7 @@ test.describe('in a window whose storage lasts', () => {
     // Each outcome says what its landing did: the embedding pushed with show was shown as asked, with nothing to note.
     expect(pushed.embedding).toMatchObject({ name: 'X_pushed', arrays: [{ slot: 'obsm', key: 'X_pushed' }], cells: 300, notes: [], shown: true });
     expect(pushed.graph).toMatchObject({ name: 'pushed_graph', arrays: [{ slot: 'obsp', key: 'pushed_graph' }], cells: 300, edges: 600, notes: [] });
-    expect(pushed.steps).toEqual(['Added the embedding X_pushed (300 cells, 2 dimensions)', 'Added the neighbor graph pushed_graph (300 cells, 600 entries)']);
+    expect(pushed.steps).toEqual(['Added X_pushed', 'Added pushed_graph']);
     expect(await presented(page)).toEqual([['pushed', 'obsm', 'X_pushed'], ['pushed', 'obsp', 'pushed_graph']]);
 
     // Each step names its arrays; the history's pool holds them, and they leave page memory for IndexedDB.

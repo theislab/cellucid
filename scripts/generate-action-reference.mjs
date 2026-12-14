@@ -3,7 +3,8 @@
  * Write the action reference page of the developer docs from the action
  * catalog (`assets/js/app/actions/definitions/`): every action an agent, a
  * Python or R viewer, a session, a replay and the person's own controls take,
- * with its parameters, what it changes, its timeline label and its
+ * with its parameters, what it changes, its timeline label, its methods
+ * sentence (when it says more than the label) and its
  * pseudocode, and every read with what it returns.
  *
  *   node scripts/generate-action-reference.mjs           # write it
@@ -23,7 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { pythonDocsRoot } from './shared-files.mjs';
-import { ACTION_CONFIRMS, ACTION_EFFECTS, createActionCatalog, isSteplessEffect, toolNameOf } from '../assets/js/app/actions/catalog.js';
+import { ACTION_CONFIRMS, ACTION_EFFECTS, createActionCatalog, isSteplessEffect, sentenceOf, toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { DOMAINS, domainName } from '../assets/js/app/actions/domains.js';
 import { exampleOf } from '../assets/js/app/actions/schema.js';
@@ -198,9 +199,13 @@ function actionSection(definition) {
     else lines.push(`It returns ${typeWords(definition.result)}.`, '');
   }
   if (definition.effect !== 'read') {
+    const label = definition.describe(example, null);
+    const sentence = sentenceOf(definition, example, null);
     lines.push(
-      `Timeline label: ${cell(definition.describe(example, null))}`,
+      `Timeline label: ${cell(label)}`,
       '',
+      // What the methods text says of the step, when it says more than the label (`catalog.js` `sentence`).
+      ...(sentence === label ? [] : [`Methods sentence: ${cell(sentence)}`, '']),
       `Pseudocode: ${code(definition.code(example))}`,
       '',
     );

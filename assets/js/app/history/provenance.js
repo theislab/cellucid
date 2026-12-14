@@ -71,7 +71,7 @@
 import { liveTracker, pathTo } from './tree.js';
 import { domainName } from '../actions/domains.js';
 import { ACTION_READ_INPUTS } from '../actions/catalog.js';
-import { idNumber } from './model.js';
+import { idNumber, stepSentence } from './model.js';
 import { createParts } from './parts.js';
 import { shapeOf } from './value-pool.js';
 
@@ -278,7 +278,7 @@ export function staleOnPath(tracker, headId, {
  * The one wording `history.stale`, `history.step` and the State panel give.
  *
  * @param {{inputs: string[], causes?: Record<string, object|null>, during?: string[]}} entry - a `staleOnPath` entry
- * @param {{quote?: (text: string) => string}} [options] - how a step's label is quoted
+ * @param {{quote?: (text: string) => string}} [options] - how a step's label (with the views it changed) is quoted
  * @returns {string[]}
  */
 export function staleReasons(entry, { quote = text => `"${text}"` } = {}) {
@@ -287,7 +287,8 @@ export function staleReasons(entry, { quote = text => `"${text}"` } = {}) {
     const cause = entry.causes?.[input] ?? null;
     if (cause === null) return `${domainName(input)} changed since (the step that changed it is no longer in the history).`;
     const when = entry.during?.includes(input) ? ' while this was computed' : '';
-    return `${domainName(input)} changed at step ${idNumber(cause.id)} (${quote(cause.label)})${when}.`;
+    // The step by its label and the views it changed (a per-view input changes in one view).
+    return `${domainName(input)} changed at step ${idNumber(cause.id)} (${quote(stepSentence(cause.label, cause.views ?? [], null))})${when}.`;
   });
 }
 

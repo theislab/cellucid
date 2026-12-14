@@ -251,9 +251,9 @@ test('to the median: chosen in the section, taken over every cell once, frozen i
   // The two steps say the number every value is scaled to, as the methods text does: the one that took it (the
   // values not normalized yet) and the one that normalized to it.
   const number = median.toLocaleString('en-US', { maximumFractionDigits: 20 });
-  const labels = ((await dispatch(page, 'history.get', {})).outcome?.steps ?? []).map(step => step.label).filter(label => label.startsWith('Expression values'));
-  expect(labels.slice(-2)).toHaveLength(2);
-  for (const label of labels.slice(-2)) expect(label).toContain(number);
+  const sentences = ((await dispatch(page, 'history.get', {})).outcome?.steps ?? []).map(step => step.sentence).filter(sentence => sentence?.startsWith('Expression values'));
+  expect(sentences.slice(-2)).toHaveLength(2);
+  for (const sentence of sentences.slice(-2)) expect(sentence).toContain(number);
 
   // The steps hold the number: undo goes back to it and to 10,000, redo puts the same number back, never taken anew.
   expect((await dispatch(page, 'history.undo')).error).toBeUndefined();

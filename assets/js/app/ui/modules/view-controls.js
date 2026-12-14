@@ -55,6 +55,7 @@ import { visitingViews } from '../../state/domains/view-list.js';
 import { formatCountOf, countNoun } from '../../../utils/format-units.js';
 import { NO_DATASET_LABEL, noDatasetOpenTo } from '../../../words/no-dataset.js';
 import { positionsRefusal, positionsUnavailableReason, requirePositions } from '../../dataset/positions-availability.js';
+import { createShape } from '../components/shape.js';
 
 const LIVE_VIEW_ID = 'live';
 const VIEW_LAYOUT_MODES = new Set(['grid', 'single']);
@@ -656,10 +657,8 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     pill.className = 'split-badge-pill';
     pill.textContent = String(index);
 
-    const cameraIndicator = ownerDocument.createElement('span');
-    cameraIndicator.className = 'split-badge-camera';
-    cameraIndicator.setAttribute('aria-hidden', 'true');
-    cameraIndicator.textContent = '\u2316';
+    const cameraIndicator = createShape('crosshair', ownerDocument);
+    cameraIndicator.classList.add('split-badge-camera');
 
     const representation = ownerDocument.createElement('span');
     representation.className = 'split-badge-label';
@@ -1128,10 +1127,8 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
       ? named
       : `${named} · with ${countNoun(linkedPositions.length, 'view')} ${linkedPositions.join(', ')}`;
     // The same camera mark and ring as the focused view's own row.
-    const cameraIndicator = ownerDocument.createElement('span');
-    cameraIndicator.className = 'split-badge-camera';
-    cameraIndicator.setAttribute('aria-hidden', 'true');
-    cameraIndicator.textContent = '\u2316';
+    const cameraIndicator = createShape('crosshair', ownerDocument);
+    cameraIndicator.classList.add('split-badge-camera');
     navigationTargetBadge.classList.add('active-camera');
     navigationTargetBadge.replaceChildren(pill, cameraIndicator, text);
     navigationTarget.hidden = false;

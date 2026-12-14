@@ -20,6 +20,9 @@
  * - a second tab on the same dataset pauses annotation ("Use here"), and the
  *   dataset controls go on working;
  * - another dataset shown while connected, and back;
+ * - a sign-in on the page, and a page opened signed in, take in the person's
+ *   own file as GitHub holds it before any Pull: its votes are theirs here,
+ *   and nothing is unpublished;
  * - a dropped connection while publishing, and a sign-in GitHub refuses
  *   (expired): signed out, the repository and the unpublished vote kept.
  */
@@ -31,8 +34,8 @@ import {
   installScriptedModel, observeProductErrors, openChat, queueReplies, resultJson, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
 import {
-  AUTH_USER, AUTH_USER_KEY, REPO, configDocument, installAnnotationRepository, remoteUserFile, signedIn, suggestion,
-  userDocument,
+  AUTH_USER, AUTH_USER_KEY, REPO, configDocument, installAnnotationRepository, remoteUserFile, signedIn, signedOut,
+  suggestion, userDocument,
 } from './helpers/community-annotation-github.mjs';
 
 const DATASET = 'current-ui';
@@ -524,8 +527,8 @@ test.describe('community annotation walk', () => {
     const root = await openSection(page);
     await expect(root).toContainText(REPO);
     await pull(page);
-    // The pull did not refuse the renamed field as missing, and the field is annotated (🗳️) under its local name.
-    await expect(page.locator('#categorical-field option').filter({ hasText: 'Cell type (mine)' })).toContainText('🗳️');
+    // The pull did not refuse the renamed field as missing, and the field is annotated (voting) under its local name.
+    await expect(page.locator('#categorical-field option').filter({ hasText: 'Cell type (mine)' })).toContainText('(voting)');
     await allowPublishing(page);
     const read = await dispatchAsAgent(page, 'annotation.suggestions', { field: { source: 'obs', key: 'Cell type (mine)' }, category: 'beta' }, 'f1');
     expect(read.outcome).toMatchObject({ annotated: true, repository_field: 'cell_type' });
@@ -591,6 +594,68 @@ test.describe('community annotation walk', () => {
     await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
     await expect(root).toContainText(REPO);
     await expect(root.locator('.community-annotation-pending')).toContainText('1 change not published');
+    expect(productErrors(errors)).toEqual([]);
+  });
+
+  test('signing in on the page, and opening it signed in, take in your own file as GitHub holds it before any Pull: its votes are yours, and nothing is unpublished', async ({ page }) => {
+    const errors = observeProductErrors(page);
+    await signedOut(page);
+    // Published from another device: a suggestion of your own, voted up.
+    const own = userDocument(AUTH_USER.id, AUTH_USER.login, DATASET, {
+      'cell_type:alpha': [suggestion(`${AUTH_USER_KEY}_alpha-1`, 'Alpha (mine)', AUTH_USER.id)],
+    }, { [`${AUTH_USER_KEY}_alpha-1`]: 'up' });
+    const repository = await installAnnotationRepository(page, { config: config(), users: { ...communityUsers(), [AUTH_USER_KEY]: own } });
+    await page.goto(deepLink(), { waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    // Signed out, the repository the link names is connected once the person signs in.
+    await (await openSection(page)).getByRole('button', { name: 'Connect repo', exact: true }).click();
+    const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+    // Back from GitHub: this page's origin with the sign-in in its address (not the stand-in Worker's page on the
+    // way), then the address the page keeps once it has taken the sign-in.
+    const appOrigin = new URL(page.url()).origin;
+    const back = page.waitForURL(url => url.origin === appOrigin && url.href.includes('cellucid_github'));
+    await modal.getByRole('button', { name: 'Continue with GitHub' }).click();
+    await back;
+    await page.waitForURL(url => !url.href.includes('cellucid_github'));
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    const root = await openSection(page);
+    await expect(root).toContainText(REPO);
+    // The file as GitHub holds it is the one this page has taken in, and its vote is the person's here.
+    const takenIn = () => page.evaluate(async path => {
+      const { getCommunityAnnotationSession } = await import('/assets/js/app/community-annotations/session.js');
+      return getCommunityAnnotationSession().getRemoteFileShas()[path] ?? null;
+    }, OWN_FILE);
+    await expect.poll(takenIn).toBe(repository.files.get(OWN_FILE).sha);
+    const myVote = () => page.evaluate(async id => {
+      const { getCommunityAnnotationSession } = await import('/assets/js/app/community-annotations/session.js');
+      const session = getCommunityAnnotationSession();
+      session.setFieldCategories('cell_type', ['alpha', 'beta', 'gamma']);
+      return session.getMyVote('cell_type', 'alpha', id);
+    }, `${AUTH_USER_KEY}_alpha-1`);
+    expect(await myVote()).toBe('up');
+    await expect(root.locator('.community-annotation-pending')).toHaveCount(0);
+
+    // Pulled once here, the field is voted on; then the person suggests another name on another device, votes it up
+    // and publishes there.
+    await pull(page);
+    const there = remoteUserFile(repository);
+    there.datasets[DATASET].suggestions['cell_type:alpha'].push(suggestion(`${AUTH_USER_KEY}_alpha-2`, 'Alpha (second look)', AUTH_USER.id));
+    there.datasets[DATASET].votes[`${AUTH_USER_KEY}_alpha-2`] = 'up';
+    there.updatedAt = '2026-11-11T10:00:00.000Z';
+    repository.put(OWN_FILE, there);
+    // Opened again, still signed in (a restored sign-in says nothing): before any Pull, what was published there is theirs here.
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await dismissWelcome(page);
+    await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+    await expect.poll(takenIn).toBe(repository.files.get(OWN_FILE).sha);
+    await colorBy(page, 'cell_type');
+    await page.locator('[aria-label="Vote on category alpha"]').click();
+    await expect(voteButton(page, 'Alpha (second look)', 'up')).toHaveAttribute('aria-pressed', 'true');
+    await expect(voteButton(page, 'Alpha (mine)', 'up')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect((await openSection(page)).locator('.community-annotation-pending')).toHaveCount(0);
     expect(productErrors(errors)).toEqual([]);
   });
 

@@ -282,7 +282,7 @@ test('tsne on a page: its own neighbors made first, read again while only the la
   const { n } = page;
   const first = await page.act('compute.tsne', { ...SHORT });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(':')[0]), ['Computed neighbors (91 neighbors)', 'Computed t-SNE at perplexity 30']);
+  assert.deepEqual(stepsOf(page.history).map(([label, , type]) => [type, label.split(',')[0]]), [['compute.neighbors', 'Neighbors: 91'], ['compute.tsne', 't-SNE: perplexity 30']]);
   assert.deepEqual(first.arrays, [{ slot: 'obsm', key: 'X_tsne' }, { slot: 'uns', key: 'tsne' }]);
   const neighbors = idOf(page, 'obsp/tsne_neighbors_distances');
   assert.equal(idOf(page, 'uns/tsne_neighbors'), neighbors);
@@ -312,8 +312,8 @@ test('tsne on a page: its own neighbors made first, read again while only the la
   // Another perplexity reads other neighbors: made again under the same name, in place of the first.
   await page.act('compute.tsne', { ...SHORT, perplexity: 10 });
   await page.compute.queue.whenIdle();
-  const labels = stepsOf(page.history).map(([label]) => label.split(':')[0]);
-  assert.deepEqual(labels.slice(3), ['Computed neighbors (31 neighbors)', 'Computed t-SNE at perplexity 10']);
+  const labels = stepsOf(page.history).map(([label, , type]) => [type, label.split(',')[0]]);
+  assert.deepEqual(labels.slice(3), [['compute.neighbors', 'Neighbors: 31'], ['compute.tsne', 't-SNE: perplexity 10']]);
   assert.notEqual(idOf(page, 'obsp/tsne_neighbors_distances'), neighbors);
 });
 
@@ -331,7 +331,7 @@ test('tsne on a page with no graph mapped: its own neighbors never become the da
   assert.ok(page.compute.showActions(row).some(action => action.label === 'Use as graph' && action.params.knn === 'tsne_neighbors_connectivities'));
   await page.act('compute.umap', { maxiter: 5 });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(':')[0]).slice(2), ['Computed neighbors (15 neighbors)', 'Computed UMAP in 2D']);
+  assert.deepEqual(stepsOf(page.history).map(([, , type]) => type).slice(2), ['compute.neighbors', 'compute.umap']);
   assert.equal(page.state.getDataMapping().knn, 'connectivities');
   const umap = page.computed.value().results.find(result => result.method === 'umap');
   assert.equal(umap.recipe.inputs.find(input => input.role === 'graph').key, 'connectivities');
@@ -344,7 +344,7 @@ test('tsne on a page: the file\'s own tsne_neighbors are read as stored, a graph
   const outcome = await page.act('compute.tsne', { ...SHORT });
   await page.compute.queue.whenIdle();
   // Its own neighbors are the file's: no neighbors step, the stored distances read as they are.
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(':')[0]), ['Computed t-SNE at perplexity 30']);
+  assert.deepEqual(stepsOf(page.history).map(([label]) => label), ['t-SNE: perplexity 30']);
   const result = page.computed.value().results.find(each => each.id === outcome.result);
   const graph = result.recipe.inputs.find(input => input.role === 'graph');
   assert.deepEqual([graph.key, graph.from], ['tsne_neighbors_distances', { file: 'planted' }]);

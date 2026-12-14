@@ -36,7 +36,7 @@ import {
   matrixValue, ownRef, perCell, presentedRef, slotOf, slotOnGeneAxis, varAxisOf,
 } from '../assets/js/data/anndata/element-slots.js';
 import { STRUCTURES, STRUCTURE_SLOTS, checkStructure, structuresDocument } from '../assets/js/app/compute/structures.js';
-import { CONSUMERS, GROUPINGS, STRUCTURE_HOMES, groupingOf, movedGroupingKey, renamedGrouping } from '../assets/js/data/anndata/structure-homes.js';
+import { CONSUMERS, GROUPINGS, STRUCTURE_HOMES, groupingOf, movedGroupingKey, renamedColumnNote, renamedGrouping } from '../assets/js/data/anndata/structure-homes.js';
 
 test('each slot says where its elements are, the form they take, the axis of their rows and whether a modality holds its own', () => {
   assert.deepEqual(ELEMENT_SLOT_NAMES, ['obs', 'var', 'raw.var', 'obsm', 'varm', 'raw.varm', 'obsp', 'uns']);
@@ -323,4 +323,8 @@ test('scanpy\'s records that name a column follow its rename by one rule: each k
     assert.ok(row.calls.length > 0);
     for (const call of row.calls) assert.ok(Object.hasOwn(CONSUMERS.scanpy, call), call);
   }
+  // The renamed column's note names the kinds the rule follows, each title once in the table's order: a kind
+  // added to the table is named in it.
+  const titled = { a: { title: 'marker genes' }, b: { title: 'PAGA' }, c: { title: 'PAGA' }, d: { title: 'a new kind' } };
+  assert.equal(renamedColumnNote(titled), "Its colors and scanpy's records that name it (marker genes, PAGA, a new kind) name it anew; uns records of other structures are left as they are.");
 });

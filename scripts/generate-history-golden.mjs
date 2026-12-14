@@ -167,7 +167,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 
 import {
   categoryLabelText, createBy, createBranch, createGroup, createJournalEntry, createNote, createStep, createTracker, createTurn, emptyPatch,
-  squashedLabel, validateSession,
+  squashedLabel, stepSentence, validateSession,
 } from '../assets/js/app/history/model.js';
 import { hashValue } from '../assets/js/app/history/value-pool.js';
 import { namedComputed, valuesAtStep, writeHistoryFile } from '../assets/js/app/session/history-file.js';
@@ -197,7 +197,7 @@ import { finished } from '../assets/js/numerics/programs/embedding-density.js';
 import { cellOrderDigest, cellOrderNameDigest, nameHash } from '../assets/js/data/cell-order-digest.js';
 import { RANK_GENES_GROUPS_KEY, rankGenesGroupsOf } from '../assets/js/app/analysis/shared/rank-genes-groups.js';
 import { compareEmbeddingRefs, dimensionSlot, validateDataMapping } from '../assets/js/data/data-mapping.js';
-import { createActionCatalog } from '../assets/js/app/actions/catalog.js';
+import { createActionCatalog, sentenceOf } from '../assets/js/app/actions/catalog.js';
 import { ACTION_DEFINITIONS } from '../assets/js/app/actions/definitions/index.js';
 import { DOMAIN_IDS, domainName } from '../assets/js/app/actions/domains.js';
 import { staleOfRecords } from '../assets/js/app/history/provenance.js';
@@ -210,6 +210,7 @@ import { transformOutcome } from '../assets/js/app/state/domains/expression.js';
 import { methodsParagraph } from '../assets/js/app/history/exports/methods.js';
 import { historyPseudocode } from '../assets/js/app/history/exports/pseudocode.js';
 import { RECIPE_ONLY_NOTES as RECIPE_ONLY } from '../assets/js/app/history/exports/anndata-copy.js';
+import { renamedColumnNote } from '../assets/js/data/anndata/structure-homes.js';
 import { createResultEnvelope, readResultEnvelope } from '../assets/js/app/analysis/shared/analysis-result-session.js';
 import { encodeAnalysisResult } from '../assets/js/app/analysis/shared/analysis-result-codec.js';
 import { createGroupingContext, geneSampleOf, groupMarkers } from '../assets/js/app/analysis/operations/gene-statistics.js';
@@ -1615,8 +1616,9 @@ async function recordStep(tracker, { id, parent, branch, type, params, by, chang
   statesOf.set(`${tracker.id}/${id}`, after);
   const step = createStep({
     id, parent, branch, type, params, v: definition.version, code: definition.code(params), by,
-    // A step of a chain of required actions says what it was for (`history.js` `labelInChain`).
-    label: chainOf === null ? definition.describe(params, outcome) : `${definition.describe(params, outcome)}, for ${catalog.get(chainOf).title}`,
+    // A step of a chain of required actions says what it was for in its sentence (`history.js` `stepSentence`).
+    label: definition.describe(params, outcome),
+    sentence: stepSentence(sentenceOf(definition, params, outcome), [], chainOf === null ? null : catalog.get(chainOf).title),
     at, until, merged, ms, touches, before: beforeHashes, after: afterHashes, reads, outcome, coalesceKey, replayOf,
   });
   const parentStep = tracker.steps.find(candidate => candidate.id === parent);
@@ -2444,8 +2446,8 @@ async function writeSession(trackers, { activeTracker, header, app, actions, sco
 // The reading, as every reader must give it
 
 const STEP_COLUMNS = Object.freeze([
-  'id', 'branch', 'parent', 'kind', 'type', 'v', 'label', 'code', 'origin', 'agent', 'model', 'host', 'turn', 'at', 'status',
-  'stale', 'bookmark', 'group', 'n_notes',
+  'id', 'branch', 'parent', 'kind', 'type', 'v', 'label', 'sentence', 'code', 'origin', 'agent', 'model', 'host', 'turn', 'at',
+  'status', 'stale', 'bookmark', 'group', 'n_notes',
 ]);
 
 function pathTo(tracker, stepId) {
@@ -2471,7 +2473,7 @@ function staleAt(tracker, trackers) {
 
 function stepRow(tracker, step, stale) {
   return [
-    step.id, step.branch, step.parent, step.kind, step.type, step.v, step.label, step.code, step.by.origin, step.by.agent, step.by.model,
+    step.id, step.branch, step.parent, step.kind, step.type, step.v, step.label, step.sentence, step.code, step.by.origin, step.by.agent, step.by.model,
     step.by.host, step.by.turn, step.at, step.status, stale.has(step.id), step.bookmark, step.group, step.notes.length,
   ];
 }
@@ -2583,10 +2585,9 @@ function countKnown(values) {
   return n;
 }
 
+/** What goes with a column an apply renames: its colors and scanpy's records that name it (`structure-homes.js`). */
+const RENAMED_COLUMN_NOTE = renamedColumnNote();
 /** The note of the analysis domain's presentation row once a Marker genes result is written as scanpy keeps it. */
-/** What goes with a column an apply renames: its colors and scanpy's records that name it (`structure-homes.js` `GROUPINGS`). */
-const RENAMED_COLUMN_NOTE = "Its colors and scanpy's records that name it (marker genes, dendrogram, PAGA, embedding density, "
-  + 'doublet scores) name it anew; uns records of other structures are left as they are.';
 const ANALYSIS_NOTE = "The marker gene results are written as uns['rank_genes_groups']; the other analyses' settings and results are presentation.";
 
 /**

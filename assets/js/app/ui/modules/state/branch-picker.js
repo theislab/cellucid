@@ -17,6 +17,7 @@
 import { idNumber } from '../../../history/model.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
+import { createShape, shapedText } from '../../components/shape.js';
 
 /** Branches past which the picker offers a search. */
 const SEARCH_FROM = 8;
@@ -50,7 +51,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
   const map = doc.createElement('button');
   map.type = 'button';
   map.className = 'btn btn-compact';
-  map.textContent = 'Map ⤢';
+  map.append(...shapedText('expand', 'Map', { at: 'end', doc }));
   map.title = 'Every branch as a graph and a table';
   head.append(title, tracker, map);
   const search = doc.createElement('input');
@@ -70,7 +71,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
   const add = doc.createElement('button');
   add.type = 'button';
   add.className = 'btn btn-compact history-branches-new';
-  add.textContent = '⑂ Branch from the step shown';
+  add.append(...shapedText('fork', 'Branch from the step shown', { doc }));
   add.title = 'The next change starts a new branch from the step shown';
   box.replaceChildren(head, search, list, archived, add);
 
@@ -81,7 +82,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       ? { branch: doc.activeElement.closest('[data-branch]')?.dataset.branch, more: doc.activeElement.classList.contains('history-branch-more') }
       : null;
     const active = trackers.filter(each => each.removed === null || each.removed === undefined);
-    tracker.textContent = `${view.name} ▾`;
+    tracker.replaceChildren(...shapedText('caret-down', view.name, { at: 'end', doc }));
     tracker.setAttribute('aria-label', `Tracker ${view.name}: ${formatCountOf(active.length, 'tracker')} on this dataset`);
     const all = view.branches();
     const hidden = all.filter(branch => branch.archived);
@@ -106,7 +107,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       dot.setAttribute('aria-hidden', 'true');
       const name = doc.createElement('span');
       name.className = 'history-branch-name';
-      name.textContent = `${branch.name}${branch.id === view.mainBranch ? ' ★' : ''}${branch.locked ? ' 🔒' : ''}`;
+      name.append(branch.name, ...(branch.id === view.mainBranch ? [' ', createShape('star', doc)] : []), ...(branch.locked ? [' ', createShape('lock', doc)] : []));
       const meta = doc.createElement('span');
       meta.className = 'history-branch-meta';
       const ago = formatAgo(tip?.until ?? tip?.at ?? null, nowAt);
@@ -133,7 +134,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       (item?.querySelector(focused.more ? '.history-branch-more' : '.history-branch-pick') ?? list.querySelector('button') ?? search)?.focus({ preventScroll: true });
     }
     archived.hidden = hidden.length === 0;
-    archived.textContent = `${showArchived ? '▾' : '▸'} ${formatCountOf(hidden.length, 'archived', 'archived')}`;
+    archived.replaceChildren(...shapedText(showArchived ? 'caret-down' : 'caret-right', formatCountOf(hidden.length, 'archived', 'archived'), { doc }));
     archived.setAttribute('aria-expanded', String(showArchived));
   }
 

@@ -8,7 +8,7 @@
  * @module app/compute/methods/label-propagation
  */
 
-import { categoriesWords } from '../../actions/definitions/params.js';
+import { categoriesInSentence } from '../../actions/definitions/params.js';
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { portableElementName } from '../../../data/anndata/write/names.js';
 import { countNoun, formatCountOf } from '../../../utils/format-units.js';
@@ -105,9 +105,10 @@ export const LABEL_PROPAGATION = defineMethod({
   // Each category's confidence, the filled cells' as "(no group)": where the labels given are firm, and how sure the
   // filled cells are (`compute.result`'s table by category).
   diagnostics: [{ id: 'by-group', title: 'Confidence by category', plot: 'boxplot', reads: { elements: ['confidence'], inputs: ['labels'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome, quote = PLAIN_QUOTE) => (typeof params.labels === 'string' ? `Propagated ${quote.bare(params.labels)}` : 'Propagated a labeling'),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const labels = typeof params.labels === 'string' ? ` ${quote.bare(params.labels)}` : ' a labeling';
-    const unlabeled = params.unlabeled === null || params.unlabeled === undefined ? '' : ` with ${categoriesWords(params.unlabeled.categories, quote)} read as no label`;
+    const unlabeled = params.unlabeled === null || params.unlabeled === undefined ? '' : ` with ${categoriesInSentence(params.unlabeled.categories, quote)} read as no label`;
     const made = typeof outcome?.filled === 'number'
       ? `: ${formatCountOf(outcome.filled, 'cell')} filled in ${formatCountOf(outcome.steps, 'step')}` : '';
     return `Propagated${labels}${unlabeled}${cellsWords(params.cells, quote)}${made}`;

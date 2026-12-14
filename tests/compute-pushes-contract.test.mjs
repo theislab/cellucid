@@ -120,7 +120,7 @@ test('an embedding pushed for every cell is stored, presented and listed; pushed
   // The step names its arrays; the pool holds them, out of memory once nothing shown uses them.
   const pushed = [...history.active.steps.values()].find(each => each.type === 'embedding.push');
   assert.match(pushed.params.values.$array, /^Float32Array:/);
-  assert.equal(pushed.label, `Added the embedding X_tsne (${n} cells, 2 dimensions)`);
+  assert.equal(pushed.label, 'Added X_tsne');
   await page.pool.settled();
   assert.equal(page.pool.byteLength(), 0);
 
@@ -183,7 +183,7 @@ test('a graph pushed in rows is checked as a stored graph is, stored among its c
   assert.deepEqual(Array.from(read.parts.indices.subarray(2, 4)), [0, 2], 'each row\'s entries in the order of their columns');
   assert.deepEqual(page.computed.value().results[0].elements[0].structure, 'obsp.connectivities');
   const made = [...history.active.steps.values()].find(each => each.type === 'graph.push');
-  assert.equal(made.label, `Added the neighbor graph pushed_connectivities (${n} cells, ${n * 2} entries)`);
+  assert.equal(made.label, 'Added pushed_connectivities');
   assert.deepEqual(Object.keys(made.params).filter(key => made.params[key]?.$array !== undefined).sort(), ['data', 'indices', 'indptr']);
 
   // Among some cells, named out of order: rows and neighbors land on the scope's rows.

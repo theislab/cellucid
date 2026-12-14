@@ -111,7 +111,8 @@ export const QC_FLAGS_METHOD = defineMethod({
   diagnostics: [
     { id: 'thresholds', title: 'Thresholds per sample', plot: 'histogram', reads: { elements: ['outlier', 'thresholds'], inputs: ['metrics', 'groups'] } },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Flagged QC outliers',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.outliers === 'number'
       ? `: ${formatCountOf(outcome.outliers, 'outlier')} of ${formatCountOf(outcome.cells, 'cell')}${flagsMitochondria(params) ? `, ${outcome.mt_outliers} mitochondrial` : ''}`
       : '';

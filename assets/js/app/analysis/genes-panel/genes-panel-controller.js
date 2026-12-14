@@ -51,11 +51,6 @@ function markerGroupId(label) {
   return `category:${JSON.stringify(label)}`;
 }
 
-const DEFAULT_GROUP_PALETTE = [
-  '#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd',
-  '#8c564b', '#e377c2', '#7f7f7f', '#bcbd22', '#17becf'
-];
-
 /** A short digest of a cell scope (null: every cell). */
 function scopeDigest(scope) {
   if (scope === null) return 'all';
@@ -150,7 +145,8 @@ export class GenesPanelController {
   }
 
   /**
-   * The categories of a field with their cells in a scope, largest first.
+   * The categories of a field with their cells in a scope, largest first,
+   * each in the color the view draws it in.
    *
    * @param {string} field
    * @param {Uint8Array|null} scope
@@ -163,7 +159,7 @@ export class GenesPanelController {
     if (fieldData === null || typeof fieldData !== 'object' || fieldData.kind !== 'category') {
       throw new Error(formatError(ERROR_MESSAGES.NO_CATEGORICAL_OBS));
     }
-    const { codes, categories, colors = {} } = fieldData;
+    const { codes, categories, categoryCss } = fieldData;
     if (!isCategoricalCodes(codes) || codes.length === 0 || !Array.isArray(categories)) {
       throw new Error(formatError(ERROR_MESSAGES.NO_CATEGORICAL_OBS));
     }
@@ -184,14 +180,14 @@ export class GenesPanelController {
     for (let code = 0; code < categories.length; code++) {
       if (counts[code] === 0) continue;
       const label = categories[code];
-      const declared = typeof label === 'string' && Object.hasOwn(colors, label) ? colors[label] : undefined;
       groups.push({
         groupId: markerGroupId(label),
         optionId: categoryOptionId(label),
         groupName: label,
         code,
         count: counts[code],
-        color: typeof declared === 'string' && declared.length > 0 ? declared : DEFAULT_GROUP_PALETTE[code % DEFAULT_GROUP_PALETTE.length]
+        // The color the view draws the category in.
+        color: categoryCss(code)
       });
     }
     groups.sort((a, b) => b.count - a.count || a.code - b.code);

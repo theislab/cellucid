@@ -143,7 +143,7 @@ test.describe('keys and chrome in the history', () => {
       expect(verdict(start, moved)).toBe('one step');
       expect(newTypes(start, moved)).toEqual(['camera.set']);
       const gesture = moved.steps.at(-1);
-      expect(gesture.label).toBe('Moved the camera of View 1');
+      expect(gesture.label).toBe('Moved the camera');
 
       // A zoom key's easing and the glide it leaves are the same gesture again.
       const from = await camera();

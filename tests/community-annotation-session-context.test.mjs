@@ -186,3 +186,62 @@ test('a pending debounced save is written when the page is hidden or unloaded', 
     }
   }
 });
+
+test('an own suggestion taken in without markers is kept and read back without them, and the scope stays valid', () => {
+  // A person's file may hold a suggestion with no markers (they are
+  // optional on the wire). Taken in from the file, kept, and read back when
+  // the page opens again, it gained a `markers` key holding undefined, which
+  // failed the state and disconnected the repository.
+  const previousLocalStorage = globalThis.localStorage;
+  const previousSessionStorage = globalThis.sessionStorage;
+  const storage = createMemoryStorage();
+  globalThis.localStorage = storage;
+  globalThis.sessionStorage = storage;
+  const scope = { datasetId: 'markers-optional', repoRef: 'owner/repo@main', userId: 42 };
+  const own = {
+    version: 1,
+    username: 'ghid_42',
+    githubUserId: 42,
+    login: 'researcher',
+    updatedAt: '2026-07-30T01:02:03.456Z',
+    suggestions: {
+      'cell_type:Alpha': [{ id: 'ghid_42_alpha-1', label: 'Alpha (mine)', proposedBy: 'ghid_42', proposedAt: '2026-07-30T01:02:03.456Z' }],
+    },
+    votes: { 'ghid_42_alpha-1': 'up' },
+  };
+  const sessions = [];
+  const open = () => {
+    const session = new CommunityAnnotationSession();
+    sessions.push(session);
+    let integrityErrors = 0;
+    session.on('integrity:error', () => { integrityErrors += 1; });
+    session.setCacheContext(scope);
+    session.setProfile({ username: 'ghid_42', login: 'researcher', githubUserId: 42 });
+    session.setFieldCategories('cell_type', ['Alpha']);
+    return { session, errors: () => integrityErrors };
+  };
+  try {
+    const first = open();
+    first.session.mergeFromUserFiles([own], { preferLocalVotes: true, hydrateFromOwnFile: true });
+    first.session._saveNow();
+    first.session._scopeLock.release();
+
+    const again = open();
+    assert.equal(again.errors(), 0);
+    assert.equal(again.session.getMyVote('cell_type', 'Alpha', 'ghid_42_alpha-1'), 'up');
+    const [kept] = again.session.getSuggestions('cell_type', 'Alpha');
+    assert.equal(kept.label, 'Alpha (mine)');
+    assert.equal(Object.hasOwn(kept, 'markers') && kept.markers === undefined, false);
+    // What it publishes next is a valid file.
+    assert.deepEqual(again.session.buildUserFileDocument({ githubUserId: 42 }).votes, { 'ghid_42_alpha-1': 'up' });
+  } finally {
+    for (const session of sessions) {
+      if (session._saveTimer !== null) clearTimeout(session._saveTimer);
+      session._scopeLock.release();
+    }
+    if (previousLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousLocalStorage;
+    if (previousSessionStorage === undefined) delete globalThis.sessionStorage;
+    else globalThis.sessionStorage = previousSessionStorage;
+  }
+});

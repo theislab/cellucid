@@ -208,7 +208,7 @@ export function rootCode(root, data, components) {
 const FIRST_COMPONENT = 1;
 
 /**
- * The root in words, as a step's label says it: the cell a run found as
+ * The root in words, as a step's sentence says it: the cell a run found as
  * the earliest of its category once it ran (its outcome's `root_cell`,
  * which the data guard may withhold), a cell named outright, or the rule.
  *

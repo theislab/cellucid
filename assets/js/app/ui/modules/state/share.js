@@ -213,7 +213,8 @@ export function createHistorySharing({
       box.checked = picked.has(step.id);
       const text = ownerDocument.createElement('span');
       text.textContent = `${index + 1} · ${step.label}`;
-      text.title = step.label;
+      // The row says the step's label; its hint what it did in full, as the State panel's row does.
+      text.title = step.sentence ?? step.label;
       label.append(box, text);
       return label;
     });

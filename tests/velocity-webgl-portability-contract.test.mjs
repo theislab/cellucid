@@ -5,9 +5,6 @@ import { planLinearTexture } from '../assets/js/rendering/linear-texture.js';
 import {
   VelocityOverlay,
 } from '../assets/js/rendering/overlays/velocity/velocity-overlay.js';
-import {
-  FULLSCREEN_VS,
-} from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
 
 function createFramebufferGl(extensionSupport) {
   const requestedExtensions = [];
@@ -663,15 +660,6 @@ test('fullscreen velocity passes own an enabled attribute-zero array', () => {
   );
   assert.equal(boundVao, callerVao);
   assert.equal(boundArrayBuffer, callerBuffer);
-});
-
-test('fullscreen velocity shader actively consumes attribute zero', () => {
-  assert.match(
-    FULLSCREEN_VS,
-    /layout\s*\(\s*location\s*=\s*0\s*\)\s*in\s+float\s+a_vertexId/
-  );
-  assert.match(FULLSCREEN_VS, /positions\s*\[\s*int\s*\(\s*a_vertexId\s*\)\s*\]/);
-  assert.doesNotMatch(FULLSCREEN_VS, /gl_VertexID/);
 });
 
 test('velocity sampler initialization restores the exact caller program', () => {

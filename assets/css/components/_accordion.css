@@ -189,16 +189,9 @@
   justify-content: center;
 }
 
-.accordion-dock-btn::before {
-  content: '↩';
+.accordion-dock-btn,
+.accordion-copy-btn {
   font-size: var(--control-glyph-sm);
-  line-height: 1;
-}
-
-.accordion-copy-btn::before {
-  content: '⧉';
-  font-size: var(--control-glyph-sm);
-  line-height: 1;
 }
 
 .accordion-maximize-btn::before {

@@ -6,6 +6,8 @@
       "gamma": 1,
       "graph": null,
       "if_exists": "replace",
+      "init_paga": null,
+      "init_pos": "pca",
       "key_added": null,
       "maxiter": 300,
       "min_dist": 0.5,
@@ -19,13 +21,15 @@
       "alpha": 1,
       "cells": {
         "categories": [
-          "x"
+          "T cells"
         ],
         "field": "x"
       },
       "gamma": 1,
       "graph": null,
       "if_exists": "replace",
+      "init_paga": null,
+      "init_pos": "pca",
       "key_added": null,
       "maxiter": 300,
       "min_dist": 0.5,
@@ -94,6 +98,23 @@
         "enum": [
           "replace",
           "keep"
+        ],
+        "type": "string"
+      },
+      "init_paga": {
+        "default": null,
+        "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "init_pos": {
+        "default": "pca",
+        "enum": [
+          "pca",
+          "spectral",
+          "paga"
         ],
         "type": "string"
       },

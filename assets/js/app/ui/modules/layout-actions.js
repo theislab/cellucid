@@ -18,6 +18,7 @@
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { ThemeManager } from '../../../utils/theme-manager.js';
 import { isApplyingControls } from '../../state-serializer/ui-controls.js';
+import { sectionStepName } from '../../dockable-accordions.js';
 
 /**
  * @param {{
@@ -41,14 +42,13 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
 
   /** Whether `layout.theme.set` is dispatching the select's change (not a person's). */
   let applying = false;
-  const titleOf = details => details.querySelector(':scope > summary')?.textContent?.replace(/\s+/g, ' ').trim() || details.id;
 
   const removers = [
     actions.provide('layout.section.open', ({ section, open }) => {
       const details = dockable.resolveSection(section);
       if (details.open === open) return null;
       details.open = open;
-      return { panel: titleOf(details) };
+      return { panel: sectionStepName(details) };
     }),
     actions.provide('layout.theme.set', ({ theme }) => {
       if (themeSelect.value === theme && ThemeManager.getTheme() === theme) return null;
@@ -93,7 +93,7 @@ export function installLayoutActions({ actions, dockable, describeSidebar, theme
       return;
     }
     if (section !== details) return;
-    record('layout.section.open', { section: details.id, open: details.open }, { panel: titleOf(details) });
+    record('layout.section.open', { section: details.id, open: details.open }, { panel: sectionStepName(details) });
   }
 
   function onThemeChange() {

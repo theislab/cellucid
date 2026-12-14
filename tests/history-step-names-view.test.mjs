@@ -1,12 +1,12 @@
 /**
- * With several views, a step that changed one of them says which: "Colored by
- * gene Sox9" and "Colored Beta of cell_type #1f4e9e" name the view, in the
- * history and in the methods text, so a reader can tell which panel a step
- * changed. The history names the views a step changed, found from what
- * changed in each per-view domain, as the Compare views list names them
- * (`viewNameInValue`, with a view's label); one view, every view, a label
- * that names a view already, and keeping or removing a view are left as
- * they are.
+ * With several views, a step that changed one of them says which, so a
+ * reader can tell which panel it changed: its views (`Step.views`, which its
+ * history row shows beside its label, one line) and its sentence ("Colored
+ * by gene Sox9 in View 2 "Early"", which the methods text says). The history
+ * names the views a step changed, found from what changed in each per-view
+ * domain, as the Compare views list names them (`viewNameInValue`, with a
+ * view's label); one view, every view, a text that names a view already,
+ * and keeping or removing a view name none. Its label stays its action's.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,17 +57,18 @@ async function page() {
   return { history, step };
 }
 
-test('with several views a step names the view it changed, with its label; with one view it does not', async () => {
+test('with several views a step names the view it changed, beside its label and in its sentence; with one view it does not', async () => {
   const { history, step } = await page();
-  assert.equal((await step('color.gene', { gene: 'Pdx1' })).label, 'Colored by gene Pdx1', 'one view: nothing to tell apart');
-  assert.equal((await step('view.keep', { name: 'Early' })).label, 'Kept a view', 'keeping a view names itself');
+  const texts = made => [made.label, made.views, made.sentence];
+  assert.deepEqual(texts(await step('color.gene', { gene: 'Pdx1' })), ['Colored by gene Pdx1', [], 'Colored by gene Pdx1'], 'one view: nothing to tell apart');
+  assert.deepEqual(texts(await step('view.keep', { name: 'Early' })), ['Kept a view', [], 'Kept a view'], 'keeping a view names itself');
   await step('view.focus', { v: 1 });
-  assert.equal((await step('color.gene', { gene: 'Sox9' })).label, 'Colored by gene Sox9 in View 2 "Early"');
+  assert.deepEqual(texts(await step('color.gene', { gene: 'Sox9' })), ['Colored by gene Sox9', ['View 2'], 'Colored by gene Sox9 in View 2 "Early"']);
   await step('view.focus', { v: 0 });
-  assert.equal((await step('color.gene', { gene: 'Neurog3' })).label, 'Colored by gene Neurog3 in View 1');
-  assert.equal((await step('color.all')).label, 'Colored every view gray', 'every view changed: none to name');
-  assert.equal((await step('view.color', { v: 1 })).label, 'Colored View 2 red', 'a label that names its view already');
-  // The methods text says it too: it is written from the steps' labels.
+  assert.deepEqual(texts(await step('color.gene', { gene: 'Neurog3' })), ['Colored by gene Neurog3', ['View 1'], 'Colored by gene Neurog3 in View 1']);
+  assert.deepEqual(texts(await step('color.all')), ['Colored every view gray', [], 'Colored every view gray'], 'every view changed: none to name');
+  assert.deepEqual(texts(await step('view.color', { v: 1 })), ['Colored View 2 red', [], 'Colored View 2 red'], 'a text that names its view already');
+  // The methods text says it too: it is written from the steps' sentences.
   const text = methodsParagraph({ tracker: history.trackerRecord(history.active.id), dataset: { name: 'Pancreas', cells: 10 } });
   assert.match(text, /Sox9 in View 2 "Early"/);
   assert.match(text, /Neurog3 in View 1/);

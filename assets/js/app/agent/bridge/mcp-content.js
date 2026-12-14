@@ -190,14 +190,17 @@ export const UNRECORDED_NOTES = Object.freeze({
 });
 
 /**
- * The step a change made, as its result names it: its id and label, and the
- * turn it belongs to (an agent's step: the id a note on the turn, or Undo
- * turn, names; nothing else tells an agent outside the chat bar its turn).
+ * The step a change made, as its result names it: its id, its label (the
+ * history row's words), what it did in full (`Step.sentence`: on which cells
+ * and fields, with which inputs and results), and the turn it belongs to (an
+ * agent's step: the id a note on the turn, or Undo turn, names; nothing else
+ * tells an agent outside the chat bar its turn).
  */
 function stepOf(step) {
   if (step === null || step === undefined) return null;
   const turn = step.by?.turn ?? null;
-  return turn === null ? { id: step.id, label: step.label } : { id: step.id, label: step.label, turn };
+  const named = { id: step.id, label: step.label, sentence: step.sentence };
+  return turn === null ? named : { ...named, turn };
 }
 
 /**

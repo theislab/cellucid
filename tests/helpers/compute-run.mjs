@@ -110,6 +110,7 @@ export const TOTALS_SPEC = Object.freeze({
   notes: () => [],
   diagnostics: [],
   describe: () => 'Summed the matrix',
+  sentence: () => 'Summed the matrix of every cell',
   code: () => 'adata.X.sum(axis=1)',
   cite: [{ text: 'An example paper.', doi: '10.1000/example' }],
   differsFromReference: ['It is a test of a pass.'],

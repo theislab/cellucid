@@ -40,7 +40,7 @@ import { openHistoryFile } from '../assets/js/app/session/history-file.js';
 import { pathTo, valuesAt } from '../assets/js/app/history/tree.js';
 import {
   COLORS_NOTE, COMPUTED_KEY, COPY_NOTES, GENE_SETS_UNS_ONLY_NOTE, HISTORY_APPLIED_KEY, PRESENTATION_NOTE, RECIPE_ONLY_NOTES, REMOVED_IN_PLACE_NOTE,
-  REPLACED_IN_PLACE_NOTE, chooseStep, computedApplied, geneSetColumns, highlightColumn, historyApplied, inPlaceSummary, planAnnDataCopy, unwritableName,
+  REPLACED_IN_PLACE_NOTE, chooseStep, computedApplied, geneSetColumns, historyApplied, inPlaceSummary, planAnnDataCopy, unwritableName,
 } from '../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../assets/js/data/anndata/write/names.js';
 import { GENE_SET_PREFIX } from '../assets/js/data/anndata/reserved-names.js';
@@ -859,12 +859,6 @@ test('a recolored dataset column renamed in the session takes its colors by its 
     colors: { views: [[datasetRecolor('cell_type', ['T', '#123456'])]] },
   });
   assert.deepEqual(colorsIn(merging.changes.uns), { cell_type_colors: ['#aa0000', '#123456'] });
-});
-
-test('highlight columns follow the packages\' naming rule', () => {
-  assert.equal(highlightColumn('QC', 'page_1', 'Doublets', 'highlight_1'), 'cellucid_highlight__QC__Doublets');
-  assert.equal(highlightColumn('Types', 'page_2', 'cell_type: T cell', 'g'), 'cellucid_highlight__Types__cell_type_T_cell');
-  assert.equal(highlightColumn('—', 'page_3', '***', 'g9'), 'cellucid_highlight__page_3__g9');
 });
 
 test('a gene set\'s var column: replaced in place with overwrite, never over the dataset\'s own, none when the mapping reads no genes', async () => {

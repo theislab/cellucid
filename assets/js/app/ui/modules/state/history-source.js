@@ -360,7 +360,7 @@ export function squashProblem(view, from, to) {
   return plainSentence(HISTORY_SENTENCES.forksInside({ names: inside.map(each => each.name), upTo }));
 }
 
-/** "5 steps, from “Hid gamma” to “Colored by score”" for a list of steps. */
+/** "5 steps, from “Hid gamma” to “Color: score”" for a list of steps. */
 export function stepSpan(steps) {
   if (steps.length === 0) return 'No steps';
   if (steps.length === 1) return `1 step, “${steps[0].label}”`;

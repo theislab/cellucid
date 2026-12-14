@@ -57,6 +57,18 @@ export const SCENES = Object.freeze({
     b.step('Colored by score');
     b.jump('s3');
   },
+  /** One step for each label of `labels` (the catalog's labels a spec reads in the page), the last shown. */
+  labels: (b, labels) => { for (const label of labels) b.step(label); },
+  /**
+   * What the history adds to a step, said beside its label rather than in it: steps that changed some of several
+   * views (`views`), then a Compute run's chain, its required step and its own, one group named by the run (`chain`).
+   * Each `{label, sentence}` as the catalog makes them in the page; the last step shown.
+   */
+  purposes: (b, { views, chain }) => {
+    for (const each of views) b.step(each.label, { sentence: each.sentence, views: each.views });
+    const [first, last] = chain.steps.map(each => b.step(each.label, { type: each.type, touches: ['computed'], sentence: each.sentence }));
+    b.group(first, last, chain.name);
+  },
   /** Steps with author badges (an agent outside a turn, a notebook) and labels that need room beside them. */
   badges: b => {
     b.as({ origin: 'agent', agent: 'Claude', model: 'claude-sonnet-4-6' });
@@ -87,9 +99,9 @@ export const SCENES = Object.freeze({
   },
 });
 
-/** Put the scene `name` in the page (inside `page.evaluate`). */
-export function installScene(name) {
+/** Put the scene `name` in the page (inside `page.evaluate`), built from `input` where the scene takes one. */
+export function installScene(name, input = undefined) {
   const build = SCENES[name];
   if (build === undefined) throw new RangeError(`There is no scene "${name}"`);
-  return installFakeHistory(build);
+  return installFakeHistory(b => build(b, input));
 }

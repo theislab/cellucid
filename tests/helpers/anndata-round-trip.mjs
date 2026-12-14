@@ -61,8 +61,9 @@ import { openHistoryFile } from '../../assets/js/app/session/history-file.js';
 import { keepCarried } from '../../assets/js/app/session/session-serializer.js';
 import { mountRequestsOf } from '../../assets/js/app/compute/computed-value.js';
 import { pathTo, valuesAt } from '../../assets/js/app/history/tree.js';
+import { highlightColumn } from '../../assets/js/app/history/model.js';
 import {
-  analysesApplied, chooseStep, computedApplied, geneSetFrame, historyApplied, highlightColumn, planAnnDataCopy, unwritableName,
+  analysesApplied, chooseStep, computedApplied, geneSetFrame, historyApplied, planAnnDataCopy, unwritableName,
 } from '../../assets/js/app/history/exports/anndata-copy.js';
 import { requireElementKey } from '../../assets/js/data/anndata/write/names.js';
 import { goldenCopiesOf, goldenCopyValues } from './golden-copies.mjs';

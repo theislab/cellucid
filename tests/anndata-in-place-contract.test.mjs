@@ -36,6 +36,7 @@ import test from 'node:test';
 
 import { IN_PLACE_ATTRIBUTE, IN_PLACE_JOURNAL, IN_PLACE_RECORD, inPlaceEntries, removeInterruptedRecord, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
 import { REPLACING_SUFFIX } from '../assets/js/formats/zarr/stores/folder-writer.js';
+import { folderFilesAfter } from '../assets/js/formats/zarr/stores/directory.js';
 import { isArrayNode, isGroup } from '../assets/js/formats/store.js';
 import { frameRows } from '../assets/js/data/anndata/elements.js';
 import { elementPath } from '../assets/js/data/anndata/element-slots.js';
@@ -156,10 +157,16 @@ async function open(directory) {
   return { ...opened, recorded: node === null || node === undefined ? [] : inPlaceEntries(await node.read()) };
 }
 
-/** Save into the folder at `directory` as opened. */
-function save(directory, opened, request, { disk = diskOperations(), readOptions = {} } = {}) {
-  return writeInPlace(request.root, folderHandle(directory, disk), request, { read: opened.files, zarrFormat: opened.zarrVersion, readOptions });
+/** Save into the folder at `directory` as opened (`onRecovered`: told what undoing a failed save changed). */
+function save(directory, opened, request, { disk = diskOperations(), readOptions = {}, onRecovered = null } = {}) {
+  return writeInPlace(request.root, folderHandle(directory, disk), request, { read: opened.files, zarrFormat: opened.zarrVersion, readOptions, onRecovered });
 }
+
+/** Each file of `files` as a save checks the folder against it: its size and time, by key. */
+const asRead = files => Object.fromEntries([...files].map(([key, file]) => [key, [file.size, file.lastModified]]).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+/** The folder as opened, with what a save, or the undoing of one, says it changed: as the reader takes it in. */
+const takenIn = (opened, { files, gone }) => ({ ...opened, files: folderFilesAfter(opened.files, { files, removed: gone }) });
 
 // ---------------------------------------------------------------------------
 // Reading what a folder holds.
@@ -472,24 +479,66 @@ test('a save cancelled, or failing, while it writes is undone at once', async t 
   }
 });
 
-test('a cancel once the save has recorded its commit is not taken: the save finishes whole and resolves', async t => {
+test('a cancel, or a failure, once the save has recorded its commit: the save finishes whole and resolves, and the next save finds the folder as it said', async t => {
   for (const spec of [FOLDERS[0], FOLDERS[1]]) {
     const scratch = memoryFolder(t);
-    const directory = await makeFolder(path.join(scratch, 'store.zarr'), spec);
     // The same save, uncut, into a copy of the folder: what the folder holds once it is done.
-    const reference = copyFolder(directory, path.join(scratch, 'reference.zarr'));
+    const reference = copyFolder(await makeFolder(path.join(scratch, 'source.zarr'), spec), path.join(scratch, 'reference.zarr'));
     const uncut = await open(reference);
     await save(reference, uncut, planned(uncut, await additions(uncut)));
+    for (const cut of ['cancel', 'failure']) {
+      const directory = copyFolder(path.join(scratch, 'source.zarr'), path.join(scratch, `${cut}.zarr`));
+      const opened = await open(directory);
+      const controller = new AbortController();
+      let cutShort = false;
+      // Cut at the first disk operation after the journal records the commit's stage.
+      const disk = diskOperations({ fail: () => {
+        if (cutShort || journalStage(directory) !== 'show') return;
+        cutShort = true;
+        if (cut === 'cancel') controller.abort(new DOMException('Cancelled', 'AbortError'));
+        else throw new Error('the disk is full');
+      } });
+      const result = await save(directory, opened, planned(opened, await additions(opened)), { disk, readOptions: { signal: controller.signal } });
+      assert.ok(cutShort, `${spec.name}: cut short (${cut}) after the commit was recorded`);
+      assert.ok(result.written.length > 0, `${spec.name}, ${cut}: it says what it wrote`);
+      assert.deepEqual(filesOf(directory), filesOf(reference), `${spec.name}, ${cut}: the folder holds the whole save, and no journal`);
+      // As said, taken in: the folder as read is the folder as it is, and the next save, planned on the folder as the
+      // reader now presents it, writes.
+      assert.deepEqual(asRead(takenIn(opened, result).files), asRead(folderFiles(directory)), `${spec.name}, ${cut}: the files as said`);
+      const presented = { ...(await open(directory)), files: takenIn(opened, result).files };
+      const again = await save(directory, presented, planned(presented, await additions(presented, 2, { few: true })));
+      assert.ok(again.replaced.length > 0, `${spec.name}, ${cut}: the next save replaces what this one wrote`);
+    }
+  }
+});
+
+test('a save undone after it hid what it replaces says what the undoing changed: the next save, taking that in, finds the folder as read', async t => {
+  for (const spec of [FOLDERS[0], FOLDERS[1]]) {
+    const directory = await makeFolder(path.join(memoryFolder(t), 'store.zarr'), spec);
+    const first = await open(directory);
+    await save(directory, first, planned(first, await additions(first)));
+    // A second save replaces every element the first wrote, and fails once it has hidden them and started writing.
     const opened = await open(directory);
-    const controller = new AbortController();
-    // Cancelled at the first disk operation after the journal records the commit's stage.
-    const disk = diskOperations({ fail: () => {
-      if (!controller.signal.aborted && journalStage(directory) === 'show') controller.abort(new DOMException('Cancelled', 'AbortError'));
-    } });
-    const result = await save(directory, opened, planned(opened, await additions(opened)), { disk, readOptions: { signal: controller.signal } });
-    assert.equal(controller.signal.aborted, true, `${spec.name}: cancelled after the commit was recorded`);
-    assert.ok(result.written.length > 0, `${spec.name}: it says what it wrote`);
-    assert.deepEqual(filesOf(directory), filesOf(reference), `${spec.name}: the folder holds the whole save, and no journal`);
+    const request = planned(opened, await additions(opened, 2));
+    assert.ok(request.replace.length > 0, `${spec.name}: the second save replaces`);
+    let made = 0;
+    const disk = diskOperations({ fail: kind => { if (journalStage(directory) === 'write' && kind === 'make file' && ++made === 3) throw new Error('the disk is full'); } });
+    const told = [];
+    await assert.rejects(save(directory, opened, request, { disk, onRecovered: changes => { told.push(changes); } }), /the disk is full/);
+    assert.equal(told.length, 1, `${spec.name}: told once`);
+    const [changes] = told;
+    // What it hid had begun to be removed: gone, and said so, as the elements they were.
+    const key = element => `${element.modality ?? ''}:${element.slot}/${element.key}`;
+    assert.deepEqual(changes.removed.map(key).sort(), request.replace.map(key).sort(), `${spec.name}: the elements it hid are gone`);
+    assert.deepEqual([changes.written, changes.replaced], [[], []]);
+    for (const element of request.replace) assert.equal(readdirSync(directory).includes(element.slot) && filesOf(directory).has(`${elementPath(element)}/.zattrs`), false);
+    // Not taken in, the folder is not as read; taken in, it is, and the next save writes.
+    assert.deepEqual(asRead(takenIn(opened, changes).files), asRead(folderFiles(directory)), `${spec.name}: the files as said`);
+    const adding = await additions(opened, 3);
+    const fresh = { root: adding.root, write: adding.write, replace: [], remove: [], changes: adding.changes };
+    await assert.rejects(save(directory, opened, fresh), error => error.code === 'FOLDER_CHANGED');
+    const result = await save(directory, takenIn(opened, changes), fresh);
+    assert.deepEqual(result.written.map(key).sort(), fresh.write.map(key).sort(), `${spec.name}: every element written again`);
   }
 });
 

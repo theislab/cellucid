@@ -36,6 +36,7 @@ function createFakeDocument() {
     id: '',
     textContent: '',
     style: {},
+    dataset: {},
     attributes: new Map(),
     children: [],
     focusCalls: 0,

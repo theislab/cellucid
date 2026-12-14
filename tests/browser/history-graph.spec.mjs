@@ -4,7 +4,11 @@
  * the row rule (a
  * click selects, a double-click shows, `›` opens the details, ▸ expands);
  * the tree's keys; exact accessible names and levels; nothing truncates at
- * desktop and phone widths; 2 000 steps keep the drawn rows bounded and End
+ * desktop and phone widths; a row's label takes its line, and every catalog
+ * label, with realistic values, is one line of the narrowest row (the
+ * compact sidebar's), the time in the hint and the details, and what the
+ * history adds to a step is said beside its label (a required step by its
+ * run's group, the views it changed by a badge), never in it; 2 000 steps keep the drawn rows bounded and End
  * reaches the last; a scrolling list keeps its Details buttons clear of the
  * overlay scrollbar's strip; Shift-selection, Group and Merge into one step through
  * their questions; Recently deleted restores; the paused marker and the
@@ -41,11 +45,11 @@ async function open(page) {
  * Put the history scene `scene` in the page (`helpers/history-v2-scenes.mjs`) and show the panel. A scene
  * replaces the one before it whole, so the steps of one test each start from their own.
  */
-async function showScene(page, scene) {
-  await page.evaluate(async name => {
+async function showScene(page, scene, input = undefined) {
+  await page.evaluate(async ([name, given]) => {
     const { installScene } = await import('/tests/helpers/history-v2-scenes.mjs');
-    await installScene(name);
-  }, scene);
+    await installScene(name, given);
+  }, [scene, input]);
   await page.locator('#state-section').evaluate(section => { section.open = true; });
   await page.locator('#history-graph').scrollIntoViewIfNeeded();
   await expect(page.locator('#history-graph .hg-row').first()).toBeVisible();
@@ -66,14 +70,26 @@ async function closeBranchPicker(page) {
 const FORKED = 'forked';
 
 const rows = page => page.locator('#history-graph .hg-row');
+/** An accessible name that says `text` as one of its parts. */
+const saidIn = text => new RegExp(`, ${text.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&')}, `);
 const row = (page, label) => page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: new RegExp(`^${label}$`) }) });
 const head = page => page.evaluate(() => globalThis.__fakeHistory.active.headId);
 
+/** Each drawn row, top to bottom: its kind, its label, the mark at its lane, its level. */
 async function rowFacts(page) {
   return rows(page).evaluateAll(list => list
     .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
-    .map(el => [el.dataset.kind, el.querySelector('.hg-label').textContent, el.querySelector('.hg-node').textContent, el.getAttribute('aria-level')]));
+    .map(el => [el.dataset.kind, el.querySelector('.hg-label').textContent, el.querySelector('.hg-node').dataset.mark, el.getAttribute('aria-level')]));
 }
+
+/**
+ * The words of the drawn rows' marks (the lane's node, the toggle, the flags), which are drawn shapes: a mark set as
+ * a character the page's font lacks has the engine search the system's fonts in the layout of the row that first
+ * shows it, a long frame as a run lands.
+ */
+const markWords = page => rows(page).evaluateAll(list => list
+  .flatMap(el => [...el.querySelectorAll('.hg-rail, .hg-toggle, .hg-flags')].map(part => part.textContent))
+  .filter(words => words.trim() !== ''));
 
 test('the tree of a forked history: names and places, rows that match the tree, the row rule, and the keys', async ({ page }) => {
   const errors = observeProductErrors(page);
@@ -95,25 +111,26 @@ test('the tree of a forked history: names and places, rows that match the tree, 
   await test.step('rows match the tree: the path, the stub where Main parts, the undone tail; ▸ opens the stub on its lane', async () => {
     await showScene(page, FORKED);
     expect(await rowFacts(page)).toEqual([
-      ['step', 'Opened', '●', '1'],
-      ['step', 'Colored by cell_type', '●', '1'],
-      ['step', 'Hid alpha of cell_type', '●', '1'],
-      ['fork', 'Main', '⑂', '1'],
-      ['step', 'Kept a view', '◉', '1'],
-      ['step', 'Renamed 0 to T cells', '○', '1'],
+      ['step', 'Opened', 'step', '1'],
+      ['step', 'Colored by cell_type', 'step', '1'],
+      ['step', 'Hid alpha of cell_type', 'step', '1'],
+      ['fork', 'Main', 'fork', '1'],
+      ['step', 'Kept a view', 'head', '1'],
+      ['step', 'Renamed 0 to T cells', 'undone', '1'],
     ]);
     await expect(page.locator('#history-status')).toHaveText('4 steps · 1 undone');
     await expect(page.locator('#history-branch-btn')).toContainText('Branch 1');
+    expect(await markWords(page), 'no mark of a row is a character').toEqual([]);
     await row(page, 'Main').locator('.hg-toggle').click();
     await expect.poll(() => rowFacts(page)).toEqual([
-      ['step', 'Opened', '●', '1'],
-      ['step', 'Colored by cell_type', '●', '1'],
-      ['step', 'Hid alpha of cell_type', '●', '1'],
-      ['fork', 'Main', '⑂', '1'],
-      ['step', 'Hid gamma of cell_type', '●', '2'],
-      ['step', 'Colored by score', '●', '2'],
-      ['step', 'Kept a view', '◉', '1'],
-      ['step', 'Renamed 0 to T cells', '○', '1'],
+      ['step', 'Opened', 'step', '1'],
+      ['step', 'Colored by cell_type', 'step', '1'],
+      ['step', 'Hid alpha of cell_type', 'step', '1'],
+      ['fork', 'Main', 'fork', '1'],
+      ['step', 'Hid gamma of cell_type', 'step', '2'],
+      ['step', 'Colored by score', 'step', '2'],
+      ['step', 'Kept a view', 'head', '1'],
+      ['step', 'Renamed 0 to T cells', 'undone', '1'],
     ]);
   });
 
@@ -212,18 +229,33 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
       });
     }
 
-    await test.step(`an author's badge never squeezes the label at ${width} px: the label keeps a readable width`, async () => {
+    await test.step(`an author's badge never takes the label's width at ${width} px: the badge follows the label or goes under it`, async () => {
       await showScene(page, 'badges');
       const facts = await rows(page).evaluateAll(list => list
         .filter(el => !el.querySelector('.history-badge').hidden)
         .map(el => {
-          const line = el.querySelector('.hg-line');
-          const style = getComputedStyle(line);
-          const room = line.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-          return { label: el.querySelector('.hg-label').textContent, width: el.querySelector('.hg-label').getBoundingClientRect().width, room };
+          const label = el.querySelector('.hg-label');
+          const lead = el.querySelector('.hg-lead');
+          // The width the label takes alone: its words' width, less the toggle beside it.
+          const room = el.querySelector('.hg-words').clientWidth - el.querySelector('.hg-toggle').getBoundingClientRect().width
+            - parseFloat(getComputedStyle(lead).columnGap);
+          const context = document.createElement('canvas').getContext('2d');
+          context.font = getComputedStyle(label).font;
+          const box = label.getBoundingClientRect();
+          const badge = el.querySelector('.history-badge').getBoundingClientRect();
+          return {
+            label: label.textContent,
+            width: box.width,
+            wanted: Math.min(context.measureText(label.textContent).width, room),
+            badgeBeside: badge.top < box.bottom - 1 && badge.left >= box.right - 1,
+            badgeUnder: badge.top >= box.bottom - 1,
+          };
         }));
       expect(facts.map(each => each.label)).toEqual(['Hid the doublets after the quality check', 'Colored by the leiden clusters at resolution one']);
-      for (const each of facts) expect(each.width, each.label).toBeGreaterThanOrEqual(Math.min(96, each.room) - 1);
+      for (const each of facts) {
+        expect(each.width, `${each.label}: the label takes the width it needs, up to the row's`).toBeGreaterThanOrEqual(Math.floor(each.wanted) - 1);
+        expect(each.badgeBeside || each.badgeUnder, `${each.label}: the badge follows the label or goes under it`).toBe(true);
+      }
     });
 
     for (const scene of ['walk', 'forkedAtTip']) {
@@ -279,6 +311,201 @@ for (const [width, height] of [[1440, 1000], [390, 844]]) {
     });
   });
 }
+
+/**
+ * Every label a history row can hold from the action catalog, with realistic
+ * values, as the page makes them: each action that records a step in each of
+ * its forms (`helpers/step-label-cases.mjs`, the sidebar's sections by the
+ * names its steps give them), and every setting at each of its choices and
+ * at both ends of its range, its words read from the page's own controls.
+ */
+async function catalogLabels() {
+  const { getActionCatalog, getActions } = await import('/assets/js/app/actions/index.js');
+  const { SETTING_CONTROL_DOMAINS, createUiControlSerializer } = await import('/assets/js/app/state-serializer/ui-controls.js');
+  const { sectionStepName } = await import('/assets/js/app/dockable-accordions.js');
+  const { stepLabelCases } = await import('/tests/helpers/step-label-cases.mjs');
+  const catalog = getActionCatalog();
+  const actions = getActions();
+  const sections = [...document.querySelectorAll('details.accordion-section')].map(sectionStepName);
+  const labels = stepLabelCases(catalog, { sections });
+  // The settings: what a step of each says once it is set, through the page's controls.
+  const setting = catalog.get('setting.set');
+  const controls = createUiControlSerializer({ sidebar: document.getElementById('sidebar'), domains: [...SETTING_CONTROL_DOMAINS] });
+  const said = (id, value, outcome) => labels.push({ type: `setting.set ${id}`, label: setting.describe({ setting: id, value }, outcome) });
+  const listed = await actions.dispatch('settings.list', {});
+  if (listed.error) throw new Error(listed.error);
+  for (const each of listed.outcome.settings) {
+    const words = controls.stepWords(each.id);
+    if (each.kind === 'switch') {
+      for (const value of [true, false]) said(each.id, value, words);
+    } else if (each.kind === 'choice') {
+      // Each choice as the select names it, chosen without its event (nothing is applied).
+      const select = document.getElementById(each.id);
+      for (const option of each.options) {
+        select.value = option.value;
+        said(each.id, option.value, controls.stepWords(each.id));
+      }
+      select.value = each.value;
+    } else if (each.kind === 'color') {
+      said(each.id, '#e41a1c', words);
+    } else {
+      // A number at both ends of its range (a count at a million), as the control then shows it.
+      said(each.id, each.value, words);
+      const ends = each.kind === 'count' ? [1_000_000] : [each.min, each.max].filter(Number.isFinite);
+      for (const value of each.available ? ends : []) {
+        const set = await actions.dispatch('setting.set', { setting: each.id, value });
+        if (!set.error && set.outcome !== null) said(each.id, value, set.outcome);
+      }
+      if (each.available) await actions.dispatch('setting.set', { setting: each.id, value: each.value });
+    }
+  }
+  return labels;
+}
+
+/**
+ * What the history adds to a step, made in the page as the recorder makes it (`stepSentence`): two steps that
+ * changed some of several views, and a Compute run's chain (Leiden needing neighbors first), each with its catalog
+ * label and its sentence.
+ */
+async function purposeSteps() {
+  const { getActionCatalog } = await import('/assets/js/app/actions/index.js');
+  const { sentenceOf } = await import('/assets/js/app/actions/catalog.js');
+  const { stepSentence } = await import('/assets/js/app/history/model.js');
+  const catalog = getActionCatalog();
+  const said = (type, params, outcome, named = [], purpose = null) => {
+    const definition = catalog.get(type);
+    return { type, label: definition.describe(params, outcome), sentence: stepSentence(sentenceOf(definition, params, outcome), named, purpose) };
+  };
+  const run = catalog.get('compute.leiden').title;
+  return {
+    views: [
+      { ...said('color.by', { field: { source: 'obs', key: 'cell_type' } }, null, ['View 2 "Early"']), views: ['View 2'] },
+      { ...said('color.continuous.colormap', { field: { source: 'var', key: 'CD3E' }, colormap: 'viridis' }, null, ['View 1', 'View 3']), views: ['View 1', 'View 3'] },
+    ],
+    chain: {
+      name: run,
+      steps: [
+        said('compute.neighbors', { n_neighbors: 15 }, { cells: 12_345, recall_mean: 0.98 }, [], run),
+        said('compute.leiden', { resolution: 0.5 }, { name: 'leiden', clusters: 12, cells: 12_345 }),
+      ],
+    },
+  };
+}
+
+test('a row\'s label takes its line: every catalog label, with realistic values, is one line of the narrowest row; when it was is in the hint and the details', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const errors = observeProductErrors(page);
+  const measured = {};
+  // 800 px wide: the compact sidebar (260 px), the narrowest row; 1440: the desktop's narrowest (280 px); 390: a phone's sheet.
+  for (const [width, height, layout] of [[800, 1000, 'compact'], [1440, 1000, 'desktop'], [390, 844, 'phone']]) {
+    await page.setViewportSize({ width, height });
+    await open(page);
+    const labels = await page.evaluate(catalogLabels);
+    await showScene(page, 'labels', labels.map(each => each.label));
+    const facts = await page.locator('#history-graph').evaluate(async (graph, given) => {
+      const lines = element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+      };
+      // The room a label of a step on the main line has: its words' width, less the toggle beside it.
+      const row = graph.querySelector('.hg-row[aria-current="step"]');
+      const lead = row.querySelector('.hg-lead');
+      const room = row.querySelector('.hg-words').clientWidth - row.querySelector('.hg-toggle').getBoundingClientRect().width
+        - parseFloat(getComputedStyle(lead).columnGap);
+      // Measured in the shown step's font, the boldest a label is drawn in.
+      const context = document.createElement('canvas').getContext('2d');
+      context.font = getComputedStyle(row.querySelector('.hg-label')).font;
+      const widthOf = text => context.measureText(text).width;
+      // Every row drawn, from the first to the last: the list draws the rows in view, so it is scrolled through.
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const drawn = new Map();
+      for (let top = 0; ; top += graph.clientHeight) {
+        graph.scrollTop = top;
+        await frame();
+        for (const element of graph.querySelectorAll('.hg-row[data-kind="step"] .hg-label')) {
+          drawn.set(element.textContent, Math.max(drawn.get(element.textContent) ?? 0, lines(element)));
+        }
+        if (top + graph.clientHeight >= graph.scrollHeight) break;
+      }
+      return {
+        room,
+        // While the list scrolls, its rows end clear of the overlay scrollbar's strip (`_state.css`).
+        scrolls: graph.hasAttribute('data-overflows'),
+        times: graph.querySelectorAll('.hg-time').length,
+        labels: given.map(each => ({ ...each, width: widthOf(each.label) })),
+        drawn: [...drawn].map(([label, count]) => ({ label, lines: count })),
+      };
+    }, labels);
+    expect(facts.times, `${layout}: no row shows a time beside its label`).toBe(0);
+    expect(facts.scrolls, `${layout}: the list scrolls, its rows at their narrowest`).toBe(true);
+    const wider = facts.labels.filter(each => each.width > facts.room).map(each => `${each.type}: "${each.label}" (${Math.round(each.width)} px)`);
+    expect(wider, `${layout}: every label fits the row's ${Math.round(facts.room)} px`).toEqual([]);
+    const drawn = new Set(facts.drawn.map(each => each.label));
+    expect(labels.filter(each => !drawn.has(each.label)), `${layout}: every label was drawn`).toEqual([]);
+    expect(facts.drawn.filter(each => each.lines !== 1), `${layout}: every drawn label takes one line`).toEqual([]);
+    measured[layout] = {
+      room: Math.round(facts.room),
+      labels: facts.labels.length,
+      widest: facts.labels.sort((a, b) => b.width - a.width).slice(0, 12).map(each => ({ type: each.type, label: each.label, width: Math.round(each.width * 10) / 10 })),
+    };
+  }
+  await testInfo.attach('history-row-labels.json', { body: JSON.stringify(measured, null, 2), contentType: 'application/json' });
+
+  await test.step('what the history adds is said beside the label: a required step by its run\'s group, the views a step changed by a badge', async () => {
+    // The compact sidebar: the narrowest row.
+    await page.setViewportSize({ width: 800, height: 1000 });
+    await open(page);
+    const given = await page.evaluate(purposeSteps);
+    await showScene(page, 'purposes', given);
+    const graph = page.locator('#history-graph');
+    const lines = locator => locator.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+    });
+    const stepRow = label => graph.locator('.hg-row[data-kind="step"]', { has: page.locator('.hg-label', { hasText: label }) });
+    // The views a step changed: after its label, the label its action's alone; its name and hint say them in full.
+    for (const [index, badge] of [[0, 'View 2'], [1, '2 views']]) {
+      const each = given.views[index];
+      const target = stepRow(each.label);
+      await expect(target.locator('.hg-label')).toHaveText(each.label);
+      await expect(target.locator('.hg-meta')).toHaveText(badge);
+      expect(await lines(target.locator('.hg-label')), `"${each.label}" takes one line`).toBe(1);
+      await expect(target).toHaveAttribute('aria-label', saidIn(each.sentence));
+    }
+    // A required step: its run's group, one line, named by the run; inside it each step by its action's label alone,
+    // what it was for in its name (its sentence).
+    const group = graph.locator('.hg-row[data-kind="group"]', { has: page.locator('.hg-label', { hasText: given.chain.name }) });
+    await expect(group.locator('.hg-label')).toHaveText(given.chain.name);
+    expect(await lines(group.locator('.hg-label'))).toBe(1);
+    await group.locator('.hg-toggle').click();
+    for (const each of given.chain.steps) {
+      const target = stepRow(each.label);
+      await expect(target.locator('.hg-label')).toHaveText(each.label);
+      expect(each.label.includes(', for '), each.label).toBe(false);
+      expect(await lines(target.locator('.hg-label')), `"${each.label}" takes one line`).toBe(1);
+      await expect(target).toHaveAttribute('aria-label', saidIn(each.sentence));
+    }
+    expect(given.chain.steps[0].sentence.endsWith(`, for ${given.chain.name}`), given.chain.steps[0].sentence).toBe(true);
+  });
+
+  await test.step('when a step was: in its hover hint and its details', async () => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openWith(page, 'twoSteps');
+    const target = row(page, 'B');
+    const time = await page.evaluate(async () => {
+      const { formatStepTime } = await import('/assets/js/utils/format-units.js');
+      const { steps } = globalThis.__fakeHistory.records;
+      return formatStepTime(steps.at(-1).at, Date.now());
+    });
+    await target.locator('.hg-label').hover();
+    await expect(page.locator('#history-graph-hint')).toContainText(time);
+    await target.locator('.hg-details-btn').click();
+    await expect(target.locator('.hg-details')).toContainText(time);
+  });
+  expect(errors).toEqual([]);
+});
 
 test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new step draws once, and a Details button takes its click once the scrollbar has shown', async ({ page }) => {
   const errors = observeProductErrors(page);
@@ -339,6 +566,42 @@ test('2 000 steps: the drawn rows stay bounded, End reaches the last row, a new 
     await button.click();
     await expect(shown.locator('.hg-details')).toHaveCount(0);
   });
+
+  await test.step('a pointer resting on the list: the hint of a row the hover scrolled into view, then of the row under it once a scroll rests', async () => {
+    await showScene(page, 'steps2000');
+    const graph = page.locator('#history-graph');
+    const hint = page.locator('#history-graph-hint');
+    // From the list's top (the step before left it at its end), drawn there.
+    await graph.evaluate(element => new Promise(resolve => {
+      element.scrollTop = 0;
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+    // The row the list's bottom edge cuts: a hover scrolls it into view under the pointer.
+    const cut = await graph.evaluate(element => {
+      const bottom = element.getBoundingClientRect().bottom;
+      const list = [...element.querySelectorAll('.hg-row')].filter(each => {
+        const box = each.getBoundingClientRect();
+        return box.top < bottom - 2 && box.bottom > bottom + 2;
+      });
+      return list[0]?.dataset.key ?? null;
+    });
+    expect(cut, 'a row the list\'s edge cuts').not.toBeNull();
+    const label = graph.locator(`.hg-row[data-key="${cut}"] .hg-label`);
+    const before = await graph.evaluate(element => element.scrollTop);
+    await label.hover();
+    expect(await graph.evaluate(element => element.scrollTop), 'the hover scrolled the list').toBeGreaterThan(before);
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveAttribute('data-key', cut);
+    // The pointer stays where it is while the list scrolls under it: once the scroll rests, the hint is the row's there.
+    const box = await label.boundingBox();
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.wheel(0, 5 * box.height);
+    await expect.poll(() => page.evaluate(({ x, y, cut }) => {
+      const under = document.elementFromPoint(x, y)?.closest('.hg-row')?.dataset.key ?? null;
+      const shown = document.getElementById('history-graph-hint');
+      return { moved: under !== null && under !== cut, hinted: !shown.hidden && shown.dataset.key === under };
+    }, { ...at, cut })).toEqual({ moved: true, hinted: true });
+  });
   expect(errors).toEqual([]);
 });
 
@@ -348,9 +611,11 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
 
   await test.step('merge 3 steps into one from a selection, then restore them from Recently deleted', async () => {
     await showScene(page, 'recolors');
-    // Color tweaks present the analysis: they fold into one row, and the row stands for its steps.
+    // Color tweaks present the analysis: they fold into one row, and the row stands for its steps (one line, which
+    // its name says whole).
     const run = page.locator('#history-graph .hg-row[data-kind="run"]');
-    await expect(run.locator('.hg-label')).toHaveText('Recolored 1 · Recolored 2 · 1 more step');
+    await expect(run.locator('.hg-label')).toHaveText('3 steps folded');
+    await expect(run).toHaveAccessibleName(/^Recolored 1 · Recolored 2 · 1 more step, 3 steps folded/);
     await run.click();
     await run.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Merge 3 steps into one…' }).click();
@@ -363,7 +628,7 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
     await expect(page.locator('#history-deleted-list li')).toHaveCount(1);
     await page.locator('#history-deleted-list').getByRole('button', { name: /^Restore/ }).click();
     await page.locator('#history-deleted-dialog .app-dialog-close').click();
-    await expect(run.locator('.hg-label')).toHaveText('Recolored 1 · Recolored 2 · 1 more step');
+    await expect(run.locator('.hg-label')).toHaveText('3 steps folded');
   });
 
   await test.step('paused: the switch, the marker, and Keep / Discard / Cancel before going back', async () => {
@@ -540,7 +805,7 @@ test('the history edited from the panel: merge and restore, paused, delete a bra
 
     // The map's graph follows the row rule: a click selects, a double-click shows.
     await page.locator('#history-branch-btn').click();
-    await page.locator('#history-branches').getByRole('button', { name: 'Map ⤢' }).click();
+    await page.locator('#history-branches').getByRole('button', { name: 'Map' }).click();
     const map = page.locator('#history-map-dialog');
     await expect(map).toBeVisible();
     const mapRow = map.locator('.hg-row', { has: page.locator('.hg-label', { hasText: /^Hid gamma of cell_type$/ }) });

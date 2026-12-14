@@ -78,8 +78,8 @@ test('Cells to open is a step: undo reads the cells shown before again, redo the
   const facts = await historyFacts(page);
   expect(facts.tracker).toBe(tracker);
   expect(await page.evaluate(() => window._cellucidHistories.current().active.id)).toBe(historyBefore);
-  expect(facts.labels[facts.head]).toBe('Opened 60 cells (uniform)');
-  expect(Object.values(facts.labels)).toEqual(['Opened', 'Colored by score', 'Hid gamma of cell_type', 'Opened 60 cells (uniform)']);
+  expect(facts.labels[facts.head]).toBe('Opened 60 cells');
+  expect(Object.values(facts.labels)).toEqual(['Opened', 'Color: score', 'Hid gamma', 'Opened 60 cells']);
   expect(await cellsValue(page)).toEqual({ open: { method: 'uniform', k: 60, seed: 1 }, genes: null });
   // What was set up came with the cells.
   expect(await hiddenOf(page, 'cell_type')).toEqual(['gamma']);

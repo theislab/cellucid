@@ -296,15 +296,18 @@ async function installWalker(page) {
     }
 
     /**
-     * The name a control is known by: its name, but for a toggle named by nothing but its text that opens a
-     * labelled panel (a group picker's "All 3 categories", "alpha, beta"): its text is the choice it shows, which the
-     * controls walked change and no load of the history puts back, so it is known by what it opens.
+     * The name a control is known by: its name, but for one named in part by its own text (a group picker's
+     * "Groups to test" and the state it shows, "All 3 categories", "alpha, beta"): that text is the choice it
+     * shows, which the controls walked change and no load of the history puts back, so it is known by the rest of
+     * its name.
      */
     function steadyName(element) {
-      const panel = element.getAttribute('aria-haspopup') === 'dialog' ? document.getElementById(element.getAttribute('aria-controls') ?? '') : null;
-      const named = element.hasAttribute('aria-label') || element.hasAttribute('aria-labelledby') || element.labels?.length > 0;
-      const opens = panel?.getAttribute('aria-label') ?? '';
-      return !named && opens.trim() !== '' ? `opens ${clean(opens)}` : nameOf(element);
+      const named = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
+        .map(id => document.getElementById(id));
+      const outside = named.filter(node => node !== null && !element.contains(node));
+      return outside.length > 0 && outside.length < named.length
+        ? clean(outside.map(node => node.textContent).join(' '))
+        : nameOf(element);
     }
 
     /** The stable ids around a control, nearest first. */

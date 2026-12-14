@@ -233,7 +233,7 @@ export const TSNE_KERNEL = Object.freeze({
     steps.push({ program: GRAPH_ORDER, params: {}, inputLengths: { selfWeight: 0 }, links: { indptr: P('indptr'), indices: P('indices') } });
     const ordered = steps.length;
     steps.push({
-      program: ORDERED_GRAPH, params: {}, inputLengths: {},
+      program: ORDERED_GRAPH, params: {}, inputLengths: { selfWeight: 0 },
       links: { indptr: P('indptr'), indices: P('indices'), data: P('data'), perm: { step: order, output: 'perm' }, inv: { step: order, output: 'inv' } },
     });
     const layout = steps.length;

@@ -83,7 +83,10 @@
  *   of the person (a dialog of the page's own, the browser's file picker
  *   or permission prompt) it awaits through `ctx.waitOnPerson(answer)`, so
  *   its dispatch waits for the person meanwhile, as one the confirmer asks
- *   does (`idle`). Without a
+ *   does (`idle`). While its own code runs (its handler, its plan, what it
+ *   requires), a sign-in a read of the page's open dataset meets is its
+ *   wait too (`claimDatasetReads`): every action that reads through the
+ *   page's reader claims it, by being dispatched. Without a
  *   confirmer an action with `confirm` is refused; a refusal changes
  *   nothing. Only an agent's action is asked about, and what any other
  *   origin that is not a click in the page publishes (`confirm:
@@ -124,7 +127,7 @@ import { isSteplessEffect } from './catalog.js';
 import { awaitWithSignal, cancel, cancelled, isAbortSignal, isCancellation, onAbort, throwIfAborted } from '../../utils/abort.js';
 import { createListenerSet } from '../../utils/listener-set.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
-import { whileWaitingOnPerson } from '../../utils/person-wait.js';
+import { claimDatasetReads, whileWaitingOnPerson } from '../../utils/person-wait.js';
 import { keptLinkOf } from '../../data/sources/link-read-targets.js';
 
 /** What a session's work is asked about beside what it publishes: what it fetches (`confirmIfNeeded`). */
@@ -358,6 +361,32 @@ export function createActionDispatcher({ catalog }) {
       const answered = waitingOnPerson([work]);
       return whileWaitingOnPerson(Promise.resolve(answer).finally(answered));
     };
+  }
+  /**
+   * Run `call` as a dispatch's own code: from its start until what it
+   * answers settles, a read of the page's open dataset that meets a sign-in
+   * waits as the dispatch's (`waitOnPerson`, its `ctx.waitOnPerson`), so
+   * every action reading through the page's reader claims it with nothing
+   * written in its implementation. Not its long work (`prepare`): that waits
+   * behind other runs, holds no state, and claims the reads it makes from
+   * its turn itself (`app/compute/run.js`). Answers what `call` answers, as
+   * a promise; a call that throws at once throws.
+   *
+   * @template T
+   * @param {<U>(answer: Promise<U>) => Promise<U>} waitOnPerson
+   * @param {() => T} call
+   * @returns {Promise<Awaited<T>>}
+   */
+  function asOwnCode(waitOnPerson, call) {
+    const unclaim = claimDatasetReads(() => waitOnPerson);
+    let answer;
+    try {
+      answer = call();
+    } catch (error) {
+      unclaim();
+      throw error;
+    }
+    return Promise.resolve(answer).finally(unclaim);
   }
   /** Each `ctx.heavy` this dispatcher made → its asker given the dispatches that wait on it too (`heavyAskerFor`). */
   const heavyAskers = new WeakMap();
@@ -685,7 +714,7 @@ export function createActionDispatcher({ catalog }) {
           // changes nothing, so nothing waits for it); a move of the history,
           // an opening, an act outside the state and a control end when their
           // implementation does, with what they did.
-          const answering = implementation.handler(exactParams, ctx);
+          const answering = asOwnCode(ctx.waitOnPerson, () => implementation.handler(exactParams, ctx));
           const outcome = await (definition.effect === 'read' ? awaitWithSignal(answering, signal) : answering);
           emit({ kind: 'done', type, params: exactParams, meta: exactMeta, step: null, outcome });
           return { outcome: outcome ?? null, step: null, unrecorded: null };
@@ -751,7 +780,7 @@ export function createActionDispatcher({ catalog }) {
    */
   async function requireFirst(definition, exactParams, exactMeta, implementation, controller, work, heavy) {
     const { signal } = controller;
-    const needed = await ordered(definition, exactMeta, controller, () => implementation.requires(exactParams, { signal, meta: exactMeta }));
+    const needed = await ordered(definition, exactMeta, controller, () => asOwnCode(personWaitFor(work), () => implementation.requires(exactParams, { signal, meta: exactMeta })));
     if (!Array.isArray(needed)) throw new TypeError(`What "${definition.type}" requires is a list of actions, each {type, params}`);
     if (needed.length === 0) return;
     const requirements = needed.map(each => {
@@ -817,7 +846,7 @@ export function createActionDispatcher({ catalog }) {
       try {
         planned = await ordered(definition, exactMeta, controller, async () => {
           reading = recording === null ? null : await recording.reading({ definition, params: exactParams, meta: exactMeta, signal });
-          const answer = await implementation.plan(exactParams, ctx);
+          const answer = await asOwnCode(ctx.waitOnPerson, () => implementation.plan(exactParams, ctx));
           if (reading !== null && answer?.reads !== undefined) reading.narrow(answer.reads);
           return answer;
         }, () => {
@@ -882,7 +911,7 @@ export function createActionDispatcher({ catalog }) {
       entry.applying = true;
       let outcome;
       try {
-        outcome = await handler(exactParams, ctx);
+        outcome = await asOwnCode(ctx.waitOnPerson, () => handler(exactParams, ctx));
         // Stopped (the person's Stop, the page closing) while it ran, by a
         // handler that went on to its end: it ends as a cancellation all the
         // same and what it changed is put back, so "stopped" never leaves a
@@ -1043,7 +1072,9 @@ export function createActionDispatcher({ catalog }) {
      *   nothing; what it answers is handed to `prepare` and the handler as it is, and its `reads`,
      *   when it has one, names the declared inputs it read (the step records those alone).
      *   `prepare` does the long work with no state held, and stops when its signal aborts; what it
-     *   asks the person, or a read of it meets, waits through its `ctx.waitOnPerson`, the dispatch's.
+     *   asks the person, or a read of it meets, waits through its `ctx.waitOnPerson`, the dispatch's
+     *   (its reads claimed by itself from its turn; the handler's, the plan's and `requires`' are
+     *   claimed by the dispatch, `asOwnCode`).
      */
     provide(type, handler, { requires = null, plan = null, prepare = null } = {}) {
       const definition = catalog.get(type);

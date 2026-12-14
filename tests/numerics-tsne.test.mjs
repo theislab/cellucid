@@ -203,7 +203,7 @@ test('the locality order serves memory only: a layout over P in another order is
   // The graph's own locality order, and a shuffle.
   const order = runInline(GRAPH_ORDER, { params: {}, inputs: { indptr: P.indptr, indices: P.indices, selfWeight: new Float32Array(0) } }).outputs;
   for (const { perm, inv } of [{ perm: order.perm, inv: order.inv }, exampleOrder(rng, n)]) {
-    const laid = runInline(ORDERED_GRAPH, { params: {}, inputs: { ...P, perm, inv } }).outputs;
+    const laid = runInline(ORDERED_GRAPH, { params: {}, inputs: { ...P, selfWeight: new Float32Array(0), perm, inv } }).outputs;
     const ordered = runInline(TSNE_LAYOUT, { params, inputs: { indptr: laid.rowStart, indices: laid.column, data: laid.weight, start, perm, inv } });
     let most = 0;
     for (let k = 0; k < 2 * n; k++) most = Math.max(most, Math.abs(ordered.outputs.positions[k] - own.outputs.positions[k]));

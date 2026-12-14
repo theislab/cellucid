@@ -59,7 +59,7 @@ function createDataLayer({ column = { categories: CATEGORIES } } = {}) {
   const cellTypes = layer => {
     if (layer.column === null) throw new Error('The field "cell_type" was read, and the dataset does not hold it');
     const categories = layer.column.categories ?? CATEGORIES;
-    return { kind: 'category', codes: CODES.map(code => code % categories.length), categories };
+    return { kind: 'category', codes: CODES.map(code => code % categories.length), categories, categoryCss: () => 'rgb(0,0,0)' };
   };
   return {
     column,
@@ -103,7 +103,7 @@ function createDataLayer({ column = { categories: CATEGORIES } } = {}) {
     },
     async ensureObsFieldLoaded(key) {
       if (key === 'cell_type') return cellTypes(this);
-      if (key === 'sample') return { kind: 'category', codes: CODES.map(code => code % 2), categories: ['s1', 's2'] };
+      if (key === 'sample') return { kind: 'category', codes: CODES.map(code => code % 2), categories: ['s1', 's2'], categoryCss: () => 'rgb(0,0,0)' };
       return null;
     },
     // Several fields of some pages' cells at once (Quick): each field as it is read, each page's cells.

@@ -278,6 +278,7 @@ export function methodAction(method) {
     result: resultOf(method),
     // Said of the recipe that ran once its outcome holds it (`resolved`); before, of the options asked.
     describe: (params, outcome, quote = PLAIN_QUOTE) => method.describe(resolvedParams(method, params, outcome?.resolved), outcome, quote),
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => method.sentence(resolvedParams(method, params, outcome?.resolved), outcome, quote),
     code: params => codeOf(method, params),
   });
 }
@@ -331,7 +332,8 @@ const pushActions = Object.freeze([
     context: ['cells'],
     effect: 'state',
     result: PUSHED_RESULT,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Added the embedding ${quote.bare(params.key)}${outcome?.cells === undefined ? '' : ` (${formatCountOf(outcome.cells, 'cell')}, ${formatCountOf(params.dimensions, 'dimension')})`}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Added ${quote.bare(params.key)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Added the embedding ${quote.bare(params.key)}${outcome?.cells === undefined ? '' : ` (${formatCountOf(outcome.cells, 'cell')}, ${formatCountOf(params.dimensions, 'dimension')})`}`,
     code: params => `push_embedding(${JSON.stringify(params.key)})`,
   }),
   defineAction({
@@ -362,7 +364,8 @@ const pushActions = Object.freeze([
     context: ['cells'],
     effect: 'state',
     result: PUSHED_RESULT,
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Added the neighbor graph ${quote.bare(params.key)}${outcome?.cells === undefined ? '' : ` (${formatCountOf(outcome.cells, 'cell')}, ${formatCountOf(outcome.edges ?? 0, 'entry', 'entries')})`}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Added ${quote.bare(params.key)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Added the neighbor graph ${quote.bare(params.key)}${outcome?.cells === undefined ? '' : ` (${formatCountOf(outcome.cells, 'cell')}, ${formatCountOf(outcome.edges ?? 0, 'entry', 'entries')})`}`,
     code: params => `push_graph(${JSON.stringify(params.key)})`,
   }),
 ]);
@@ -406,9 +409,6 @@ export const computeActions = Object.freeze([
   ...pushActions,
   defineAction({
     type: 'compute.remove',
-    // 2: a result is named by a modality's element and by an element of raw's gene axis too.
-    version: 2,
-    upgrade: { 1: params => params },
     title: 'Remove a computed result',
     summary: 'Remove a computed result from the dataset: its fields, embeddings and graphs leave what showed them. What the file stores is never removed.',
     group: GROUP,
@@ -422,7 +422,8 @@ export const computeActions = Object.freeze([
     touches: REMOVAL_TOUCHES,
     reads: [],
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed the computed ${quote.bare(params.result)}${params.with_dependents === true ? ' and what was computed from it' : ''}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Removed ${quote.bare(params.result.slice(params.result.lastIndexOf('/') + 1))}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Removed the computed ${quote.bare(params.result)}${params.with_dependents === true ? ' and what was computed from it' : ''}`,
     code: params => `compute_remove(${JSON.stringify(params.result)}${params.with_dependents === true ? ', with_dependents=True' : ''})`,
   }),
   defineAction({

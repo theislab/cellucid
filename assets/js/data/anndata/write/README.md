@@ -142,7 +142,11 @@ copy.
   wrote; nothing but the save's below a path it removes), else refuses
   and writes nothing, the journal left until the person removes it (the failure
   card's "Remove the record", `removeInterruptedRecord`); a save that fails or is cancelled
-  finishes itself at once where it can.
+  finishes itself at once where it can: past its commit it is finished and
+  resolves whole; before it, it is undone and fails, and what it and its
+  undoing changed of the folder is handed over first (`onRecovered`: the
+  reader worker takes it in as after a save, so the next save finds the
+  folder as read).
 
 ## Tests
 

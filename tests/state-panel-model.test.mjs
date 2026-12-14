@@ -8,8 +8,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { formatAgo } from '../assets/js/utils/format-units.js';
-import { authorOf, describeRow, flagOf, isCameraStep, modelName, runLabel, statusWords, tourPlan } from '../assets/js/app/ui/modules/state/model.js';
+import { formatAgo, formatStepTime } from '../assets/js/utils/format-units.js';
+import { authorOf, describeRow, flagOf, isCameraStep, modelName, runChanges, runLabel, statusWords, tourPlan } from '../assets/js/app/ui/modules/state/model.js';
 import { historyKeyOf } from '../assets/js/app/ui/modules/state/keyboard.js';
 import { commandKey, undoKeys } from '../assets/js/app/ui/modules/state/shared.js';
 import { createBranchComparison } from '../assets/js/app/ui/modules/state/compare.js';
@@ -149,10 +149,35 @@ test('a row\'s accessible name says the step, its branch, who, when, and what st
   assert.equal(describeRow(stub, { view, now }).name, 'The rest of branch “Main”, 1 step, last change 8 minutes ago, main, collapsed');
   const turn = layout.rows.find(each => each.kind === 'turn');
   assert.equal(describeRow(turn, { view, now }).name, 'Claude\'s turn “Markers”, 1 step, at step 3');
-  assert.equal(runLabel({ filtered: false, changes: [{ label: 'Moved the camera of View 1', count: 6 }, { label: 'Docked Visualization', count: 1 }], off: true }), 'Moved the camera of View 1 ×6 · Docked Visualization · not recorded now');
-  // Two legend switches say which (they read "Colors ×2"); past the first two changes, how many more steps.
-  assert.equal(runLabel({ filtered: false, changes: [{ label: 'Hid T cells of cell_type', count: 1 }, { label: 'Showed B cells of cell_type', count: 1 }], off: false }), 'Hid T cells of cell_type · Showed B cells of cell_type');
-  assert.equal(runLabel({ filtered: false, changes: [{ label: 'A', count: 1 }, { label: 'B', count: 2 }, { label: 'C', count: 1 }, { label: 'D', count: 3 }], off: false }), 'A · B ×2 · 4 more steps');
+  // A row's line is its label's: when it was is in its name, its hint and its details, never beside the label.
+  const words = describeRow(row, { view, now });
+  assert.deepEqual(Object.keys(words).sort(), ['badge', 'hint', 'label', 'meta', 'name']);
+  assert.equal(words.meta, '');
+  assert.ok(words.hint.startsWith(formatStepTime(now - 9 * 60_000, now)), words.hint);
+  // A step that changed some of several views: its row's label is its action's, the views after it as a count is
+  // (one by its name, more counted), every one named in its hint; its name says it in full, by its sentence.
+  const many = trackerBuilder({ at: now - 60_000 });
+  many.step('Color: gene CD3E', { sentence: 'Colored by gene CD3E in View 2', views: ['View 2'] });
+  many.step('Recolored T cells', { sentence: 'Colored T cells of cell_type #e41a1c in View 1 and View 3', views: ['View 1', 'View 3'] });
+  const manyView = createTrackerView(many.build());
+  const manyRows = layoutGraph(manyView, { effectOf: () => 'state' }).rows.filter(each => each.kind === 'step' && each.step.parent !== null);
+  const [one, two] = manyRows.map(each => describeRow(each, { view: manyView, now }));
+  assert.deepEqual([one.label, one.meta], ['Color: gene CD3E', 'View 2']);
+  assert.match(one.name, /^Step 1 of Main, Colored by gene CD3E in View 2, /);
+  assert.deepEqual([two.label, two.meta], ['Recolored T cells', '2 views']);
+  assert.match(two.hint, / · in View 1, View 3$/);
+  const stubWords = describeRow(stub, { view, now });
+  assert.equal(stubWords.meta, '1 step');
+  assert.match(stubWords.hint, /^From step \d+ · last change \S/);
+  // A folded run's row is one line: one change by its label, several counted; its details and name say which
+  // (two legend switches read "Hid T cells · Showed B cells", not "Colors ×2"), past the first two how many more.
+  assert.equal(runLabel({ filtered: false, count: 6, changes: [{ label: 'Moved the camera', count: 6 }], off: false }), 'Moved the camera ×6');
+  assert.equal(runLabel({ filtered: false, count: 7, changes: [{ label: 'Moved the camera', count: 6 }, { label: 'Docked Visualization', count: 1 }], off: true }), '7 steps folded');
+  assert.equal(runChanges({ changes: [{ label: 'Hid T cells', count: 1 }, { label: 'Showed B cells', count: 1 }] }), 'Hid T cells · Showed B cells');
+  assert.equal(runChanges({ changes: [{ label: 'A', count: 1 }, { label: 'B', count: 2 }, { label: 'C', count: 1 }, { label: 'D', count: 3 }] }), 'A · B ×2 · 4 more steps');
+  const off = describeRow({ kind: 'run', filtered: false, count: 7, changes: [{ label: 'Moved the camera', count: 6 }, { label: 'Docked Visualization', count: 1 }], off: true, headAt: null, first: null, expanded: false }, { view, now });
+  assert.deepEqual([off.label, off.meta], ['7 steps folded', 'not recorded now']);
+  assert.equal(off.name, 'Moved the camera ×6 · Docked Visualization, 7 steps folded, not recorded now, collapsed');
 });
 
 test('a collapsed group holding the head says where it is among its steps ("at 4 of 7")', () => {
@@ -176,7 +201,7 @@ test('a collapsed group holding the head says where it is among its steps ("at 4
 
 test('the status line: steps, the step shown and undone ones, a search\'s count, stale results, paused', () => {
   const now = Date.UTC(2026, 10, 4, 12);
-  assert.deepEqual(statusWords({ steps: 14, undone: 0, matches: null, stale: 2, recording: true, pausedAt: null, now }), { text: '14 steps', stale: '⚠ 2 stale' });
+  assert.deepEqual(statusWords({ steps: 14, undone: 0, matches: null, stale: 2, recording: true, pausedAt: null, now }), { text: '14 steps', stale: '2 stale' });
   assert.deepEqual(statusWords({ steps: 14, undone: 5, matches: null, stale: 0, recording: true, pausedAt: null, now }), { text: '14 steps · 5 undone', stale: null });
   assert.deepEqual(statusWords({ steps: 214, undone: 0, matches: 8, stale: 0, recording: true, pausedAt: null, now }), { text: '8 of 214 steps', stale: null });
   assert.match(statusWords({ steps: 3, undone: 0, matches: null, stale: 0, recording: false, pausedAt: now - 60_000, now }).text, /^since \S/);
@@ -197,6 +222,6 @@ test('memory: the warning shows while what is drawn passes the allowance, and na
   assert.equal(memoryPartWords(parts[2], context), 'Recently deleted: Deleted “Brushed” (Tracker 2)');
   assert.equal(memoryPartWords({ kind: 'paused', tracker: 't-a', step: null, domain: null, label: '' }, context), 'Changes made while paused');
   const words = memoryWords({ total: 31 * 1024 * 1024, parts }, context);
-  assert.match(words.chip, /^⚠ 31(\.0)? MB$/);
+  assert.match(words.chip, /^31(\.0)? MB$/);
   assert.match(words.sentence, /^The history keeps 31(\.0)? MB, more than this device has room for now\. Largest: Analyses at step 40: 22(\.0)? MB; Highlights at step 31: 8(\.0)? MB\.$/);
 });

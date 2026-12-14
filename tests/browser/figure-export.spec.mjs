@@ -853,20 +853,21 @@ async function figurePlotOf(page, pane) {
   return plot;
 }
 
-test('a figure of a pane in density ink is the pane\'s bytes, drawn in the worker or on the page, by colours and by values', async ({
+test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker or on the page, the ink by colours and by values', async ({
   page,
 }) => {
-  test.setTimeout(300_000);
-  // On a plain background a figure draws the ink over its paper as the
-  // screen resolves it over its background: the same sums, resolved by the
-  // same passes, at the pane's size are the pane's pixels, whichever thread
-  // draws them. Each coloring the ink mixes: a categorical field's colours,
-  // a continuous field's values through its colour map, and its colours.
+  test.setTimeout(420_000);
+  // On a plain background every look's points are drawn over the figure's
+  // paper as the screen draws them over its background, and the plot's frame
+  // lies outside the plot: the points at the pane's size are the pane's
+  // pixels, whichever thread draws them. The density ink in each coloring it
+  // mixes: a categorical field's colours, a continuous field's values through
+  // its colour map, and its colours.
   const productErrors = observeProductErrors(page);
-  await page.goto(`${PREPARED_DATASET_URL}&acceptance=figure-export-ink-parity`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${PREPARED_DATASET_URL}&acceptance=figure-export-pane-parity`, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
-  await page.evaluate(async () => {
+  const looks = await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
     const outcome = await getActions().dispatch('setting.set', { setting: 'background-select', value: 'white' });
     if (outcome.error) throw new Error(outcome.error);
@@ -874,7 +875,7 @@ test('a figure of a pane in density ink is the pane\'s bytes, drawn in the worke
     viewer.setAdaptiveLOD(false);
     viewer.setShowCentroidPoints(false, 'live');
     viewer.setShowCentroidLabels(false, 'live');
-    viewer.setShaderQuality('ink');
+    return (await import('/assets/js/rendering/shader-quality.js')).SHADER_QUALITIES;
   });
   const colorBy = field => page.evaluate(async key => {
     const { getActions } = await import('/assets/js/app/actions/index.js');
@@ -886,38 +887,144 @@ test('a figure of a pane in density ink is the pane\'s bytes, drawn in the worke
   const parity = async label => {
     const pane = await paneOnScreen(page);
     const plot = await figurePlotOf(page, pane);
-    // The pane holds ink: pixels that are not its white paper.
-    let inked = 0;
+    // The pane holds the cells: pixels that are not its white paper.
+    let drawn = 0;
     for (let at = 0; at < pane.rgba.length; at += 4) {
-      if (pane.rgba[at] !== 255 || pane.rgba[at + 1] !== 255 || pane.rgba[at + 2] !== 255) inked += 1;
+      if (pane.rgba[at] !== 255 || pane.rgba[at + 1] !== 255 || pane.rgba[at + 2] !== 255) drawn += 1;
     }
-    expect(inked, `${label}: the pane is inked`).toBeGreaterThan(100);
+    expect(drawn, `${label}: the pane holds the cells`).toBeGreaterThan(100);
     const report = comparePixels(pane.rgba, plot, pane.width);
     expect(pixelParityVerdict(report, label)).toBeNull();
     return report;
   };
-  const colorings = async where => {
-    await colorBy('cell_type');
-    expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('categorical');
-    await parity(`${where}: a categorical field's colours`);
-    await colorBy('score');
-    await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
-    expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('continuous');
-    await parity(`${where}: a continuous field's values`);
-    await page.evaluate(() => window._cellucidViewer.setInkMix('colors'));
-    await parity(`${where}: a continuous field's colours`);
-    await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
+  const everyLook = async where => {
+    for (const look of looks) {
+      await page.evaluate(async quality => {
+        const { getActions } = await import('/assets/js/app/actions/index.js');
+        const outcome = await getActions().dispatch('setting.set', { setting: 'hp-shader-quality', value: quality });
+        if (outcome.error) throw new Error(outcome.error);
+      }, look);
+      await colorBy('cell_type');
+      await parity(`${where}: ${look}, a categorical field's colours`);
+      if (look !== 'ink') continue;
+      expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('categorical');
+      await colorBy('score');
+      await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
+      expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('continuous');
+      await parity(`${where}: ink, a continuous field's values`);
+      await page.evaluate(() => window._cellucidViewer.setInkMix('colors'));
+      await parity(`${where}: ink, a continuous field's colours`);
+      await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
+    }
   };
 
   // Drawn where the export draws it (the worker, where it has WebGL2).
-  await colorings('where measured');
+  await everyLook('where measured');
   expect(typeof await placement()).toBe('boolean');
   // Drawn on the page, as where a worker has no WebGL2.
   await page.evaluate(async () => (
     await import('/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js')
   ).setFigureExportWorkerWebgl2(false));
   expect(await placement()).toBe(true);
-  await colorings('on the page');
+  await everyLook('on the page');
+  expect(productErrors).toEqual([]);
+});
+
+test('the preview draws the density ink as the file does: its plot is the figure\'s pass of every cell at the preview\'s pixels, framed outside', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  // The ink is a density of every cell: the preview draws it through the
+  // figure's own point pass, not as sampled dots. Its plot, found by the
+  // frame drawn just outside it, is the pixels of a figure's plot of the same
+  // size, byte for byte.
+  const productErrors = observeProductErrors(page);
+  await openFigureExport(page, 'figure-export-preview-ink');
+  await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    for (const [type, params] of [
+      ['setting.set', { setting: 'background-select', value: 'white' }],
+      ['setting.set', { setting: 'hp-shader-quality', value: 'ink' }],
+      ['figure-export.set', {
+        background: 'white', include_axes: false, include_legend: false, show_orientation: false,
+        title_follows_dataset: false, title: '', emphasize_selection: false,
+        preview: { enabled: true, colorblind_mode: 'none' },
+      }],
+    ]) {
+      const outcome = await getActions().dispatch(type, params);
+      if (outcome.error) throw new Error(outcome.error);
+    }
+    const viewer = window._cellucidViewer;
+    viewer.setShowCentroidPoints(false, 'live');
+    viewer.setShowCentroidLabels(false, 'live');
+  });
+  await expect(page.locator('.figure-export-preview-status')).toHaveText('Preview: every visible cell');
+  const canvas = page.locator('canvas.figure-export-preview');
+  // The plot: inside the longest runs of the frame's colour (the ring's top and bottom rows), and what it holds.
+  const previewPlot = () => canvas.evaluate(element => {
+    const { width, height } = element;
+    const { data } = element.getContext('2d').getImageData(0, 0, width, height);
+    const frame = [0xe5, 0xe7, 0xeb];
+    const isFrame = at => data[at] === frame[0] && data[at + 1] === frame[1] && data[at + 2] === frame[2] && data[at + 3] === 255;
+    let best = { length: 0, rows: [], x: 0 };
+    for (let y = 0; y < height; y++) {
+      let run = 0;
+      for (let x = 0; x <= width; x++) {
+        if (x < width && isFrame((y * width + x) * 4)) { run += 1; continue; }
+        if (run > best.length) best = { length: run, rows: [y], x: x - run };
+        else if (run === best.length && run > 0) best.rows.push(y);
+        run = 0;
+      }
+    }
+    if (best.rows.length !== 2) return null;
+    const rect = { x: best.x + 1, y: best.rows[0] + 1, width: best.length - 2, height: best.rows[1] - best.rows[0] - 1 };
+    const ring = [];
+    for (let y = rect.y - 1; y <= rect.y + rect.height; y++) {
+      for (const x of [rect.x - 1, rect.x + rect.width]) ring.push(isFrame((y * width + x) * 4));
+    }
+    const rgba = [];
+    let inked = 0;
+    for (let y = rect.y; y < rect.y + rect.height; y++) {
+      for (let x = rect.x; x < rect.x + rect.width; x++) {
+        const at = (y * width + x) * 4;
+        rgba.push(data[at], data[at + 1], data[at + 2], data[at + 3]);
+        if (data[at] !== 255 || data[at + 1] !== 255 || data[at + 2] !== 255) inked += 1;
+      }
+    }
+    return { rect, framed: ring.every(Boolean), inked, rgba };
+  });
+  await expect.poll(async () => (await previewPlot())?.inked ?? 0, 'the ink lands in the preview').toBeGreaterThan(100);
+  const shown = await previewPlot();
+  expect(shown.framed, 'the frame rings the plot, outside it').toBe(true);
+  const { width, height } = shown.rect;
+  // A figure whose plot covers the preview's plot pixels: the box that fits that plot (the plot keeps the pane's
+  // shape, in figure pixels; on its whole margins it covers the device pixels its size rounds to).
+  const devicePixels = plot => ({ width: Math.round(plot.width), height: Math.round(plot.height) });
+  let picture = null;
+  for (const box of [[width, height], [width + 50, height], [width, height + 50]]) {
+    picture = await page.evaluate(async ([boxWidth, boxHeight]) => {
+      const { getActions } = await import('/assets/js/app/actions/index.js');
+      const outcome = await getActions().dispatch('view.picture', { source: 'figure', width: boxWidth, height: boxHeight, legend: false });
+      if (outcome.error) throw new Error(outcome.error);
+      return outcome.outcome;
+    }, box);
+    const covered = devicePixels(picture.plot);
+    if (covered.width === width && covered.height === height) break;
+  }
+  expect(devicePixels(picture.plot), 'a figure with the preview\'s plot pixels').toEqual({ width, height });
+  const image = decodePng(Buffer.from(picture.png, 'base64'));
+  const left = (image.width - width) / 2;
+  const top = (image.height - height) / 2;
+  expect(Number.isInteger(left) && Number.isInteger(top), 'the plot sits on whole pixels').toBe(true);
+  const plot = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const from = ((top + y) * image.width + left + x) * image.channels;
+      plot.set([image.pixels[from], image.pixels[from + 1], image.pixels[from + 2], image.channels === 4 ? image.pixels[from + 3] : 255], (y * width + x) * 4);
+    }
+  }
+  const report = comparePixels(Buffer.from(shown.rgba), plot, width);
+  expect(pixelParityVerdict(report, 'the preview\'s ink and the figure\'s')).toBeNull();
   expect(productErrors).toEqual([]);
 });
 

@@ -38,7 +38,7 @@ import { formatCount } from '../../../utils/format-units.js';
  */
 export function matrixOption(group) {
   return {
-    key: 'matrix', kind: 'select', label: 'Expression matrix', tip: 'analysis-expression-matrix', group,
+    key: 'matrix', kind: 'select', label: 'Expression matrix', stepLabel: 'Matrix', tip: 'analysis-expression-matrix', group,
     means: 'mapped (the Data mapping\'s), X, raw or layer:<name>; the result says when it holds counts',
     default: 'mapped',
     defaultText: 'The mapped matrix',
@@ -63,8 +63,18 @@ export const CORRECTION_LABELS = Object.freeze({
   bonferroni: 'Bonferroni',
 });
 
-/** One choice for each row of a scanpy table, with the form's label. */
-const choicesOf = (table, labels) => Object.keys(table).map(value => ({ value, label: labels[value] }));
+/** A test's and a correction's shorter name in a history step's label (`stepLabel`), where its label is too wide. */
+const STEP_LABELS = Object.freeze({
+  wilcox: 'Wilcoxon',
+  ttest: 'Welch t-test',
+  ttest_overestim_var: 'Overest. var',
+  bh: 'BH',
+});
+
+/** One choice for each row of a scanpy table, with the form's label (and a step's, `STEP_LABELS`). */
+const choicesOf = (table, labels) => Object.keys(table).map(value => ({
+  value, label: labels[value], ...(Object.hasOwn(STEP_LABELS, value) ? { stepLabel: STEP_LABELS[value] } : {}),
+}));
 
 /** Test options shared with Differential expression. */
 export function testOptions(group) {
@@ -75,27 +85,27 @@ export function testOptions(group) {
       choices: choicesOf(SCANPY_METHODS, TEST_METHOD_LABELS),
     },
     {
-      key: 'pConvention', kind: 'select', label: 'Wilcoxon p-values', tip: 'analysis-wilcoxon-p', group,
+      key: 'pConvention', kind: 'select', label: 'Wilcoxon p-values', stepLabel: 'P-values', tip: 'analysis-wilcoxon-p', group,
       default: 'exact',
       when: record => record.method === 'wilcox',
       choices: [
-        { value: 'exact', label: 'Exact or continuity-corrected (R)' },
-        { value: 'normal', label: 'Normal approximation (scanpy)' },
-        { value: 'normal_tie', label: 'Normal, tie-corrected' },
+        { value: 'exact', label: 'Exact or continuity-corrected (R)', stepLabel: 'Exact (R)' },
+        { value: 'normal', label: 'Normal approximation (scanpy)', stepLabel: 'Normal' },
+        { value: 'normal_tie', label: 'Normal, tie-corrected', stepLabel: 'Normal, ties' },
       ],
     },
     {
-      key: 'correction', kind: 'segmented', label: 'Multiple testing', tip: 'analysis-multiple-testing', group,
+      key: 'correction', kind: 'segmented', label: 'Multiple testing', stepLabel: 'Adjust', tip: 'analysis-multiple-testing', group,
       default: 'bh',
       choices: choicesOf(SCANPY_CORRECTIONS, CORRECTION_LABELS),
     },
     matrixOption(group),
     {
-      key: 'foldChange', kind: 'select', label: 'Fold change from', tip: 'analysis-fold-change', group,
+      key: 'foldChange', kind: 'select', label: 'Fold change from', stepLabel: 'FC', tip: 'analysis-fold-change', group,
       default: 'auto',
       choices: [
         { value: 'auto', label: 'Automatic' },
-        { value: 'log1p', label: 'Undo log1p (scanpy)' },
+        { value: 'log1p', label: 'Undo log1p (scanpy)', stepLabel: 'Undo log1p' },
         { value: 'stored', label: 'As stored' },
       ],
     },
@@ -109,7 +119,7 @@ export const ONLY_HIGHLY_VARIABLE = 'hvg';
 export function geneFilterOptions(group) {
   return [
     {
-      key: 'excludeGenes', kind: 'flags', label: 'Exclude genes', tip: 'analysis-gene-filters', group,
+      key: 'excludeGenes', kind: 'flags', label: 'Exclude genes', stepLabel: 'Exclude', tip: 'analysis-gene-filters', group,
       // `means` says where gene names go: a name sent here is no choice of this list.
       means: 'gene families by name: mito (MT-), ribo (RPS, RPL), hemo (hemoglobins); genes by name go in excludePattern',
       default: [],
@@ -119,13 +129,13 @@ export function geneFilterOptions(group) {
       })),
     },
     {
-      key: 'excludePattern', kind: 'text', label: 'Exclude pattern', tip: 'analysis-gene-filters', group,
+      key: 'excludePattern', kind: 'text', label: 'Exclude pattern', stepLabel: 'Pattern', tip: 'analysis-gene-filters', group,
       means: 'a regular expression of the gene names to leave out, for example ^(GSC|CRABP1)$',
       default: '',
       check: value => compileGenePattern(value).error,
     },
     {
-      key: 'onlyGenes', kind: 'select', label: 'Only genes in', tip: 'analysis-gene-filters', group,
+      key: 'onlyGenes', kind: 'select', label: 'Only genes in', stepLabel: 'Only genes', tip: 'analysis-gene-filters', group,
       default: 'all',
       defaultText: 'All genes',
       choices: context => [
@@ -179,7 +189,7 @@ export const MARKER_OPTIONS = defineOptions({
       choices: context => (context?.categoricalFields ?? []).map(field => ({ value: field.key, label: field.key })),
     },
     {
-      key: 'compareAgainst', kind: 'segmented', label: 'Compare against', tip: 'marker-genes-reference', group: 'essentials',
+      key: 'compareAgainst', kind: 'segmented', label: 'Compare against', stepLabel: 'Against', tip: 'marker-genes-reference', group: 'essentials',
       default: 'rest',
       choices: [
         { value: 'rest', label: 'Rest' },
@@ -187,7 +197,7 @@ export const MARKER_OPTIONS = defineOptions({
       ],
     },
     {
-      key: 'referenceGroup', kind: 'select', categoryOf: 'groupBy', label: 'Reference group', tip: 'marker-genes-reference', group: 'essentials',
+      key: 'referenceGroup', kind: 'select', categoryOf: 'groupBy', label: 'Reference group', stepLabel: 'Reference', tip: 'marker-genes-reference', group: 'essentials',
       means: 'a category of Group by, by name (empty: the largest)',
       default: '',
       defaultText: 'The largest group',
@@ -198,7 +208,7 @@ export const MARKER_OPTIONS = defineOptions({
       ]),
     },
     {
-      key: 'testGroups', kind: 'groups', label: 'Groups to test', tip: 'analysis-groups-and-cells', group: 'groups',
+      key: 'testGroups', kind: 'groups', label: 'Groups to test', stepLabel: 'Tested', tip: 'analysis-groups-and-cells', group: 'groups',
       default: { mode: 'all' },
     },
     {
@@ -209,25 +219,25 @@ export const MARKER_OPTIONS = defineOptions({
       choices: cellScopeChoices,
     },
     {
-      key: 'restIncludes', kind: 'segmented', label: 'Rest includes', tip: 'analysis-groups-and-cells', group: 'groups',
+      key: 'restIncludes', kind: 'segmented', label: 'Rest includes', stepLabel: 'Rest', tip: 'analysis-groups-and-cells', group: 'groups',
       default: 'all',
       when: record => record.compareAgainst === 'rest' && record.testGroups.mode === 'subset',
       choices: [
-        { value: 'all', label: 'All other cells' },
-        { value: 'selected', label: 'Selected groups only' },
+        { value: 'all', label: 'All other cells', stepLabel: 'All others' },
+        { value: 'selected', label: 'Selected groups only', stepLabel: 'Selected only' },
       ],
     },
     {
-      key: 'minCells', kind: 'number', label: 'Min cells per group', tip: 'analysis-small-groups', group: 'groups',
+      key: 'minCells', kind: 'number', label: 'Min cells per group', stepLabel: 'Min cells', tip: 'analysis-small-groups', group: 'groups',
       default: 10, min: 2, integer: true,
     },
     {
       key: 'smallGroups', kind: 'select', label: 'Small groups', tip: 'analysis-small-groups', group: 'groups',
       default: 'skip',
       choices: [
-        { value: 'skip', label: 'Skip and list' },
-        { value: 'pool', label: 'Pool into one group' },
-        { value: 'test', label: 'Test anyway, flagged' },
+        { value: 'skip', label: 'Skip and list', stepLabel: 'Skip' },
+        { value: 'pool', label: 'Pool into one group', stepLabel: 'Pool' },
+        { value: 'test', label: 'Test anyway, flagged', stepLabel: 'Test' },
       ],
     },
     ...testOptions('test'),
@@ -241,7 +251,7 @@ export const MARKER_OPTIONS = defineOptions({
       ],
     },
     {
-      key: 'maxAdjP', kind: 'number', label: 'Max adjusted p', tip: 'analysis-filters', group: 'filters',
+      key: 'maxAdjP', kind: 'number', label: 'Max adjusted p', stepLabel: 'Max adj. p', tip: 'analysis-filters', group: 'filters',
       default: 0.05, min: 0, max: 1,
     },
     {
@@ -249,11 +259,11 @@ export const MARKER_OPTIONS = defineOptions({
       default: 0, min: 0,
     },
     {
-      key: 'minPctIn', kind: 'number', label: 'Min % expressing in group', tip: 'analysis-filters', group: 'filters',
+      key: 'minPctIn', kind: 'number', label: 'Min % expressing in group', stepLabel: 'Min % in group', tip: 'analysis-filters', group: 'filters',
       default: 0, min: 0, max: 100,
     },
     {
-      key: 'maxPctRef', kind: 'number', label: 'Max % in reference', tip: 'analysis-filters', group: 'filters',
+      key: 'maxPctRef', kind: 'number', label: 'Max % in reference', stepLabel: 'Max % in ref', tip: 'analysis-filters', group: 'filters',
       default: 100, min: 0, max: 100,
     },
     ...geneFilterOptions('filters'),
@@ -261,15 +271,15 @@ export const MARKER_OPTIONS = defineOptions({
       key: 'rankBy', kind: 'select', label: 'Rank by', tip: 'analysis-ranking', group: 'ranking',
       default: 'score',
       choices: [
-        { value: 'score', label: 'Score (z or t)' },
+        { value: 'score', label: 'Score (z or t)', stepLabel: 'Score' },
         { value: 'padj', label: 'Adjusted p' },
-        { value: 'log2fc', label: 'log2 fold change' },
+        { value: 'log2fc', label: 'log2 fold change', stepLabel: 'Log2FC' },
         { value: 'auroc', label: 'AUROC' },
-        { value: 'pct_diff', label: '% in group − % in reference' },
+        { value: 'pct_diff', label: '% in group − % in reference', stepLabel: '% difference' },
       ],
     },
     {
-      key: 'topN', kind: 'number', label: 'Top genes per group', tip: 'analysis-ranking', group: 'ranking',
+      key: 'topN', kind: 'number', label: 'Top genes per group', stepLabel: 'Top genes', tip: 'analysis-ranking', group: 'ranking',
       default: 10, min: 1, integer: true,
     },
   ],

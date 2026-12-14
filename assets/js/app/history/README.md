@@ -2,7 +2,9 @@
 
 **Owns:** the history's records (`model.js`: tracker, branch, group, step of each kind, squash,
 note, turn, journal entry, with their exact fields, rules, constructors, validators and the names
-rule; `historyModelDocument` is what `history_model.schema.json`, Python's and R's reading model, is
+rule; and the rules every apply and writer follows alike, each with examples the packages read back: a
+category named by its label's text, the same numbers at any width, a highlight group's column
+`cellucid_highlight__<page>__<group>` (`highlightColumn`); `historyModelDocument` is what `history_model.schema.json`, Python's and R's reading model, is
 generated from), and the history's core:
 - `tree.js`: a tracker held live (the model's records by id in Maps) with the indexes that keep
   reads and moves from growing with the history: each step's depth, so a common ancestor, "is A on
@@ -43,7 +45,7 @@ generated from), and the history's core:
   with those of an action being recorded (`heldByWork`), never by holding the pool. **A chain** of
   required actions (`meta.chain`) is a step an action: consecutive ones on one branch by the
   person are put in one group named by the action that required them (`chainStep`), and each
-  required step's label says what it was for. After every pass that puts domains back (`putBack`),
+  required step's sentence says what it was for. After every pass that puts domains back (`putBack`),
   the owners restored are settled (`domains.settle`), after a failed pass too, and the domains
   that follow a settled one are captured again (what an owner dropped at its settle may have been
   named by a domain the pass did not put back). A step records, beside the inputs its action declares, each
@@ -215,7 +217,8 @@ checked whole by its validator:
   (undo, jump) stays whole: one refusal puts back what was shown.
 - Staleness (`provenance.js`) names each changed input with its own cause, and compares an input
   held per view at the view the step acted in (the part its owner names, `parts.js`). A step that changed
-  some views of several, not all, names them in its label (`labelWithViews`).
+  some views of several, not all, keeps them (`Step.views`): its row shows them beside its label, its
+  sentence names them (`stepSentence`), and a stale reason quotes the label with them.
 - The value of a domain at a step is read from the path root → step (`valuesAt`); showing a step
   restores only the domains whose value differs.
 - A step is never dropped: one that no longer applies is kept with `status: 'unapplicable'` and

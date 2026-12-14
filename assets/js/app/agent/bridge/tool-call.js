@@ -54,7 +54,9 @@ import { ActionRefused } from '../../actions/dispatcher.js';
  *   turned the switch on meanwhile); `told`: Cellucid's notes said after the result, within its bound
  *   (an outside agent's connection told the person's settings: `agent-calls.js`)
  * @returns {Promise<{result: {content: object[], isError: boolean}, definition: object|null,
- *   step: {id: string, label: string}|null, summariesOnly?: boolean, code?: string}>} `summariesOnly`: the
+ *   step: {id: string, label: string, sentence: string}|null, summariesOnly?: boolean, code?: string}>} `step`: the
+ *   step it made, its row's label and what it did in full (`Step.sentence`), as the call's reader is sent them;
+ *   `summariesOnly`: the
  *   result was made under the dataset's switch (what the chat keeps with it, `data-guard.js`
  *   `earlierResultContent`); `code`: the refusal's code when the action refused (`ActionRefused`:
  *   `unavailable`, `no-target`, …), what the chat keeps of why beside the sentence the model reads
@@ -80,9 +82,9 @@ export async function runToolCall({ actions, tools, name, args, agent, turn, con
     // Switched on while it ran (or the dataset it ran on was): what it read is not sent.
     const after = scopeOf();
     const scope = { ...after, summariesOnly: before.summariesOnly === true || after.summariesOnly === true };
-    // Its step's label as the switch lets it out: said from its outcome without what is withheld.
-    const sent = step === null || step === undefined ? null : { ...step, label: scope.summariesOnly ? stepAsSent(definition, step).label : step.label };
-    const made = sent === null ? null : { id: sent.id, label: sent.label };
+    // Its step's label and sentence as the switch lets them out: said from its outcome without what is withheld.
+    const sent = step === null || step === undefined ? null : scope.summariesOnly ? stepAsSent(definition, step) : step;
+    const made = sent === null ? null : { id: sent.id, label: sent.label, sentence: sent.sentence };
     let late = summariesOnlyRefusal(definition, scope) ?? shapedRefusal(definition, params, scope, [], outcome)
       ?? (scope.summariesOnly && !meta.summariesOnly && SAID_FOR_THE_READER.has(definition.type) ? saidBeforeRefusal(definition) : null);
     if (late === null && scope.summariesOnly) {

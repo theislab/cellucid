@@ -9,7 +9,7 @@
     "additionalProperties": false,
     "properties": {
       "result": {
-        "pattern": "^(obs|var|obsm|varm|obsp|uns)/.+$",
+        "pattern": "^([^:/]+:)?(obs|var|raw\\.var|obsm|varm|raw\\.varm|obsp|uns)/.+$",
         "type": "string"
       },
       "with_dependents": {

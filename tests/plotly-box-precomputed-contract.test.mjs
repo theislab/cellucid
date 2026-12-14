@@ -1,60 +1,156 @@
 /**
- * The vendored Plotly's precomputed box calc (`_precomputedBox`; see the
- * header of assets/external/plotly.min.js), which every box and violin trace
- * takes. The bundle must carry each patched spot exactly once and none of the
- * upstream text it replaced, the fast path must be guarded by every condition
- * under which Plotly's own calc would build a different entry, and the entry
- * it returns must be the fields Plotly's raw box calc sets.
+ * The precomputed box calc of Cellucid's Plotly (`_precomputedBox`;
+ * `scripts/plotly-patches/precomputed-box.mjs`), which every box and violin
+ * trace takes: run in its module's scope, with Plotly's Lib, Axes and
+ * localizer stood in for by recorders, on the entry the app builds
+ * (plotly-box-statistics.js). The entry it returns must be the fields
+ * Plotly's raw box calc sets, from the entry given: the statistics, the
+ * points drawn, the autorange and the hover labels.
  * tests/browser/analysis-box-statistics-identity.spec.mjs and
  * tests/browser/analysis-violin-precomputed-identity.spec.mjs compare the two
  * calcs' output in each engine.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const BUNDLE = readFileSync(new URL('../assets/external/plotly.min.js', import.meta.url), 'utf8');
+import { plotlyBoxCalc, plotlyBoxPointRecords } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
+import { PRECOMPUTED_BOX } from '../scripts/plotly-patches/precomputed-box.mjs';
 
-const once = (text, label) => {
-  const first = BUNDLE.indexOf(text);
-  assert.notEqual(first, -1, `${label} is present`);
-  assert.equal(BUNDLE.indexOf(text, first + 1), -1, `${label} is present once`);
-};
+/** The calc with recorders for what it calls of Plotly: `o` its Lib, `i` its Axes, `l` its localizer. */
+function precomputedBox() {
+  const calls = { distinctVals: [], findExtremes: [], tagSelected: [] };
+  const Lib = {
+    distinctVals(values, axis) {
+      calls.distinctVals.push({ values, axis });
+      return { vals: values.slice(), minDiff: 0.8 };
+    },
+    identity: value => value,
+    isArrayOrTypedArray: value => Array.isArray(value) || ArrayBuffer.isView(value),
+    tagSelected(points, trace, index) {
+      calls.tagSelected.push({ points, trace, index });
+    },
+  };
+  const Axes = {
+    findExtremes(axis, values, options) {
+      calls.findExtremes.push({ axis, values, options });
+      return { axis: axis._id, values };
+    },
+  };
+  const localize = (graph, text) => `${graph.locale}:${text}`;
+  const calc = new Function('o', 'i', 'l', `${PRECOMPUTED_BOX};return cellucidPrecomputedBox;`)(Lib, Axes, localize);
+  return { calc, calls };
+}
 
-test('every patched spot is present once and the upstream text it replaced is gone', () => {
-  // A box or violin (not one given precomputed statistics, whose calc is
-  // another) placed once on its position axis, with linear quartiles.
-  once('if(e._input&&e._input._precomputedBox&&!e._hasPreCompStats&&!w&&"linear"===e.quartilemethod&&_+"0"in e&&!(_ in e)&&!("d"+_ in e)&&e._input._precomputedBox.sorted.length===e._length)return cellucidPrecomputedBox(t,e,m,x,b,_,T,S);', 'the guarded fast path');
-  once('function cellucidPrecomputedBox(t,e,m,x,b,_,T,S){', 'the precomputed calc');
-  once('y=g._vals||g.pts.map(o.extractVal)', 'the violin calc reader');
-  once('var i=t._vals||t.pts.map(e.extractVal);', 'the KDE hover reader');
-  once('M.maxCount/(t._vals||t.pts).length', 'the count scaling reader');
-  once('o=void 0!==e._sampleSd?e._sampleSd:n.stdev(r,a-1,e.mean)', 'the bandwidth deviation reader');
-  assert.equal(BUNDLE.includes('y=g.pts.map(o.extractVal)'), false);
-  assert.equal(BUNDLE.includes('var i=t.pts.map(e.extractVal);'), false);
-  assert.equal(BUNDLE.includes('M.maxCount/t.pts.length'), false);
-  assert.equal(BUNDLE.includes('var a=r.length,o=n.stdev(r,a-1,e.mean);'), false);
-  // The precomputed-statistics mode is upstream's again: no trace takes it.
-  once('L=[],U&&o.isArrayOrTypedArray(U[r]))for(u=0;u<U[r].length;u++)(I=m.d2c(U[r][u]))!==s&&(c(O={v:I,i:[r,u]},e,[r,u]),L.push(O));if(E.pts=L.sort(f),P=(C=E[x]=L.map(h)).length,', 'the upstream precomputed-statistics points');
-  for (const gone of ['_precomputedViolin', 'cellucidSortedPoints', '_cellucidRow']) {
-    assert.equal(BUNDLE.includes(gone), false, gone);
+/** A full trace as Plotly's box calc sees it, its input the trace the app builds. */
+function fullTrace(values, { points = 'outliers', layer = false, ...rest } = {}) {
+  const boxCalc = plotlyBoxCalc(values);
+  const input = {
+    _precomputedBox: { sorted: boxCalc.sorted, box: boxCalc.box, pts: plotlyBoxPointRecords(boxCalc, points) },
+    ...(layer ? { _cellucidPointLayer: {} } : {}),
+  };
+  return {
+    boxCalc,
+    trace: {
+      _input: input, x0: 'page A', boxpoints: points, sdmultiple: 1, notched: false, _extremes: {}, _length: values.length,
+      ...rest,
+    },
+  };
+}
+
+const VALUES = [5, 1, 2, 2, 3, 40, 2.5, -30, 4, 3.5, 2, 1.5];
+const graph = { locale: 'en' };
+const valueAxis = { _id: 'y' };
+const positionAxis = { type: 'category', d2c: (value, _, calendar) => `${value}@${calendar}` };
+
+test('the entry is the given statistics at the trace\'s position, with the points it draws', () => {
+  const { calc, calls } = precomputedBox();
+  const { boxCalc, trace } = fullTrace(VALUES, { sdmultiple: 2, xcalendar: 'gregorian' });
+  const counts = { 'x-key': 3 };
+  const result = calc(graph, trace, valueAxis, 'y', positionAxis, 'x', counts, 'x-key');
+  assert.equal(result.length, 1);
+  const [entry] = result;
+  const { box, sorted } = boxCalc;
+  // The position is the trace's `x0` in the position axis's coordinates.
+  assert.deepEqual(calls.distinctVals, [{ values: ['page A@gregorian'], axis: positionAxis }]);
+  assert.equal(entry.pos, 'page A@gregorian');
+  assert.equal(entry.x, 'page A@gregorian');
+  // The values, ascending, are the value letter's and the violin's (`_vals`).
+  assert.equal(entry.y, sorted);
+  assert.equal(entry._vals, sorted);
+  for (const field of ['min', 'max', 'mean', 'med', 'q1', 'q3', 'lf', 'uf', 'lo', 'uo', 'ln', 'un']) {
+    assert.equal(entry[field], box[field], field);
+  }
+  // Plotly multiplies the deviation by the trace's sdmultiple, as the raw
+  // calc does; a violin's bandwidth takes the sample deviation.
+  assert.equal(entry.sd, box.sd * 2);
+  assert.equal(entry._sampleSd, box.sampleSd);
+  // The outliers the app handed are the points drawn.
+  assert.ok(entry.pts.length > 0);
+  assert.equal(entry.pts, trace._input._precomputedBox.pts);
+  assert.deepEqual(entry.pts2, entry.pts.filter(point => point.v < box.lf || point.v > box.uf));
+  assert.equal(entry.pts2.length, entry.pts.length);
+  // The raw calc's autorange: the values the extremes reduce to.
+  assert.deepEqual(calls.findExtremes, [{ axis: valueAxis, values: box.extremes, options: { padded: true } }]);
+  assert.deepEqual(trace._extremes, { y: { axis: 'y', values: box.extremes } });
+  // The calcdata's shared record, and the next box's count.
+  assert.deepEqual({ ...entry.t, labels: undefined }, { num: 3, dPos: 0.4, posLetter: 'x', valLetter: 'y', labels: undefined });
+  assert.equal(counts['x-key'], 4);
+  assert.deepEqual(entry.t.labels, {
+    med: 'en:median:', min: 'en:min:', q1: 'en:q1:', q3: 'en:q3:', max: 'en:max:', mean: 'en:mean:',
+    lf: 'en:lower fence:', uf: 'en:upper fence:',
+  });
+  assert.equal(entry._cellucidVals, undefined);
+  assert.equal(calls.tagSelected.length, 0);
+});
+
+test('a notched box spans its autorange over the notch too', () => {
+  const { calc, calls } = precomputedBox();
+  const { boxCalc, trace } = fullTrace(VALUES, { notched: true });
+  calc(graph, trace, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k');
+  const { box } = boxCalc;
+  assert.deepEqual(calls.findExtremes[0].values, [...box.extremes, box.ln, box.un]);
+});
+
+test('a horizontal trace has its letters swapped, and a multicategory axis is indexed', () => {
+  const { calc, calls } = precomputedBox();
+  const { boxCalc, trace } = fullTrace(VALUES, { x0: undefined, y0: ['group', 'page A'] });
+  const axis = { type: 'multicategory', r2c_just_indices: value => `indices of ${value.join('/')}` };
+  const [entry] = calc(graph, trace, { _id: 'x' }, 'x', axis, 'y', { k: 0 }, 'k');
+  assert.deepEqual(calls.distinctVals[0].values, ['indices of group/page A']);
+  assert.equal(entry.y, 'indices of group/page A');
+  assert.equal(entry.x, boxCalc.sorted);
+  assert.equal(entry.t.posLetter, 'y');
+  assert.equal(entry.t.valLetter, 'x');
+});
+
+test('the mean\'s label names the deviation and its multiple when the box shows it', () => {
+  const { calc } = precomputedBox();
+  const { trace } = fullTrace(VALUES, { boxmean: 'sd', sdmultiple: 3 });
+  const [entry] = calc(graph, trace, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k');
+  assert.equal(entry.t.labels.mean, 'en:mean ± 3σ:');
+  const plain = fullTrace(VALUES, { boxmean: 'sd' }).trace;
+  assert.equal(calc(graph, plain, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k')[0].t.labels.mean, 'en:mean ± σ:');
+});
+
+test('every value drawn by the point layer rides as the ascending values, and only then', () => {
+  const { calc } = precomputedBox();
+  const all = fullTrace(VALUES, { points: 'all', layer: true });
+  const [entry] = calc(graph, all.trace, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k');
+  assert.equal(entry._cellucidVals, all.boxCalc.sorted);
+  assert.deepEqual(entry.pts2, []);
+  // Without the layer, or drawing only the outliers, the records are the points.
+  for (const options of [{ points: 'all' }, { points: 'outliers', layer: true }]) {
+    const { trace } = fullTrace(VALUES, options);
+    assert.equal(calc(graph, trace, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k')[0]._cellucidVals, undefined);
   }
 });
 
-test('the precomputed calc sets the fields of the raw box calc, from the entry given', () => {
-  const start = BUNDLE.indexOf('function cellucidPrecomputedBox(');
-  const source = BUNDLE.slice(start, BUNDLE.indexOf('function c(t,e,r){', start));
-  for (const field of ['pos', 'pts', 'min', 'max', 'mean', 'sd', 'med', 'q1', 'q3', 'lf', 'uf', 'lo', 'uo', 'ln', 'un', 'pts2']) {
-    assert.match(source, new RegExp(`E\\.${field}=`), field);
-  }
-  // Plotly multiplies the standard deviation by the trace's sdmultiple, as the
-  // raw calc does (a violin defines none: the raw calc's sd is NaN, and so is
-  // this one's).
-  assert.match(source, /E\.sd=g\.sd\*e\.sdmultiple/);
-  // The raw calc's autorange: the values, and a notched box's notch ends.
-  assert.ok(source.includes('i.findExtremes(m,e.notched?g.extremes.concat([g.ln,g.un]):g.extremes,{padded:!0})'));
-  // The raw calc's labels, verbatim.
-  const raw = BUNDLE.slice(BUNDLE.indexOf('48518:function(t,e,r)'), start);
-  const labels = 'labels:{med:l(t,"median:"),min:l(t,"min:"),q1:l(t,"q1:"),q3:l(t,"q3:"),max:l(t,"max:"),mean:"sd"===e.boxmean||"sd"===e.sizemode?l(t,"mean ± σ:").replace("σ",1===e.sdmultiple?"σ":e.sdmultiple+"σ"):l(t,"mean:"),lf:l(t,"lower fence:"),uf:l(t,"upper fence:")}';
-  assert.ok(raw.includes(labels) && source.includes(labels));
+test('selected points are tagged by their place among the points drawn', () => {
+  const { calc, calls } = precomputedBox();
+  const { trace } = fullTrace(VALUES, { selectedpoints: [0, 5] });
+  const [entry] = calc(graph, trace, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k');
+  assert.equal(calls.tagSelected.length, 1);
+  const { points, index } = calls.tagSelected[0];
+  assert.equal(points, entry.pts);
+  assert.deepEqual(index, Object.fromEntries(entry.pts.map((point, k) => [point.i, k])));
 });

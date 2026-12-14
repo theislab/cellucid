@@ -30,8 +30,10 @@ import {
 import { CELL_SCOPE_PATTERN, MATRIX_PATTERN, describeValue } from '../../analysis/options/option-schema.js';
 import { ONLY_HIGHLY_VARIABLE, readsVisibleCells } from '../../analysis/options/marker-options.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
-import { CATEGORY_LABEL, OBS_FIELD_KEY, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesWords } from './params.js';
-import { formatCountOf } from '../../../utils/format-units.js';
+import {
+  CATEGORY_LABEL, OBS_FIELD_KEY, VISIBLE_CELLS_READS, arraysOfVisibleCells, categoriesInSentence, categoriesWords,
+} from './params.js';
+import { formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { lowerFirst } from '../../../utils/text-case.js';
 
 const PANEL = PLACES.analysis.name;
@@ -57,7 +59,6 @@ const PANEL_ROW = Object.freeze({
   enum: ROWS.map(row => row.name),
   description: `${ANALYSIS.description} Or a row of Compute: ${ROWS.filter(row => row.kind !== 'analysis').map(row => (row.kind === 'computed' ? `${row.name} (what was computed)` : `${row.name} (${lowerFirst(row.title)})`)).join(', ')}.`,
 });
-const rowTitleOf = name => ROWS.find(row => row.name === name)?.title ?? name;
 /** Where an analysis is: the panel or a window. */
 const PLACE = Object.freeze({
   oneOf: [
@@ -196,6 +197,10 @@ const OPENING_READS = Object.freeze([...RESULT_INPUTS, 'active-field']);
 const where = (params, quote = PLAIN_QUOTE) => (params.in === 'panel' || params.in === undefined ? '' : ` in window ${quote.bare(params.in)}`);
 const whereCode = params => (params.in === 'panel' || params.in === undefined ? '' : `, in_=${params.in}`);
 const titleOf = name => ANALYSIS_MODES.find(mode => mode.name === name)?.title ?? name;
+/** An analysis's name in a step's label (`stepName`, else its title: `analysis-modes.js`). */
+const stepNameOf = name => ROWS.find(row => row.name === name)?.stepName ?? name;
+/** An analysis's or a Compute row's title, as a step's sentence names it. */
+const rowTitleOf = name => ROWS.find(row => row.name === name)?.title ?? name;
 
 /**
  * The parameter of an option whose values `keyed` describes (a key, or
@@ -540,7 +545,9 @@ const VIEW = Object.freeze({
   examples: [{ show: 'list' }],
 });
 
-const SHOW_WORDS = Object.freeze({ list: 'a list', heatmap: 'a heatmap', clustered: 'a clustered heatmap' });
+const SHOW_WORDS = Object.freeze({ list: 'Showed the list', heatmap: 'Showed the heatmap', clustered: 'Clustered heatmap' });
+/** What an analysis is shown as, in a step's sentence ("Showed Marker genes as a heatmap"). */
+const SHOWN_AS = Object.freeze({ list: 'a list', heatmap: 'a heatmap', clustered: 'a clustered heatmap' });
 
 /** The keys a view names, the heatmap's own included: `heatmap.colorscale,show`. */
 function viewKeysWords(view) {
@@ -551,8 +558,28 @@ function viewKeysWords(view) {
     .join(',');
 }
 
-/** "Showed Marker genes as a list", "Opened More options of Dot plot", … */
+/**
+ * "Showed the heatmap", "More options", "Listed T cells": what an analysis
+ * shows, one line of the history's narrowest row. The analysis, the window
+ * it is in, the option groups and the plot's options are in the step's
+ * parameters.
+ */
 function describeView(params, outcome, quote = PLAIN_QUOTE) {
+  const view = params.view;
+  const keys = Object.keys(view);
+  if (keys.length === 1) {
+    if (keys[0] === 'more') return view.more ? 'More options' : 'Fewer options';
+    if (keys[0] === 'groups') return view.groups.length === 0 ? 'Closed option groups' : `Opened ${formatCountOf(view.groups.length, 'group')}`;
+    if (keys[0] === 'show') return SHOW_WORDS[view.show];
+    if (keys[0] === 'group') return view.group === null ? 'Listed the first group' : `Listed ${quote.bare(view.group)}`;
+    if (keys[0] === 'set') return `Showed ${quote.bare(view.set)}`;
+    if (keys[0] === 'plot') return 'Set plot options';
+  }
+  return 'Changed the view';
+}
+
+/** "Showed Marker genes as a list", "Opened More options of Dot plot", …: what an analysis shows, in a step's sentence. */
+function viewSentence(params, outcome, quote = PLAIN_QUOTE) {
   const title = titleOf(params.analysis);
   const view = params.view;
   const keys = Object.keys(view);
@@ -567,7 +594,7 @@ function describeView(params, outcome, quote = PLAIN_QUOTE) {
         ? `Closed the option groups of ${title}${at}`
         : `Showed ${titles.join(', ')} options of ${title}${at}`;
     }
-    if (keys[0] === 'show') return `Showed ${title} as ${SHOW_WORDS[view.show]}${at}`;
+    if (keys[0] === 'show') return `Showed ${title} as ${SHOWN_AS[view.show]}${at}`;
     if (keys[0] === 'group') return `Listed ${view.group === null ? 'the first group' : quote.bare(view.group)} in ${title}${at}`;
     if (keys[0] === 'set') return `Showed the gene set ${quote.bare(view.set)} in ${title}${at}`;
     // As the options column labels them (the outcome's, `plotOptionWords`), else by their keys.
@@ -588,10 +615,23 @@ const RESULT_STATE = Object.freeze({
   computed_on: PROVENANCE,
 });
 
+/** The choices an option offers without data (a choice made from the data is named by its value). */
+function fixedChoices(entry) {
+  if (Array.isArray(entry.choices)) return entry.choices;
+  if (typeof entry.choices !== 'function') return [];
+  try { return entry.choices({}, {}) ?? []; } catch { return []; }
+}
+
+/** A choice of an option made from the data, by its value: a page by its name, a field by its key. */
+function dataChoiceWords(value, quote) {
+  if (typeof value === 'string' && value.startsWith('page:')) return `page ${quote.bare(value.slice('page:'.length))}`;
+  return quote.bare(String(value));
+}
+
 /**
- * An option's value as a step names it: the label its form shows ("Mean,
- * scaled 0–1 per gene", "On"), the sets of genes with their sizes, a field,
- * a page and categories by name.
+ * An option's value as a step's sentence names it: the label its form
+ * shows ("Mean, scaled 0–1 per gene", "On"), the sets of genes with their
+ * sizes, a field, a page and categories by name.
  */
 function optionValueWords(entry, value, quote) {
   if (entry.kind === 'gene-sets') {
@@ -601,18 +641,45 @@ function optionValueWords(entry, value, quote) {
     if (value.length > 3) return `${formatCountOf(value.length, 'gene set')} (${formatCountOf(value.reduce((sum, set) => sum + set.genes.length, 0), 'gene')})`;
     return value.map(set => `${quote.bare(set.name)} (${formatCountOf(set.genes.length, 'gene')})`).join(', ');
   }
-  if (entry.kind === 'groups') return value.mode === 'all' ? 'all' : categoriesWords(value.ids, quote);
+  if (entry.kind === 'groups') return value.mode === 'all' ? 'all' : categoriesInSentence(value.ids, quote);
   if (entry.kind === 'variable') return value === null ? 'none' : quote.bare(value.key);
   if ((entry.kind === 'select' || entry.kind === 'segmented') && typeof entry.choices === 'function') {
     // Choices the data offers: those it offers without data (All cells) by their label, a page and a field by name.
-    let fixed = [];
-    try { fixed = entry.choices({}, {}) ?? []; } catch { fixed = []; }
-    const label = fixed.find(choice => choice.value === value)?.label;
-    if (label !== undefined) return label;
-    if (typeof value === 'string' && value.startsWith('page:')) return `page ${quote.bare(value.slice('page:'.length))}`;
-    return quote.bare(String(value));
+    return fixedChoices(entry).find(choice => choice.value === value)?.label ?? dataChoiceWords(value, quote);
   }
   return describeValue(entry, value);
+}
+
+/**
+ * An option's value as a step's label names it, short enough for one line
+ * of the history's narrowest row: a choice by its step name (`stepLabel`,
+ * else its label), a field, a page or a gene set by its name, on or off, a
+ * number; groups, gene sets and flags past one by their count, a text of
+ * several items by its first and the count of the rest.
+ */
+function optionValueLabel(entry, value, quote) {
+  switch (entry.kind) {
+    case 'gene-sets':
+      if (entry.single === true) return value === null ? 'none' : quote.bare(value.name);
+      return value.length === 0 ? 'none' : value.length === 1 ? quote.bare(value[0].name) : formatCountOf(value.length, 'set');
+    case 'groups': return value.mode === 'all' ? 'all' : categoriesWords(value.ids, quote);
+    case 'variable': return value === null ? 'none' : quote.bare(value.key);
+    case 'boolean': return value ? 'on' : 'off';
+    // Flags by their values ("mito"), the words they are kept by.
+    case 'flags': return value.length === 0 ? 'none' : value.length <= 2 ? value.join(', ') : formatCountOf(value.length, 'kind');
+    // A text of several items (a list of genes) by its first and how many more ("CD3E +11"); a single one whole.
+    case 'text': {
+      if (value === null || value.length === 0) return 'none';
+      const items = value.split(/[\s,;]+/).filter(Boolean);
+      return items.length > 1 ? `${quote.bare(items[0])} +${formatCount(items.length - 1)}` : quote.bare(value);
+    }
+    case 'select':
+    case 'segmented': {
+      const choice = fixedChoices(entry).find(each => each.value === value);
+      return choice === undefined ? dataChoiceWords(value, quote) : choice.stepLabel ?? choice.label;
+    }
+    default: return describeValue(entry, value);
+  }
 }
 
 /** An option's label inside a sentence: "group by", "min |log2FC|", "X axis". */
@@ -620,15 +687,15 @@ function labelInSentence(label) {
   return /^[A-Z][a-z]/.test(label) ? lowerFirst(label) : label;
 }
 
-/** The most options a step names one by one; the rest are counted. */
+/** The most options a step's sentence names one by one; the rest are counted. */
 const NAMED_OPTIONS = 5;
 
 /**
  * What was chosen, as the form names the options: "Color set to Mean, scaled
  * 0–1 per gene" for one; for several each label with its value, the first
  * five, apart by semicolons (a value may hold a comma: "Group by cell_type;
- * compare against Rest; top genes per group 5"); null for none. The one naming of an analysis's option steps (set, and
- * opened with options).
+ * compare against Rest; top genes per group 5"); null for none. The
+ * sentence of an analysis's option steps (set, and opened with options).
  */
 function optionsWords(schema, options, quote = PLAIN_QUOTE) {
   const keys = Object.keys(options);
@@ -644,6 +711,12 @@ function optionsWords(schema, options, quote = PLAIN_QUOTE) {
   });
   const more = keys.length - NAMED_OPTIONS;
   return more > 0 ? `${phrases.join('; ')}; and ${formatCountOf(more, 'more option')}` : phrases.join('; ');
+}
+
+/** The options an options step changed (its outcome's `changed`), else every option it gives (a step not run yet). */
+function changedOptions(params, outcome) {
+  const changed = typeof outcome?.changed === 'string' ? new Set(outcome.changed.split(', ')) : null;
+  return changed === null ? params.options : Object.fromEntries(Object.entries(params.options).filter(([key]) => changed.has(key)));
 }
 
 /**
@@ -813,13 +886,19 @@ function perAnalysisActions(mode) {
       effect: 'state',
       // Typing into an option: one step while it is the last thing changed.
       coalesce: params => `${String(params.in)}:${params.show === true}:${Object.keys(params.options).sort().join(',')}`,
+      // "Min %: 10", "P-values: Exact (R)": the option it set and its value by their step names (`stepLabel`, one
+      // line of the history's narrowest row); several counted ("Set 3 options"); "Opened DE" with them.
+      describe: (params, outcome, quote = PLAIN_QUOTE) => {
+        if (params.show === true) return `Opened ${stepNameOf(mode.name)}`;
+        const keys = Object.keys(changedOptions(params, outcome));
+        if (keys.length !== 1) return keys.length === 0 ? 'Options unchanged' : `Set ${formatCountOf(keys.length, 'option')}`;
+        const entry = mode.options.entry(keys[0]);
+        return `${entry.stepLabel ?? entry.label}: ${optionValueLabel(entry, params.options[keys[0]], quote)}`;
+      },
       // "Dot plot: Color set to Mean, scaled 0–1 per gene", "Marker genes: Group by cell_type; top genes per
       // group 5": what was chosen, as the form names the options.
-      describe: (params, outcome, quote = PLAIN_QUOTE) => {
-        // The options the step changed (its outcome's `changed`), else every option given (a step not run yet).
-        const changed = typeof outcome?.changed === 'string' ? new Set(outcome.changed.split(', ')) : null;
-        const named = changed === null ? params.options : Object.fromEntries(Object.entries(params.options).filter(([key]) => changed.has(key)));
-        const words = optionsWords(mode.options, named, quote);
+      sentence: (params, outcome, quote = PLAIN_QUOTE) => {
+        const words = optionsWords(mode.options, changedOptions(params, outcome), quote);
         if (params.show === true) return `Opened ${mode.title}${words === null ? '' : `: ${words}`}${where(params, quote)}`;
         return `${mode.title}: ${words ?? 'options unchanged'}${where(params, quote)}`;
       },
@@ -878,7 +957,8 @@ export const analysisActions = Object.freeze([
     // Opened in the panel or copied into a window, an analysis that follows its settings computes on them.
     names: (params, before) => arraysFollowed(params.analysis, 'panel', before),
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => (params.window
+    describe: params => `Opened ${stepNameOf(params.analysis)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => (params.window
       ? `Opened ${rowTitleOf(params.analysis)} in window ${quote.bare(outcome?.window ?? 'new')}`
       : `Opened ${rowTitleOf(params.analysis)}`),
     code: params => `open_analysis(${JSON.stringify(params.analysis)}${params.window ? ', window=True' : ''})`,
@@ -892,7 +972,8 @@ export const analysisActions = Object.freeze([
     touches: ['analysis'],
     reads: [],
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Closed ${outcome?.title === undefined ? 'the analysis' : quote.bare(outcome.title)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => (outcome?.title === undefined ? 'Closed the analysis' : `Closed ${quote.bare(ROWS.find(row => row.title === outcome.title)?.stepName ?? outcome.title)}`),
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Closed ${outcome?.title === undefined ? 'the analysis' : quote.bare(outcome.title)}`,
     code: () => 'close_analysis()',
   }),
   defineAction({
@@ -914,7 +995,8 @@ export const analysisActions = Object.freeze([
     reading: () => inputsTaken(RESULT_INPUTS, undefined, null),
     names: (params, before) => arraysFollowed(params.analysis, params.in, before),
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Chose ${params.pages.length === 0 ? 'no pages' : params.pages.map(quote.bare).join(', ')} for ${titleOf(params.analysis)}${where(params, quote)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Pages: ${params.pages.length === 0 ? 'none' : params.pages.length === 1 ? quote.bare(params.pages[0]) : formatCountOf(params.pages.length, 'page')}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Chose ${params.pages.length === 0 ? 'no pages' : params.pages.map(quote.bare).join(', ')} for ${titleOf(params.analysis)}${where(params, quote)}`,
     code: params => `analysis_pages(${JSON.stringify(params.analysis)}, ${JSON.stringify(params.pages)}${whereCode(params)})`,
   }),
   defineAction({
@@ -934,6 +1016,11 @@ export const analysisActions = Object.freeze([
     effect: 'state',
     coalesce: params => `${String(params.in)}:${['categorical', 'continuous'].filter(key => params[key] !== undefined).join(',')}`,
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
+      // The fields chosen: one by its name, more counted.
+      const fields = [...(params.categorical ?? []), ...(params.continuous ?? [])];
+      return `Quick: ${fields.length === 0 ? 'no fields' : fields.length === 1 ? quote.bare(fields[0]) : formatCountOf(fields.length, 'field')}`;
+    },
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => {
       const parts = [
         params.categorical === undefined ? null : `composition of ${params.categorical.length === 0 ? 'no fields' : params.categorical.map(quote.bare).join(', ')}`,
         params.continuous === undefined ? null : `statistics of ${params.continuous.length === 0 ? 'no fields' : params.continuous.map(quote.bare).join(', ')}`,
@@ -974,6 +1061,12 @@ export const analysisActions = Object.freeze([
     effect: 'state',
     coalesce: params => `${String(params.in)}:${['variable', 'plot'].filter(key => params[key] !== undefined).join(',')}:${(params.plot_options ?? []).map(entry => entry.option).sort().join(',')}`,
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
+      // What it plots, else the plot it draws it as, else that its plot's options changed.
+      if (params.variable !== undefined) return `Detailed: ${params.variable === null ? 'nothing' : quote.bare(params.variable.key)}`;
+      if (params.plot !== undefined) return `Detailed: ${quote.bare(params.plot)}`;
+      return params.plot_options === undefined ? 'Detailed: unchanged' : `Detailed: ${formatCountOf(params.plot_options.length, 'option')}`;
+    },
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => {
       const parts = [];
       if (params.variable !== undefined) parts.push(params.variable === null ? 'nothing' : quote.bare(params.variable.key));
       if (params.plot !== undefined) parts.push(`as a ${quote.bare(params.plot)}`);
@@ -998,6 +1091,7 @@ export const analysisActions = Object.freeze([
     // last change, of the same keys (so the step's parameters still say all it changed).
     coalesce: params => `${params.analysis}:${String(params.in)}:${viewKeysWords(params.view)}`,
     describe: describeView,
+    sentence: viewSentence,
     code: params => `analysis_view(${JSON.stringify(params.analysis)}, ${JSON.stringify(params.view)}${whereCode(params)})`,
   }),
   defineAction({
@@ -1020,7 +1114,8 @@ export const analysisActions = Object.freeze([
     names: arraysRunOn,
     rerun: true,
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Ran ${titleOf(params.analysis)}${where(params, quote)}`,
+    describe: params => `Ran ${stepNameOf(params.analysis)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Ran ${titleOf(params.analysis)}${where(params, quote)}`,
     code: params => `run_analysis(${JSON.stringify(params.analysis)}${whereCode(params)})`,
   }),
   defineAction({
@@ -1039,7 +1134,7 @@ export const analysisActions = Object.freeze([
       type: 'object', additionalProperties: false, required: ['stopped'],
       properties: { stopped: { type: 'boolean', description: 'False when it was not running.' } },
     },
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Stopped ${titleOf(params.analysis)}${where(params, quote)}`,
+    describe: params => `Stopped ${stepNameOf(params.analysis)}`,
     code: params => `stop_analysis(${JSON.stringify(params.analysis)}${whereCode(params)})`,
   }),
   defineAction({
@@ -1057,7 +1152,8 @@ export const analysisActions = Object.freeze([
     },
     names: (params, before) => arraysFollowedInWindow(params.window, before),
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Copied window ${quote.bare(params.window)}${outcome?.window === undefined ? '' : ` to window ${quote.bare(outcome.window)}`}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Copied window ${quote.bare(params.window)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Copied window ${quote.bare(params.window)}${outcome?.window === undefined ? '' : ` to window ${quote.bare(outcome.window)}`}`,
     code: params => `copy_analysis_window(${params.window})`,
   }),
   defineAction({
@@ -1069,7 +1165,8 @@ export const analysisActions = Object.freeze([
     touches: ['analysis', 'layout'],
     reads: [],
     effect: 'state',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Closed ${outcome?.title === undefined ? 'analysis' : quote.bare(outcome.title)} window ${quote.bare(params.window)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Closed window ${quote.bare(params.window)}`,
+    sentence: (params, outcome, quote = PLAIN_QUOTE) => `Closed ${outcome?.title === undefined ? 'analysis' : quote.bare(outcome.title)} window ${quote.bare(params.window)}`,
     code: params => `close_analysis_window(${params.window})`,
   }),
   defineAction({
@@ -1093,7 +1190,7 @@ export const analysisActions = Object.freeze([
     context: ['analysis'],
     effect: 'layout',
     coalesce: params => String(params.window),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved analysis window ${quote.bare(params.window)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `Moved window ${quote.bare(params.window)}`,
     code: params => `place_analysis_window(${params.window}, left=${params.left}, top=${params.top}, width=${params.width}, height=${params.height})`,
   }),
   defineAction({
@@ -1125,7 +1222,7 @@ export const analysisActions = Object.freeze([
     effect: 'layout',
     // A drag of its edges and splits: one step while it is the last change.
     coalesce: params => params.analysis,
-    describe: params => `Resized the expanded view of ${titleOf(params.analysis)}`,
+    describe: params => `Resized ${stepNameOf(params.analysis)}`,
     code: params => `size_analysis_view(${JSON.stringify(params.analysis)}, width=${params.expanded.width}, height=${params.expanded.height})`,
   }),
   defineAction({
@@ -1145,7 +1242,7 @@ export const analysisActions = Object.freeze([
     reads: [],
     context: ['analysis'],
     effect: 'layout',
-    describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.collapsed ? 'Collapsed' : 'Expanded'} analysis window ${quote.bare(params.window)}`,
+    describe: (params, outcome, quote = PLAIN_QUOTE) => `${params.collapsed ? 'Collapsed' : 'Expanded'} window ${quote.bare(params.window)}`,
     code: params => `collapse_analysis_window(${params.window}, ${params.collapsed ? 'True' : 'False'})`,
   }),
   defineAction({

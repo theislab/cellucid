@@ -972,10 +972,10 @@ function drawInkPass(gl, inkPass, { pass, packed, ink, weights, background, widt
  * @param {number} [options.alphaThreshold=0.01]
  * @param {ArrayLike<number>|null} [options.paper] - The opaque colour the
  *   pass is drawn over (sRGB, 0..1) when nothing but it lies beneath the
- *   plot; null draws over transparent, for the page to composite. The
- *   density ink resolves over it, as the screen resolves over its
- *   background: composited over transparent and then over the paper on a 2D
- *   canvas, its 8-bit premultiplied pixels round apart from the screen's.
+ *   plot; null draws over transparent, for the page to composite. Every look
+ *   blends (and the density ink resolves) over it as the screen does over
+ *   its background: composited over transparent and then over the paper on a
+ *   2D canvas, the 8-bit premultiplied pixels round apart from the screen's.
  * @param {{x: number, y: number, width: number, height: number}} options.viewRect01
  *   The figure's source (`sourceRect01` in `plot-fit.js`): the whole
  *   viewport `{0, 0, 1, 1}` or the framing crop (normalized, top-left

@@ -289,9 +289,8 @@ test('a ladder from the Clustering row: Ladder fills the resolutions and hides t
   // Idle once the ladder has landed and its step is recorded: the history is read at once, with no wait for the list.
   await idle(page);
   // One step made every rung: the ladder's.
-  const made = (await labels()).slice(before).filter(label => label.startsWith('Computed Leiden'));
-  expect(made).toHaveLength(1);
-  expect(made[0]).toMatch(/^Computed Leiden clusters at 8 resolutions \(0\.1 to 2\)/);
+  const made = (await labels()).slice(before).filter(label => label.startsWith('Leiden'));
+  expect(made).toEqual(['Leiden: 8 resolutions']);
   const rungs = ['obs/leiden_r0.1', 'obs/leiden_r0.2', 'obs/leiden_r0.4', 'obs/leiden_r0.6', 'obs/leiden_r0.8', 'obs/leiden', 'obs/leiden_r1.5', 'obs/leiden_r2'];
   await expect(header('computed')).toHaveText(`Computed (${1 + rungs.length})`);
 
@@ -1505,7 +1504,7 @@ test('a QC result offers its columns in one Use menu, and its diagnostics, PCA\'
   const qc = computed.locator('.compute-result', { hasText: 'obs/total_counts' });
   await qc.locator('.compute-result-header').click();
   const actions = qc.locator('.compute-result-actions > button');
-  await expect(actions).toHaveText(['Use ▾', 'Run again', 'Remove']);
+  await expect(actions).toHaveText(['Use', 'Run again', 'Remove']);
   const use = qc.getByRole('button', { name: 'Use obs/total_counts' });
   await expect(use).toHaveAttribute('aria-haspopup', 'menu');
   await use.focus();

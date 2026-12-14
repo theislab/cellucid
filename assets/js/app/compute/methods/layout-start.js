@@ -117,7 +117,7 @@ export function startNotes(summary) {
 }
 
 /**
- * The start in a step's label (`describe`): none for the default.
+ * The start in a step's sentence (`sentence`): none for the default.
  *
  * @param {{init_pos: string}} params
  * @returns {string}

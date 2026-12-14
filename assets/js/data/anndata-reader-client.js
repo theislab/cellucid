@@ -65,14 +65,14 @@ import { realmHosts } from '../formats/io/hosts.js';
 import { deepFreeze } from '../formats/zarr/json.js';
 import { PieceReceiver, copyTypedArray } from '../utils/large-arrays.js';
 import { columnFormOf, noteColumnForm } from './column-forms.js';
-import { fromWire } from '../utils/error-wire.js';
+import { folderChangesOf, fromWire } from '../utils/error-wire.js';
 import { onNextMacrotask } from '../utils/yield-macrotask.js';
 import { createListenerSet } from '../utils/listener-set.js';
 import { senderOf } from '../numerics/engine/handoff.js';
 import { isHandoff } from './kept/computed-format.js';
 import { holdTab, noteHeldHere, tabLock } from './kept/locks.js';
 import { notMadeOf } from './kept/not-made.js';
-import { createPersonWaitClaims } from '../utils/person-wait.js';
+import { createPersonWaitClaims, datasetReadClaims } from '../utils/person-wait.js';
 import { folderFilesAfter } from '../formats/zarr/stores/directory.js';
 
 /**
@@ -450,8 +450,9 @@ export class AnnDataReaderClient {
     /** Asks the person to pick one of a file's objects (`open()`'s `choose`). */
     this._choose = null;
     /**
-     * The actions reading through this reader now, each claiming the waits
-     * on the person its reads meet (`claimWaitsOnPerson`).
+     * The work reading through this reader now outside a dispatch's own
+     * code, each claiming the waits on the person its reads meet
+     * (`claimWaitsOnPerson`).
      */
     this._personWaits = createPersonWaitClaims();
     /** Whether this client was opened as a reference (`open()`'s `reference`): the page's in nothing. */
@@ -496,9 +497,11 @@ export class AnnDataReaderClient {
    */
   /**
    * Claim the waits on the person this reader's reads meet (a sign-in a
-   * file's access asks again) while `claim` answers its wait for one: the
-   * action reading through it, by its `ctx.waitOnPerson`. Asked before the
-   * page's claims (`utils/person-wait.js` `awaitPerson`). Returns the remover.
+   * file's access asks again) while `claim` answers its wait for one: work
+   * that reads through it outside a dispatch's own code (a computation's
+   * long work from its turn, by its `ctx.waitOnPerson`). Asked before the
+   * dispatches' claims of the page's dataset and the page's claims
+   * (`utils/person-wait.js`). Returns the remover.
    *
    * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
    * @returns {() => void}
@@ -669,9 +672,15 @@ export class AnnDataReaderClient {
     if (message?.event === 'source-access') {
       // The worker asks for the URL and headers of a file behind a sign-in
       // or an expiring link; the answer crosses in memory only. A sign-in it
-      // asks for is the wait of the actions reading through this reader.
+      // asks for is the wait of the actions reading through this reader: those
+      // that claimed it, then, once the page's dataset is open in it, every
+      // dispatch whose own code runs now (`datasetReadClaims`). An opening's
+      // reads, and a reference's, are asked with the page's claims after.
       const worker = this._worker;
-      resolveSourceAccess(message.ref, { refresh: message.refresh === true, claims: this._personWaits.list() }).then(
+      const claims = this._reference || this._snapshot === null
+        ? this._personWaits.list()
+        : [...this._personWaits.list(), ...datasetReadClaims()];
+      resolveSourceAccess(message.ref, { refresh: message.refresh === true, claims }).then(
         target => worker?.postMessage({ sourceAccess: message.request, target }),
         error => worker?.postMessage({
           sourceAccess: message.request,
@@ -1858,7 +1867,10 @@ export class AnnDataReaderClient {
    * worker's `adoptSaved`: no reopen): the elements written are the file's
    * own and left the mount (`mount`, the `MountSnapshot` taken here as a
    * mount's is), what the folder holds is read again, and the source a new
-   * worker would open is the folder as it is now (`files`, `gone`).
+   * worker would open is the folder as it is now (`files`, `gone`). A save
+   * undone is followed so too before it fails: its failure carries what the
+   * undoing changed in the answer's shape (`folderChanges`,
+   * `utils/error-wire.js` `folderChangesOf`).
    *
    * @param {FileSystemDirectoryHandle} folder
    * @param {{write: Array<Object>, replace?: Array<Object>, remove?: Array<Object>, changes?: Object}} save
@@ -1876,19 +1888,41 @@ export class AnnDataReaderClient {
     }
     // A cancel is the worker's to answer: past the save's commit the folder holds it whole, and the reader here
     // follows it as it does any save.
-    const result = await this._callWith({ signal, cancelAnswered: true }, 'writeInPlace', folder, save, owner, without);
+    let result;
+    try {
+      result = await this._callWith({ signal, cancelAnswered: true }, 'writeInPlace', folder, save, owner, without);
+    } catch (error) {
+      // Undone, the save changed the folder all the same: followed as a save's answer is, then failed.
+      const undone = folderChangesOf(error);
+      if (undone !== null) this._followFolder(undone);
+      throw error;
+    }
+    this._followFolder(result);
+    return result;
+  }
+
+  /**
+   * The folder as a save into it left it, or its undoing (`writeInPlace`'s
+   * answer, or a failure's `folderChanges`), followed here as the worker took
+   * it: the source a new worker would open is the folder as it is now
+   * (`files`, `gone`), the folder holds no interrupted save, what was written
+   * is the file's own and no longer asked of the mount, and the mount is the
+   * worker's (`mount`).
+   *
+   * @param {{written: Array<Object>, files: Map<string, File>, gone: string[], mount: Object}} changes
+   * @private
+   */
+  _followFolder({ written, files, gone, mount }) {
     const source = this._source?.source ?? null;
     if (source?.files instanceof Map) {
-      this._source = { ...this._source, source: { ...source, files: folderFilesAfter(source.files, { files: result.files, removed: result.gone }) } };
+      this._source = { ...this._source, source: { ...source, files: folderFilesAfter(source.files, { files, removed: gone }) } };
     }
     if (this._snapshot !== null) this._snapshot = Object.freeze({ ...this._snapshot, interruptedSave: false });
-    // What was written is the file's own: it is no longer asked of the mount.
-    const written = new Set(result.written.map(element => `${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`));
+    const writtenKeys = new Set(written.map(element => `${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`));
     this._mountRequests = this._mountRequests
-      .map(request => ({ ...request, elements: request.elements.filter(element => !written.has(`${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`)) }))
+      .map(request => ({ ...request, elements: request.elements.filter(element => !writtenKeys.has(`${element.modality ?? ''}\u0000${element.slot}\u0000${element.key}`)) }))
       .filter(request => request.elements.length > 0);
-    this._adoptMount(result.mount);
-    return result;
+    this._adoptMount(mount);
   }
 
   /**
@@ -2570,14 +2604,27 @@ export class AnnDataReaderClient {
   }
 
   /**
+   * Entries a computation's graph read keeps asked for ahead, as the reader
+   * judges its link now (`compute-reads.js` `graphReadAhead`): asked once by
+   * a run's plan, which hands it to `graphShape` and `fillGraph`.
+   *
+   * @param {{signal?: AbortSignal|null}} [options]
+   * @returns {Promise<number>}
+   */
+  graphReadAhead({ signal = null } = {}) {
+    this._requireOpen();
+    return this._callWith({ signal }, 'graphReadAhead');
+  }
+
+  /**
    * What an `obsp` graph among a scope's cells takes to hold, before it is
-   * filled (`compute-reads.js` `graphShape`).
+   * filled (`compute-reads.js` `graphShape`), read `readAhead` entries ahead.
    *
    * @param {string} key
-   * @param {{scope?: string|null, signal?: AbortSignal|null}} [options]
-   * @returns {Promise<{n: number, nnzBound: number, exact: boolean, float32: boolean, checkBytes: number}>}
+   * @param {{scope?: string|null, signal?: AbortSignal|null, directed?: boolean, readAhead: number}} options
+   * @returns {Promise<{n: number, nnzBound: number, exact: boolean, float32: boolean, checkBytes: number, askedBytes: number}>}
    */
-  graphShape(key, { signal = null, ...options } = {}) {
+  graphShape(key, { signal = null, ...options }) {
     this._requireOpen();
     return this._callWith({ signal }, 'graphShape', key, options);
   }
@@ -2589,7 +2636,8 @@ export class AnnDataReaderClient {
    *
    * @param {string} key
    * @param {{scope?: string|null, targets: {indptr: Object, indices: Object, data: Object, diagonal?: Object},
-   *   owner?: string|null, signal?: AbortSignal|null}} options
+   *   owner?: string|null, signal?: AbortSignal|null, directed?: boolean, readAhead: number}} options - `readAhead`: as its
+   *   plan sized it (`graphShape`)
    * @returns {Promise<{nnz: number, diagonal: number, maxWeight: number}>}
    */
   fillGraph(key, { signal = null, ...options }) {

@@ -508,14 +508,15 @@ function weightsOn({ indptr, indices }, unit = false) {
   return { indptr, indices, data };
 }
 
-/** The eigenpairs of a graph: graph-order then graph-eigen, as a diffusion map chains them, guarded and reversed. */
+/** The eigenpairs of a graph: graph-order, ordered-graph then graph-eigen, as a diffusion map chains them, guarded and reversed. */
 function eigenOf(graph, params, selfWeight = new Float32Array(0)) {
   const order = runInline(GRAPH_ORDER, { params: {}, inputs: { indptr: graph.indptr, indices: graph.indices, selfWeight } }).outputs;
   const n = graph.indptr.length - 1;
   // A linked input holds its declared length: graph-order's segment starts, then zeros.
   const segStart = new Int32Array(n + 1);
   segStart.set(order.segStart);
-  const inputs = { ...graph, selfWeight, perm: order.perm, inv: order.inv, label: order.label, segStart };
+  const { rowStart, column, weight, rowSelf } = runInline(ORDERED_GRAPH, { params: {}, inputs: { ...graph, selfWeight, perm: order.perm, inv: order.inv } }).outputs;
+  const inputs = { rowStart, column, weight, rowSelf, perm: order.perm, inv: order.inv, label: order.label, segStart };
   const run = runInline(GRAPH_EIGEN, { params, inputs, guard: n <= 400 });
   const reversed = runInline(GRAPH_EIGEN, { params, inputs, order: 'reverse' });
   for (const name of Object.keys(run.outputs)) assert.deepEqual(reversed.outputs[name], run.outputs[name], `${name}: the same reversed`);
@@ -735,7 +736,7 @@ test('graph-eigen: a share of the cells never costs more than a larger share', (
   const cells = 561947;
   assertCostsRise([0.1, 0.25, 0.5, 1].map(share => {
     const n = Math.round(cells * share);
-    return costOf(GRAPH_EIGEN, recipe(15), { indptr: n + 1, indices: n * 22, data: n * 22, selfWeight: 0, perm: n, inv: n, label: n, segStart: n + 1 });
+    return costOf(GRAPH_EIGEN, recipe(15), { rowStart: n + 1, column: n * 22, weight: n * 22, rowSelf: 0, perm: n, inv: n, label: n, segStart: n + 1 });
   }), 'graph-eigen');
 });
 
@@ -777,7 +778,7 @@ const rowsCutOf = (graph, sources, blockRows) => outputCutOf(SHORTEST_PATHS, 'D'
 
 /** The shortest paths' graph: `graph` laid out in an order by `ordered-graph`, and where its vertices lie in it. */
 function inOrder(graph, { perm, inv }) {
-  const { rowStart, column, weight } = runInline(ORDERED_GRAPH, { params: {}, inputs: { ...graph, perm, inv }, guard: true }).outputs;
+  const { rowStart, column, weight } = runInline(ORDERED_GRAPH, { params: {}, inputs: { ...graph, selfWeight: new Float32Array(0), perm, inv }, guard: true }).outputs;
   return { rowStart, column, weight, inv };
 }
 
@@ -936,7 +937,7 @@ test('shortest paths refuse lengths that are no length, a source that is no vert
   assert.throws(() => run({ sources: Int32Array.of(4) }), /source 0 is vertex 4, and the graph has 4 vertices/);
   assert.throws(() => run({ sources: Int32Array.of(-1) }), /source 0 is vertex -1/);
   assert.throws(() => run({ inv: Int32Array.of(0, 1, 2) }), /inv holds 3 vertices/);
-  assert.throws(() => run({ weight: laid.weight.subarray(1) }), /6 columns and 5 lengths/);
+  assert.throws(() => run({ weight: laid.weight.subarray(1) }), /6 columns and 5 weights/);
   assert.throws(() => inOrder(graph, { ...order, perm: Int32Array.of(0, 1, 2) }), /perm and inv hold 3 vertices and 4 vertices/);
 });
 
@@ -948,7 +949,7 @@ test('shortest paths: a share of the cells never costs more than a larger share'
   }), 'shortest-paths');
   assertCostsRise([0.1, 0.25, 0.5, 1].map(share => {
     const n = Math.round(cells * share);
-    return costOf(ORDERED_GRAPH, {}, { indptr: n + 1, indices: n * 47, data: n * 47, perm: n, inv: n });
+    return costOf(ORDERED_GRAPH, {}, { indptr: n + 1, indices: n * 47, data: n * 47, selfWeight: 0, perm: n, inv: n });
   }), 'ordered-graph');
 });
 

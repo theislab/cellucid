@@ -20,6 +20,6 @@ import { familiesWithMethods } from './methods/index.js';
 export const COMPUTED_ROW = 'computed';
 
 export const ACCORDION_SECTIONS = analysisRows({
-  families: familiesWithMethods().map(({ id, title, tip }) => ({ id, title, tip })),
+  families: familiesWithMethods().map(({ id, title, stepName, tip }) => ({ id, title, stepName, tip })),
   computedTip: COMPUTED_TIP,
 });

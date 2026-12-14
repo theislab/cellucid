@@ -1,5 +1,5 @@
 /**
- * @fileoverview Small pieces the State panel's modules share: glyphs, the
+ * @fileoverview Small pieces the State panel's modules share: icons, the shapes of a history row's marks, the
  * undo key as this platform writes it, every question of the history asked
  * in the app's one confirmation dialog (a delete, a squash, the paused card,
  * a name), and the one way a history operation that failed is told.
@@ -24,6 +24,34 @@ export const STATE_ICONS = Object.freeze({
   stop: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="6" width="12" height="12"/></svg>',
   previous: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="5" y="5" width="2.5" height="14"/><polygon points="19,5 9,12 19,19"/></svg>',
   next: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><polygon points="5,5 15,12 5,19"/><rect x="16.5" y="5" width="2.5" height="14"/></svg>',
+});
+
+/**
+ * The marks a history row draws: its node on the lane (`model.js` `rowMark`), its flags and its toggle, each the name
+ * of a shape (`ui/components/shape.js`, drawn in `currentColor`: the lane's colour, or the flags' and the toggle's
+ * own). Drawn, never set as characters (developer doc 40, the page's frames).
+ */
+export const ROW_MARKS = Object.freeze({
+  // A step: done, the one shown, undone.
+  step: 'dot',
+  head: 'ring-dot',
+  undone: 'ring',
+  // Several steps merged into one, and the changes kept from a pause (one step).
+  squashed: 'squares',
+  kept: 'half-circle',
+  // A branch's stub, an agent's turn, a group, a folded run of view steps, the paused marker.
+  fork: 'fork',
+  turn: 'diamond',
+  group: 'square-dot',
+  run: 'dots',
+  paused: 'pause',
+  // The flags: a bookmark (and the main branch), a note, a stale or flagged result, a locked branch.
+  bookmark: 'star',
+  note: 'pencil',
+  stale: 'warning',
+  locked: 'lock',
+  // The toggle of a row that folds others: pointing right, turned down while they show (`_state.css`).
+  toggle: 'caret-right',
 });
 
 /** Whether this is a Mac, where the undo key is Command. */

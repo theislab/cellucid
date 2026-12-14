@@ -221,8 +221,13 @@
     const actions = make('div', 'welcome-actions');
     const retry = make('a', 'welcome-btn welcome-btn-primary');
     retry.href = location.pathname + location.search;
-    const icon = make('span', 'welcome-btn-icon', '↻');
+    // The mark is a shape (`components/_shapes.css`; this classic script
+    // cannot import `ui/components/shape.js`, whose element it writes).
+    const icon = make('span', 'welcome-btn-icon');
     icon.setAttribute('aria-hidden', 'true');
+    const shape = make('span', 'shape');
+    shape.dataset.shape = 'refresh';
+    icon.append(shape);
     const text = make('span', 'welcome-btn-text');
     text.append(make('span', 'welcome-btn-title', message.action));
     retry.append(icon, text);

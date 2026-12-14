@@ -19,11 +19,13 @@
  */
 
 import { wireAppDialog } from '../../components/app-dialog.js';
+import { createShape } from '../../components/shape.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { mappingWith, missingKey } from '../../../history/replay.js';
 
-const MARKS = Object.freeze({ applied: '✓', unchanged: '=', unmatched: '✗', skipped: '–', stopped: '■' });
+/** Each outcome's mark: a shape (`ui/components/shape.js`); its words say it to a screen reader. */
+const MARKS = Object.freeze({ applied: 'check', unchanged: 'equals', unmatched: 'cross', skipped: 'dash', stopped: 'stop' });
 const WORDS = Object.freeze({
   applied: 'applied', unchanged: 'changed nothing here', unmatched: 'not applied', skipped: 'skipped', stopped: 'stopped',
 });
@@ -221,10 +223,8 @@ export function createReplayReport({ dialog, reveal, read, again }) {
         const item = doc.createElement('li');
         item.className = 'history-replay-item';
         item.dataset.outcome = entry.outcome;
-        const mark = doc.createElement('span');
-        mark.className = 'history-replay-mark';
-        mark.setAttribute('aria-hidden', 'true');
-        mark.textContent = MARKS[entry.outcome] ?? '?';
+        const mark = createShape(MARKS[entry.outcome], doc);
+        mark.classList.add('history-replay-mark');
         const label = entry.step === null ? doc.createElement('span') : doc.createElement('button');
         label.className = 'history-replay-step';
         label.textContent = entry.label;

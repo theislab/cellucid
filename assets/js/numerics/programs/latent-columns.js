@@ -85,8 +85,8 @@ export const LATENT_COLUMNS = defineProgram({
   },
   work: S => [{ phase: 'copy', count: S.n * S.d, calls: S.units > 0 ? 1 : 0 }],
 
-  // One worker's nanoseconds for one value copied, for a price before this machine has run the program
-  // (measured: developer doc 40). The first run's own rates take their place.
+  // One worker's nanoseconds for one value copied, for a price before this machine has run the program: a stated
+  // rate for a read and a write a value, not a measured one. The first run's own rates take their place.
   rates: {
     shared: { copy: 1.5 },
     handed: { copy: 2 },
@@ -167,7 +167,7 @@ export const LATENT_STACK = defineProgram({
   work: S => [{ phase: 'copy', count: S.n * S.d, calls: S.units > 0 ? 1 : 0 }],
 
   // As `latent-columns`' copy: one worker's nanoseconds for one value copied, for a price before this machine has run
-  // the program (developer doc 40). The first run's own rates take their place.
+  // the program, a stated rate. The first run's own rates take their place.
   rates: {
     shared: { copy: 1.5 },
     handed: { copy: 2 },
@@ -283,7 +283,7 @@ export const ROWS_GATHER = defineProgram({
   ],
 
   // As `latent-columns`' copy: one worker's nanoseconds for one value read or copied, for a price before this machine
-  // has run the program (developer doc 40). The first run's own rates take their place.
+  // has run the program, a stated rate. The first run's own rates take their place.
   rates: {
     shared: { count: 1, take: 1.5 },
     handed: { count: 1, take: 2 },

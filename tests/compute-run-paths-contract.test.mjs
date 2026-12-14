@@ -509,7 +509,7 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
 
     await page.act('compute.umap', { maxiter: 20 });
     await compute.queue.whenIdle();
-    assert.deepEqual(stepsOf(history).map(([label]) => ['Computed PCA', 'Computed neighbors', 'Computed UMAP'].findIndex(start => label.startsWith(start))), [0, 1, 2]);
+    assert.deepEqual(stepsOf(history).map(([, , type]) => type), ['compute.pca', 'compute.neighbors', 'compute.umap']);
     assert.deepEqual(latents, [], 'neighbors and the UMAP read no latent space from the store: both are linked to PCA\'s scores in the chain');
     const named = indexOf(page.computed.value()).byKey;
     for (const key of ['obsm/X_pca', 'varm/PCs', 'uns/pca', 'obsp/connectivities', 'obsm/X_umap']) assert.ok(named.has(key), key);
@@ -686,7 +686,7 @@ test('QC flags with no QC metrics compute them first, in one chain, and read the
   };
   const flags = await page.act('compute.qc-flags', { per_sample: false });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(':')[0]), ['Computed QC metrics', 'Flagged QC outliers']);
+  assert.deepEqual(stepsOf(page.history).map(([, , type]) => type), ['compute.qc-metrics', 'compute.qc-flags']);
   assert.deepEqual(fills, [], 'the flags read the metrics where the run made them');
   const [, inlineFlags] = inlineQc(n, { per_sample: false });
   assert.deepEqual([...(await readElement(page, flags.result, 'obs', 'outlier')).parts.values], [...inlineFlags.elements[0].column.values], 'stored by genes, the bytes of a matrix stored by cells');
@@ -752,7 +752,7 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
   };
   await page.act('compute.umap', {});
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(' ')[0]), ['Selected', 'Computed', 'Computed', 'Computed']);
+  assert.deepEqual(stepsOf(page.history).map(([, , type]) => type), ['compute.highly-variable-genes', 'compute.pca', 'compute.neighbors', 'compute.umap']);
   const named = indexOf(page.computed.value()).byKey;
   const selection = named.get('var/highly_variable').result;
   const pca = named.get('obsm/X_pca').result;
@@ -780,8 +780,10 @@ test('UMAP of counts with no latent space and no gene selection makes gene selec
     const step = recorded.find(each => each.type === method.action);
     const said = Object.entries(result.recipe.params).filter(([, value]) => value === null || typeof value !== 'object' || Array.isArray(value));
     assert.deepEqual(step.outcome.resolved, Object.fromEntries(said), `${method.id}: its step keeps the recipe's choices, numbers and lists`);
-    // What the history adds (", for Compute UMAP") follows the action's words.
-    assert.ok(step.label.startsWith(page.dispatcher.catalog.get(method.action).describe(step.params, step.outcome)), `${method.id}: its label is said again from its step alone`);
+    // Its label is the action's words alone; what the history adds to its sentence (", for Compute UMAP") follows them.
+    const definition = page.dispatcher.catalog.get(method.action);
+    assert.equal(step.label, definition.describe(step.params, step.outcome), `${method.id}: its label is said again from its step alone`);
+    assert.ok(step.sentence.startsWith(definition.sentence(step.params, step.outcome)), `${method.id}: its sentence is said again from its step alone`);
     assert.equal(step.outcome.cite, citesOf(method, params).map(entry => `${entry.text} doi:${entry.doi}`).join('; '));
   }
   assert.equal(selection.recipe.params.flavor, 'deviance', 'Automatic on counts is the deviance');

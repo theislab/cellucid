@@ -28,12 +28,14 @@ import test from 'node:test';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { openDatasetStore, refreshFolderStore } from '../assets/js/data/anndata/open.js';
-import { IN_PLACE_ATTRIBUTE, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
+import { IN_PLACE_ATTRIBUTE, IN_PLACE_JOURNAL, writeInPlace } from '../assets/js/data/anndata/write/in-place.js';
 import { keptCatalog } from '../assets/js/data/kept/catalog.js';
+import { keepRun, keptIndexGroup, orderKey } from '../assets/js/data/anndata/kept-column-index.js';
 import { folderFilesAfter } from '../assets/js/formats/zarr/stores/directory.js';
 import { annData, categorical, dataFrame, dense, mapping, sparse, strings, zarrEntries } from './helpers/anndata-store.mjs';
-import { folderFiles, folderHandle, scratchFolder } from './helpers/folder-handle.mjs';
+import { diskOperations, folderFiles, folderHandle, scratchFolder } from './helpers/folder-handle.mjs';
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
+import { folderChangesOf, fromWire } from '../assets/js/utils/error-wire.js';
 import { until } from './helpers/until.mjs';
 
 const N_OBS = 600;
@@ -101,7 +103,8 @@ function readerWorker(t) {
   let next = 1;
   const call = async (method, ...args) => {
     const { reply } = await handle({ id: next++, method, args });
-    if (reply.error) throw Object.assign(new Error(reply.error.message), { code: reply.error.code });
+    // A failure as the page's client rebuilds it from the wire.
+    if (reply.error) throw fromWire(structuredClone(reply.error));
     return reply.result;
   };
   t.after(() => call('close').catch(() => {}));
@@ -139,6 +142,15 @@ test('the reader takes what a save into the folder wrote: the file\'s own from t
   // A gene read builds X's gene index, kept in this browser under the folder's identity.
   const gene = await call('getMatrixColumn', 'X', 3);
   await until(async () => (await call('geneReadPlan', 'X')).built === true, 'the gene index built');
+  // And a gene index of a matrix the folder does not hold: the folder as the save leaves it names no group of it, so
+  // no opening of it could find that index again.
+  const { identity } = await openDatasetStore({ source: folderSource(directory) }, { decodedChunkCacheBytes: 0 });
+  const orphan = keptIndexGroup({ file: identity, element: 'layers/gone', shape: [N_OBS, N_VARS], order: orderKey(null, false) });
+  const orphanValues = new Uint8Array(N_OBS * N_VARS * Float32Array.BYTES_PER_ELEMENT);
+  const orphanRun = { layout: 'dense', nRows: N_OBS, nCols: N_VARS, nnz: N_OBS * N_VARS, columnStart: null, arrays: [{ name: 'values', type: 'f32', length: N_OBS * N_VARS, * pieces() { yield orphanValues; } }] };
+  assert.notEqual(await keepRun(orphan, { start: 0, fileRows: null, rowPointers: null, parts: orphanRun }, { file: identity, environment: disk.environment }), null);
+  const geneIndexes = async () => (await keptCatalog(disk.environment).list()).filter(record => record.kind === 'gene-index').length;
+  await until(async () => await geneIndexes() === 2, 'X\'s gene index kept beside it');
 
   // Two results: one the save writes, and one it does not (kept in the store all the same).
   const written = await keepResult(call, idOf('a'), 'leiden', [leidenSpec(0), layoutSpec]);
@@ -182,8 +194,89 @@ test('the reader takes what a save into the folder wrote: the file\'s own from t
   assert.equal((await later('geneReadPlan', 'X')).built, true, 'the kept gene index is found under the folder\'s new identity');
   const fileKeys = new Set((await keptCatalog(disk.environment).list()).map(record => record.fileKey));
   assert.equal(fileKeys.size, 1, 'nothing is left filed under an identity the folder no longer has');
+  assert.equal(await geneIndexes(), 1, 'the gene index no opening of the folder could find is let go, X\'s kept');
   const holders = await keptCatalog(disk.environment).holders();
   assert.ok(holders.length > 0 && holders.every(holder => fileKeys.has(holder.fileKey)), 'the holders of its results moved with them');
+});
+
+test('a save that fails once it hid what it replaces is undone, and the reader takes what the undoing changed: the next save asks for no reopen', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-failed-'));
+  const call = readerWorker(t);
+  await call('open', { source: folderSource(directory) });
+  const element = { slot: 'obs', key: 'leiden', modality: null };
+  const saving = result => ({ cellucid: { computed: computedRecord([{ id: result.id, method: 'leiden', keys: ['obs/leiden'] }]) } });
+  const first = await keepResult(call, idOf('d'), 'leiden', [leidenSpec(0)]);
+  await call('mount', [first]);
+  await call('writeInPlace', folderHandle(directory), { write: [{ ...element, id: first.id }], changes: saving(first) }, null, null);
+  // A result made again, saved in the first one's place; the disk fails once the save hid the first and is writing.
+  const second = await keepResult(call, idOf('e'), 'leiden', [leidenSpec(1)]);
+  await call('mount', [second]);
+  const stage = () => {
+    try {
+      return JSON.parse(readFileSync(path.join(directory, IN_PLACE_JOURNAL), 'utf8')).stage;
+    } catch {
+      return null;
+    }
+  };
+  let made = 0;
+  const failing = folderHandle(directory, diskOperations({ fail: kind => { if (stage() === 'write' && kind === 'make file' && ++made === 2) throw new Error('the disk is full'); } }));
+  await assert.rejects(call('writeInPlace', failing, { write: [{ ...element, id: second.id }], replace: [{ ...element, id: first.id }], changes: saving(second) }, null, null), /the disk is full/);
+  // The first is gone from the folder (a replace cannot be undone without its old bytes); the second is shown.
+  assert.deepEqual([...(await call('getObsField', 'leiden', null, null, 'decide')).codes], [...leidenCodes(1)]);
+  // The next save, with no reopen, finds the folder as the reader has it, and writes the second in the first's place.
+  const reply = await call('writeInPlace', folderHandle(directory), { write: [{ ...element, id: second.id }], changes: saving(second) }, null, null);
+  assert.deepEqual(reply.written, [element]);
+  assert.deepEqual(reply.mount.results, [], 'the result saved whole left the mount');
+  const later = readerWorker(t);
+  await later('open', { source: folderSource(directory) });
+  assert.deepEqual([...(await later('getObsField', 'leiden', null, null, 'decide')).codes], [...leidenCodes(1)], 'the folder holds the second');
+});
+
+test('a remove that fails once it began is undone, and its failure carries what the undoing changed as a save\'s answer says it: the element gone, the folder\'s files as they are', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-remove-failed-'));
+  const call = readerWorker(t);
+  const opened = folderSource(directory);
+  await call('open', { source: opened });
+  const element = { slot: 'obsm', key: 'X_new', modality: null };
+  const first = await keepResult(call, idOf('f'), 'umap', [layoutSpec]);
+  await call('mount', [first]);
+  const saved = await call('writeInPlace', folderHandle(directory), {
+    write: [{ ...element, id: first.id }], changes: { cellucid: { computed: computedRecord([{ id: first.id, method: 'umap', keys: ['obsm/X_new'] }]) } },
+  }, null, null);
+  const obsmOf = mount => new Set(mount.obsmFields.fields.map(field => field.obsm));
+  assert.ok(obsmOf(saved.mount).has('X_new'), 'the element the first save wrote is listed');
+  // The state no longer holds it: a second save removes it, and the disk fails once its removal began.
+  const stage = () => {
+    try {
+      return JSON.parse(readFileSync(path.join(directory, IN_PLACE_JOURNAL), 'utf8')).stage;
+    } catch {
+      return null;
+    }
+  };
+  let removals = 0;
+  const failing = folderHandle(directory, diskOperations({ fail: kind => { if (stage() === 'hide' && kind === 'remove' && ++removals === 2) throw new Error('the disk is full'); } }));
+  const error = await call('writeInPlace', failing, { write: [], remove: [{ ...element, id: first.id }], changes: { cellucid: { computed: computedRecord([]) } } }, null, null)
+    .then(() => assert.fail('the save failed'), failure => failure);
+  assert.match(error.message, /the disk is full/);
+  // What the undoing changed crosses with the failure, in a save's answer's shape: the element gone, as removed.
+  const changes = folderChangesOf(error);
+  assert.notEqual(changes, null, 'the failure carries what the undoing changed');
+  assert.deepEqual([changes.written, changes.removed], [[], [element]]);
+  assert.ok(changes.gone.includes('obsm/X_new'), `gone: ${changes.gone}`);
+  assert.deepEqual(changes.mount.removed, [element], 'the mount as the reader took it says the element left');
+  assert.ok(!obsmOf(changes.mount).has('X_new') && obsmOf(changes.mount).has('X_umap'), 'the reader lists it no more, and the folder\'s own as before');
+  // The source taken as the client takes it is the folder as it is now: a reader opening it (a new worker) reads
+  // every file as the folder holds it.
+  const source = { ...opened, files: folderFilesAfter(folderFilesAfter(opened.files, { files: saved.files, removed: saved.gone }), { files: changes.files, removed: changes.gone }) };
+  const onDisk = folderSource(directory).files;
+  assert.deepEqual([...source.files.keys()].sort(), [...onDisk.keys()].sort(), 'the files as the folder holds them');
+  for (const [key, file] of onDisk) assert.equal(source.files.get(key).size, file.size, `${key} as the folder holds it`);
 });
 
 test('a key an earlier save into the folder wrote is Cellucid\'s, not the file\'s own, while both its marks name it: a run may take it', async t => {

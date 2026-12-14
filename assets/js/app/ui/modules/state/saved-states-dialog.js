@@ -54,7 +54,7 @@ function listedName(entry) {
 
 /**
  * How the dialog's messages name it, as the list does: "Opening the autosave at
- * “Colored by gene CD8B”" (the list names an autosave by its latest step, so
+ * “Color: gene CD8B”" (the list names an autosave by its latest step, so
  * its notice does too, not "Opening Autosave").
  */
 function spokenName(entry) {
@@ -100,7 +100,7 @@ export function createSavedStatesDialog({
     head.className = 'saved-state-head';
     const name = ownerDocument.createElement('span');
     name.className = 'saved-state-name';
-    // An autosave is told apart by what it last did ("Colored by gene CD8B"); its badge says it is one.
+    // An autosave is told apart by what it last did ("Color: gene CD8B"); its badge says it is one.
     name.textContent = listedName(entry);
     name.title = name.textContent;
     const kind = ownerDocument.createElement('span');

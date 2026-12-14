@@ -10,7 +10,7 @@ frame.
 | --- | --- |
 | `float-accumulation.js` | `missingFloatAccumulation(gl)`: what a context lacks to add into float32 targets (`EXT_color_buffer_float`, `EXT_float_blend`), or null; asking enables both. Half floats are not offered: past 2048 they lose whole additions. |
 | `full-pane.js` | `FULL_PANE_VS` and `FullPaneTriangle`: one triangle over the viewport, the vertex stage of every full-pane pass (its fragments depend only on `gl_FragCoord`). |
-| `reduce.js` | `ReductionLevels` (the chain's targets for an input size, `R32F` or `RG32F`) and `ReductionChain` (`'max'` or `'sum'`): a texture folded `REDUCTION_FOLD` (4) texels a side at a time down to one texel, in one fixed tree, so a sum repeats to the bit for one input. `reductionFoldSource(op)` is the fold's shader. |
+| `reduce.js` | `ReductionLevels` (the chain's targets for an input size, `R32F` or `RG32F`; `reductionLevelsBytes`, what they hold, known before they are made) and `ReductionChain` (`'max'` or `'sum'`): a texture folded `REDUCTION_FOLD` (4) texels a side at a time down to one texel, in one fixed tree, so a sum repeats to the bit for one input. `reductionFoldSource(op)` is the fold's shader. |
 | `layer-glsl.js` | `CELL_LAYER_GLSL` (a cell's layer from its colour's alpha byte, `../alpha-visibility.js`) and `LAYER_COLOR_GLSL` (the colour of the layer: the theme's gray beneath, the fade of unread cells, the cell's own colour on top). |
 | `pipeline-state.js` | `capturePipelineState(gl)` / `restorePipelineState(gl, state)`: the framebuffer, viewport, scissor, blend, depth, cull, program, vertex array and texture units 0 to 3 a density pass changes, put back as it found them. |
 

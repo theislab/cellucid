@@ -12,11 +12,12 @@
  */
 
 import { defineAction } from '../catalog.js';
-import { formatBound, formatCountOf, formatPercent } from '../../../utils/format-units.js';
+import { formatBound, formatCount, formatCountOf, formatPercent } from '../../../utils/format-units.js';
+import { upperFirst } from '../../../utils/text-case.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import {
   CATEGORY_FIELD, CATEGORY_LABEL, FIELD, SHOWN_FIELD_READS, VISIBLE_CELLS_READS, arraysOfVisibleCells,
-  categoriesWords, fieldArgument, fieldCoalesceKey, fieldWords,
+  categoriesInSentence, categoriesWords, fieldArgument, fieldCoalesceKey, fieldWords, rangeWords,
 } from './params.js';
 
 const FILTER_KINDS = Object.freeze(['category', 'continuous', 'outlier']);
@@ -57,7 +58,8 @@ export const filterActions = Object.freeze([
     reads: [],
     context: ['field-overlays', 'views'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} ${categoriesWords(p.categories, quote)} of ${quote.bare(p.field.key)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} ${categoriesWords(p.categories, quote)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} ${categoriesInSentence(p.categories, quote)} of ${quote.bare(p.field.key)}`,
     code: p => `${p.visible ? 'show' : 'hide'}_categories(${JSON.stringify(p.field.key)}, [${p.categories.map(c => JSON.stringify(c)).join(', ')}])`,
   }),
   defineAction({
@@ -74,7 +76,8 @@ export const filterActions = Object.freeze([
     reads: VISIBLE_CELLS_READS.filter(input => input !== 'filters'),
     names: (params, before) => arraysOfVisibleCells(before),
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} every category of ${quote.bare(p.field.key)}`,
+    describe: p => `${p.visible ? 'Showed' : 'Hid'} all categories`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} every category of ${quote.bare(p.field.key)}`,
     code: p => `${p.visible ? 'show' : 'hide'}_all_categories(${JSON.stringify(p.field.key)})`,
   }),
   defineAction({
@@ -90,7 +93,8 @@ export const filterActions = Object.freeze([
     reads: [],
     context: ['field-overlays', 'views'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} the cells of ${quote.bare(p.field.key)} without a category`,
+    describe: p => `Unlabeled: ${p.visible ? 'shown' : 'hidden'}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `${p.visible ? 'Showed' : 'Hid'} the cells of ${quote.bare(p.field.key)} without a category`,
     code: p => `${p.visible ? 'show' : 'hide'}_missing(${JSON.stringify(p.field.key)})`,
   }),
   defineAction({
@@ -113,6 +117,9 @@ export const filterActions = Object.freeze([
     context: ['field-overlays', 'views'],
     effect: 'state',
     describe: (p, outcome, quote = PLAIN_QUOTE) => (p.count === null
+      ? `Kept all of ${quote.bare(p.category)}`
+      : `Kept ${formatCount(p.count)} of ${quote.bare(p.category)}`),
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => (p.count === null
       ? `Showed every cell of ${quote.bare(p.category)} in ${quote.bare(p.field.key)}`
       : `Kept ${formatCountOf(p.count, 'cell')} of ${quote.bare(p.category)} in ${quote.bare(p.field.key)}`),
     code: p => `keep_cells(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)}, ${p.count === null ? 'None' : p.count}${p.seed === undefined ? '' : `, seed=${p.seed}`})`,
@@ -136,7 +143,8 @@ export const filterActions = Object.freeze([
     effect: 'state',
     // A slider drag is one step.
     coalesce: p => fieldCoalesceKey(p.field),
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Showed ${fieldWords(p.field, quote)} from ${formatBound(p.min)} to ${formatBound(p.max)}`,
+    describe: p => `Range: ${rangeWords(p.min, p.max)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Showed ${fieldWords(p.field, quote)} from ${formatBound(p.min)} to ${formatBound(p.max)}`,
     code: p => `visible_range(${fieldArgument(p.field)}, ${p.min}, ${p.max})`,
   }),
   defineAction({
@@ -152,7 +160,8 @@ export const filterActions = Object.freeze([
     reads: [],
     context: SHOWN_FIELD_VALUES_READS,
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Reset the visible range of ${fieldWords(p.field, quote)}`,
+    describe: () => 'Reset the range',
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Reset the visible range of ${fieldWords(p.field, quote)}`,
     code: p => `reset_range(${fieldArgument(p.field)})`,
   }),
   defineAction({
@@ -172,7 +181,10 @@ export const filterActions = Object.freeze([
     context: ['active-field', 'views'],
     effect: 'state',
     coalesce: p => fieldCoalesceKey(p.field),
-    describe: (p, outcome, quote = PLAIN_QUOTE) => (p.threshold >= 0.9999
+    describe: p => (p.threshold >= 0.9999
+      ? 'Showed every outlier'
+      : `Outlier cutoff: ${formatPercent(p.threshold * 100)}`),
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => (p.threshold >= 0.9999
       ? `Showed every outlier of ${quote.bare(p.field.key)}`
       : `Hid outliers of ${quote.bare(p.field.key)} above ${formatPercent(p.threshold * 100)}`),
     code: p => `outlier_filter(${JSON.stringify(p.field.key)}, ${p.threshold})`,
@@ -190,7 +202,8 @@ export const filterActions = Object.freeze([
     reads: [],
     context: ['field-overlays', 'mapping', 'views'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Turned the ${KIND_WORDS[p.kind]} of ${fieldWords(p.field, quote)} ${p.enabled ? 'on' : 'off'}`,
+    describe: p => `${upperFirst(KIND_WORDS[p.kind])}: ${p.enabled ? 'on' : 'off'}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Turned the ${KIND_WORDS[p.kind]} of ${fieldWords(p.field, quote)} ${p.enabled ? 'on' : 'off'}`,
     code: p => `enable_filter(${fieldArgument(p.field)}, ${JSON.stringify(p.kind)}, ${p.enabled ? 'True' : 'False'})`,
   }),
   defineAction({
@@ -206,7 +219,8 @@ export const filterActions = Object.freeze([
     reads: [],
     context: ['field-overlays', 'mapping', 'views'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Removed the ${KIND_WORDS[p.kind]} of ${fieldWords(p.field, quote)}`,
+    describe: p => `No ${KIND_WORDS[p.kind]}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Removed the ${KIND_WORDS[p.kind]} of ${fieldWords(p.field, quote)}`,
     code: p => `remove_filter(${fieldArgument(p.field)}, ${JSON.stringify(p.kind)})`,
   }),
 ]);

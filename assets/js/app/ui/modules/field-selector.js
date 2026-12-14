@@ -967,17 +967,18 @@ export function initFieldSelector(options) {
           validateFieldKey(field._originalKey);
           baseLabel = `${field.key} *`;
         }
-        let annotationBadge = '';
+        // A field open to community voting says so in words: an option holds text only.
+        let voting = '';
         if (
           annotationUiEnabled
           && select === categoricalSelect
           && readAnnotationFlag('isFieldAnnotated', annotationFieldKey(field))
         ) {
-          annotationBadge = readAnnotationFlag('isFieldClosed', annotationFieldKey(field))
-            ? '🗳️🏁 '
-            : '🗳️ ';
+          voting = readAnnotationFlag('isFieldClosed', annotationFieldKey(field))
+            ? ' (voting closed)'
+            : ' (voting)';
         }
-        option.textContent = `${annotationBadge}${baseLabel}`;
+        option.textContent = `${baseLabel}${voting}`;
         into.appendChild(option);
       }
       for (const group of groups.values()) fragment.appendChild(group);
@@ -1397,7 +1398,7 @@ export function initFieldSelector(options) {
         : 'Enable community annotation',
       message: enabled
         ? `Disable annotation voting for "${field.key}"? (Votes remain in local storage.)`
-        : `Enable annotation voting for "${field.key}"? You will see 🗳️ next to the field name and can click category labels to vote in a popup.`,
+        : `Enable annotation voting for "${field.key}"? The field name then says “(voting)”, and a category label opens its votes in a popup.`,
       confirmText: enabled ? 'Disable' : 'Enable',
       tone: 'primary',
       onConfirm: () => {

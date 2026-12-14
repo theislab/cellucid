@@ -123,7 +123,8 @@ export const SCRUBLET = defineMethod({
   diagnostics: [
     { id: 'score-distribution', title: 'Doublet scores by sample', plot: 'histogram', reads: { elements: ['score', 'predicted', 'record'], inputs: ['samples'] } },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Scored doublets',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const by = params.batch_key === false || params.batch_key === null || params.batch_key === undefined ? ' as one sample' : ` by ${quote.bare(params.batch_key)}`;
     const made = typeof outcome?.predicted === 'number' && typeof outcome?.scored === 'number'
       ? `: ${formatCountOf(outcome.predicted, 'cell')} of ${formatCountOf(outcome.scored, 'cell')} predicted` : '';

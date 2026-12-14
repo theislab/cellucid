@@ -57,7 +57,7 @@ export const SIGNATURE_OPTIONS = defineOptions({
       ],
     },
     {
-      key: 'groups', kind: 'groups', label: 'Groups to score', tip: 'signature-group-by', group: 'cells',
+      key: 'groups', kind: 'groups', label: 'Groups to score', stepLabel: 'Groups', tip: 'signature-group-by', group: 'cells',
       default: { mode: 'all' },
       when: record => record.groupBy !== '',
     },

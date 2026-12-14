@@ -373,7 +373,7 @@ test('one tool call, as both ways in run it: the action as the agent of the turn
       if (params.field === 'shown') return { outcome: { field: 'shown' }, step: null, unrecorded: 'unchanged' };
       return type === 'fields.list'
         ? { outcome: ['a'], step: null, unrecorded: null }
-        : { outcome: { field: params.field }, step: { id: 's1', label: `Colored by ${params.field}`, extra: 1 }, unrecorded: null };
+        : { outcome: { field: params.field }, step: { id: 's1', label: `Colored by ${params.field}`, sentence: `Colored the cells by ${params.field}`, extra: 1 }, unrecorded: null };
     },
   };
   const signal = new AbortController().signal;
@@ -383,8 +383,9 @@ test('one tool call, as both ways in run it: the action as the agent of the turn
     result: { content: [{ type: 'text', text: '<cellucid-data>["a"]</cellucid-data>' }], isError: false }, definition: catalog.get('fields.list'), step: null, summariesOnly: false,
   });
   const colored = await run('color_by', { field: 'leiden' });
-  assert.deepEqual(colored.step, { id: 's1', label: 'Colored by leiden' });
-  assert.equal(colored.result.content[0].text, '<cellucid-data>{"step":{"id":"s1","label":"Colored by leiden"},"result":{"field":"leiden"}}</cellucid-data>');
+  // The step made: its row's label and what it did in full, nothing else of the history's record.
+  assert.deepEqual(colored.step, { id: 's1', label: 'Colored by leiden', sentence: 'Colored the cells by leiden' });
+  assert.equal(colored.result.content[0].text, '<cellucid-data>{"step":{"id":"s1","label":"Colored by leiden","sentence":"Colored the cells by leiden"},"result":{"field":"leiden"}}</cellucid-data>');
   // Coloring by the field shown already: the agent is told so after the data, and the call names no step.
   const already = await run('color_by', { field: 'shown' });
   assert.equal(already.step, null);

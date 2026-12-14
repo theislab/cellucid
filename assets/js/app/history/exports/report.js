@@ -2,7 +2,7 @@
  * @fileoverview A history as a printable report: the tracker's abstract and
  * notes, the dataset and the software, the methods text, every step of one
  * branch (by group, each group under its name with its notes) with who took
- * it, when, its bookmark, its parameters, what it changed, its notes and,
+ * it, when, its bookmark, its sentence, its parameters, what it changed, its notes and,
  * for the steps the person picked, a picture of the views after it; then the
  * pseudocode. Pure (importable in Node): it returns one self-contained HTML
  * document that the page opens in its own window, where the person reads,
@@ -107,6 +107,8 @@ export function reportEntries({ tracker, branch = null, to = null, catalog }) {
         id: step.id,
         number: numberOf.get(step.id),
         label: step.label,
+        // Its sentence when it says more than its label (what it was done on, with, and for).
+        sentence: typeof step.sentence !== 'string' || step.sentence === step.label ? null : step.sentence,
         kind: step.kind,
         by: [...new Set(actorsOf(step).map(by => originOf(by).name))],
         at: step.at,
@@ -144,6 +146,7 @@ ol.steps > li { break-inside: avoid; padding: 2.5mm 0; border-bottom: 0.2mm soli
 .step-label { flex: 1; font-weight: 600; overflow-wrap: anywhere; }
 .step-by, .step-at { font-size: 9pt; color: GrayText; white-space: nowrap; }
 .step-body { margin: 1.5mm 0 0 10mm; }
+.step-sentence { margin: 0 0 1mm; }
 .step-flag { font-size: 9pt; font-weight: 600; }
 .step-bookmark { font-size: 9pt; font-weight: 600; white-space: nowrap; }
 ul.notes { list-style: none; margin: 1mm 0 0; padding: 0; font-size: 9.5pt; }
@@ -176,7 +179,8 @@ function stepItem(entry, picture, locale) {
     + entry.bookmarks.map(({ name, carried }) => `<span class="step-bookmark"${carried ? ' title="On a step merged into this one"' : ''}>`
       + `★ ${escapeHtml(name)}${carried ? ' (merged)' : ''}</span>`).join('')
     + `<span class="step-by">${escapeHtml(entry.by.join(', '))}</span><span class="step-at">${escapeHtml(formatWhen(entry.at, locale))}</span></div>
-<div class="step-body">${entry.flag === null ? '' : `<p class="step-flag">${escapeHtml(entry.flag)}</p>`}`
+<div class="step-body">${entry.sentence === null ? '' : `<p class="step-sentence">${escapeHtml(entry.sentence)}</p>`}`
+    + `${entry.flag === null ? '' : `<p class="step-flag">${escapeHtml(entry.flag)}</p>`}`
     + `${entry.facts.length > 0 ? `<dl>${factRows(entry.facts)}</dl>` : ''}`
     + `${entry.changed.length > 0 ? `<p class="step-changed">Changed: ${escapeHtml(entry.changed.join(', '))}</p>` : ''}`
     + noteList(entry.notes, locale)

@@ -865,6 +865,8 @@ function storedGraphReadBytes(plan, role, maker, declared) {
     entries: indices.length,
     rowsBytes: own ? 0 : graphRowsMostBytes(plan.scope.n),
     relabel: own ? null : { lines: maker.scope.n, cells: plan.scope.datasetCells },
+    // Its reads as far ahead as its plan judged the link, as the run's fill reads it (`resolve.js` `graphReadAheadOf`).
+    inFlightEntries: plan.inputs[role].readAhead,
     directed: plan.inputs[role].directed === true,
     float32: data.bytes === Float32Array.BYTES_PER_ELEMENT,
   });

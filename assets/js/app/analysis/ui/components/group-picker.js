@@ -4,6 +4,11 @@
  * checklist with each group's cell count, All / None / Invert, and a
  * `small` flag on groups under the analysis's minimum.
  *
+ * The button is named by the field's label and the state it shows ("Groups
+ * to test 2 of 3 groups"): `aria-labelledby` the label the form shows and
+ * the button's own text, so the name says what is picked and never drifts
+ * from what is shown.
+ *
  * The checklist lives in the top layer (the Popover API), so no window or
  * scrolling panel clips it; on a phone (≤ 720 px) the stylesheet shows it as
  * a bottom sheet. It lists any number of groups: only the rows in view are
@@ -27,6 +32,8 @@ const OVERSCAN_ROWS = 8;
  * @param {object} options
  * @param {string} options.label - What is picked ("Groups to test"); the
  *   panel's accessible name.
+ * @param {string} options.labelId - The id of the label the form shows for
+ *   what is picked: with the state shown, the button's name.
  * @param {Array<{id: string, name: string, count: number, color?: string}>} options.groups
  * @param {{mode: 'all'}|{mode: 'subset', ids: string[]}} [options.value]
  * @param {number|null} [options.minCells] - Groups with fewer cells are
@@ -39,6 +46,7 @@ const OVERSCAN_ROWS = 8;
  */
 export function createGroupPicker({
   label,
+  labelId,
   groups: initialGroups,
   value: initialValue = { mode: 'all' },
   minCells: initialMinCells = null,
@@ -46,6 +54,7 @@ export function createGroupPicker({
   onChange = null,
 }) {
   if (typeof label !== 'string' || label.length === 0) throw new TypeError('A group picker needs its label');
+  if (typeof labelId !== 'string' || labelId.length === 0) throw new TypeError('A group picker is named by its field\'s label: it needs the label\'s id');
   if (onChange !== null && typeof onChange !== 'function') throw new TypeError('Group picker onChange must be a function');
 
   let groups = [];
@@ -71,6 +80,10 @@ export function createGroupPicker({
   toggle.setAttribute('aria-haspopup', 'dialog');
   toggle.setAttribute('aria-expanded', 'false');
   toggle.setAttribute('aria-controls', panelId);
+  const state = document.createElement('span');
+  state.id = createDomId('group-picker-state');
+  toggle.appendChild(state);
+  toggle.setAttribute('aria-labelledby', `${labelId} ${state.id}`);
   root.appendChild(toggle);
 
   const panel = document.createElement('div');
@@ -148,7 +161,7 @@ export function createGroupPicker({
     const count = groups.filter(group => checked.has(group.id)).length;
     const chosen = groups.filter(group => checked.has(group.id));
     // One or two groups are named; more are counted.
-    toggle.textContent = count === total
+    state.textContent = count === total
       ? `All ${formatCount(total)} ${noun}`
       : count > 0 && count <= 2
         ? chosen.map(group => group.name).join(', ')

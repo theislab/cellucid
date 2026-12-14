@@ -21,7 +21,7 @@ import {
   mountCinematicCamera
 } from './helpers/cinematic-camera-harness.mjs';
 
-const LOOP_BACK = '↩ Return to start';
+const LOOP_BACK = 'Return to start';
 
 /** A camera with both poses in step, as the viewer reports one (`cameraStateForOrbitPose`); a free-fly one as given. */
 function camera(index, navigationMode = 'orbit') {
@@ -252,7 +252,7 @@ test('a keyframe holds: camera-path.keyframe.add takes a hold, camera-path.hold.
     );
     const added = await dispatch('camera-path.keyframe.add', { camera: camera(0), label: 'Wide', hold: 1.5 });
     assert.deepEqual(added.outcome, { keyframe: 'Wide' });
-    assert.equal(getActionCatalog().get('camera-path.keyframe.add').describe({ hold: 1.5 }, added.outcome), 'Saved camera path keyframe "Wide", held 1.5 s');
+    assert.equal(getActionCatalog().get('camera-path.keyframe.add').describe({ hold: 1.5 }, added.outcome), 'Saved keyframe Wide');
     await addKeyframes(2);
     await dispatch('camera-path.duration.set', { seconds: 2 });
     const holds = () => module.camera.getKeyframeStore().getAll().map(kf => kf.hold ?? 0);
@@ -564,7 +564,7 @@ test('the person\'s Stop of an agent\'s turn stops a playing path where the film
       assert.deepEqual(module.viewer.getCameraState(), filmFrame, 'the camera stays where the film stopped');
       assert.equal(recorded.failed, 0, 'nothing is put back');
       assert.equal(ended.step, recorded.steps.at(-1), 'one step, holding the camera where it stopped');
-      assert.equal(getActionCatalog().get('camera-path.play').describe({}, ended.outcome), 'Played the camera path (stopped before its end)');
+      assert.equal(getActionCatalog().get('camera-path.play').describe({}, ended.outcome), 'Played, then stopped');
     });
   } finally {
     actions.setRecorder(null);

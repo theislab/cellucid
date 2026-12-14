@@ -13,6 +13,18 @@ import { cellsWords, defineMethod, normalizedWords, pythonLiteral, targetSumArgu
 import { firstCode, matrixCode } from './lines.js';
 import { MATRIX_OPTION, SEED_OPTION, ruledOutWithoutCounts } from './shared.js';
 
+/**
+ * What a recipe's components are of, inside its sentence, by the values it
+ * resolved (Automatic before a run says nothing yet): log-normalised values
+ * with the total they are normalized to (`normalizedWords`), Pearson
+ * residuals, or the values as stored.
+ */
+const VALUES_SAID = Object.freeze({
+  log1p: params => ` of values ${normalizedWords(params.target_sum)} · log1p`,
+  pearson_residuals: () => ' of Pearson residuals',
+  stored: () => ' of the values as stored',
+});
+
 /** The name of a result when none is given, and the keys scanpy writes under it. */
 const USUAL_NAME = 'pca';
 const USUAL_KEYS = Object.freeze({ latent: 'X_pca', loadings: 'PCs', record: 'pca' });
@@ -23,18 +35,6 @@ const USUAL_THETA = 100;
 
 /** Whether the values a recipe computes from are Pearson residuals. */
 const pearson = params => params.values === 'pearson_residuals';
-
-/**
- * What a recipe's components are of, inside its label, by the values it
- * resolved (Automatic before a run says nothing yet): log-normalised values
- * with the total they are normalized to (`normalizedWords`), Pearson
- * residuals, or the values as stored.
- */
-const VALUES_SAID = Object.freeze({
-  log1p: params => ` of values ${normalizedWords(params.target_sum)} · log1p`,
-  pearson_residuals: () => ' of Pearson residuals',
-  stored: () => ' of the values as stored',
-});
 
 export const PCA = defineMethod({
   id: 'pca',
@@ -136,7 +136,8 @@ export const PCA = defineMethod({
   // The elbow is the summary's; the record's variances draw the same plot of a file's own uns['pca'], without it. The
   // results computed from the components mark the columns they read.
   diagnostics: [{ id: 'variance', title: 'Variance by component', plot: 'barplot', reads: { elements: ['record'], summary: ['elbow'], dependants: true } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome) => (typeof outcome?.components === 'number' ? `PCA: ${formatCountOf(outcome.components, 'component')}` : 'Computed PCA'),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.components === 'number'
       ? `: ${formatCountOf(outcome.components, 'component')} of ${formatCountOf(outcome.genes, 'gene')}, ${formatPercent(outcome.explained * 100, 1)} of the variance`
       : '';

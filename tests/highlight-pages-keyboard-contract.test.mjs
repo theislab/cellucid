@@ -502,7 +502,7 @@ test('highlight pages expose roving tabs and complete keyboard operations with f
     const menuOptions = combineMenu.querySelectorAll('.open-menu-item');
     assert.deepEqual(
       menuOptions.map(option => option.textContent),
-      ['∩ Intersection with Page 1', '∪ Union with Page 1']
+      ['Intersection with Page 1', 'Union with Page 1']
     );
     assert.equal(document.activeElement, menuOptions[0]);
     const press = key => combineMenu.dispatch('keydown', {

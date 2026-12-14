@@ -87,6 +87,7 @@ function readFolder(page, folder = FOLDER) {
       clustersMarked: clusters.attrs['cellucid-in-place'] ?? null,
       inPlace: JSON.parse(await text('in_place')),
       journal: files.has('.cellucid-in-place.json'),
+      obsKeys: obs.keys(),
     };
   }, folder);
 }
@@ -471,4 +472,50 @@ test('a column a save into the folder wrote, refined again, is what the page sho
   // And it colors the cells: a legend row a category of the refinement.
   await chooseCategoricalField(page, NAME, 'leiden_R');
   await expect(page.locator('.legend-item')).toHaveCount(new Set(second).size);
+});
+
+/** Whether the page lists the obs column `key` among its fields. */
+function listed(page, key) {
+  return page.evaluate(name => window._cellucidState.obsData.fields.some(field => field?.key === name), key);
+}
+
+test('a save into the folder that fails while it removes a column an earlier save wrote is undone: the column, gone from the folder, is gone from the page too', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'Only Chromium writes into a folder of this computer');
+  test.setTimeout(240_000);
+  await answerFolderPicker(page, FOLDER);
+  await openStarted(page);
+  await writeFolder(page, path.join(DATASETS, FOLDER), FOLDER);
+  await openFolder(page, { name: NAME, cells: CELLS });
+  await refined(page, 'clusters', 'Ductal');
+  await saveIntoFolder(page, FOLDER);
+  await expect(page.locator('.notification', { hasText: /Saved into pancreas\.zarr: \d+ added/ })).toHaveCount(1, { timeout: 60_000 });
+  // The result removed from the state: the folder's column is still listed, and the next save removes it.
+  const removed = await act(page, 'compute.remove', { result: 'obs/leiden_R' });
+  expect(removed.refused, removed.refused).toBeUndefined();
+  await whenActionsDone(page);
+  expect(await listed(page, 'leiden_R')).toBe(true);
+  // The disk fails once the save began removing the column (its second file): the save is undone, and what it began
+  // removing cannot be shown again.
+  const reader = page.workers().find(worker => /anndata-reader-worker/.test(worker.url()));
+  await reader.evaluate(() => {
+    const remove = FileSystemDirectoryHandle.prototype.removeEntry;
+    let removals = 0;
+    FileSystemDirectoryHandle.prototype.removeEntry = function removeEntry(name, options) {
+      if (this.name === 'leiden_R' && ++removals === 2) return Promise.reject(new DOMException('The disk is full.', 'QuotaExceededError'));
+      return remove.call(this, name, options);
+    };
+  });
+  await saveIntoFolder(page, FOLDER, {
+    inspect: async question => {
+      const removes = question.locator('.save-anndata-group[data-group="removes"]');
+      await removes.locator('summary').click();
+      await expect(removes.getByRole('listitem')).toContainText(['obs/leiden_R']);
+    },
+  });
+  await expect(page.locator('.notification', { hasText: /disk is full/ })).toHaveCount(1, { timeout: 60_000 });
+  const folder = await readFolder(page);
+  expect(folder.journal, 'the save undone').toBe(false);
+  expect(folder.obsKeys, 'the column gone from the folder').not.toContain('leiden_R');
+  // The page followed the folder as the undoing left it before the failure was said: the column is no longer listed.
+  expect(await listed(page, 'leiden_R')).toBe(false);
 });

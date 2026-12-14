@@ -4,7 +4,8 @@
  * visitor's theme, fit a phone without sideways scrolling, and show keyboard
  * focus (assets/css/README.md, "Site Design Principles";
  * tests/site-pages-design-contract.test.mjs holds their markup). Each is
- * styled by the app's own stylesheets, never a copy. The screens the app shows
+ * styled by the app's own stylesheets, never a copy, and draws its marks from
+ * the site's own files under its policy. The screens the app shows
  * when it cannot run (a browser too old, its code not loading, JavaScript
  * off) are the same card. The app's footer reaches the reading pages, each in
  * a new tab so the app keeps its state.
@@ -49,18 +50,42 @@ function brandCard(screen) {
   });
 }
 
+/**
+ * The marks (`.shape`) the page draws, each with the file of its mask and
+ * whether it is a file of the site the page fetched and the engine decodes
+ * as an image. A mask is a file of the site (components/_shapes.css): an
+ * image the page's policy refuses (a `data:` image under `img-src 'self'`)
+ * draws nothing.
+ */
+function drawnMarks(page) {
+  return page.evaluate(() => {
+    const fetched = new Set(performance.getEntriesByType('resource').map(entry => entry.name));
+    return Promise.all([...document.querySelectorAll('.shape')].filter(mark => mark.getClientRects().length > 0).map(async mark => {
+      const style = getComputedStyle(mark);
+      const image = style.maskImage || style.webkitMaskImage;
+      const file = /^url\("?([^")]*)"?\)$/.exec(image)?.[1] ?? image;
+      const ofTheSite = URL.canParse(file) && new URL(file).origin === location.origin;
+      const picture = new Image();
+      picture.src = file;
+      const decoded = await picture.decode().then(() => true, () => false);
+      return { shape: mark.dataset.shape, file: file.slice(0, 80), drawn: ofTheSite && fetched.has(file) && decoded };
+    }));
+  });
+}
+
 const CARD_PARTS = ['.welcome-content', '.welcome-header .welcome-logo', '.welcome-title', '.welcome-intro', '.welcome-links'];
 
+// Each page, its heading, and the marks its card draws as it opens.
 const PAGES = [
-  ['/404.html', 'Page not found'],
-  ['/privacy.html', 'Privacy policy'],
-  ['/terms.html', 'Terms of use'],
-  ['/accessibility.html', 'Accessibility'],
-  ['/assets/auth/callback.html', 'Sign-in'],
-  ['/assets/auth/google.html', 'Google sign-in'],
+  ['/404.html', 'Page not found', 2],
+  ['/privacy.html', 'Privacy policy', 0],
+  ['/terms.html', 'Terms of use', 0],
+  ['/accessibility.html', 'Accessibility', 0],
+  ['/assets/auth/callback.html', 'Sign-in', 0],
+  ['/assets/auth/google.html', 'Google sign-in', 0],
 ];
 
-for (const [address, heading] of PAGES) {
+for (const [address, heading, marks] of PAGES) {
   test(`${address} is the brand card in both themes and on a phone`, async ({ page }) => {
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -72,6 +97,10 @@ for (const [address, heading] of PAGES) {
     await page.goto(address);
     await expect(page.locator('h1.welcome-title')).toHaveText(heading);
     await expect(page.locator('.welcome-logo')).toBeVisible();
+    // Each mark the card draws is a file of the site the page fetched under
+    // its own policy (`img-src 'self'`), an image the engine decodes.
+    await expect.poll(async () => (await drawnMarks(page)).filter(mark => !mark.drawn)).toEqual([]);
+    expect((await drawnMarks(page)).length).toBe(marks);
     // A phone never scrolls sideways.
     expect(await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,

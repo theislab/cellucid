@@ -1,7 +1,8 @@
 /**
  * @fileoverview Every analysis the Analysis panel offers, once: its id (the
- * panel's mode), the name actions and tools call it by, its title, the
- * section of the panel's accordion its row stands in, the tip its (i) opens
+ * panel's mode), the name actions and tools call it by, its title (and
+ * `stepName`, the shorter name a history step's label gives one whose title
+ * is too wide for the history's narrowest row), the section of the panel's accordion its row stands in, the tip its (i) opens
  * (`ui/components/info-tips.js`), its options schema (null for the
  * analyses without a Run button, which follow their pages and say what
  * their settings name of the data in `follows` instead), and for an
@@ -78,10 +79,10 @@ const DETAILED_FOLLOWS = Object.freeze([
 ].map(entry => Object.freeze(entry)));
 
 export const ANALYSIS_MODES = Object.freeze([
-  { id: 'genesPanel', name: 'markers', title: 'Marker genes', section: 'genes', tip: 'analysis-marker-genes', options: MARKER_OPTIONS, computed: ['stats'] },
-  { id: 'differential', name: 'differential', title: 'Differential expression', section: 'genes', tip: 'analysis-differential', options: DE_OPTIONS, computed: null },
+  { id: 'genesPanel', name: 'markers', title: 'Marker genes', stepName: 'Markers', section: 'genes', tip: 'analysis-marker-genes', options: MARKER_OPTIONS, computed: ['stats'] },
+  { id: 'differential', name: 'differential', title: 'Differential expression', stepName: 'DE', section: 'genes', tip: 'analysis-differential', options: DE_OPTIONS, computed: null },
   { id: 'dotplot', name: 'dotplot', title: 'Dot plot', section: 'genes', tip: 'analysis-dotplot', options: dotplotOptions, computed: ['summary'] },
-  { id: 'signature', name: 'signature', title: 'Gene signature', section: 'genes', tip: 'analysis-signature', options: SIGNATURE_OPTIONS, computed: null, computes: signatureComputes },
+  { id: 'signature', name: 'signature', title: 'Gene signature', stepName: 'Signature', section: 'genes', tip: 'analysis-signature', options: SIGNATURE_OPTIONS, computed: null, computes: signatureComputes },
   { id: 'composition', name: 'composition', title: 'Composition', section: 'cells', tip: 'analysis-composition', options: compositionOptions, computed: ['composition'] },
   { id: 'simple', name: 'quick', title: 'Quick', section: 'explore', tip: 'analysis-quick', options: null, follows: QUICK_FOLLOWS },
   { id: 'detailed', name: 'detailed', title: 'Detailed', section: 'explore', tip: 'analysis-detailed', options: null, follows: DETAILED_FOLLOWS },

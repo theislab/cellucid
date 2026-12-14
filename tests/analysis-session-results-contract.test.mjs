@@ -1106,7 +1106,7 @@ test('the part of the analyses a run made is what its result computed: a display
     const dataLayer = createDataLayer();
     const derived = new DerivedResultsRegistry();
     dataLayer.state = { pointCount: 8, getDataMapping: () => ({ expression: 'X', geneNames: 'index' }), getDerivedResults: () => derived };
-    dataLayer.ensureObsFieldLoaded = async () => ({ kind: 'category', codes: Uint8Array.from({ length: 8 }, (_, cell) => cell % CATEGORIES.length), categories: CATEGORIES });
+    dataLayer.ensureObsFieldLoaded = async () => ({ kind: 'category', codes: Uint8Array.from({ length: 8 }, (_, cell) => cell % CATEGORIES.length), categories: CATEGORIES, categoryCss: () => 'rgb(0,0,0)' });
     const ui = createUI(UI, dataLayer);
     if (UI === GenesPanelUI) ui._show = 'list';
     return ui;

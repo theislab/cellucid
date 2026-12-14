@@ -66,21 +66,21 @@
 	  figureDrawsBackdropLook,
 	  renderBackdropLookForPlot,
 	} from '../components/backdrop-look-export.js';
-	import {
-	  createPlotPlacement,
-	  figureSourceRect,
-	  planPlotRaster,
-	  sourceRect01,
-	} from '../utils/plot-fit.js';
+	import { createPlotPlacement } from '../utils/plot-fit.js';
 import {
   openFigureExportWorkerSession,
   pagePixelsInBands,
-  pointPassPaper,
-  pointRasterArgs,
   requestPngEncoding,
   requestDrawnCells,
 } from '../utils/figure-export-worker-client.js';
-import { hexOfRgb01, rgb01OfHex } from '../../../../../utils/hex-color.js';
+import {
+  drawCanvasPlotFrame,
+  drawPlotPoints,
+  drawRasterAtDevicePixels,
+  snapPlotRectToDevicePixels,
+} from './plot-panel.js';
+import { requestPlotPoints } from './plot-points.js';
+import { hexOfRgb01 } from '../../../../../utils/hex-color.js';
 import { resolveFigureInk } from '../utils/figure-ink.js';
 import { assertCameraState } from '../../../../../rendering/camera-state-contract.js';
 import {
@@ -96,125 +96,12 @@ import {
   unanimousFieldKey,
 } from '../utils/figure-provenance.js';
 import { panelTitle } from '../utils/panel-label.js';
-import { scalePointDiameterToRaster } from '../utils/point-size.js';
-import { figurePointLayersOf } from '../utils/lod-membership.js';
 import {
   buildSelectionBadge,
   countHighlightedVisiblePoints,
   drawCanvasSelectionBadge,
 } from '../utils/selection-badge.js';
 
-/**
- * The device pixels a plot rectangle covers on the export canvas, snapped to
- * whole pixels.
- *
- * The plot rectangle is laid out in CSS pixels and the canvas is scaled by
- * `dpi / 96`, so its edges land between device pixels (at 300 dpi a plot at
- * x = 82 starts at 256.25). A point raster drawn into that fractional
- * rectangle was resampled by the 2D canvas: every pixel of it was blended
- * with its neighbors (a quarter-pixel blur), and the bytes depended on how
- * the browser resampled: one unchanged view exported twice could differ by one
- * level at antialiased point edges (36_decisions_figure_export.md). The raster
- * is therefore rendered at exactly the snapped size and copied one to one onto
- * these pixels.
- *
- * @param {CanvasRenderingContext2D} ctx - with a scale-and-translate transform
- * @param {{x: number, y: number, width: number, height: number}} rect - CSS px
- * @returns {{x: number, y: number, width: number, height: number}} device px
- */
-function snapPlotRectToDevicePixels(ctx, rect) {
-  const m = ctx.getTransform();
-  if (m.b !== 0 || m.c !== 0) {
-    throw new Error('PNG export plot rectangles must not be rotated or skewed.');
-  }
-  const left = Math.round(m.a * rect.x + m.e);
-  const top = Math.round(m.d * rect.y + m.f);
-  const right = Math.round(m.a * (rect.x + rect.width) + m.e);
-  const bottom = Math.round(m.d * (rect.y + rect.height) + m.f);
-  return {
-    x: left,
-    y: top,
-    width: Math.max(1, right - left),
-    height: Math.max(1, bottom - top),
-  };
-}
-
-/**
- * Copy a point raster rendered at `deviceRect`'s size onto those device
- * pixels, one to one (see `snapPlotRectToDevicePixels`).
- *
- * @param {CanvasRenderingContext2D} ctx
- * @param {CanvasImageSource & {width: number, height: number}} raster
- * @param {{x: number, y: number, width: number, height: number}} deviceRect
- */
-function drawRasterAtDevicePixels(ctx, raster, deviceRect) {
-  if (raster.width !== deviceRect.width || raster.height !== deviceRect.height) {
-    throw new Error('PNG export point raster must match its device rectangle.');
-  }
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(raster, deviceRect.x, deviceRect.y);
-  ctx.restore();
-}
-
-/**
- * Where a plot's point raster goes and how it is drawn.
- *
- * The plot has its view's aspect (or the crop's), so the raster covers the
- * plot's device pixels and draws the whole source — the view, or just the
- * crop — at those pixels (`planPlotRaster`; the rasterizer's `viewRect01`):
- * never letterboxed, and a frame is as sharp as an unframed figure of the
- * same size instead of a magnified part of one.
- *
- * @param {number} zoomLimit - `exportSpriteZoomLimit()`, read in the worker
- * @returns {{deviceRect: object, width: number, height: number, zoom: number,
- *   exact: boolean, viewRect01: object}}
- */
-function planPointRaster(ctx, plotRect, crop, renderState, zoomLimit) {
-  const source = figureSourceRect({ renderState, crop });
-  const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
-  const plan = planPlotRaster({
-    source,
-    deviceWidth: deviceRect.width,
-    deviceHeight: deviceRect.height,
-    zoomLimit,
-  });
-  return { deviceRect, ...plan, viewRect01: sourceRect01(source) };
-}
-
-/** Copy a planned point raster onto its device pixels. */
-function drawPointRaster(ctx, raster, plan) {
-  if (plan.exact) {
-    drawRasterAtDevicePixels(ctx, raster, plan.deviceRect);
-    return;
-  }
-  // Only a raster zoomed past the GPU's sprite range is scaled at the copy.
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(
-    raster,
-    plan.deviceRect.x,
-    plan.deviceRect.y,
-    plan.deviceRect.width,
-    plan.deviceRect.height
-  );
-  ctx.restore();
-}
-
-function applyExportBackgroundToRenderState(renderState, background, backgroundColor) {
-  if (!renderState) return renderState;
-  if (background === 'viewer' || background === 'transparent') return renderState;
-
-  const rgb = rgb01OfHex(backgroundColor);
-  if (!rgb) return renderState;
-
-  // Keep projection/camera matrices unchanged; only align fog + bg for shader output.
-  return {
-    ...renderState,
-    fogColor: new Float32Array(rgb),
-    bgColor: new Float32Array(rgb),
-  };
-}
 
 	/**
 	 * The exact UTF-8 `iTXt` chunk map embedded into the exported PNG.
@@ -394,100 +281,58 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
    */
   async function preparePanel(view, plotRect) {
     const data = view?.data || {};
-    const positions = data.positions || null;
-    const colors = data.colors || null;
-    const transparency = data.transparency || null;
-    const centroidPositions = data.centroidPositions || null;
-    const centroidColors = data.centroidColors || null;
-    const centroidFlags = data.centroidFlags || null;
     const renderState = view?.renderState || null;
     if (!renderState?.mvpMatrix) throw new Error('Figure export renderState missing for PNG render');
-    const dim = view.scientificState.dimensionLevel;
     assertCameraState(
       view.cameraState,
       `PNG camera state for "${String(view?.id || 'live')}"`
     );
-    const lodMembership = view.scientificState.lodMembership;
-    // The order the pane draws at full detail (a reduced level draws a
-    // prefix of it, `lodMembership.indices`).
-    const drawOrder = view.scientificState.drawOrder;
-    const pointDiameterViewportPx =
-      renderState.pointSize * view.scientificState.lodSizeMultiplier;
-    const includeCentroidPoints = typeof opts.includeCentroidPoints === 'boolean'
-      ? opts.includeCentroidPoints
-      : Boolean(centroidFlags?.points);
-    const hasCentroidPoints =
-      centroidPositions instanceof Float32Array &&
-      centroidPositions.length > 0 &&
-      centroidColors instanceof Uint8Array &&
-      centroidColors.length === (centroidPositions.length / 3) * 4;
-    const centroidDiameterViewportPx = renderState.pointSize * 4;
-
     const hasVisibleCells = await requestDrawnCells(session, {
-      positions,
-      dimension: dim,
-      transparency,
-      lodMembership,
+      positions: data.positions || null,
+      dimension: view.scientificState.dimensionLevel,
+      transparency: data.transparency || null,
+      lodMembership: view.scientificState.lodMembership,
       renderState,
       crop,
     });
     throwIfFigureExportAborted(signal);
 
+    // The plot's device pixels: the look's raster and the points' are made at
+    // exactly that size and copied one to one (`snapPlotRectToDevicePixels`).
+    const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
     let look = null;
     if (figureDrawsBackdropLook(referenceGrid, referenceGridSurface, renderState)) {
-      const lookRect = snapPlotRectToDevicePixels(ctx, plotRect);
       const lookRaster = await renderBackdropLookForPlot({
         renderState,
         plotRect,
         crop,
-        width: lookRect.width,
-        height: lookRect.height,
+        width: deviceRect.width,
+        height: deviceRect.height,
         signal,
       });
       throwIfFigureExportAborted(signal);
-      look = { lookRaster, lookRect };
+      look = { lookRaster, lookRect: deviceRect };
     }
 
-    const rasterPlan = planPointRaster(ctx, plotRect, crop, renderState, zoomLimit);
-    const renderStateForPoints = applyExportBackgroundToRenderState(
-      renderState,
+    const points = await requestPlotPoints(session, {
+      view,
+      deviceWidth: deviceRect.width,
+      deviceHeight: deviceRect.height,
+      zoomLimit,
+      crop,
       background,
-      backgroundColor
-    );
-    const raster = await session.request('rasterizePoints', pointRasterArgs(session, {
-      positions,
-      dimension: dim,
-      colors,
-      transparency,
-      renderState: renderStateForPoints,
-      lodMembership,
-      drawOrder,
-      outputWidthPx: rasterPlan.width,
-      outputHeightPx: rasterPlan.height,
-      viewRect01: rasterPlan.viewRect01,
-      pointSizePx: scalePointDiameterToRaster(
-        pointDiameterViewportPx,
-        rasterPlan.zoom
-      ),
-      overlayPoints: (includeCentroidPoints && hasCentroidPoints)
-        ? {
-          positions: centroidPositions,
-          colors: centroidColors,
-          pointSizePx: scalePointDiameterToRaster(
-            centroidDiameterViewportPx,
-            rasterPlan.zoom
-          ),
-        }
-        : null,
+      backgroundColor,
+      referenceGrid,
       highlightArray,
       emphasizeSelection,
       selectionMutedOpacity,
-      pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, renderStateForPoints.bgColor),
-      paper: pointPassPaper({ renderState: renderStateForPoints, background, referenceGrid }),
-    }));
-    frames.push(raster);
-    throwIfFigureExportAborted(signal);
-    return { hasVisibleCells, look, rasterPlan, raster };
+      includeCentroidPoints: typeof opts.includeCentroidPoints === 'boolean'
+        ? opts.includeCentroidPoints
+        : Boolean(data.centroidFlags?.points),
+      signal,
+    });
+    frames.push(points.raster);
+    return { hasVisibleCells, look, deviceRect, points };
   }
 
   /** @type {Array<Awaited<ReturnType<typeof preparePanel>>>} */
@@ -526,14 +371,9 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
     const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
       ? opts.includeCentroidLabels
       : Boolean(centroidFlags?.labels);
-    const hasCentroidPoints =
-      centroidPositions instanceof Float32Array &&
-      centroidPositions.length > 0 &&
-      centroidColors instanceof Uint8Array &&
-      centroidColors.length === (centroidPositions.length / 3) * 4;
 
     const layout = singleLayout;
-    const { hasVisibleCells, look, rasterPlan, raster } = prepared[0];
+    const { hasVisibleCells, look, deviceRect, points } = prepared[0];
 
     if (layout.titleRect) {
       const titleSize = layout.titleFontPx;
@@ -547,11 +387,6 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
     }
 
     const plotRect = layout.plotRect;
-
-    // Plot frame.
-    ctx.strokeStyle = ink.frame;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
 
     // Points (clipped).
     ctx.save();
@@ -572,10 +407,11 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
     if (look !== null) {
       drawRasterAtDevicePixels(ctx, look.lookRaster, look.lookRect);
     }
-    drawPointRaster(ctx, raster, rasterPlan);
-    const centroidPointsRasterized = includeCentroidPoints && hasCentroidPoints;
+    drawPlotPoints(ctx, points.raster, deviceRect, points.exact);
+    const centroidPointsRasterized = points.centroidPointsRasterized;
 
     ctx.restore();
+    drawCanvasPlotFrame(ctx, plotRect, ink.frame);
 
     // The vector field the view shows, as arrows on a grid, under the centroids.
     drawCanvasVectorFieldOf(ctx, {
@@ -709,7 +545,7 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
         plotRect,
         legendRect: panelLegendRect,
       } = panes[idx];
-      const { hasVisibleCells, look, rasterPlan, raster } = prepared[idx];
+      const { hasVisibleCells, look, deviceRect, points } = prepared[idx];
 
       ctx.save();
       ctx.beginPath();
@@ -745,16 +581,11 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
       const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
         ? opts.includeCentroidLabels
         : Boolean(centroidFlags?.labels);
-      const hasCentroidPoints =
-        centroidPositions instanceof Float32Array &&
-        centroidPositions.length > 0 &&
-        centroidColors instanceof Uint8Array &&
-        centroidColors.length === (centroidPositions.length / 3) * 4;
 
       const centroidDiameterViewportPx = renderState.pointSize * 4;
 
-      drawPointRaster(ctx, raster, rasterPlan);
-      const centroidPointsRasterized = includeCentroidPoints && hasCentroidPoints;
+      drawPlotPoints(ctx, points.raster, deviceRect, points.exact);
+      const centroidPointsRasterized = points.centroidPointsRasterized;
 
       // The vector field the panel shows, as arrows on a grid, under the centroids.
       drawCanvasVectorFieldOf(ctx, {
@@ -790,11 +621,7 @@ export async function renderFigureToPngBlob({ payload, signal = null }) {
       }
 
       ctx.restore();
-
-      // Border.
-      ctx.strokeStyle = ink.frame;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
+      drawCanvasPlotFrame(ctx, plotRect, ink.frame);
 
       if (
         showOrientation &&

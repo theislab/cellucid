@@ -100,7 +100,7 @@ test('definitions: every highlight action is in the catalogue with a sentence an
   }
   assert.equal(
     highlightActions.find(d => d.type === 'highlight.cells').describe({ cells: [1, 2] }, { cells: 2, group: 'T', page: 'Page 1' }),
-    'Highlighted 2 cells as "T" on page "Page 1"'
+    'Highlight: 2 cells'
   );
   assert.equal(
     highlightActions.find(d => d.type === 'highlight.page.recolor').coalesce({ page: 'P', color: '#000000' }),
@@ -239,11 +239,11 @@ test('several categories in one call: a group each, one outcome, all or none', a
   const definition = highlightActions.find(d => d.type === 'highlight.category');
   assert.equal(
     definition.describe({ field, categories: ['a', 'c', 'd'], page: 'Donors' }, outcome),
-    'Highlighted "a", "c" and "d" of cluster (15 cells) on page "Donors"'
+    'Highlighted 3 categories'
   );
   assert.equal(
     definition.describe({ field, categories: ['a', 'b', 'c', 'd'] }, { categories: ['a', 'b', 'c', 'd'], cells: 20, updated: 0 }),
-    'Highlighted 4 categories of cluster (20 cells)'
+    'Highlighted 4 categories'
   );
   assert.equal(definition.code({ field, categories: ['a', 'c'], page: 'Donors' }), 'highlight_category("cluster", ["a", "c"], page="Donors")');
 
@@ -253,7 +253,7 @@ test('several categories in one call: a group each, one outcome, all or none', a
   assert.deepEqual(again, { page: 'Donors', groups: ['cluster: b', 'cluster: c'], categories: ['b', 'c'], cells: 9, updated: 1 }, 'b added, c brought up to date (cell 2 hidden), a and d as they were');
   assert.equal(
     definition.describe({ field, categories: ['a', 'b', 'c', 'd'], page: 'Donors' }, again),
-    'Highlighted "b" and "c" of cluster (9 cells) on page "Donors", 1 of them brought up to date'
+    'Highlighted 2 categories'
   );
   assert.equal(groupsOf(state, 'Donors').length, 4);
   assert.equal(await act('highlight.category', { field, categories: ['d', 'a'], page: 'Donors' }), null, 'nothing new, no step');
@@ -309,7 +309,7 @@ test('asked again (Run again of a stale step): a category or range group takes t
   assert.deepEqual([...category.cellIndices], [1, 5, 9, 13, 17], 'a value captured before keeps its cells');
   assert.equal(
     highlightActions.find(d => d.type === 'highlight.category').describe({ field: { source: 'obs', key: 'cluster' }, categories: ['b'] }, { categories: ['b'], cells: 4, updated: 1 }),
-    'Updated the cells of "b" of cluster (4 cells)'
+    'Updated b'
   );
 
   // No cell of the group visible now: refused, the group keeps its cells.
@@ -357,10 +357,10 @@ test('combine: a page of the cells in both or either, shown, with a unique name'
   await act('highlight.cells', { cells: [0, 2, 4] });
   await act('highlight.page.create', { name: 'B' });
   await act('highlight.cells', { cells: [4, 6] });
-  assert.deepEqual(await act('highlight.page.combine', { pages: ['A', 'B'], operation: 'intersection' }), { page: 'A ∩ B', cells: 1 });
-  assert.equal(shown(state), 'A ∩ B');
-  assert.deepEqual(originals(state, groupsOf(state, 'A ∩ B')[0]), [4]);
-  assert.deepEqual(await act('highlight.page.combine', { pages: ['A', 'B'], operation: 'intersection' }), { page: 'A ∩ B (2)', cells: 1 });
+  assert.deepEqual(await act('highlight.page.combine', { pages: ['A', 'B'], operation: 'intersection' }), { page: 'A and B', cells: 1 });
+  assert.equal(shown(state), 'A and B');
+  assert.deepEqual(originals(state, groupsOf(state, 'A and B')[0]), [4]);
+  assert.deepEqual(await act('highlight.page.combine', { pages: ['A', 'B'], operation: 'intersection' }), { page: 'A and B (2)', cells: 1 });
   assert.deepEqual(await act('highlight.page.combine', { pages: ['A', 'B'], operation: 'union', name: 'Both' }), { page: 'Both', cells: 4 });
   assert.deepEqual(originals(state, groupsOf(state, 'Both')[0]), [0, 2, 4, 6]);
   await assert.rejects(act('highlight.page.combine', { pages: ['A', 'B'], operation: 'union', name: 'Both' }), /is called "Both" already/);

@@ -222,14 +222,10 @@ test('dpt: from a cell named outright, which is the root whatever its category\'
   assert.equal(made.summary.root_cell, 17);
   assert.equal(elementOf(made, 'uns', 'iroot').cell, 17);
   assert.equal(elementOf(made, 'obs', 'dpt_pseudotime').column.values[17], 0);
-  // The step's line names the root (the cell, and the category it is of), and the cells reached once they are counted.
+  // The step's line is one line of the history's narrowest row, the same whatever the root: the root and the cells
+  // reached are its outcome's (above), which its details show.
   const line = (root, outcome) => METHOD.describe({ ...METHOD.options.defaults(), root }, outcome);
-  const named = line({ field: 'everyone', category: 'all', cell: 17 }, made.summary);
-  for (const fact of ['cell 17', 'all (everyone)', '11,769 cells reached']) assert.ok(named.includes(fact), `${fact}: ${named}`);
-  const earliest = line({ field: 'clusters', category: 'Ductal', cell: null }, { root_cell: 561, reached: 3694 });
-  for (const fact of ['cell 561', 'earliest', 'Ductal (clusters)', '3,694 cells reached']) assert.ok(earliest.includes(fact), `${fact}: ${earliest}`);
-  const planned = line({ field: 'clusters', category: 'Ductal', cell: null }, null);
-  assert.ok(planned.includes('earliest') && planned.includes('Ductal (clusters)') && !/\bcell \d|reached/.test(planned), `before the run, no cell and no count: ${planned}`);
+  assert.deepEqual([line({ field: 'everyone', category: 'all', cell: 17 }, made.summary), line({ field: 'clusters', category: 'Ductal', cell: null }, null)], ['Computed DPT', 'Computed DPT']);
 });
 
 test('dpt: a root with no edge reaches no other cell, and says so', () => {

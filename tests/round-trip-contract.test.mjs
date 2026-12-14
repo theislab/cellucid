@@ -582,7 +582,7 @@ test('the highlighted cells and a field export as obs-column CSV, names quoted',
   const cells = await highlightsCsv({ state, adapter, pageId: state.getActivePageId() });
   // Every open cell, each group a declared highlight column.
   assert.equal(await cells.blob.text(), [
-    'obs_name,cellucid_highlight__highlight_1,cellucid_highlight__highlight_2',
+    'obs_name,cellucid_highlight__Page_1__Lasso_selection,cellucid_highlight__Page_1__Neighbours',
     'kind,highlight,highlight',
     'categories,,',
     'c0,true,false',
@@ -612,7 +612,7 @@ test('every export lists cells ascending by original position, whatever order th
   // Highlight 1 holds open cells 0 and 2 (cells 5 and 4), highlight 2 open cells 2 and 4 (cells 4 and 3).
   const cells = await highlightsCsv({ state, adapter, pageId: state.getActivePageId() });
   assert.equal(await cells.blob.text(), [
-    'obs_name,cellucid_highlight__highlight_1,cellucid_highlight__highlight_2',
+    'obs_name,cellucid_highlight__Page_1__Lasso_selection,cellucid_highlight__Page_1__Neighbours',
     'kind,highlight,highlight',
     'categories,,',
     'cell0,false,false',
@@ -666,7 +666,7 @@ test('an .h5ad subset is read back exactly by Cellucid\'s own reader', async () 
   assert.equal(reader.nObs, 3);
   assert.deepEqual((await reader.readVarNames('X', null)).index, ['GENE_A', 'GENE_B']);
   assert.deepEqual(await reader.readObsNames(), ['c0', 'c2', 'c4']);
-  assert.deepEqual(reader.obsKeys, ['annotation', 'score', 'cellucid_highlight__highlight_1', 'cellucid_highlight__highlight_2']);
+  assert.deepEqual(reader.obsKeys, ['annotation', 'score', 'cellucid_highlight__Page_1__Lasso_selection', 'cellucid_highlight__Page_1__Neighbours']);
   const rows = await matrixRows(reader, 'X', Uint32Array.of(0, 1, 2));
   assert.deepEqual(rows.map(row => [...row.genes]), [[0, 1], [0, 1], [0, 1]]);
   assert.deepEqual(rows.map(row => [...row.values]), [[1, 0.5], [3, 2.5], [5, 4.5]]);
@@ -684,7 +684,7 @@ test('an .h5ad subset is read back exactly by Cellucid\'s own reader', async () 
     'import json, sys, anndata',
     'a = anndata.read_h5ad(sys.argv[1])',
     'print(json.dumps({"obs_names": list(a.obs_names), "annotation": [None if v != v else v for v in a.obs["annotation"].astype(object)],',
-    ' "categories": list(a.obs["annotation"].cat.categories), "h1": [bool(v) for v in a.obs["cellucid_highlight__highlight_1"]],',
+    ' "categories": list(a.obs["annotation"].cat.categories), "h1": [bool(v) for v in a.obs["cellucid_highlight__Page_1__Lasso_selection"]],',
     ' "X": a.X.toarray().tolist(), "var": list(a.var_names), "umap": a.obsm["X_umap"].tolist()}))',
   ].join('\n');
   const run = runChild(python, ['-c', script, file], { encoding: 'utf8' });

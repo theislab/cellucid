@@ -694,15 +694,6 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     return controls;
   }
 
-  function validateUIControls(controls) {
-    const inventory = buildCurrentInventory(sidebar, domains);
-    validateCompleteControls(
-      controls,
-      inventory,
-      new Set(afterEmbeddingControlIds(inventory)),
-    );
-  }
-
   /**
    * Apply every control now except the deferred ones, and return the function
    * that applies those: the caller's `deferControlIds`, and every control
@@ -844,6 +835,17 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     return describeSetting(key, entry);
   }
 
+  /**
+   * One control of this inventory as a history step names it (`stepWordsOf`),
+   * or null when there is no such control.
+   * @param {string} key
+   * @returns {{label: string, shown: string|null}|null}
+   */
+  function stepWords(key) {
+    const entry = buildCurrentInventory(sidebar, domains).get(key);
+    return entry === undefined ? null : stepWordsOf(entry);
+  }
+
   /** Every control of this inventory described, in inventory order. */
   function listSettings() {
     return [...buildCurrentInventory(sidebar, domains)].map(([key, entry]) => describeSetting(key, entry));
@@ -883,7 +885,7 @@ export function createUiControlSerializer({ sidebar, domains = null }) {
     restoreUIControls,
     setSetting,
     settingKeyOf,
-    validateUIControls,
+    stepWords,
   };
 }
 
@@ -941,6 +943,23 @@ function decimalsOf(step) {
   if (exponent !== null) return Number(exponent[1]);
   const dot = text.indexOf('.');
   return dot < 0 ? 0 : text.length - dot - 1;
+}
+
+/**
+ * A setting as its history step names it ("Shader: Density ink"): the
+ * control's `data-step-label` where its label is too wide for one line of
+ * the history's narrowest row, else its label; the value as the control
+ * shows it, a choice by its option's `data-step-label`, else the option's
+ * text (null for a switch and a color, which the step says itself).
+ * @returns {{label: string, shown: string|null}}
+ */
+function stepWordsOf({ element, type }) {
+  const label = element.dataset?.stepLabel || labelOf(element);
+  if (type === 'select') {
+    const chosen = Array.from(element.options).find(option => option.value === element.value);
+    return { label, shown: chosen === undefined ? null : (chosen.dataset?.stepLabel || textOf(chosen) || chosen.value) };
+  }
+  return { label, shown: (type === 'range' || type === 'number') && !holdsPreference(element) ? shownOf(element) : null };
 }
 
 /**

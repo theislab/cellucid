@@ -135,8 +135,10 @@
  *   transferred);
  *   `storedReadBytes(refs, {scope})` what reads of the file's elements
  *   fetch from its store;
- *   `graphShape(key, {scope})` and `fillGraph(key, {scope, targets,
- *   owner})` a neighbor graph among the scope's cells, in rows;
+ *   `graphReadAhead()`, `graphShape(key, {scope, readAhead})` and
+ *   `fillGraph(key, {scope, targets, owner, readAhead})` a neighbor graph
+ *   among the scope's cells, in rows, read as far ahead as the plan judged
+ *   the link once;
  *   `readUns(path, {modality})` an `uns` record with its arrays;
  *   `listAbstractions()` the graphs of groups `uns` holds, from their
  *   metadata, and `readPaga(key, {modality, sizes})` one of them as edges;
@@ -193,7 +195,11 @@
  *   are encoded on the decode workers; how far it is is its read activity's
  *   (kind `cells`, of the job `owner`). Before it answers, the reader takes
  *   the folder as the save left it (`adoptSaved`: no reopen; what is kept
- *   of the folder in this browser filed under its new identity). The reply:
+ *   of the folder in this browser filed under its new identity); a save
+ *   that fails is undone, and the reader takes what undoing it changed the
+ *   same way before the failure is answered, which then carries what it
+ *   changed as a save's reply says it (its `folderChanges`: `{written,
+ *   removed, files, gone, mount}`, `utils/error-wire.js`). The reply:
  *   the elements written, replaced and removed, the `in_place` record as
  *   written, `changed` (every file written or rewritten, below the store's
  *   root) and `gone` (every path removed), `finishedEarlier` (an
@@ -299,7 +305,7 @@
 
 import { AnnDataReader } from './anndata/reader.js';
 import {
-  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, fillVarmRows, graphShape, listAbstractions, modalityCells, readPaga, readUns,
+  defineScope, fillGeneFamilies, fillGraph, fillObsValues, fillObsmRows, fillVarFlags, fillVarmRows, graphReadAhead, graphShape, listAbstractions, modalityCells, readPaga, readUns,
   releaseScopes, scopeCells, storedElementFits, storedKeys, storedReadBytes, storedRoot, varFlagCount,
 } from './anndata/reader/compute-reads.js';
 import { fillPassOrder, matrixPassFacts, matrixPassMajors, streamFree, streamLanded, streamMatrix } from './anndata/reader/matrix-pass.js';
@@ -339,7 +345,7 @@ import { sparseFormOf } from './column-forms.js';
 import { PieceSender, canTransfer, isMemoryBacked, placeArrays } from '../utils/large-arrays.js';
 import { requireRunDelivery, subsetRun } from './gene-delivery.js';
 import { abortReason, awaitWithSignal, cancel, cancelled, isCancellation } from '../utils/abort.js';
-import { toWire } from '../utils/error-wire.js';
+import { toWire, withFolderChanges } from '../utils/error-wire.js';
 
 /** The input formats a save into the folder writes into (`data/input-formats.js`), each as a folder. */
 const IN_PLACE_FORMATS = Object.freeze(['zarr', 'mudata-zarr']);
@@ -1219,6 +1225,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
     modalityCells: ({ signal }, name) => modalityCells(reader, name, { signal }),
     storedKeys: ({ signal }, slot, options) => storedKeys(reader, slot, { ...options, signal }),
     storedReadBytes: ({ signal }, refs, options) => storedReadBytes(readerWithStore(), refs, { ...options, signal }),
+    graphReadAhead: () => graphReadAhead(readerWithStore()),
     graphShape: ({ signal }, key, options) => graphShape(readerWithStore(), key, { ...options, signal }),
     fillGraph: ({ signal }, key, options) => fillGraph(readerWithStore(), key, { ...options, signal }),
     readUns: ({ signal }, path, options) => readUns(reader, path, { ...options, signal }),
@@ -1244,7 +1251,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
   });
 
   /**
-   * The open folder after a save into it (`writeInPlace`'s `result`): the
+   * The open folder after a save into it (`writeInPlace`'s `result`, or
+   * what undoing a save that failed changed of it, its `onRecovered`): the
    * store takes the files written and the paths removed and reads its
    * metadata again, and the reader takes the folder as it is now
    * (`AnnDataReader.adoptFolderChanges`: what was written is the file's own,
@@ -1703,6 +1711,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const workingPart = `anndata in place ${++nextInPlace}`;
       setWorkingSet(workingPart, budgetBytes + 2 * SLAB_BYTES + inFlight * 2 * 8 * WHOLE_CHUNK);
       const activity = createActivity({ kind: 'cells', label: 'a save into the folder', owner });
+      /** What undoing a save that failed changed of the folder, as the reader took it in (`onRecovered`). */
+      let undone = null;
       try {
         const result = await writeInPlace(root, folder, save, {
           read,
@@ -1711,6 +1721,13 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
           inFlight,
           budgetBytes,
           readOptions: { signal, activity },
+          // A save undone changed the folder too (the lists rewritten, what it hid and removed): the reader takes that
+          // as after a save, so the next save finds the folder as read, and its failure carries it to the page
+          // (`folderChanges`). Taken or not, the save's failure is answered.
+          onRecovered: async changes => {
+            const mount = await adoptSaved(changes);
+            undone = { written: changes.written, removed: changes.removed, files: changes.files, gone: changes.gone, mount };
+          },
         });
         activity.finish();
         // The folder changed: the reader takes what was written before anything else reads it. Not stopped by the
@@ -1735,6 +1752,8 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         };
       } catch (error) {
         activity.finish(error);
+        // The page follows the folder as the reader took it, as after a save (`AnnDataReaderClient.writeInPlace`).
+        if (undone !== null) withFolderChanges(error, undone);
         throw error;
       } finally {
         setWorkingSet(workingPart, 0);

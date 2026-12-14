@@ -840,7 +840,7 @@ test('a conversation kept mid-turn (the page closed): each call left is answered
   const tools = new Map([['color_by', { type: 'color.by', title: 'Color by' }], ['categories_hide', { type: 'filter.hide', title: 'Hide' }]]);
   // The history kept the coloring's step (applied before the page closed); the hiding never ran.
   const closed = closeInterrupted(restored, {
-    stepsOfTurn: turn => (turn === 't1' ? [{ id: 's4', type: 'color.by', label: 'Colored by leiden' }] : []),
+    stepsOfTurn: turn => (turn === 't1' ? [{ id: 's4', type: 'color.by', label: 'Color: leiden', sentence: 'Colored by leiden' }] : []),
     toolOf: name => tools.get(name),
   });
   // Two calls answered, and the turn they ended says it stopped there (with Try again).
@@ -848,13 +848,14 @@ test('a conversation kept mid-turn (the page closed): each call left is answered
   assert.deepEqual(restored.messages.map(message => message.role), ['user', 'assistant', 'tool', 'note', 'user']);
   assert.deepEqual(restored.messages[3], { role: 'note', turn: 't1', kind: 'stopped', text: 'The page closed during this turn, so it stopped here.' });
   assert.deepEqual(restored.messages[2].results.map(result => [result.id, result.isError, result.step, result.content[0].text]), [
-    ['a', false, { id: 's4', label: 'Colored by leiden' }, 'The page closed before this call\'s answer was kept; it was applied: <cellucid-data>"Colored by leiden"</cellucid-data>, a step of the history.'],
+    // The model is told what the step did in full; the row shows its label.
+    ['a', false, { id: 's4', label: 'Color: leiden', sentence: 'Colored by leiden' }, 'The page closed before this call\'s answer was kept; it was applied: <cellucid-data>"Colored by leiden"</cellucid-data>, a step of the history.'],
     ['b', true, null, 'The page closed before this call finished; nothing was applied.'],
   ]);
   assert.deepEqual(modelMessages(restored).map(message => message.role), ['user', 'assistant', 'tool', 'user'], 'every call is followed by its result');
   assert.equal(closeInterrupted(restored, { stepsOfTurn: () => [], toolOf: () => undefined }), 0, 'nothing left to answer');
   // The rows: an answered-as-applied call shows its step; one with nothing applied, and one with no result outside a running turn, are interrupted.
-  assert.deepEqual(toolRowText({ title: 'Color by' }, restored.messages[2].results[0]), { state: 'step', label: 'Colored by leiden' });
+  assert.deepEqual(toolRowText({ title: 'Color by' }, restored.messages[2].results[0]), { state: 'step', label: 'Color: leiden' });
   assert.deepEqual(toolRowText({ title: 'Hide' }, restored.messages[2].results[1]), { state: 'interrupted', label: 'Hide · interrupted' });
   assert.deepEqual(toolRowText({ title: 'Hide' }, null, { running: false }), { state: 'interrupted', label: 'Hide · interrupted' });
   assert.deepEqual(toolRowText({ title: 'Hide' }, null), { state: 'running', label: 'Hide…' });

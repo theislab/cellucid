@@ -47,7 +47,7 @@ export function memoryPartWords(part, { domainName, trackerName, shownTracker })
 }
 
 /**
- * The status line's warning and its one sentence naming the largest parts
+ * The status line's warning (its bytes, after a warning mark) and its one sentence naming the largest parts
  * (as many as the sentence holds without wrapping is not known here: the
  * two largest, the rest in the dialog).
  * @param {{total: number, parts: object[]}} memory - `history.memoryParts()`
@@ -56,7 +56,7 @@ export function memoryPartWords(part, { domainName, trackerName, shownTracker })
 export function memoryWords(memory, context) {
   const largest = memory.parts.slice(0, 2).map(part => `${memoryPartWords(part, context)}: ${formatBytes(part.bytes)}`);
   return {
-    chip: `⚠ ${formatBytes(memory.total)}`,
+    chip: formatBytes(memory.total),
     sentence: `The history keeps ${formatBytes(memory.total)}, more than this device has room for now. Largest: ${largest.join('; ')}.`,
   };
 }

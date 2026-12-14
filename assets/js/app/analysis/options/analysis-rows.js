@@ -27,6 +27,8 @@ import { PLACES } from '../../../words/place-names.js';
  * @property {string} id - The row's id in the panel (an analysis's mode id; a family's id; `computed`).
  * @property {string} name - What `analysis.open` calls it.
  * @property {string} title - Its header.
+ * @property {string} stepName - Its name in a history step's label: its title, or a shorter
+ *   name its registry row gives when the title is too wide for the history's narrowest row.
  * @property {string} tip - The tip its (i) opens (a key of `ui/components/info-tips.js`).
  * @property {'analysis'|'family'|'computed'} kind - `analysis`: drawn by the
  *   analysis's UI; any other kind: drawn by the renderer registered for the row.
@@ -47,7 +49,7 @@ const ANALYSIS_SECTIONS = Object.freeze([
 ]);
 
 const COMPUTE_SECTION = Object.freeze({ id: 'compute', title: 'Compute' });
-const COMPUTED_ROW = Object.freeze({ id: 'computed', name: 'computed', title: PLACES.computed.name });
+const COMPUTED_ROW = Object.freeze({ id: 'computed', name: 'computed', title: PLACES.computed.name, stepName: PLACES.computed.name });
 
 const isText = value => typeof value === 'string' && value.length > 0;
 
@@ -73,7 +75,7 @@ export function analysisRows({ families, computedTip } = {}) {
   const sections = ANALYSIS_SECTIONS.map(section => ({
     ...section,
     rows: ANALYSIS_MODES.filter(mode => mode.section === section.id)
-      .map(({ id, name, title, tip }) => ({ id, name, title, tip, kind: 'analysis' })),
+      .map(({ id, name, title, stepName, tip }) => ({ id, name, title, stepName: stepName ?? title, tip, kind: 'analysis' })),
   }));
   if (families === undefined) {
     if (computedTip !== undefined) throw new TypeError('The Computed row\'s tip is given with the method families');
@@ -87,7 +89,7 @@ export function analysisRows({ families, computedTip } = {}) {
           for (const key of ['id', 'title', 'tip']) {
             if (!isText(family?.[key])) throw new TypeError(`Method family ${isText(family?.id) ? `"${family.id}"` : index + 1} needs a ${key}`);
           }
-          return { id: family.id, name: family.id, title: family.title, tip: family.tip, kind: 'family' };
+          return { id: family.id, name: family.id, title: family.title, stepName: family.stepName ?? family.title, tip: family.tip, kind: 'family' };
         }),
         { ...COMPUTED_ROW, tip: computedTip, kind: 'computed' },
       ],

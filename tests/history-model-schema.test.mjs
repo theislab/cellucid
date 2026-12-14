@@ -21,7 +21,7 @@ import {
   HISTORY_MODEL_PATH,
   renderHistoryModel,
 } from '../scripts/generate-history-model.mjs';
-import { historyModelDocument, sameNumbers, validateRecord } from '../assets/js/app/history/model.js';
+import { highlightColumn, historyModelDocument, sameNumbers, uniqueColumnName, validateRecord } from '../assets/js/app/history/model.js';
 import { ELEMENT_SLOT_NAMES } from '../assets/js/data/anndata/element-slots.js';
 
 const REGENERATE = 'Run node scripts/generate-history-model.mjs (it writes the three copies) '
@@ -64,6 +64,19 @@ test('a cell order is over a stored embedding, or over the obs names with neithe
   validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: null, digest }));
   assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: null, dimension: 2, digest })), /cellOrder names an embedding and its dimension, or neither/);
   assert.throws(() => validateRecord('DatasetIdentity', dataset({ embedding: { key: 'X_umap', columns: [0, 1] }, dimension: null, digest })), /or neither/);
+});
+
+test('a highlight group\'s column is its page\'s name and its label, as the document\'s examples say for the packages', () => {
+  assert.equal(highlightColumn('QC', 'page_1', 'Doublets', 'highlight_1'), 'cellucid_highlight__QC__Doublets');
+  assert.equal(highlightColumn('Types', 'page_2', 'cell_type: T cell', 'g'), 'cellucid_highlight__Types__cell_type_T_cell');
+  assert.equal(highlightColumn('  Late  stage ', 'page_3', '--B/plasma--', 'g'), 'cellucid_highlight__Late_stage__B_plasma');
+  // A part with no ASCII letter or digit left is its record's id.
+  assert.equal(highlightColumn('—', 'page_3', '***', 'g9'), 'cellucid_highlight__page_3__g9');
+  // A name the same write took already is numbered, in the order the groups are written.
+  const taken = new Set();
+  assert.deepEqual(['a', 'a', 'a_2', 'a'].map(name => uniqueColumnName(name, taken)), ['a', 'a_2', 'a_2_2', 'a_3']);
+  const { examples } = JSON.parse(readFileSync(HISTORY_MODEL_PATH, 'utf8'))['x-highlightColumns'];
+  for (const [group, column] of examples) assert.equal(highlightColumn(...group), column);
 });
 
 test('two lists of numbers are the same at any width of one kind, as the document\'s examples say', () => {

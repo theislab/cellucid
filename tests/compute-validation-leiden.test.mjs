@@ -23,8 +23,6 @@ import { LEIDEN_KERNEL } from '../assets/js/app/compute/kernels/leiden.js';
 import { keysAt, refusalSentence } from '../assets/js/app/compute/methods/define-method.js';
 import { plainSentence } from '../assets/js/app/actions/targets/names.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
-import { upgradeParams } from '../assets/js/app/actions/catalog.js';
-import { methodAction } from '../assets/js/app/actions/definitions/compute.js';
 import { indexOf } from '../assets/js/app/compute/computed-value.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { replayPlanOf } from '../assets/js/app/history/replay.js';
@@ -280,11 +278,9 @@ test('leiden restricted: its recipe records the categories as stored, its name i
   assert.equal(METHOD.name.base(recipe), 'leiden_R');
   assert.equal(METHOD.name.base(params), 'leiden_R', 'at any resolution');
   assert.equal(METHOD.name.base({ ...params, restrict_to: null }), 'leiden_r0.6');
-  assert.equal(METHOD.describe(recipe, { name: 'leiden_R', clusters: 4, cells: 18_204 }), 'Sub-clustered c and b of cell_type at resolution 0.6: leiden_R, 4 clusters of 18,204 cells');
+  assert.equal(METHOD.describe(recipe, { name: 'leiden_R', clusters: 4, cells: 18_204 }), 'Split 2 categories');
   assert.equal(METHOD.code(recipe, { graph: { key: 'connectivities' } }),
     'sc.tl.leiden(adata, resolution=0.6, restrict_to=("cell_type", ["c", "b"]), n_iterations=2, flavor="igraph", directed=False, random_state=0, obsp="connectivities", key_added="leiden_R")');
-  // A step recorded before Restrict to and Resolutions existed refines nothing, at its one resolution.
-  assert.deepEqual(upgradeParams(methodAction(METHOD), 1, { resolution: 1 }), { resolution: 1, restrict_to: null, resolutions: null });
 });
 
 test('leiden restricted: a labeling that holds a category a cluster would be named is refused before anything is read', () => {
@@ -399,7 +395,7 @@ test('leiden restricted on a page: replayed where a category refined is not, ref
   const plan = replayPlanOf(source.history.snapshot());
   const other = readsFields(t, await openComputePage(t, { dataset: { groups: ['epsilon', ...GROUPS.slice(1)] } }));
   const { report } = await other.history.replay({ ...plan, name: 'Elsewhere' });
-  const refining = report.find(entry => entry.label.startsWith('Sub-clustered'));
+  const refining = report.find(entry => entry.label.startsWith('Split '));
   assert.equal(refining.outcome, 'unmatched');
   assert.deepEqual(refining.missing, { kind: 'category', name: GROUPS[0], field: 'cell_type' });
 

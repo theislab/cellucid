@@ -284,7 +284,7 @@ export async function conversationArchive(markdown, pictures, name) {
  * @param {object} result
  */
 function exportedCall(call, action, result) {
-  if (result.step) return `step "${result.step.label}"`;
+  if (result.step) return `step "${result.step.sentence}"`;
   const named = call === undefined || action === undefined ? null : namedCall(call, action);
   const row = toolRowText(named ?? { title: result.name }, result, { running: false });
   if (row.state === 'refused' || row.state === 'stopped') return `${row.state}: ${plainText(result.content[0]?.text ?? '')}`;
@@ -314,7 +314,7 @@ export function turnNoteOf(conversation, turn) {
   const own = conversation.messages.filter(message => message.turn === turn);
   const asked = own.find(message => message.role === 'user');
   if (asked === undefined) return null;
-  const steps = own.filter(message => message.role === 'tool').flatMap(message => message.results).filter(result => result.step).map(result => result.step.label);
+  const steps = own.filter(message => message.role === 'tool').flatMap(message => message.results).filter(result => result.step).map(result => result.step.sentence);
   const replies = own.filter(message => message.role === 'assistant');
   const said = replies.length === 0 ? '' : firstSentence(replyText(replies[replies.length - 1]));
   const parts = [`Asked: "${firstSentence(asked.text)}"`];

@@ -25,6 +25,7 @@ import { expandPagesWithDerived } from '../shared/page-derivation-utils.js';
 import { isPlainRecord, requireExactKeys } from '../../../utils/exact-record.js';
 import { isLeftOutResult } from '../shared/analysis-result-session.js';
 import { promiseWithResolvers } from '../../../utils/promise-resolvers.js';
+import { createShape } from '../../ui/components/shape.js';
 
 function requireNonEmptyString(value, label) {
   if (typeof value !== 'string' || value.length === 0) {
@@ -866,13 +867,14 @@ export class AnalysisWindowManager {
     summary.appendChild(titleEl);
     details.appendChild(summary);
 
-    // Header actions (icons via CSS pseudo-elements). They are handed to the
+    // Header actions (their marks are shapes, `ui/components/shape.js`). They are handed to the
     // dockable owner, which stands them beside the summary: a summary is the
     // disclosure button itself and must not contain other controls.
     const copyLabel = `Copy ${headerTitle} analysis window`;
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'accordion-copy-btn';
+    copyBtn.append(createShape('squares'));
     copyBtn.title = copyLabel;
     copyBtn.setAttribute('aria-label', copyLabel);
     copyBtn.addEventListener('click', () => {

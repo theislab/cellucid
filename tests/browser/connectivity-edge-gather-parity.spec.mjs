@@ -199,3 +199,150 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
   expect(result.lit).toBeGreaterThan(10_000);
   expect(pixelParityVerdict(result, 'GPU gather vs CPU gather')).toBeNull();
 });
+
+/**
+ * The gather writes each shown edge's instance record by copying bits: the
+ * positions of its two cells as the position texture holds them and the
+ * strength's float32 bits, never through arithmetic. Run with the edge
+ * layer's own gather program and position texture, its records are read back
+ * and compared with a CPU copy, word for word.
+ */
+test('the gathered instance records are the CPU\'s copy of the positions and strengths, bit for bit', async ({ page }) => {
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  const result = await page.evaluate(async () => {
+    const { EDGE_GATHER_FS_SOURCE, EDGE_GATHER_VARYINGS, EDGE_GATHER_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
+    const { createTransformFeedbackProgram } = await import('/assets/js/rendering/gl-utils.js');
+    const { allocateLinearTexture, planLinearTextureFor, setLinearLayoutUniform, writeLinearTextureRows } = await import('/assets/js/rendering/linear-texture.js');
+    const gl = document.createElement('canvas').getContext('webgl2');
+    // Positions with every mantissa bit in use, over many magnitudes and both signs.
+    const cellCount = 37;
+    const positions = Float32Array.from({ length: cellCount * 3 }, (_, index) => ((index % 2 ? -1 : 1) * (index + 1) / 3) * 10 ** ((index % 9) - 4));
+    const edges = [[0, 36], [5, 6], [36, 1], [17, 17], [20, 3]];
+    const strengths = Float32Array.of(1 / 3, 2 ** -126, 1, 0.1, 0.7);
+    const strengthBits = new Uint32Array(strengths.buffer);
+    const selection = new Uint32Array(edges.length * 3);
+    edges.forEach(([source, destination], edge) => selection.set([source, destination, strengthBits[edge]], edge * 3));
+
+    const program = createTransformFeedbackProgram(gl, EDGE_GATHER_VS_SOURCE, EDGE_GATHER_FS_SOURCE, EDGE_GATHER_VARYINGS);
+    const plan = planLinearTextureFor(gl, cellCount);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    allocateLinearTexture(gl, gl.RGB32F, plan);
+    writeLinearTextureRows(gl, plan, gl.RGB, gl.FLOAT, positions, 3);
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, selection, gl.STATIC_DRAW);
+    for (const location of [0, 1, 2]) {
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribIPointer(location, 1, gl.UNSIGNED_INT, 12, location * 4);
+    }
+    const records = gl.createBuffer();
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, records);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, edges.length * 28, gl.STATIC_READ);
+    const feedback = gl.createTransformFeedback();
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, records);
+    gl.useProgram(program);
+    gl.uniform1i(gl.getUniformLocation(program, 'u_positions'), 0);
+    setLinearLayoutUniform(gl, gl.getUniformLocation(program, 'u_positionsShape'), plan);
+    gl.enable(gl.RASTERIZER_DISCARD);
+    gl.beginTransformFeedback(gl.POINTS);
+    gl.drawArrays(gl.POINTS, 0, edges.length);
+    gl.endTransformFeedback();
+    gl.disable(gl.RASTERIZER_DISCARD);
+    gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+    const gathered = new Uint32Array(edges.length * 7);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, records);
+    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, gathered);
+
+    const positionBits = new Uint32Array(positions.buffer);
+    const copied = new Uint32Array(edges.length * 7);
+    edges.forEach(([source, destination], edge) => {
+      copied.set(positionBits.subarray(source * 3, source * 3 + 3), edge * 7);
+      copied.set(positionBits.subarray(destination * 3, destination * 3 + 3), edge * 7 + 3);
+      copied[edge * 7 + 6] = strengthBits[edge];
+    });
+    const error = gl.getError();
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return { error, gathered: Array.from(gathered), copied: Array.from(copied) };
+  });
+  expect(result.error).toBe(0);
+  expect(result.gathered).toEqual(result.copied);
+});
+
+/**
+ * The edge draw reads each edge from its instance record alone (attributes,
+ * no texture: on Metal the same vertex arithmetic on fetched positions can
+ * rasterize a line differently), and draws its strength as its opacity:
+ * the line's alpha times the edge's strength, unfogged.
+ */
+test('an edge is drawn from its instance record, its strength as its opacity', async ({ page }) => {
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  const result = await page.evaluate(async () => {
+    const { LINE_INSTANCED_FS_SOURCE, LINE_INSTANCED_VS_SOURCE } = await import('/assets/js/rendering/shaders/edge-grid-shaders.js');
+    const { createProgram } = await import('/assets/js/rendering/gl-utils.js');
+    const size = 33;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
+    const program = createProgram(gl, LINE_INSTANCED_VS_SOURCE, LINE_INSTANCED_FS_SOURCE);
+    const samplerTypes = new Set([
+      gl.SAMPLER_2D, gl.SAMPLER_3D, gl.SAMPLER_CUBE, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_2D_SHADOW,
+      gl.INT_SAMPLER_2D, gl.INT_SAMPLER_3D, gl.INT_SAMPLER_2D_ARRAY,
+      gl.UNSIGNED_INT_SAMPLER_2D, gl.UNSIGNED_INT_SAMPLER_3D, gl.UNSIGNED_INT_SAMPLER_2D_ARRAY,
+    ]);
+    const samplers = Array.from({ length: gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) }, (_, index) => gl.getActiveUniform(program, index))
+      .filter(uniform => samplerTypes.has(uniform.type)).map(uniform => uniform.name);
+    const attributes = Object.fromEntries(['a_quadPos', 'a_source', 'a_destination', 'a_strength'].map(name => [name, gl.getAttribLocation(program, name)]));
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(attributes.a_quadPos);
+    gl.vertexAttribPointer(attributes.a_quadPos, 2, gl.FLOAT, false, 0, 0);
+    const instance = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, instance);
+    for (const [name, components, offset] of [['a_source', 3, 0], ['a_destination', 3, 12], ['a_strength', 1, 24]]) {
+      gl.enableVertexAttribArray(attributes[name]);
+      gl.vertexAttribPointer(attributes[name], components, gl.FLOAT, false, 28, offset);
+      gl.vertexAttribDivisor(attributes[name], 1);
+    }
+    const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const alphaAtCenter = strength => {
+      // One horizontal edge across the middle of the view, 3 px wide.
+      gl.bufferData(gl.ARRAY_BUFFER, Float32Array.of(-0.6, 0, 0, 0.6, 0, 0, strength), gl.STATIC_DRAW);
+      gl.viewport(0, 0, size, size);
+      gl.disable(gl.BLEND);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(program);
+      const at = name => gl.getUniformLocation(program, name);
+      gl.uniformMatrix4fv(at('u_mvpMatrix'), false, identity);
+      gl.uniformMatrix4fv(at('u_modelViewMatrix'), false, identity);
+      gl.uniform2f(at('u_viewportSize'), size, size);
+      gl.uniform1f(at('u_lineWidth'), 3);
+      gl.uniform3f(at('u_lineColor'), 1, 1, 1);
+      gl.uniform1f(at('u_lineAlpha'), 1);
+      gl.uniform1f(at('u_fogNear'), 0);
+      gl.uniform1f(at('u_fogScale'), 0);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+      const pixel = new Uint8Array(4);
+      gl.readPixels((size - 1) / 2, (size - 1) / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return pixel[3];
+    };
+    const alphas = [1, 0.6, 0.25].map(alphaAtCenter);
+    const error = gl.getError();
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return { samplers, attributes, alphas, error };
+  });
+  expect(result.error).toBe(0);
+  expect(result.samplers).toEqual([]);
+  // The record's layout as the edge layer writes it (`CONNECTIVITY_INSTANCE_FLOATS`): the quad corner on its own.
+  expect(result.attributes).toEqual({ a_quadPos: 0, a_source: 1, a_destination: 2, a_strength: 3 });
+  expect(result.alphas).toEqual([255, 153, 64]);
+});

@@ -94,7 +94,7 @@ import { blockMajors, cutOf, passMatrixOf, streamReader, wireOf } from './helper
 import { matrixArrived } from './helpers/matrix-share.mjs';
 import './helpers/anndata-reader-in-process.mjs';
 import { until } from './helpers/until.mjs';
-import { onClock, settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onClock, onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 import { READ_AHEAD } from '../assets/js/numerics/engine/handoff.js';
 import { fillHeldBytes, fillPartsMost } from '../assets/js/data/anndata/reader/fill-held.js';
 
@@ -190,22 +190,29 @@ test('a fill the page no longer waits for stops, and what it held is counted no 
   await until(() => Object.keys(memoryReport().workingSet).every(part => !part.startsWith('compute read')), 'the stopped fill to let go of what it held');
 });
 
+/** What the fills under way count of the working set, by part. */
+const fillsCounted = () => Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute read'));
+
+/**
+ * What a fill counts while it waits for credit for its first piece (none is granted), with the scope's rows it holds.
+ *
+ * @param {{request: Function, cancel: Function}} fixture - `openFixture`'s
+ */
+async function heldBy({ request, cancel }, method, key, { type, length, row = 1, ...options }) {
+  const { port1 } = new MessageChannel();
+  const filling = request(method, key, { ...options, target: { type, length, row, port: port1 } });
+  await until(() => fillsCounted().some(([part]) => !part.startsWith('compute read scope rows')), `the fill of ${key} to count what it holds`);
+  // Its pieces wait for credit: what it counts is what it holds then.
+  await settle();
+  const bytes = fillsCounted().reduce((sum, [, each]) => sum + each, 0);
+  await cancel(filling.id);
+  await assert.rejects(filling.answered, /no longer waits/);
+  await until(() => fillsCounted().length === 0, 'the stopped fill to let go of what it held');
+  port1.close();
+  return bytes;
+}
+
 test('a fill of a small column counts what it holds: its rows and mask, the column read, the pieces under way; never whole slabs; a share no more than every cell', async t => {
-  const counted = () => Object.entries(memoryReport().workingSet).filter(([part]) => part.startsWith('compute read'));
-  /** What a fill counts while it waits for credit for its first piece (none is granted), with the scope's rows it holds. */
-  const heldBy = async ({ request, cancel }, method, key, { type, length, row = 1, ...options }) => {
-    const { port1 } = new MessageChannel();
-    const filling = request(method, key, { ...options, target: { type, length, row, port: port1 } });
-    await until(() => counted().some(([part]) => !part.startsWith('compute read scope rows')), `the fill of ${key} to count what it holds`);
-    // Its pieces wait for credit: what it counts is what it holds then.
-    await settle();
-    const bytes = counted().reduce((sum, [, each]) => sum + each, 0);
-    await cancel(filling.id);
-    await assert.rejects(filling.answered, /no longer waits/);
-    await until(() => counted().length === 0, 'the stopped fill to let go of what it held');
-    port1.close();
-    return bytes;
-  };
   const n = 180;
   // A priority-ordered file holds each scope row's file row, those ascending, and the scope row of each by file row;
   // its pieces name their scope rows. The elements as anndata wrote them (`fixtures/graph-csr/generate.py`): `score`
@@ -240,6 +247,20 @@ test('a fill of a small column counts what it holds: its rows and mask, the colu
       assert.ok(held <= everyCell[column], `${file}, a share of ${share} cells: ${column} holds ${held} bytes, every cell ${everyCell[column]}`);
       assert.ok(bound <= most({ rowBytes: bytes, as }), `${file}, a share of ${share} cells: ${column} is priced at ${bound} bytes, every cell at ${most({ rowBytes: bytes, as })}`);
     }
+  }
+});
+
+test('a share is priced at the rows the store holds its cells at: cells close by original position lie apart in a priority-ordered file, and the price holds what their fill reads there', async t => {
+  const n = 180;
+  for (const file of ['priority.zarr.zip', 'own-order.h5ad']) {
+    const fixture = await openFixture(t, file);
+    // The first cells by original position: a priority-ordered file stores them spread through its rows.
+    const cells = Uint32Array.from({ length: 40 }, (_, cell) => cell);
+    const { digest: scope } = await fixture.call('defineScope', cells);
+    const { keptReads: [kept] } = await fixture.call('storedReadBytes', [{ slot: 'obsm', key: 'X_pca' }], { cells });
+    const held = await heldBy(fixture, 'fillObsmRows', 'X_pca', { scope, type: 'f64', length: 6 * cells.length, row: 6 });
+    const priced = fillHeldBytes(fillPartsMost({ cells: cells.length, storedRows: n, columns: 6, rowBytes: 48, kept }));
+    assert.ok(held <= priced, `${file}: the fill of ${cells.length} cells holds ${held} bytes, priced at ${priced} (${JSON.stringify(kept)})`);
   }
 });
 
@@ -585,41 +606,66 @@ test('a pass over a file of this machine prices the next pass of its matrix from
 test('a traversal the page\'s memory answered most of prices no fetching pass: the last one that fetched does, until another has', async t => {
   const prefix = 'https://host.test/graph-csr/';
   serveFixtureHost(t, { prefix, root: new URL('./fixtures/graph-csr/', import.meta.url) });
-  const memory = createByteRangeCache({ budgetBytes: 64 << 20 });
-  const { port1, port2 } = new MessageChannel();
-  t.after(memory.connect(port1));
-  adoptRangeCachePort(port2);
-  t.after(() => adoptRangeCachePort(null));
-  const opened = await openDatasetStore({ source: { url: `${prefix}priority.zarr/`, name: 'priority.zarr', version: 'census:1' } }, { decodedChunkCacheBytes: 0 });
-  const reader = new AnnDataReader();
-  await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link });
-  t.after(() => reader.close());
-  reader.createActivity = what => new ReadActivity(what);
-  /** One traversal of every gene and cell, and what the next is priced from. */
-  const traversed = async () => {
-    const majors = await matrixPassMajors(reader, 'X', {});
-    const cut = cutOf(majors, 1 << 20);
-    const wire = wireOf(cut, 1, 'relay');
-    const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
-    const { fetchedBytes } = await streamMatrix(reader, 'X', { plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
-    // What it fetched has reached the page.
-    await settle();
-    return { fetchedBytes, readNs: (await matrixPassFacts(reader, 'X', {})).cost.readNs };
+  // Each request to the host takes one round trip on a virtual clock, and the reader waits for the page's memory no
+  // longer than that round trip (`range-cache.js`), on the same clock. The page answers over its channel at once,
+  // whatever the machine's load: the clock moves only once every message under way has been delivered (`settle`).
+  const clock = virtualTime();
+  const ROUND_TRIP_MS = 10;
+  let roundTripMs = ROUND_TRIP_MS;
+  const host = globalThis.fetch;
+  const slowHost = async (...request) => {
+    await clock.sleep(roundTripMs);
+    return host(...request);
   };
-  memory.clear();
-  const first = await traversed();
-  assert.ok(first.fetchedBytes > 0 && first.readNs?.fetching > 0, `the first fetches: ${JSON.stringify(first)}`);
-  // The page holds the matrix's values, not their genes.
-  memory.clear();
-  await child(opened.root, 'X/data').read();
-  await settle();
-  const mostHeld = await traversed();
-  assert.ok(mostHeld.fetchedBytes > 0 && mostHeld.fetchedBytes < first.fetchedBytes / 2, `the page holds most of it: ${mostHeld.fetchedBytes} of ${first.fetchedBytes} bytes fetched`);
-  assert.deepEqual(mostHeld.readNs, first.readNs, 'it measured no traversal that fetched, nor one that fetched nothing');
-  memory.clear();
-  const again = await traversed();
-  assert.ok(again.fetchedBytes > first.fetchedBytes / 2, 'fetched again');
-  assert.notEqual(again.readNs.fetching, first.readNs.fetching, 'measured again');
+  globalThis.fetch = slowHost;
+  t.after(() => {
+    if (globalThis.fetch === slowHost) globalThis.fetch = host;
+  });
+  await onTimers(clock, () => onClock(clock.now, async () => {
+    const memory = createByteRangeCache({ budgetBytes: 64 << 20 });
+    const { port1, port2 } = new MessageChannel();
+    const disconnect = memory.connect(port1);
+    adoptRangeCachePort(port2);
+    const opened = await openDatasetStore({ source: { url: `${prefix}priority.zarr/`, name: 'priority.zarr', version: 'census:1' } }, { decodedChunkCacheBytes: 0 });
+    const reader = new AnnDataReader();
+    await reader.open(opened.root, { format: opened.readerFormat, name: opened.name, link: opened.link });
+    try {
+      reader.createActivity = what => new ReadActivity(what);
+      // On the clock, give or take this realm's tick (`link.js` `clockTickMs`), not the real round trip of a host in this process.
+      assert.ok(Math.abs(opened.link.latencyMs - ROUND_TRIP_MS) < 1, `the link is measured on the clock: ${opened.link.latencyMs} ms`);
+      /** One traversal of every gene and cell, and what the next is priced from. */
+      const traversed = async () => {
+        const majors = await matrixPassMajors(reader, 'X', {});
+        const cut = cutOf(majors, 1 << 20);
+        const wire = wireOf(cut, 1, 'relay');
+        const read = streamReader(wire, (id, upTo) => streamFree(id, upTo));
+        const { fetchedBytes } = await streamMatrix(reader, 'X', { plan: cut, traversals: 1, storeKey: majors.storeKey, target: wire, post: piece => read.post({ event: 'partial', ...piece }) });
+        // What it fetched has reached the page.
+        await settle();
+        return { fetchedBytes, readNs: (await matrixPassFacts(reader, 'X', {})).cost.readNs };
+      };
+      memory.clear();
+      const first = await traversed();
+      assert.ok(first.fetchedBytes > 0 && first.readNs?.fetching > 0, `the first fetches: ${JSON.stringify(first)}`);
+      // The page holds the matrix's values, not their genes. The host is slower now: a traversal measured now would
+      // price the next differently.
+      memory.clear();
+      await child(opened.root, 'X/data').read();
+      await settle();
+      roundTripMs = 2 * ROUND_TRIP_MS;
+      const mostHeld = await traversed();
+      assert.ok(mostHeld.fetchedBytes > 0 && mostHeld.fetchedBytes < first.fetchedBytes / 2, `the page holds most of it: ${mostHeld.fetchedBytes} of ${first.fetchedBytes} bytes fetched`);
+      assert.deepEqual(mostHeld.readNs, first.readNs, 'it measured no traversal that fetched, nor one that fetched nothing');
+      memory.clear();
+      const again = await traversed();
+      assert.ok(again.fetchedBytes > first.fetchedBytes / 2, 'fetched again');
+      assert.ok(again.readNs.fetching > first.readNs.fetching, `measured again, at the slower host's pace: ${again.readNs.fetching} ns a byte, ${first.readNs.fetching} before`);
+    } finally {
+      reader.close();
+      adoptRangeCachePort(null);
+      disconnect();
+    }
+  }));
 });
 
 test('a row-major file\'s gene index, once its first pass has counted each gene\'s entries, tells a pass the genes that hold one and a selection\'s entries before any traversal: what a traversal then counts', async t => {

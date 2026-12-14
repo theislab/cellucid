@@ -294,7 +294,7 @@ test.describe('agent chat features', () => {
     await expect(turn).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator(`#history-graph .hg-row[data-key="s:${step.id}"]`)).toBeVisible();
     // The turn's steps button shows its last step the same way.
-    await expect(log.locator(`.agent-turn-foot[data-turn="${step.turn}"] .agent-turn-steps`)).toHaveText('1 step ↗');
+    await expect(log.locator(`.agent-turn-foot[data-turn="${step.turn}"] .agent-turn-steps`)).toHaveText('1 step');
     await page.locator('#history-graph .hg-row[data-kind="step"]').first().click();
     await expect(turn).toHaveAttribute('aria-selected', 'false');
     // The steps chip opens the turn's rows and selects the turn.

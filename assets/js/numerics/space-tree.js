@@ -402,8 +402,8 @@ export function barnesHutSums(nodes, links, rootNode, points, masses, dim, theta
   const to = endPosition | 0;
   const three = dim === 3;
   const stride = nodeStride(dim);
-  // A node's places written as numbers: the loop runs a fifth faster than with the names, which it reads through the
-  // module's scope (measured: developer doc 40, the numeric library). Values: 0 mass, 1 side squared, 2… centre; links: 0 skip, 1 down,
+  // A node's places written as numbers: the names, which the loop reads through the module's scope, slow it
+  // (measured: developer doc 40, the numeric library). Values: 0 mass, 1 side squared, 2… centre; links: 0 skip, 1 down,
   // 2 start, 3 end; −1 no node.
   const theta2 = theta * theta;
   let work = 0;
@@ -530,7 +530,10 @@ export function boxTopNodes(links, boxes, slots, dim) {
   for (let id = slots - 1; id >= 0; id--) if (links[id * LINKS + END] > 0) boxChildren(boxes, links, id, dim);
 }
 
-/** The points of the order on each side of a point that a search offers first, as many times `k` (measured: developer doc 40, layout quality). */
+/**
+ * The points of the order on each side of a point that a search offers first, as many times `k`: near it by the
+ * codes, so the `k`-th distance starts close to its last (developer doc 40, layout quality, has why).
+ */
 const NEAREST_WINDOW = 1;
 
 /**

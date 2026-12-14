@@ -46,7 +46,7 @@ test.describe('agent chat', () => {
     await expect(log.locator('.agent-tool[data-tool="fields_list"]')).toHaveAttribute('data-state', 'read');
     await expect(log.locator('.agent-tool[data-tool="fields_list"] .agent-tool-label')).toHaveText('Listed the fields');
     await expect(log.locator('.agent-tool[data-tool="color_by"]')).toHaveAttribute('data-state', 'step');
-    await expect(log.locator('.agent-tool[data-tool="color_by"] .agent-tool-label')).toHaveText('Colored by score');
+    await expect(log.locator('.agent-tool[data-tool="color_by"] .agent-tool-label')).toHaveText('Color: score');
     await expect(log.locator('.agent-msg-agent').last().locator('strong')).toHaveText('score');
 
     // The step is the agent's, in the turn of the person's message.
@@ -68,14 +68,14 @@ test.describe('agent chat', () => {
     // The tool row opens to what was asked and answered.
     await log.locator('.agent-tool[data-tool="color_by"] .agent-tool-head').click();
     await expect(log.locator('.agent-tool[data-tool="color_by"] .agent-tool-args')).toContainText('"key": "score"');
-    await expect(log.locator('.agent-tool[data-tool="color_by"] .agent-tool-result')).toContainText('Colored by score');
+    await expect(log.locator('.agent-tool[data-tool="color_by"] .agent-tool-result')).toContainText('Color: score');
 
     // Undo turn: every domain as before the turn.
     const foot = log.locator(`.agent-turn-foot[data-turn="${turn}"]`);
-    await expect(foot.locator('.agent-turn-steps')).toHaveText('1 step ↗');
+    await expect(foot.locator('.agent-turn-steps')).toHaveText('1 step');
     await foot.locator('.agent-turn-undo').click();
     await expect(foot.locator('.agent-turn-undo')).toHaveText('Undone');
-    await expect(foot.locator('.agent-turn-steps')).toHaveText('1 step undone ↗');
+    await expect(foot.locator('.agent-turn-steps')).toHaveText('1 step undone');
     expect(await fingerprint(page)).toEqual(before);
     expect(errors).toEqual([]);
   });
@@ -249,7 +249,7 @@ test.describe('agent chat', () => {
       }, SCORE);
       const line = page.locator('#agent-presence .agent-activity[data-agent="ChatGPT"]');
       await expect(line).toHaveAttribute('data-state', 'done');
-      await expect(line.locator('.agent-activity-text')).toHaveText('ChatGPT · 1 step · Colored by score');
+      await expect(line.locator('.agent-activity-text')).toHaveText('ChatGPT · 1 step · Color: score');
       await expect(line.locator('.agent-activity-stop')).toBeHidden();
       await line.locator('.agent-activity-undo').click();
       await expect(line).toHaveAttribute('data-state', 'undone');

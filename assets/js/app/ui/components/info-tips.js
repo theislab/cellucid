@@ -309,8 +309,8 @@ const TIPS = {
     title: 'History',
     body: [
       'Every change to the dataset shown is a step: coloring, filters, labels, highlights, views, analyses, the camera and the layout. Steps of an agent (Claude, ChatGPT) or a notebook (Python, R) carry its name; an agent’s turn is one row you can undo at once.',
-      'Click a row to select it, double-click to show that step, and › to open its details (who, when, the code, what changed, notes, and its actions). Acting after going back starts a branch: the steps you left stay, as a ⑂ row where they part. Runs of camera and panel steps fold into one row (Camera ×6); undo still goes step by step.',
-      'Shift+click selects several steps of one line: Group (▣) names them as one node and keeps every step; Merge into one step (⧉) replaces them with their net change. Recording can be paused from the status line: changes still apply, and resuming keeps them as one step.',
+      'Click a row to select it, double-click to show that step, and › to open its details (who, when, the code, what changed, notes, and its actions). Acting after going back starts a branch: the steps you left stay, as a branch’s row where they part. Runs of camera and panel steps fold into one row (Camera ×6); undo still goes step by step.',
+      'Shift+click selects several steps of one line: Group names them as one node and keeps every step; Merge into one step replaces them with their net change. Recording can be paused from the status line: changes still apply, and resuming keeps them as one step.',
       'Keys in the history:',
       // From the one shortcut table (`ui/onboarding/shortcut-table.js`), with undo and redo.
       { list: [...shortcutGroup('history').rows, ...shortcutGroup('general').rows.filter(row => /^(Undo|Redo)/.test(row.label))]
@@ -423,7 +423,7 @@ const TIPS = {
   'history-replay': {
     title: 'Replay report',
     body: [
-      'Each step of the replayed history and what became of it here: applied (✓), changing nothing here (=), not applied with why (✗), skipped (a change made outside the steps) or stopped. A step not applied is kept, flagged; its button shows it in the graph.',
+      'Each step of the replayed history and what became of it here, marked before it: applied (a check), changing nothing here (=), not applied with why (a cross), skipped (a dash: a change made outside the steps) or stopped (a square). A step not applied is kept, flagged; its button shows it in the graph.',
       'A step that names a field, a category or a gene this dataset lacks offers Use instead: choose the name it has here, then Replay again with these names replays the same steps in a new tracker, which keeps the names chosen. Keep as is closes the report.',
     ],
     links: [

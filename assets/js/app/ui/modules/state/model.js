@@ -89,43 +89,58 @@ export function flagOf(step) {
 const RUN_CHANGES_SHOWN = 2;
 
 /**
- * A folded run says what its steps did, as their own rows do ("Hid T cells of
- * cell_type · Showed T cells of cell_type"; "Moved the camera of View 1 ×6"),
- * the same change once with how many times, and past the first few, how
- * many more steps; a filtered run counts its steps.
+ * What a folded run's steps did, as their own rows say it ("Hid T cells ·
+ * Showed B cells"; "Moved the camera ×6"): the same change once with how
+ * many times, and past the first few, how many more steps. Its details and
+ * its accessible name say it whole.
  */
-export function runLabel(row) {
-  if (row.filtered) return `${formatCountOf(row.count, 'step')} hidden`;
+export function runChanges(row) {
   const shown = row.changes.slice(0, RUN_CHANGES_SHOWN);
   const more = row.changes.slice(RUN_CHANGES_SHOWN).reduce((sum, { count }) => sum + count, 0);
   const parts = shown.map(({ label, count }) => (count === 1 ? label : `${label} ×${count}`));
   if (more > 0) parts.push(`${formatCountOf(more, 'more step')}`);
-  return `${parts.join(' · ')}${row.off ? ' · not recorded now' : ''}`;
+  return parts.join(' · ');
 }
 
-/** The glyph a row draws at its lane (decorative; its name carries the meaning). */
-export function rowGlyph(row) {
+/**
+ * A folded run's row label, one line of the history's narrowest row like
+ * every step's: one change by its label ("Moved the camera ×6"), several
+ * counted ("3 steps folded", `runChanges` in its details); a filtered run
+ * counts its steps.
+ */
+export function runLabel(row) {
+  if (row.filtered) return `${formatCountOf(row.count, 'step')} hidden`;
+  if (row.changes.length === 1) return runChanges(row);
+  return `${formatCountOf(row.count, 'step')} folded`;
+}
+
+/** The mark a row draws at its lane (decorative; its name carries the meaning): a name of `shared.js` `ROW_MARKS`. */
+export function rowMark(row) {
   switch (row.kind) {
-    case 'fork': return '⑂';
-    case 'turn': return '◆';
-    case 'group': return '▣';
-    case 'run': return '⋯';
-    case 'paused': return '⏸';
+    case 'fork': return 'fork';
+    case 'turn': return 'turn';
+    case 'group': return 'group';
+    case 'run': return 'run';
+    case 'paused': return 'paused';
     default:
-      // The changes kept from a pause (one step) are not the paused marker (⏸).
-      if (row.step.kind === 'squashed') return row.step.squashed?.cause === 'paused' ? '◐' : '⧉';
-      return row.position === 'head' ? '◉' : row.position === 'undone' ? '○' : '●';
+      // The changes kept from a pause (one step) are not the paused marker.
+      if (row.step.kind === 'squashed') return row.step.squashed?.cause === 'paused' ? 'kept' : 'squashed';
+      return row.position === 'head' ? 'head' : row.position === 'undone' ? 'undone' : 'step';
   }
 }
 
 /**
- * The words of a graph row: its label, what follows it, and its accessible
- * name ("Step 12 of Main, Hid alpha of cell_type, by Claude (Sonnet 4.6), 3
- * minutes ago, has a note, branch “Without alpha” starts here").
+ * The words of a graph row: its label, what follows it (a step's views, a
+ * count), its accessible name ("Step 12 of Main, Hid alpha of cell_type in
+ * View 2, by Claude (Sonnet 4.6), 3 minutes ago, has a note, branch
+ * “Without alpha” starts here": a step by its sentence) and its hover hint.
+ * A row's line is its label's: when it was is said in its name, its hint
+ * and its details, never beside the label; what a step was for is said by
+ * the group its chain makes, its sentence and its details.
  *
  * @param {import('./graph-layout.js').GraphRow} row
  * @param {{view: import('./history-source.js').TrackerView, now: number}} context
- * @returns {{label: string, meta: string, badge: string|null, time: string, name: string, hint: string}}
+ * @returns {{label: string, meta: string, badge: string|null, name: string, hint: string}}
  */
 export function describeRow(row, { view, now }) {
   const branchName = id => view.branch(id)?.name ?? id;
@@ -145,12 +160,18 @@ export function describeRow(row, { view, now }) {
       for (const branch of starts) facts.push(`branch “${branch.name}” starts here`);
       const where = row.position === 'head' ? 'shown' : row.position === 'undone' ? 'undone' : null;
       const number = step.parent === null ? 'The opening' : `Step ${idNumber(step.id)} of ${branchName(step.branch)}`;
-      const name = [number, step.label, author.phrase, ago.long, where, ...facts].filter(Boolean).join(', ');
+      // Its name says it in full (its sentence: the views it changed, what it was for); its row, by its label.
+      const name = [number, step.sentence ?? step.label, author.phrase, ago.long, where, ...facts].filter(Boolean).join(', ');
       // Inside a turn, the turn's row names who acted: its steps need not repeat it.
       const inTurn = row.parent?.startsWith('t:') === true;
+      // The views it changed of several, after its label as a count is: one by its name, more counted (the hint names them).
+      const views = step.views ?? [];
       return {
-        label: step.label, meta: '', badge: inTurn ? null : author.badge, time: ago.short, name,
-        hint: `${formatStepTime(step.at, now)}${author.phrase === null ? '' : ` · ${author.phrase}`}`,
+        label: step.label,
+        meta: views.length === 0 ? '' : views.length === 1 ? views[0] : formatCountOf(views.length, 'view'),
+        badge: inTurn ? null : author.badge,
+        name,
+        hint: [formatStepTime(step.at, now), views.length === 0 ? null : `in ${views.join(', ')}`, author.phrase].filter(Boolean).join(' · '),
       };
     }
     case 'fork': {
@@ -162,7 +183,7 @@ export function describeRow(row, { view, now }) {
       const name = [`${upperFirst(what)}, ${count}, last change ${ago.long}`, ...flags,
         row.forksInside > 0 ? `${formatCountOf(row.forksInside, 'branch', 'branches')} start from it` : null,
         row.expanded ? null : 'collapsed'].filter(Boolean).join(', ');
-      return { label: branch.name, meta: `${count} · ${ago.short}`, badge: null, time: '', name, hint: `From step ${idNumber(row.base)}` };
+      return { label: branch.name, meta: count, badge: null, name, hint: `From step ${idNumber(row.base)} · last change ${formatStepTime(row.last, now)}` };
     }
     case 'turn': {
       const author = authorOf(row.by, null);
@@ -172,20 +193,19 @@ export function describeRow(row, { view, now }) {
       const at = row.headAt === null ? null : `at step ${idNumber(view.headId)}`;
       const name = [`${author.name}'s turn${row.turn?.label ? ` “${row.turn.label}”` : ''}`, count, at, summary === null ? null : 'has a summary',
         row.position === 'undone' ? 'undone' : null].filter(Boolean).join(', ');
-      return { label, meta: [count, at].filter(Boolean).join(' · '), badge: null, time: '', name, hint: summary ?? row.turn?.label ?? '' };
+      return { label, meta: [count, at].filter(Boolean).join(' · '), badge: null, name, hint: summary ?? row.turn?.label ?? '' };
     }
     case 'group': {
       const count = formatCountOf(row.count, 'step');
       const span = row.first === null ? '' : `${formatStepTime(row.first, now)}–${formatStepTime(row.last, now)}`;
-      // The head inside the group, by its place among the group's steps ("▣ QC · at 4 of 7").
+      // The head inside the group, by its place among the group's steps ("QC · at 4 of 7").
       const at = row.headAt === null ? null : `at ${formatCount(row.headAt.index)} of ${formatCount(row.headAt.count)}`;
       const starts = `${formatCountOf(row.forksInside, 'branch', 'branches')} ${row.forksInside === 1 ? 'starts' : 'start'} inside`;
       const name = [`Group “${row.group.name}”`, count, at, row.forksInside > 0 ? starts : null, row.expanded ? null : 'collapsed'].filter(Boolean).join(', ');
       return {
         label: row.group.name,
-        meta: [at ?? count, row.forksInside > 0 ? `⑂ ${formatCount(row.forksInside)}` : null].filter(Boolean).join(' · '),
+        meta: [at ?? count, row.forksInside > 0 ? formatCountOf(row.forksInside, 'branch', 'branches') : null].filter(Boolean).join(' · '),
         badge: null,
-        time: formatAgo(row.last, now).short,
         name,
         hint: [span, row.forksInside > 0 ? starts : null].filter(Boolean).join(' · '),
       };
@@ -193,12 +213,16 @@ export function describeRow(row, { view, now }) {
     case 'run': {
       const label = runLabel(row);
       const at = row.headAt === null ? null : `at step ${idNumber(view.headId)}`;
-      const name = [row.filtered ? label : `${label}, ${formatCountOf(row.count, 'step')} folded`, at, row.expanded ? null : 'collapsed'].filter(Boolean).join(', ');
-      return { label, meta: at ?? '', badge: null, time: formatAgo(row.last, now).short, name, hint: 'Folded for reading; undo still goes step by step.' };
+      // A run of a part whose recording is off says so after its label, as a count is.
+      const off = row.off && !row.filtered ? 'not recorded now' : null;
+      const said = row.filtered ? label : `${runChanges(row)}, ${formatCountOf(row.count, 'step')} folded`;
+      const name = [said, off, at, row.expanded ? null : 'collapsed'].filter(Boolean).join(', ');
+      const span = row.first === null ? null : `${formatStepTime(row.first, now)}–${formatStepTime(row.last, now)}`;
+      return { label, meta: [at, off].filter(Boolean).join(' · '), badge: null, name, hint: [span, 'Folded for reading; undo still goes step by step.'].filter(Boolean).join(' · ') };
     }
     case 'paused': {
       const since = row.since === null ? '' : ` since ${formatStepTime(row.since, now)}`;
-      return { label: 'Paused', meta: '', badge: null, time: '', name: `Recording paused${since}: changes apply but are not steps`, hint: '' };
+      return { label: 'Paused', meta: '', badge: null, name: `Recording paused${since}: changes apply but are not steps`, hint: '' };
     }
     default:
       throw new RangeError(`There is no graph row kind "${row.kind}"`);
@@ -207,7 +231,7 @@ export function describeRow(row, { view, now }) {
 
 /**
  * The status line's words after the recording switch and the branch picker:
- * "14 steps · ⚠ 2 stale", "14 steps · 5 undone", "8 of 214 steps" while a
+ * "14 steps" and "2 stale" (its own button, after a warning mark), "14 steps · 5 undone", "8 of 214 steps" while a
  * search folds the rest, "since 10:42" while paused. Steps are counted
  * without the opening, as everywhere in the panel.
  *
@@ -221,7 +245,7 @@ export function statusWords({ steps, undone, matches, stale, recording, pausedAt
   else if (steps === 0) text = 'No steps yet';
   else if (undone === 0) text = formatCountOf(steps, 'step');
   else text = `${formatCountOf(steps, 'step')} · ${formatCount(undone)} undone`;
-  return { text, stale: stale > 0 ? `⚠ ${formatCount(stale)} stale` : null };
+  return { text, stale: stale > 0 ? `${formatCount(stale)} stale` : null };
 }
 
 /** Whether a step only moved a camera (a tour flies to it). */

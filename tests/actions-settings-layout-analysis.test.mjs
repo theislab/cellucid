@@ -142,21 +142,18 @@ test('how an analysis is shown is one action: each analysis\'s view keys, named 
   assert.equal(schemaProblem(view.params, { analysis: 'markers', view: { heatmap: { colorscale: 'Viridis', clusterRows: false } } }), null);
   assert.match(schemaProblem(view.params, { analysis: 'markers', view: { heatmap: { colorscale: 'Rainbow' } } }), /must be one of/);
   assert.match(schemaProblem(view.params, { analysis: 'quick', view: {} }), /must be one of/);
-  assert.equal(view.describe({ analysis: 'markers', view: { show: 'list' } }, null), 'Showed Marker genes as a list');
-  assert.equal(view.describe({ analysis: 'dotplot', in: 2, view: { more: true } }, null), 'Opened More options of Dot plot in window 2');
-  assert.equal(view.describe({ analysis: 'signature', view: { set: 'T cells' } }, null), 'Showed the gene set T cells in Gene signature');
-  assert.equal(view.describe({ analysis: 'markers', view: { more: true, show: 'list' } }, null), 'Changed how Marker genes is shown');
-  assert.equal(view.describe({ analysis: 'dotplot', view: { groups: ['values', 'layout'] } }, null), 'Showed Values, Layout options of Dot plot');
-  assert.equal(view.describe({ analysis: 'dotplot', in: 1, view: { groups: [] } }, null), 'Closed the option groups of Dot plot in window 1');
+  // A label says what it shows now; the analysis, its window and the groups are in the step's parameters.
+  assert.equal(view.describe({ analysis: 'markers', view: { show: 'list' } }, null), 'Showed the list');
+  assert.equal(view.describe({ analysis: 'dotplot', in: 2, view: { more: true } }, null), 'More options');
+  assert.equal(view.describe({ analysis: 'signature', view: { set: 'T cells' } }, null), 'Showed T cells');
+  assert.equal(view.describe({ analysis: 'markers', view: { more: true, show: 'list' } }, null), 'Changed the view');
+  assert.equal(view.describe({ analysis: 'dotplot', view: { groups: ['values', 'layout'] } }, null), 'Opened 2 groups');
+  assert.equal(view.describe({ analysis: 'dotplot', in: 1, view: { groups: [] } }, null), 'Closed option groups');
   assert.equal(view.code({ analysis: 'markers', in: 'panel', view: { group: 'B cells' } }), 'analysis_view("markers", {"group":"B cells"})');
   // The plot an expanded view draws: its options by name (composition's Plot, a heatmap's Show values).
   assert.equal(schemaProblem(view.params, { analysis: 'composition', view: { plot: [{ option: 'view', value: 'bar' }] } }), null);
   assert.match(schemaProblem(view.params, { analysis: 'composition', view: { plot: [] } }), /at least 1/);
-  assert.equal(view.describe({ analysis: 'markers', view: { plot: [{ option: 'showValues', value: true }] } }, null),
-    'Set showValues to true in the plot of Marker genes');
-  // Made, it is named as the options column labels it, not by option keys.
-  assert.equal(view.describe({ analysis: 'markers', view: { plot: [{ option: 'transform', value: 'zscore' }] } }, { changed: 'plot', plot: ['Transform set to z-score'] }),
-    'Marker genes: Transform set to z-score');
+  assert.equal(view.describe({ analysis: 'markers', view: { plot: [{ option: 'showValues', value: true }] } }, null), 'Set plot options');
   assert.notEqual(view.coalesce({ analysis: 'composition', in: 'panel', view: { plot: [{ option: 'view', value: 'bar' }] } }),
     view.coalesce({ analysis: 'composition', in: 'panel', view: { plot: [{ option: 'legendPosition', value: 'right' }] } }));
   // A burst of the same change is one step; another key is another step (its parameters still say all it changed).
@@ -166,56 +163,73 @@ test('how an analysis is shown is one action: each analysis\'s view keys, named 
   assert.notEqual(key({ analysis: 'markers', in: 'panel', view: { heatmap: { colorscale: 'Blues' } } }),
     key({ analysis: 'markers', in: 'panel', view: { heatmap: { transform: 'none' } } }));
   assert.notEqual(key({ analysis: 'markers', in: 'panel', view: { more: true } }), key({ analysis: 'markers', in: 1, view: { more: true } }));
-  // An analysis sent another's genes opens with them in one step.
+  // An options step's label: the option it set and its value, each by its step name (`stepLabel`), one line of the
+  // history's narrowest row; several counted; opened, the analysis by its step name.
   const set = catalog.get('analysis.signature.set');
-  assert.equal(set.describe({ options: { geneSets: [] }, show: true }, null), 'Opened Gene signature: Gene sets set to none');
-  // A step names an option as its form does, with its value (not "Set geneSets of Dot plot").
   const dotplot = catalog.get('analysis.dotplot.set');
-  assert.equal(dotplot.describe({ options: { scale: 'var' } }, null), 'Dot plot: Color set to Mean, scaled 0–1 per gene');
-  assert.equal(dotplot.describe({ options: { geneSets: [{ name: 'Set 1', genes: ['KLRD1', 'PRF1'] }] } }, null),
-    'Dot plot: Genes set to Set 1 (2 genes)');
-  assert.equal(dotplot.describe({ options: { groupBy: 'cell_type' } }, null), 'Dot plot: Group by set to cell_type');
-  assert.equal(dotplot.describe({ options: { cells: 'visible' } }, null), 'Dot plot: Cells set to Visible cells');
-  assert.equal(dotplot.describe({ options: { cells: 'page:Early EP' } }, null), 'Dot plot: Cells set to page Early EP');
-  assert.equal(dotplot.describe({ options: { swapAxes: true } }, null), 'Dot plot: Genes down, groups across set to On');
-  // Several options: each by what was chosen (not "Marker genes: Group by, Compare against, … set").
-  assert.equal(dotplot.describe({ in: 2, options: { scale: 'var', plot: 'matrix' } }, null), 'Dot plot: Color Mean, scaled 0–1 per gene; plot Matrix plot in window 2');
   const markers = catalog.get('analysis.markers.set');
-  assert.equal(markers.describe({ options: { groupBy: 'cell_type', compareAgainst: 'rest', testGroups: { mode: 'subset', ids: ['Alpha', 'Beta'] }, direction: 'up', topN: 5 } }, null),
+  assert.equal(set.describe({ options: { geneSets: [] }, show: true }, null), 'Opened Signature');
+  assert.equal(catalog.get('analysis.differential.set').describe({ options: { minPct: 10 } }, null), 'Min %: 10');
+  assert.equal(markers.describe({ options: { pConvention: 'exact' } }, null), 'P-values: Exact (R)');
+  assert.equal(markers.describe({ options: { topN: 5 } }, null), 'Top genes: 5');
+  assert.equal(markers.describe({ options: { onlyGenesList: 'CD3E, CD3D\nCD2' } }, null), 'Gene list: CD3E +2', 'a text of several items: its first and how many more');
+  assert.equal(markers.describe({ options: { testGroups: { mode: 'subset', ids: ['Alpha', 'Beta'] } } }, null), 'Tested: 2 categories');
+  assert.equal(dotplot.describe({ options: { scale: 'var' } }, null), 'Color: Scaled 0–1');
+  assert.equal(dotplot.describe({ options: { cells: 'page:Early EP' } }, null), 'Cells: page Early EP');
+  assert.equal(dotplot.describe({ options: { swapAxes: true } }, null), 'Swap axes: on');
+  assert.equal(dotplot.describe({ options: { geneSets: [{ name: 'Set 1', genes: ['KLRD1', 'PRF1'] }] } }, null), 'Genes: Set 1');
+  assert.equal(dotplot.describe({ in: 2, options: { scale: 'var', plot: 'matrix' } }, null), 'Set 2 options');
+  assert.equal(dotplot.describe({ options: {} }, null), 'Options unchanged');
+  // Run, its label names the option it changed (its outcome), not every one given.
+  assert.equal(markers.describe({ options: { groupBy: 'clusters', topN: 5 } }, { changed: 'topN' }), 'Top genes: 5');
+  // Its sentence names every option as its form does, with its value (the methods text's words).
+  assert.equal(set.sentence({ options: { geneSets: [] }, show: true }, null), 'Opened Gene signature: Gene sets set to none');
+  assert.equal(dotplot.sentence({ options: { scale: 'var' } }, null), 'Dot plot: Color set to Mean, scaled 0–1 per gene');
+  assert.equal(dotplot.sentence({ options: { geneSets: [{ name: 'Set 1', genes: ['KLRD1', 'PRF1'] }] } }, null),
+    'Dot plot: Genes set to Set 1 (2 genes)');
+  assert.equal(dotplot.sentence({ options: { groupBy: 'cell_type' } }, null), 'Dot plot: Group by set to cell_type');
+  assert.equal(dotplot.sentence({ options: { cells: 'visible' } }, null), 'Dot plot: Cells set to Visible cells');
+  assert.equal(dotplot.sentence({ options: { cells: 'page:Early EP' } }, null), 'Dot plot: Cells set to page Early EP');
+  assert.equal(dotplot.sentence({ options: { swapAxes: true } }, null), 'Dot plot: Genes down, groups across set to On');
+  // Several options: each by what was chosen (not "Marker genes: Group by, Compare against, … set").
+  assert.equal(dotplot.sentence({ in: 2, options: { scale: 'var', plot: 'matrix' } }, null), 'Dot plot: Color Mean, scaled 0–1 per gene; plot Matrix plot in window 2');
+  assert.equal(markers.sentence({ options: { groupBy: 'cell_type', compareAgainst: 'rest', testGroups: { mode: 'subset', ids: ['Alpha', 'Beta'] }, direction: 'up', topN: 5 } }, null),
     'Marker genes: Group by cell_type; compare against Rest; groups to test Alpha and Beta; direction Up; top genes per group 5');
-  assert.equal(catalog.get('analysis.composition.set').describe({ options: { barsBy: 'sample', values: 'count' }, show: true }, null),
+  assert.equal(catalog.get('analysis.composition.set').sentence({ options: { barsBy: 'sample', values: 'count' }, show: true }, null),
     'Opened Composition: Bars per Sample; show Cell counts');
-  assert.equal(catalog.get('analysis.correlation.set').describe({ options: { variableX: { type: 'gene_expression', key: 'Ins1' }, variableY: null, method: 'spearman' } }, null),
+  assert.equal(catalog.get('analysis.correlation.set').sentence({ options: { variableX: { type: 'gene_expression', key: 'Ins1' }, variableY: null, method: 'spearman' } }, null),
     'Correlation: X axis Ins1; Y axis none; method Spearman');
   // The markers of every group sent on: the sets counted, not listed.
   const sets = ['Alpha', 'Beta', 'Delta', 'Epsilon'].map(name => ({ name: `${name} markers`, genes: ['A', 'B'] }));
-  assert.equal(set.describe({ options: { geneSets: sets }, show: true }, null), 'Opened Gene signature: Gene sets set to 4 gene sets (8 genes)');
+  assert.equal(set.sentence({ options: { geneSets: sets }, show: true }, null), 'Opened Gene signature: Gene sets set to 4 gene sets (8 genes)');
   // Run, a step names the options it changed (its outcome), not those given as they were.
-  assert.equal(markers.describe({ options: { groupBy: 'cell_type', direction: 'up', topN: 5 }, show: true }, { changed: 'topN', opened: true }),
+  assert.equal(markers.sentence({ options: { groupBy: 'cell_type', direction: 'up', topN: 5 }, show: true }, { changed: 'topN', opened: true }),
     'Opened Marker genes: Top genes per group set to 5');
-  assert.equal(markers.describe({ options: { groupBy: 'clusters', topN: 5 } }, { changed: 'groupBy, topN' }),
+  assert.equal(markers.sentence({ options: { groupBy: 'clusters', topN: 5 } }, { changed: 'groupBy, topN' }),
     'Marker genes: Group by clusters; top genes per group 5');
-  assert.equal(markers.describe({ options: { topN: 5 }, show: true }, { changed: '', opened: true }), 'Opened Marker genes');
+  assert.equal(markers.sentence({ options: { topN: 5 }, show: true }, { changed: '', opened: true }), 'Opened Marker genes');
   // Past five, the rest are counted.
-  assert.equal(markers.describe({ options: { groupBy: 'clusters', direction: 'both', topN: 10, method: 'ttest', correction: 'bonferroni', maxAdjP: 0.01, minLog2FC: 1 } }, null),
+  assert.equal(markers.sentence({ options: { groupBy: 'clusters', direction: 'both', topN: 10, method: 'ttest', correction: 'bonferroni', maxAdjP: 0.01, minLog2FC: 1 } }, null),
     'Marker genes: Group by clusters; direction Both; top genes per group 10; method t-test (Welch); multiple testing Bonferroni; and 2 more options');
-  assert.equal(dotplot.describe({ options: {} }, null), 'Dot plot: options unchanged');
+  assert.equal(dotplot.sentence({ options: {} }, null), 'Dot plot: options unchanged');
   assert.equal(set.code({ in: 'panel', options: {}, show: true }), 'analysis_set("signature", {}, show=True)');
   assert.notEqual(set.coalesce({ in: 'panel', options: { geneSets: [] }, show: true }), set.coalesce({ in: 'panel', options: { geneSets: [] }, show: false }));
   const collapse = catalog.get('analysis.window.collapse');
   assert.equal(collapse.effect, 'layout');
-  assert.equal(collapse.describe({ window: 2, collapsed: true }, null), 'Collapsed analysis window 2');
+  assert.equal(collapse.describe({ window: 2, collapsed: true }, null), 'Collapsed window 2');
   // The analyses without an options form name what they show by name too.
   const quick = catalog.get('analysis.quick.set');
-  assert.equal(quick.describe({ categorical: ['cell_type'], continuous: [] }, null), 'Showed composition of cell_type and statistics of no fields in Quick');
+  assert.equal(quick.describe({ categorical: ['cell_type'], continuous: [] }, null), 'Quick: cell_type');
+  assert.equal(quick.describe({ categorical: ['cell_type', 'sample'], continuous: ['n_counts'] }, null), 'Quick: 3 fields');
   assert.notEqual(quick.coalesce({ categorical: [] }), quick.coalesce({ continuous: [] }));
   const detailed = catalog.get('analysis.detailed.set');
-  assert.equal(detailed.describe({ variable: { type: 'gene_expression', key: 'CD3E' }, plot: 'violin' }, null), 'Plotted CD3E as a violin in Detailed');
-  assert.equal(detailed.describe({ variable: null }, null), 'Plotted nothing in Detailed');
+  assert.equal(detailed.describe({ variable: { type: 'gene_expression', key: 'CD3E' }, plot: 'violin' }, null), 'Detailed: CD3E');
+  assert.equal(detailed.describe({ plot: 'violin' }, null), 'Detailed: violin');
+  assert.equal(detailed.describe({ variable: null }, null), 'Detailed: nothing');
   const size = catalog.get('analysis.size.set');
   assert.equal(size.effect, 'layout');
   assert.equal(size.coalesce({ analysis: 'markers' }), size.coalesce({ analysis: 'markers' }));
-  assert.equal(size.describe({ analysis: 'dotplot', expanded: { width: 1, height: 1, optionsWidth: 1, footerHeight: 1, statsWidth: 1 } }, null), 'Resized the expanded view of Dot plot');
+  assert.equal(size.describe({ analysis: 'dotplot', expanded: { width: 1, height: 1, optionsWidth: 1, footerHeight: 1, statsWidth: 1 } }, null), 'Resized Dot plot');
   assert.match(schemaProblem(detailed.params, { plot_options: [{ option: 'nbins', value: [1, 2] }] }), /plot_options/);
   assert.equal(detailed.code({ in: 2, plot_options: [{ option: 'nbins', value: 20 }] }), 'analysis_detailed({"plot_options":[{"option":"nbins","value":20}]}, in_=2)');
 });
@@ -313,7 +327,7 @@ test('history.get reads the path to the step shown, or every branch, with who to
 
   const shown = (await dispatcher.dispatch('history.get', {})).outcome;
   assert.equal(schemaProblem(local.get('history.get').result, shown), null);
-  assert.deepEqual(shown.steps.map(step => step.label), ['Opened', 'Chose the dark theme', 'Point size: set to 5']);
+  assert.deepEqual(shown.steps.map(step => step.label), ['Opened', 'Theme: dark', 'Point size: 5']);
   assert.deepEqual(shown.steps.map(step => step.code), [null, 'set_theme("dark")', 'set_setting("point-size", 5)']);
   assert.deepEqual(shown.steps.map(step => [step.origin, step.agent, step.turn]), [
     ['startup', null, null], ['agent', 'Claude', 'turn-1'], ['user', null, null],
@@ -326,7 +340,7 @@ test('history.get reads the path to the step shown, or every branch, with who to
   const all = (await dispatcher.dispatch('history.get', { all_branches: true })).outcome;
   assert.equal(schemaProblem(local.get('history.get').result, all), null);
   assert.equal(all.steps.length, 4);
-  assert.deepEqual(all.steps.filter(step => !step.shown).map(step => step.label), ['Point size: set to 3']);
+  assert.deepEqual(all.steps.filter(step => !step.shown).map(step => step.label), ['Point size: 3']);
   assert.deepEqual([all.total, all.next], [4, null]);
   // A page at a time: the cursor is the last step of the page before; one that is not listed is refused.
   const first = (await dispatcher.dispatch('history.get', { all_branches: true, limit: 3 })).outcome;

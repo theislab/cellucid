@@ -150,7 +150,8 @@ export const BATCH_MIXING = defineMethod({
       when: readsLabels,
     },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome, quote = PLAIN_QUOTE) => (typeof params.batch_key === 'string' ? `Batch mixing: ${quote.bare(params.batch_key)}` : 'Batch mixing'),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const batch = typeof params.batch_key === 'string' ? ` of ${quote.bare(params.batch_key)}` : '';
     const labels = readsLabels(params) ? ` and ${quote.bare(params.label_key)}` : '';
     const median = typeof outcome?.median_ilisi === 'number' ? `: median iLISI ${formatSignificant(outcome.median_ilisi)}` : '';

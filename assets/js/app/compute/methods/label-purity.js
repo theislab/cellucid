@@ -80,7 +80,8 @@ export const LABEL_PURITY_METHOD = defineMethod({
   },
   // Each category's purity: which categories are clean, which mixed with others (`compute.result`'s table by category).
   diagnostics: [{ id: 'by-group', title: 'Purity by category', plot: 'boxplot', reads: { elements: ['purity'], inputs: ['labels'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome, quote = PLAIN_QUOTE) => (typeof params.labels === 'string' ? `Purity of ${quote.bare(params.labels)}` : 'Computed label purity'),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const labels = typeof params.labels === 'string' ? ` of ${quote.bare(params.labels)}` : '';
     const made = typeof outcome?.mean === 'number' ? `: mean ${formatSignificant(outcome.mean)}, ${formatCountOf(outcome.boundary, 'cell')} under ${formatSignificant(params.boundary)}` : '';
     return `Computed the label purity${labels}${cellsWords(params.cells, quote)}${made}`;

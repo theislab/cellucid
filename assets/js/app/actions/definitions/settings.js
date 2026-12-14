@@ -25,22 +25,11 @@ import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import {
   FIGURE_EXPORT_DEFAULT_SVG_STRATEGY,
-  FIGURE_EXPORT_FRAME_CELLS,
   FIGURE_EXPORT_PARAMS,
   FIGURE_EXPORT_SETTINGS,
 } from '../../exports/figure/session-settings.js';
 import { FIGURE_WIDTH_PRESETS, mmOfFigurePx, ptOfFigurePx } from '../../exports/figure/figure-size.js';
-
-/** A figure-export parameter's value as a timeline label shows it ("preview enabled on, colorblind mode none"). */
-function figureValueWords(value, quote, nested = false) {
-  if (value === null) return 'none';
-  if (typeof value === 'boolean') return value ? 'on' : 'off';
-  if (typeof value === 'object') {
-    if (nested) return 'set';
-    return Object.entries(value).map(([key, item]) => `${key.replaceAll('_', ' ')} ${figureValueWords(item, quote, true)}`).join(', ');
-  }
-  return typeof value === 'string' ? quote.bare(value) : String(value);
-}
+import { formatCountOf } from '../../../utils/format-units.js';
 
 /**
  * A version-2 `figure-export.set` step's size in version 3's terms: its box's
@@ -73,12 +62,45 @@ function figureSizeOfVersion2(params) {
   return next;
 }
 
+/**
+ * Each figure-export parameter's name in a step's label ("Figure: axes off"), short enough for one line of the
+ * history's narrowest row; a parameter not named here is said by its key.
+ */
+const FIGURE_STEP_NAMES = Object.freeze({
+  auto_text_size: 'auto text',
+  background: 'background',
+  background_color: 'bg color',
+  depth_sort: 'depth sort',
+  download: 'download',
+  dpi: 'DPI',
+  emphasize_selection: 'emphasis',
+  export_all_views: 'all views',
+  font_family: 'font',
+  font_sizes: 'text sizes',
+  frame: 'frame',
+  include_axes: 'axes',
+  include_legend: 'legend',
+  legend_position: 'legend place',
+  optimized_target_count: 'point count',
+  preview: 'preview',
+  reference_grid: 'grid',
+  selection_muted_opacity: 'fade',
+  show_orientation: 'orientation',
+  size_preset: 'size',
+  svg_strategy: 'SVG points',
+  title: 'title',
+  title_follows_dataset: 'auto title',
+  width: 'width',
+  x_label: 'x label',
+  y_label: 'y label',
+});
+
 const SETTING_KINDS = Object.freeze(['number', 'count', 'switch', 'choice', 'color', 'text']);
 
-/** A setting value as a timeline label shows it. */
+/** A setting value as a timeline label shows it: what the control shows for it, else the value. */
 function shownValue(params, outcome, quote) {
   if (typeof outcome?.shown === 'string' && outcome.shown.length > 0) return quote.bare(outcome.shown);
-  return typeof params.value === 'string' ? quote(params.value) : String(params.value);
+  return typeof params.value === 'string' ? quote.bare(params.value) : String(params.value);
 }
 
 /** One setting as `settings.list` gives it (`describeSetting` in ui-controls.js). */
@@ -137,10 +159,11 @@ export const settingsActions = Object.freeze([
     // A slider dragged, a box typed into: one step per setting while it is
     // the last thing changed.
     coalesce: params => params.setting,
+    // "Shader: Density ink", "Fog: 50", "LOD: off": the setting by the name its step gives it and the value
+    // its control shows (the outcome's, `stepWordsOf` in `state-serializer/ui-controls.js`).
     describe: (params, outcome, quote = PLAIN_QUOTE) => {
       const label = quote.bare(typeof outcome?.label === 'string' ? outcome.label : params.setting);
-      if (typeof params.value === 'boolean') return `${label}: turned ${params.value ? 'on' : 'off'}`;
-      return `${label}: set to ${shownValue(params, outcome, quote)}`;
+      return `${label}: ${typeof params.value === 'boolean' ? (params.value ? 'on' : 'off') : shownValue(params, outcome, quote)}`;
     },
     code: params => `set_setting(${JSON.stringify(params.setting)}, ${JSON.stringify(params.value)})`,
   }),
@@ -173,11 +196,13 @@ export const settingsActions = Object.freeze([
     effect: 'view',
     // A width typed, a frame dragged, a title typed: one step while the same options change.
     coalesce: params => Object.keys(params).sort().join(','),
-    describe: (params, outcome, quote = PLAIN_QUOTE) => {
-      const parts = Object.entries(params).map(([key, value]) => (key === 'frame' && value === FIGURE_EXPORT_FRAME_CELLS
-        ? 'frame fitted to the cells'
-        : `${key.replaceAll('_', ' ')} ${figureValueWords(value, quote)}`));
-      return `Figure export: ${parts.length === 0 ? 'unchanged' : parts.join(', ')}`;
+    // "Figure: axes off", "Figure: size preset", "Figure: 3 settings": what changed, one line of the history's
+    // narrowest row (a switch with its state; other values, a preset's name or a title, are in the step's parameters).
+    describe: params => {
+      const entries = Object.entries(params);
+      if (entries.length !== 1) return `Figure: ${entries.length === 0 ? 'unchanged' : formatCountOf(entries.length, 'setting')}`;
+      const [[key, value]] = entries;
+      return `Figure: ${FIGURE_STEP_NAMES[key] ?? key.replaceAll('_', ' ')}${typeof value === 'boolean' ? ` ${value ? 'on' : 'off'}` : ''}`;
     },
     code: params => `set_figure_export(${Object.entries(params).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join(', ')})`,
   }),

@@ -92,7 +92,7 @@ export function expressionPart(value, which) {
 
 /**
  * A transform in the words of the history, its line of the expression
- * domain and its step's label alike: "normalized to the median (2,471.5, of
+ * domain (a step's details) and a step's sentence: "normalized to the median (2,471.5, of
  * 40,000 cells) · log1p", "normalized to 10,000 · log1p", "log1p", "raw
  * values", and a median kept while the values are not normalized "raw
  * values, to be normalized to the median (2,471.5, of 40,000 cells)". The

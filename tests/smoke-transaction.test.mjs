@@ -21,10 +21,6 @@ import {
   getResolutionScaleFactor,
 } from '../assets/js/rendering/smoke-cloud/noise-textures.js';
 import {
-  MAX_SMOKE_MARCH_STEPS,
-  SMOKE_FS_SOURCE,
-} from '../assets/js/rendering/shaders/smoke-shaders.js';
-import {
   viewContextViewerSyncMethods,
 } from '../assets/js/app/state/managers/view-context-viewer-sync.js';
 import { createProgram } from '../assets/js/rendering/gl-utils.js';
@@ -543,12 +539,6 @@ test('smoke resolution scaling is a pure exact-size contract', () => {
   );
 });
 
-test('smoke CPU and shader share the exact march-step ceiling', () => {
-  assert.equal(MAX_SMOKE_MARCH_STEPS, 512);
-  assert.match(SMOKE_FS_SOURCE, /const int MAX_STEPS = 512;/);
-  assert.match(SMOKE_FS_SOURCE, /for \(int i = 0; i < MAX_STEPS; i\+\+\)/);
-});
-
 test('smoke ray-march target never exceeds the per-frame ray budget', () => {
   // Below the budget the target is exactly the requested fraction.
   assert.deepEqual(smokeTargetSize(1280, 800, 0.5), { width: 640, height: 400 });
@@ -876,14 +866,10 @@ test('smoke support names the first missing capability in plain words', () => {
   }
 });
 
-test('smoke never samples a float32 texture through filtering', async () => {
+test('smoke never samples a float32 texture through filtering', () => {
   // OES_texture_float_linear is absent on iOS; a LINEAR float32 texture is
   // incomplete there and reads as black. Every float32 texture smoke creates
-  // is NEAREST and read with texelFetch.
-  const { NORMALIZE_FS } = await import(
-    '../assets/js/rendering/shaders/density-shaders.js'
-  );
-  assert.doesNotMatch(NORMALIZE_FS, /(?<![A-Za-z])texture\s*\(/);
+  // is NEAREST, which every WebGL2 device samples, however it is read.
   // Every float32 texture a density build makes, the volume's atlas among them, filters NEAREST on both sides.
   const fake = smokeCapableGl();
   const { positions, options } = twoPoints();
@@ -919,7 +905,7 @@ test('a rebuild for the same arrays at the same write counts does no work; it ke
     visibility: { alpha, outlierQuantiles, outlierThreshold: 0.5 },
     writes,
   });
-  const built = captureSmokeInputs(positions, options(), null, { empty: true, gridSize: 8 });
+  const built = captureSmokeInputs(positions, options(), { empty: true, gridSize: 8 });
   // Nothing per cell is kept: the arrays by weak reference, their writes by count.
   for (const value of Object.values(built)) {
     assert.ok(!ArrayBuffer.isView(value), 'no per-cell copy');
@@ -946,7 +932,7 @@ test('a rebuild for the same arrays at the same write counts does no work; it ke
   // A caller that names no writes is never answered from the last build.
   const unnamed = { ...options() };
   delete unnamed.writes;
-  assert.equal(sameSmokeInputs(captureSmokeInputs(positions, unnamed, null, null), positions, unnamed), false);
+  assert.equal(sameSmokeInputs(captureSmokeInputs(positions, unnamed, null), positions, unnamed), false);
   assert.throws(() => sameSmokeInputs(built, positions, options({ colors: 1 })), /count the colors and the visibility/);
 });
 

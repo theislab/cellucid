@@ -22,13 +22,17 @@ const USUAL_CONTROLS = 50;
 const USUAL_BINS = 25;
 const USUAL_RANK_CUTOFF = 1500;
 
-/** The flavours, each with the words of its reference. */
+/**
+ * The flavours, each with its label, its name in a step's label where that is shorter (`stepLabel`), and the words of
+ * its reference.
+ * @type {Readonly<Record<string, Readonly<{label: string, stepLabel?: string, words: string}>>>}
+ */
 const FLAVORS = Object.freeze({
-  module: Object.freeze({ label: 'Module score (scanpy)', words: 'module score' }),
+  module: Object.freeze({ label: 'Module score (scanpy)', stepLabel: 'Module', words: 'module score' }),
   mean: Object.freeze({ label: 'Mean', words: 'mean' }),
   median: Object.freeze({ label: 'Median', words: 'median' }),
-  mean_z: Object.freeze({ label: 'Mean z-score', words: 'mean z-score' }),
-  ucell: Object.freeze({ label: 'Rank-based (UCell)', words: 'UCell score' }),
+  mean_z: Object.freeze({ label: 'Mean z-score', stepLabel: 'Mean z', words: 'mean z-score' }),
+  ucell: Object.freeze({ label: 'Rank-based (UCell)', stepLabel: 'UCell', words: 'UCell score' }),
 });
 
 /** UCell: its paper, and the function its lines define and call (a transcription of its rank score in NumPy). */
@@ -65,7 +69,7 @@ export const SCORE_GENES = defineMethod({
     },
     {
       key: 'flavor', kind: 'select', label: 'Score', default: 'module', scanpy: null,
-      choices: Object.entries(FLAVORS).map(([value, { label }]) => ({ value, label })),
+      choices: Object.entries(FLAVORS).map(([value, { label, stepLabel }]) => ({ value, label, ...(stepLabel === undefined ? {} : { stepLabel }) })),
       help: 'How a cell\'s score is made. Module score: the mean of the list\'s genes less the mean of control genes drawn from the same expression bins, as scanpy\'s score_genes. Mean, Median: of the list\'s genes. Mean z-score: each gene z-scored over the cells first, so a highly expressed gene does not outweigh the rest. Rank-based (UCell): from where the list\'s genes rank among every gene of the cell, between 0 and 1.',
     },
     {
@@ -130,7 +134,8 @@ export const SCORE_GENES = defineMethod({
     summary.unscored > 0 ? `${formatCountOf(summary.unscored, 'cell')} ${summary.unscored === 1 ? 'has' : 'have'} no finite value of a gene ${summary.unscored === 1 ? 'it is' : 'they are'} scored by: no score.` : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [{ id: 'distributions', title: 'Score of each cell', plot: 'histogram', reads: { elements: ['score'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome, quote = PLAIN_QUOTE) => (params.gene_list === null || params.gene_list === undefined ? 'Scored a gene list' : `Scored ${quote.bare(params.gene_list.name)}`),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const list = params.gene_list;
     const what = list === null || list === undefined ? 'a gene list' : quote.bare(list.name);
     const how = params.flavor === 'module' || params.flavor === undefined ? '' : ` (${FLAVORS[params.flavor].words})`;

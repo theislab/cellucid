@@ -2,7 +2,8 @@
    terms.html, accessibility.html, assets/auth/callback.html).
 
    The same layers, tokens, themes and base as main.css, and of the components
-   only the brand card these pages are built from. The app's panels, controls
+   only the brand card these pages are built from and the marks it draws
+   (components/_shapes.css). The app's panels, controls
    and viewer styles are not loaded. layouts/_responsive.css comes along for
    its coarse-pointer type step, so text on a phone is the size it is in the
    app. Nothing here is page-specific: a rule a page needs goes in the shared
@@ -13,8 +14,9 @@
 
 @import 'tokens/_index.css?v=fa468bb75c49' layer(tokens);
 @import 'themes/_index.css?v=0a07acc97253' layer(themes);
-@import 'base/_index.css?v=cc5b7e400ce8' layer(base);
+@import 'base/_index.css?v=0c3f6efa9b36' layer(base);
 
+@import 'components/_shapes.css?v=d83c4c054c33' layer(components);
 @import 'components/_welcome.css?v=0a3f7b2745fa' layer(components);
 @import 'layouts/_page.css?v=7e0a64552a4f' layer(layouts);
 @import 'layouts/_responsive.css?v=b798714c5203' layer(layouts);

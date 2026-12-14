@@ -47,11 +47,10 @@
  * **The locality order.** The search runs on the graph laid out in the
  * order `graph-order` makes (`perm`, `inv`: components as contiguous
  * ranges, each in breadth-first order), so the distances of a vertex's
- * neighbours lie near its own in memory; developer doc 40 has what that
- * order is worth here. The graph comes laid out in that order, by a step of
- * its own (`ordered-graph.js`): the rows of distances are the most a chain
- * holds at once, and the graph as it was made is let go before they are. A
- * source's row of distances is written at scope rows.
+ * neighbours lie near its own in memory. The graph comes laid out in that
+ * order, by a step of its own (`ordered-graph.js`): the rows of distances
+ * are the most a chain holds at once, and the graph as it was made is let
+ * go before they are. A source's row of distances is written at scope rows.
  *
  * **The kernel.** A source's search is `scripts/wasm-numerics/shortest-paths.c`
  * (`paths_start`, `paths_step`), in WebAssembly on every engine and both
@@ -89,7 +88,7 @@
 import { formatCountOf } from '../../utils/format-units.js';
 import { AGAIN, defineProgram, outputRows } from '../program.js';
 import { exampleGraph, exampleOrder } from './graph-input.js';
-import { laidOut, orderedGraphBuffers } from './ordered-graph.js';
+import { laidOut, orderedGraphBuffers, orderedGraphShapeOf } from './ordered-graph.js';
 
 /**
  * The most the longest length is of the width: past it the width is the longest over it. Fewer buckets a turn cost
@@ -124,10 +123,7 @@ export const SHORTEST_PATHS = defineProgram({
   streams: { D: { output: { rows: (params, lengths) => lengths.sources, row: (params, lengths) => Math.max(1, lengths.rowStart - 1), type: 'f32' } } },
 
   shape(params, lengths, { D }) {
-    if (!(lengths.rowStart >= 1)) refuse(`the graph has ${formatCountOf(lengths.rowStart ?? 0, 'row start')}; a graph of n vertices has n + 1.`);
-    const n = lengths.rowStart - 1;
-    const entriesMost = lengths.column;
-    if (lengths.weight !== entriesMost) refuse(`the graph holds ${formatCountOf(entriesMost, 'column')} and ${formatCountOf(lengths.weight, 'length')}, not one of each an entry.`);
+    const { n, entriesMost } = orderedGraphShapeOf('shortest-paths', lengths);
     if (lengths.inv !== n) refuse(`inv holds ${formatCountOf(lengths.inv ?? 0, 'vertex', 'vertices')}: the graph's order (graph-order), one a vertex (${n}).`);
     const sources = lengths.sources;
     return {
@@ -354,7 +350,8 @@ const withRows = (inputs, blockRows) => ({
  */
 function shuffledGraph(rng, graph) {
   const order = exampleOrder(rng, graph.indptr.length - 1);
-  return { ...laidOut(graph, order), inv: order.inv };
+  const { rowStart, column, weight } = laidOut(graph, order);
+  return { rowStart, column, weight, inv: order.inv };
 }
 
 /** The row an entry of a graph is in. @param {Int32Array} indptr @param {number} e */

@@ -211,7 +211,7 @@ function mountedRung(key, resolution, { restrict = null, graph = 'connectivities
   return {
     id: `id-${key}`,
     method: 'leiden',
-    asked: { type: 'compute.leiden', v: 2, params: {} },
+    asked: { type: 'compute.leiden', v: 1, params: {} },
     recipe: { method: 'leiden', params: { resolution, restrict_to: restrict, n_iterations: 2, random_state: 0 }, inputs: { graph }, keys: { labels: key } },
     elements: [{ slot: 'obs', key, modality: null, role: 'final', structure: 'obs.labels', digest: key, about: null }, { slot: 'uns', key, modality: null, role: 'final', structure: 'uns.record', digest: key, about: null }],
     summary: { clusters },

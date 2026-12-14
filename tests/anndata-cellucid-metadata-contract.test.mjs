@@ -128,7 +128,7 @@ test('every key is read as it is stored, and a single text may be a one-element 
     // The packages' own records, kept on the data a person works with: never read.
     history_applied: '[{"step": "s4"}]',
     gene_sets: { Markers: { genes: ['CD3E'] } },
-    pulled: { cellucid_highlight__highlight_1: { kind: 'highlight' } },
+    pulled: { cellucid_highlight__QC__Doublets: { kind: 'highlight' } },
     priority: { seed: 7, specVersion: 1, nObs: 5, levels: [1, 2, 3] },
   }, 'h5ad');
   assert.equal(CELLUCID_UNS_SCHEMA, 1);

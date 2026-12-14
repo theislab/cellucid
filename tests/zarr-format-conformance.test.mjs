@@ -24,7 +24,7 @@ import {
   openZarr,
   zipStore,
 } from '../assets/js/formats/zarr/index.js';
-import { isArrayNode, isGroup } from '../assets/js/formats/store.js';
+import { isArrayNode, isGroup, readsAsTypedArray } from '../assets/js/formats/store.js';
 
 import { ZARR_CORPUS as FIXTURES, corpusEntries, corpusFolder } from './helpers/zarr-corpus.mjs';
 const STORES = ['v2/cases.zarr', 'v2/blosc-delta.zarr', 'v3/cases.zarr', 'anndata/v2.zarr', 'anndata/v3.zarr', 'anndata/v3-sharded.zarr', 'anndata/v3-sharded-shapes.zarr',
@@ -174,6 +174,23 @@ function random(seed) {
   };
 }
 
+/**
+ * Ascending runs of rows of an array of `n` rows (`readRows`): some apart,
+ * some touching (one run ending where the next starts), an empty one.
+ */
+function rowRunsOf(n, next) {
+  const starts = [];
+  const ends = [];
+  for (let at = 0; at < n && starts.length < 8;) {
+    const start = at + Math.floor(next() * Math.min(n - at, 1 + n / 4));
+    const end = Math.min(n, start + Math.floor(next() * (1 + n / 6)));
+    starts.push(start);
+    ends.push(end);
+    at = end + (next() < 0.3 ? 0 : 1);
+  }
+  return { count: starts.length, starts, ends };
+}
+
 function expectedOf(store) {
   return JSON.parse(readFileSync(path.join(FIXTURES, `${store}.expected.json`), 'utf8'));
 }
@@ -237,6 +254,21 @@ async function conforms(root, store) {
         const boxCount = selection.reduce((n, [a, b]) => n * (b - a), 1);
         sameValue(encodeAll(box, node.dtype, boxCount), expectedBox(want.values, want.shape, selection), `${store}${nodePath}${JSON.stringify(selection)}`);
       }
+    }
+    // Numbers decoded a chunk at a time read rows by runs (`formats/store.js`, `readRows`): the runs' rows, of the
+    // columns asked for, one run after another.
+    assert.equal(typeof node.readRows === 'function', node.chunks !== null && !node.partialChunks && want.shape.length > 0 &&
+      (readsAsTypedArray(node.dtype) || (node.dtype.variable === true && want.shape.length === 1)), `${nodePath}: rows by runs`);
+    if (typeof node.readRows === 'function' && readsAsTypedArray(node.dtype)) {
+      const runs = rowRunsOf(want.shape[0], next);
+      const width = want.shape[1] ?? 1;
+      const from = Math.floor(next() * width);
+      const columns = want.shape.length > 1 && width > 0 ? [from, from + 1 + Math.floor(next() * (width - from))] : null;
+      const tail = want.shape.slice(1).map((extent, axis) => (axis === 0 && columns !== null ? columns : [0, extent]));
+      const rows = await node.readRows(runs, { columns });
+      const reference = runs.starts.flatMap((start, r) => expectedBox(want.values, want.shape, [[start, runs.ends[r]], ...tail]));
+      assert.equal(rows.constructor, whole.constructor, `${nodePath}: rows by runs read as read() does`);
+      sameValue(encodeAll(rows, node.dtype, reference.length), reference, `${store}${nodePath} rows ${JSON.stringify(runs)} columns ${columns}`);
     }
   }
 }

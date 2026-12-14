@@ -76,6 +76,7 @@
  * @module numerics/engine/layout
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { formatBytes, formatCountOf } from '../../utils/format-units.js';
 import { FoldTile, SCATTERED, foldTileOf, outputPartOf, streamHeadOf, tilesOf, unitsOf } from '../program.js';
 import { makeMemory, wideMemoryAvailable } from '../../utils/large-arrays.js';
@@ -815,7 +816,7 @@ export class WrittenRanges {
     }
     const owning = spec.owned !== null && call.phase.owns.includes(name);
     if (owning && to > from && (from < u * spec.owned.row || to > (u + 1) * spec.owned.row)) {
-      throw new RangeError(`${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${name}', which it owns: unit ${u} writes its own part only, [${u * spec.owned.row}, ${(u + 1) * spec.owned.row}).`);
+      throw new ContractError('owned-write-outside-part', `${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${name}', which it owns: unit ${u} writes its own part only, [${u * spec.owned.row}, ${(u + 1) * spec.owned.row}).`);
     }
     if (spec.pair !== null && to > from) this.requirePart(spec, from, to);
     if (Object.hasOwn(layout.held ?? {}, name)) {
@@ -845,10 +846,10 @@ export class WrittenRanges {
     const { part, parts } = /** @type {NonNullable<import('../program.js').BufferSpec['pair']>} */ (spec.pair);
     const units = unitsOf(program, call.name, this.S);
     if (call.phase.weight !== undefined || units !== parts) {
-      throw new TypeError(`${unitNamed(program, call, u)}: writes '${spec.name}', one of a pair, and its phase has ${call.phase.weight !== undefined ? 'a weight' : formatCountOf(units, 'unit')}: a unit a part (${parts}) and no weight, so unit u writes part u on the same worker in every call.`);
+      throw new ContractError('pair-phase-units', `${unitNamed(program, call, u)}: writes '${spec.name}', one of a pair, and its phase has ${call.phase.weight !== undefined ? 'a weight' : formatCountOf(units, 'unit')}: a unit a part (${parts}) and no weight, so unit u writes part u on the same worker in every call.`);
     }
     const end = Math.min(spec.length, (u + 1) * part);
-    if (from < u * part || to > end) throw new RangeError(`${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${spec.name}', one of a pair: unit ${u} writes its own part only, [${u * part}, ${end}).`);
+    if (from < u * part || to > end) throw new ContractError('pair-write-outside-part', `${unitNamed(program, call, u)}: writes [${from}, ${to}) of '${spec.name}', one of a pair: unit ${u} writes its own part only, [${u * part}, ${end}).`);
   }
 
   /** The bytes of its arrays as they are now. */

@@ -32,6 +32,7 @@ function applyPageChrome(chrome, root) {
   plan.apply();
   return plan.notes;
 }
+import { parsePage } from './helpers/parsed-page.mjs';
 import { initHighlightModeUI } from '../assets/js/app/ui/modules/highlight/mode-ui.js';
 import { createHighlightSelectionState } from '../assets/js/app/ui/modules/highlight/selection-state.js';
 import { createActionCatalog, defineAction } from '../assets/js/app/actions/catalog.js';
@@ -217,15 +218,19 @@ function makeModeOwner(buttons) {
   return { viewer, viewerCalls, selectionState, modeUi, press };
 }
 
-test('the highlight toolbelt is declared a pressed group of page chrome, with stable ids and one pressed button', () => {
-  const groupTag = /<div[^>]*class="highlight-mode-buttons"[^>]*>/.exec(indexHtml)?.[0];
-  assert.ok(groupTag !== undefined, 'index.html still carries the highlight toolbelt');
-  assert.match(groupTag, /\bdata-state-serializer-pressed-group\b/, 'the toolbelt is marked, or the tool is dropped from every save');
-  assert.match(groupTag, /\bid="highlight-mode"/);
-  const buttonTags = [...indexHtml.matchAll(/<button[^>]*class="[^"]*highlight-mode-btn[^"]*"[^>]*>/g)].map(match => match[0]);
-  assert.equal(buttonTags.length, TOOLBELT_MODES.length);
-  for (const tag of buttonTags) assert.match(tag, /\bid="[^"]+"/, 'each tool button carries a stable id (the saved value)');
-  assert.equal(buttonTags.filter(tag => /\baria-pressed="true"/.test(tag)).length, 1);
+test('the highlight toolbelt as the page ships it is page chrome: a save records its pressed tool, and a load can press each other one', () => {
+  // The page as its reader builds it, read by the save's and the load's own functions.
+  const page = parsePage(indexHtml);
+  const toolbelt = page.getElementById('highlight-mode');
+  assert.ok(toolbelt !== null, 'index.html carries the highlight toolbelt');
+  const buttons = toolbelt.querySelectorAll('button');
+  assert.deepEqual(buttons.map(button => button.dataset.mode), TOOLBELT_MODES);
+  const { pressed } = capturePageChrome(page);
+  assert.deepEqual(Object.keys(pressed), ['highlight-mode'], 'the toolbelt is marked, or the tool is dropped from every save');
+  assert.equal(pressed['highlight-mode'], buttons.find(button => button.dataset.mode === 'annotation').id);
+  for (const button of buttons) {
+    assert.deepEqual(planPageChrome({ pressed: { 'highlight-mode': button.id } }, page).notes, [], `${button.dataset.mode} can be put back`);
+  }
 });
 
 test('capturePageChrome records the pressed button of each marked group, and none skipped', () => {

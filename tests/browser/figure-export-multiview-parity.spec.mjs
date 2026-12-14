@@ -98,9 +98,12 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
     });
     // A 2-D view is seen planar and has axes; a 3-D one is orbited and has
     // the orientation badge instead (`figureViewHasAxes`).
+    // `name`: the name a person gave the view (`view.rename`), its panel's
+    // title; an unnamed view's panel is titled by its label.
     const makeView = ({
       id,
       label,
+      name = null,
       transparency,
       legendModel,
       dimension,
@@ -121,7 +124,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
       },
       id,
       label,
-      name: null,
+      name,
       renderState: renderState(),
       scientificState: {
         datasetGeneration: 7,
@@ -162,6 +165,7 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
         makeView({
           id: 'filtered',
           label: 'Filtered',
+          name: 'Filtered cells',
           transparency: 0,
           legendModel: secondLegend,
           dimension: 3,
@@ -329,11 +333,12 @@ test('grid PNG and Hybrid SVG own per-pane scientific adornments, and both draw 
   // Axes on the flat 2-D panel with cells, the orientation on the 3-D one.
   expect(equalText.filter(text => text === 'az 0°')).toHaveLength(1);
   expect(equalText.filter(text => text === 'cluster')).toHaveLength(1);
+  // Each panel's title is the one the layout measured (`panelTitle`): its name, else its label.
   expect(equalText).toContain('A. Visible');
-  expect(equalText).toContain('B. Filtered');
+  expect(equalText).toContain('B. Filtered cells');
 
   const paneLabels = result.equalCalls.filter(call =>
-    call.text === 'A. Visible' || call.text === 'B. Filtered'
+    call.text === 'A. Visible' || call.text === 'B. Filtered cells'
   );
   expect(paneLabels).toHaveLength(2);
   expect(paneLabels[0].x).toBeGreaterThan(20);

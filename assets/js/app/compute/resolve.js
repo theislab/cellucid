@@ -424,8 +424,11 @@ function expressionShape(facts) {
  * @property {Record<string, {slot: string, key: string|null, modality: string|null, from: {file: string}|{result: string},
  *   columns: [number, number]|null, keys?: Record<string, string>, patterns?: Array<Object>, ownRows?: boolean,
  *   abstraction?: Record<string, string>, resultModality?: string|null, positions?: Int32Array, names?: ReadonlyArray<string>,
- *   decomposition?: {loadings: {slot: string, key: string, modality: string|null}}, source?: 'reference', directed?: boolean}>} inputs -
- *   `directed`: of a graph, read as a directed graph (a neighbors result's distances); `ownRows` (set on the plan): the reader
+ *   decomposition?: {loadings: {slot: string, key: string, modality: string|null}}, source?: 'reference', directed?: boolean,
+ *   readAhead?: number}>} inputs -
+ *   `directed`: of a graph, read as a directed graph (a neighbors result's distances); `readAhead`: of a graph, the entries
+ *   its reads keep asked for ahead, the planning's one judgement of the link (`graphReadAhead`), by which it is sized,
+ *   priced and filled; `ownRows` (set on the plan): the reader
  *   reads it on its result's own rows (`readsOwnRows`), a fill of it looking up none; `positions`, `names`: of a gene
  *   list, its genes found by var position in the list's order and the names of their axis (`placedGeneList`); `abstraction`: of a result read
  *   that holds a graph of groups, by its role, the obs field its groups are of (`abstractionsRead`); `resultModality`: of
@@ -495,6 +498,17 @@ function expressionShape(facts) {
  */
 
 const refuse = (words, code = 'refused', missing = null) => new ActionRefused(words, { code, missing });
+
+/**
+ * A kernel's refusal as its action's: in its method's words, with the refusal itself as the cause, so what
+ * reads the action's refusal tells one refusal from another by its code (`refusal.code`), as a run's are
+ * (`run.js` `ended`).
+ */
+function kernelRefused(method, refusal) {
+  const refused = refuse(refusalSentence(method, refusal), 'bad-params');
+  refused.cause = refusal;
+  return refused;
+}
 
 /**
  * The code of a price asked before the reference a method reads is open: no
@@ -957,16 +971,42 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
   }
 
   /**
+   * By planning (the list of plans one `runPlans`, `recipePlans` or
+   * `readReference` fills): how far its graphs' reads read ahead, judged
+   * once, when its first graph input is planned (`compute-reads.js`
+   * `graphReadAhead`). Every graph input of the planning carries it
+   * (`readAhead`): the reader sizes it by it (`graphSize`), a price counts
+   * it where it reads a graph the run makes (`price.js`
+   * `storedGraphReadBytes`), and the run's fill reads by it (`run.js`). The
+   * link's judgement can change while a run waits for its turn and reads
+   * its other inputs; a fill that judged again could hold more than its
+   * plan priced.
+   *
+   * @type {WeakMap<MethodPlan[], Promise<number>>}
+   */
+  const readAheads = new WeakMap();
+
+  /** The planning `plans`' judgement of how far its graph reads read ahead (`readAheads`), asked of `adapter` once. */
+  function graphReadAheadOf(plans, adapter, signal) {
+    let judged = readAheads.get(plans);
+    if (judged === undefined) readAheads.set(plans, judged = adapter.graphReadAhead({ signal }));
+    return judged;
+  }
+
+  /**
    * The most entries the graph `key` holds among a scope's cells, and what
    * the reader holds while it hands it over (`directed`: as a directed
-   * graph). For a scope the reader was not told of (a price), the whole
-   * graph's, by the scope's share of the cells.
+   * graph; `readAhead`: its reads as far ahead as the planning judged,
+   * `graphReadAheadOf`). For a scope the reader was not told of (a price),
+   * the whole graph's, by the scope's share of the cells, but for what its
+   * entries asked for ahead hold (`askedBytes`), kept whole: a share's reads
+   * keep as many asked for as every cell's while its entries are more.
    */
-  async function graphSize(adapter, key, scope, signal, directed = false) {
-    if (scope.told) return adapter.graphShape(key, { scope: scope.digest, signal, directed });
-    const whole = await adapter.graphShape(key, { scope: null, signal, directed });
+  async function graphSize(adapter, key, scope, signal, directed, readAhead) {
+    if (scope.told) return adapter.graphShape(key, { scope: scope.digest, signal, directed, readAhead });
+    const whole = await adapter.graphShape(key, { scope: null, signal, directed, readAhead });
     const share = scope.n / whole.n;
-    return { nnzBound: Math.ceil(whole.nnzBound * share), checkBytes: Math.ceil(whole.checkBytes * share) };
+    return { nnzBound: Math.ceil(whole.nnzBound * share), checkBytes: Math.ceil((whole.checkBytes - whole.askedBytes) * share) + whole.askedBytes };
   }
 
   /**
@@ -1186,7 +1226,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
     try {
       method.kernel.chain(resolved, shape);
     } catch (error) {
-      if (error instanceof KernelRefusal) throw refuse(refusalSentence(method, error), 'bad-params');
+      if (error instanceof KernelRefusal) throw kernelRefused(method, error);
       throw error;
     }
   }
@@ -2525,15 +2565,17 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
           // it holds among these cells is known once made. A graph read for its distances reads the made ones.
           const output = input.distances && read.made.outputs.some(each => each.role === NEIGHBORS_PARTS.distances) ? NEIGHBORS_PARTS.distances : input.makes.output;
           const directed = output === NEIGHBORS_PARTS.distances;
-          fedBy(input.role, madeRef(read.made, output), read.index, output, directed ? { directed: true } : {});
+          const readAhead = await graphReadAheadOf(plans, adapter, signal);
+          fedBy(input.role, madeRef(read.made, output), read.index, output, directed ? { directed: true, readAhead } : { readAhead });
           if (input.distances) shape.distances = directed;
         } else {
           const partner = input.distances ? await distancesOf(adapter, read.ref, signal) : null;
           const ref = partner ?? read.ref;
+          const readAhead = await graphReadAheadOf(plans, adapter, signal);
           // A graph of distances is directed: each cell to its nearest cells (`directed` tells the fill).
-          taken(input.role, ref, partner === null ? {} : { directed: true });
+          taken(input.role, ref, partner === null ? { readAhead } : { directed: true, readAhead });
           if (input.distances) shape.distances = partner !== null;
-          const size = await graphSize(adapter, ref.key, scope, signal, partner !== null);
+          const size = await graphSize(adapter, ref.key, scope, signal, partner !== null, readAhead);
           shape.entriesMost = size.nnzBound;
           checkBytes += size.checkBytes;
         }
@@ -2822,7 +2864,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         resolved = method.kernel.resolve(cellsPlaced(method, asked, shape), shape);
       } catch (error) {
         // A kernel refuses by a code; the words are its method's.
-        if (error instanceof KernelRefusal) throw refuse(refusalSentence(method, error), 'bad-params');
+        if (error instanceof KernelRefusal) throw kernelRefused(method, error);
         if (error instanceof RangeError || error instanceof TypeError) throw refuse(error.message, 'bad-params');
         throw error;
       }
@@ -3085,6 +3127,7 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
           throw refuse(`${upperFirst(method.title)} cannot be computed again: it read ${input.slot}['${input.key}'] of a result computed on other cells, which is no longer here. Compute that result again, then run it again.`, 'no-input');
         }
         feeds[input.role] = feedOf(index, output.role, stored);
+        if (kind === 'graph') inputs[input.role].readAhead = await graphReadAheadOf(plans, adapter, signal);
         if (kind === 'result') {
           modality = maker.modality;
           inputs[input.role].resultModality = maker.modality;
@@ -3114,7 +3157,8 @@ export function createResolver({ state, computed, getAdapter, datasetKey, stateO
         throw refuse(`${upperFirst(method.title)} cannot be computed again here: it read ${input.slot}['${input.key}'] of the file, and a computed array has that name now.`, 'no-input');
       }
       if (kind === 'graph') {
-        const size = await adapter.graphShape(input.key, { scope: recipe.scope.cells, signal, directed: input.directed === true });
+        inputs[input.role].readAhead = await graphReadAheadOf(plans, adapter, signal);
+        const size = await adapter.graphShape(input.key, { scope: recipe.scope.cells, signal, directed: input.directed === true, readAhead: inputs[input.role].readAhead });
         shape.entriesMost = size.nnzBound;
         checkBytes += size.checkBytes;
       } else if (kind === 'latent') {

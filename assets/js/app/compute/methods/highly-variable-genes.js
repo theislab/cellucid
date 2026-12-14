@@ -27,45 +27,58 @@ const USUAL_MIN_CELLS = 20;
 
 /**
  * Each flavour in words, a row of the flavour table each
- * (`numerics/programs/hvg-flavors.js`): its label in the form, its words
- * inside a sentence, its name after "by", what it stands for and what to
+ * (`numerics/programs/hvg-flavors.js`): its label in the form, its name in
+ * a step's label (`words`), its words in a step's sentence (`said`), its
+ * name after "by", what it stands for and what to
  * cite for it (its paper; seurat_v3's trend is a loess).
  */
 const FLAVOR_SAID = Object.freeze({
   deviance: {
-    label: 'Binomial deviance', words: 'binomial deviance', by: 'the deviance', reference: { package: 'scry', function: 'devianceFeatureSelection' },
+    label: 'Binomial deviance', words: 'deviance', said: 'binomial deviance', by: 'the deviance', reference: { package: 'scry', function: 'devianceFeatureSelection' },
     cite: [{ text: 'Townes, F. W., Hicks, S. C., Aryee, M. J. & Irizarry, R. A. Feature selection and dimension reduction for single-cell RNA-Seq based on a multinomial model. Genome Biol. 20, 295 (2019).', doi: '10.1186/s13059-019-1861-6' }],
   },
   pearson_residuals: {
-    label: 'Pearson residuals', words: 'Pearson residual variance', by: 'Pearson residuals', reference: { package: 'scanpy', function: 'experimental.pp.highly_variable_genes' },
+    label: 'Pearson residuals', words: 'Pearson', said: 'Pearson residual variance', by: 'Pearson residuals', reference: { package: 'scanpy', function: 'experimental.pp.highly_variable_genes' },
     cite: [{ text: 'Lause, J., Berens, P. & Kobak, D. Analytic Pearson residuals for normalization of single-cell RNA-seq UMI data. Genome Biol. 22, 258 (2021).', doi: '10.1186/s13059-021-02451-7' }],
   },
   seurat_v3: {
-    label: 'seurat_v3', words: 'seurat_v3 normalised variance', by: 'seurat_v3', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
+    label: 'seurat_v3', words: 'seurat_v3', said: 'seurat_v3 normalised variance', by: 'seurat_v3', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
     cite: [
       { text: 'Stuart, T. et al. Comprehensive integration of single-cell data. Cell 177, 1888-1902 (2019).', doi: '10.1016/j.cell.2019.05.031' },
       { text: 'Cleveland, W. S. Robust locally weighted regression and smoothing scatterplots. J. Am. Stat. Assoc. 74, 829-836 (1979).', doi: '10.1080/01621459.1979.10481038' },
     ],
   },
   seurat: {
-    label: 'seurat', words: 'seurat dispersion', by: 'seurat', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
+    label: 'seurat', words: 'seurat', said: 'seurat dispersion', by: 'seurat', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
     cite: [{ text: 'Satija, R., Farrell, J. A., Gennert, D., Schier, A. F. & Regev, A. Spatial reconstruction of single-cell gene expression data. Nat. Biotechnol. 33, 495-502 (2015).', doi: '10.1038/nbt.3192' }],
   },
   cell_ranger: {
-    label: 'cell_ranger', words: 'cell_ranger dispersion', by: 'cell_ranger', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
+    label: 'cell_ranger', words: 'cell_ranger', said: 'cell_ranger dispersion', by: 'cell_ranger', reference: { package: 'scanpy', function: 'pp.highly_variable_genes' },
     cite: [{ text: 'Zheng, G. X. Y. et al. Massively parallel digital transcriptional profiling of single cells. Nat. Commun. 8, 14049 (2017).', doi: '10.1038/ncomms14049' }],
   },
 });
 for (const id of HVG_FLAVOR_IDS) if (!Object.hasOwn(FLAVOR_SAID, id)) throw new TypeError(`Gene selection's flavor ${id} has no words (FLAVOR_SAID).`);
 
 /**
- * A flavour's words inside a sentence, from its row ("seurat dispersion");
+ * A flavour's name in a step's label, from its row ("seurat_v3",
+ * "deviance"), short enough for one line of the history's narrowest row;
  * an Automatic choice before a run resolves it, as the form names it.
  *
  * @param {string} flavor - A recipe's flavour, or Automatic as asked
  */
 export function flavorWords(flavor) {
-  return Object.hasOwn(FLAVOR_SAID, flavor) ? FLAVOR_SAID[flavor].words : 'the Automatic flavor';
+  return Object.hasOwn(FLAVOR_SAID, flavor) ? FLAVOR_SAID[flavor].words : 'Automatic';
+}
+
+/**
+ * A flavour's words inside a step's sentence, from its row ("seurat
+ * dispersion"); an Automatic choice before a run resolves it, as the form
+ * names it.
+ *
+ * @param {string} flavor - A recipe's flavour, or Automatic as asked
+ */
+function flavorSentence(flavor) {
+  return Object.hasOwn(FLAVOR_SAID, flavor) ? FLAVOR_SAID[flavor].said : 'the Automatic flavor';
 }
 
 /** The flavours that read values as stored or normalised: what a matrix of no counts offers. */
@@ -301,11 +314,12 @@ export const HIGHLY_VARIABLE_GENES = defineMethod({
       reads: { elements: ['binomial_deviance'], ranked: true }, axes: { x: null, y: 'binomial_deviance', log: ['y'] },
     },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `Genes by ${flavorWords(params.flavor)}`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.selected === 'number' ? ` ${formatCountOf(outcome.selected, 'gene')}` : ' genes';
     // A flavour that reads normalised values says the total they are normalized to, as its scanpy lines do.
     const values = params.target_sum === undefined ? '' : ` of values ${normalizedWords(params.target_sum)} · log1p`;
-    return `Selected${made} by ${flavorWords(params.flavor)}${values}${cellsWords(params.cells, quote)}`;
+    return `Selected${made} by ${flavorSentence(params.flavor)}${values}${cellsWords(params.cells, quote)}`;
   },
   // The lines of the recipe's flavour (a recipe never names Automatic): scry's R call for the deviance, else scanpy's
   // function with the options the flavour reads, the cut-offs when they select, and the normalisation before it.

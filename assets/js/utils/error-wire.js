@@ -11,7 +11,9 @@
  * - its code, details (an explained failure's mark among them,
  *   `data/data-source.js`), the facts a refusal by a code names
  *   (`numerics/refusal.js`), what it is about (`key`, `columns`, `feature`,
- *   `offset`, `bytes`, `status`, `url`) and whether it was already shown
+ *   `offset`, `bytes`, `status`, `url`), what a failure changed before it
+ *   failed (`folderChanges`: a save into a folder, undone,
+ *   `withFolderChanges`) and whether it was already shown
  *   (`utils/errors.js`);
  * - its cause chain and an AggregateError's errors.
  *
@@ -24,7 +26,7 @@ import { cancellationKind, cancelled, isCancellation } from './abort.js';
 import { isReported, markReported } from './errors.js';
 
 /** The properties an error keeps across the wire (cloned; text when not clonable). */
-const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url'];
+const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url', 'folderChanges'];
 
 const STANDARD = { RangeError, TypeError, SyntaxError, EvalError, ReferenceError, URIError };
 
@@ -98,4 +100,39 @@ export function fromWire(record, classes = {}) {
   }
   if (record.reported === true) markReported(error);
   return error;
+}
+
+/**
+ * Mark `error` with what the work that failed changed before it failed
+ * (`folderChanges`): a save into a folder of this computer that was undone
+ * changed the folder (the lists its undoing rewrote, what it hid and removed,
+ * `data/anndata/write/in-place.js`), and the reader took that in before it
+ * answered (`data/anndata-reader-worker.js`). It crosses with the error
+ * (`toWire`), so whoever follows the folder takes it in as after a save.
+ *
+ * @param {Error} error
+ * @param {Object} changes
+ * @returns {Error} `error`
+ */
+export function withFolderChanges(error, changes) {
+  error.folderChanges = changes;
+  return error;
+}
+
+/**
+ * What the work that failed with `error` changed of a folder before it failed
+ * (`withFolderChanges`): on the error, or on one it explains (its cause
+ * chain: a reader's failure is said in the words of the format open);
+ * null when nothing.
+ *
+ * @param {unknown} error
+ * @returns {Object|null}
+ */
+export function folderChangesOf(error) {
+  const seen = new Set();
+  for (let at = error; at !== null && typeof at === 'object' && !seen.has(at); at = at.cause) {
+    seen.add(at);
+    if (at.folderChanges !== undefined && at.folderChanges !== null) return at.folderChanges;
+  }
+  return null;
 }

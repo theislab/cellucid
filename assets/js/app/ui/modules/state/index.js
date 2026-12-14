@@ -52,6 +52,7 @@ import {
 } from './history-source.js';
 import { initOpenDataMenu } from '../open-data-menu.js';
 import { createInfoTip } from '../../components/controls.js';
+import { shapedText } from '../../components/shape.js';
 import { watchEdits } from '../../components/edits.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
 import { getCurrentHistory, getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
@@ -1356,8 +1357,8 @@ export function initStateSection({
     const words = memoryWords(overBudgetSaid ? { total: historyBytes, parts: [] } : history.memoryParts(), {
       domainName, shownTracker: history.active.id, trackerName: id => history.allTrackers().find(tracker => tracker.id === id)?.name ?? null,
     });
-    dom.memoryButton.textContent = words.chip;
-    dom.memoryButton.setAttribute('aria-label', `${words.chip.slice(2)} of memory, more than this device has room for: see where it goes`);
+    dom.memoryButton.replaceChildren(...shapedText('warning', words.chip));
+    dom.memoryButton.setAttribute('aria-label', `${words.chip} of memory, more than this device has room for: see where it goes`);
     dom.memoryButton.title = 'The history holds more than this device has room for now: see where it goes';
     if (!overBudgetSaid) {
       overBudgetSaid = true;
@@ -1397,7 +1398,7 @@ export function initStateSection({
     dom.status.dataset.tone = view.recording ? 'muted' : 'warning';
     dom.staleButton.hidden = words.stale === null;
     if (words.stale !== null) {
-      dom.staleButton.textContent = words.stale;
+      dom.staleButton.replaceChildren(...shapedText('warning', words.stale));
       dom.staleButton.setAttribute('aria-label', `${words.stale}: show them`);
     }
   }

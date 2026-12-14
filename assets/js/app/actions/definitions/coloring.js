@@ -14,9 +14,8 @@
 import { defineAction } from '../catalog.js';
 import { PLAIN_QUOTE } from '../targets/names.js';
 import { CONTINUOUS_COLORMAPS } from '../../../data/palettes.js';
-import { formatBound } from '../../../utils/format-units.js';
 import {
-  CATEGORY_FIELD, CATEGORY_LABEL, FIELD, COLOR, SHOWN_FIELD_READS, fieldArgument, fieldCoalesceKey, fieldWords,
+  CATEGORY_FIELD, CATEGORY_LABEL, FIELD, COLOR, SHOWN_FIELD_READS, fieldArgument, fieldCoalesceKey, fieldWords, rangeWords,
 } from './params.js';
 
 export const COLORMAP_IDS = Object.freeze(CONTINUOUS_COLORMAPS.map(colormap => colormap.id));
@@ -43,7 +42,7 @@ function switchAction({ type, title, summary, word, code, reads = [], context = 
     reads,
     context,
     effect: 'view',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Turned ${word} ${p.enabled ? 'on' : 'off'} for ${fieldWords(p.field, quote)}`,
+    describe: p => `${word}: ${p.enabled ? 'on' : 'off'}`,
     code: p => `${code}(${fieldArgument(p.field)}, ${p.enabled ? 'True' : 'False'})`,
   });
 }
@@ -70,7 +69,8 @@ export const coloringActions = Object.freeze([
     effect: 'view',
     // A newer choice replaces one still being read.
     supersede: true,
-    describe: (p, outcome, quote = PLAIN_QUOTE) => (p.field === null ? 'Cleared the coloring' : `Colored by ${fieldWords(p.field, quote)}`),
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Color: ${p.field === null ? 'none' : fieldWords(p.field, quote)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => (p.field === null ? 'Cleared the coloring' : `Colored by ${fieldWords(p.field, quote)}`),
     code: p => (p.field === null ? 'clear_color()' : `color_by(${fieldArgument(p.field)})`),
   }),
   defineAction({
@@ -88,7 +88,7 @@ export const coloringActions = Object.freeze([
     effect: 'view',
     // Dragging the color picker is one step.
     coalesce: p => `${fieldCoalesceKey(p.field)}:${p.category}`,
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Colored ${quote.bare(p.category)} of ${quote.bare(p.field.key)} ${p.color.toLowerCase()}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Recolored ${quote.bare(p.category)}`,
     code: p => `color_category(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)}, ${JSON.stringify(p.color.toLowerCase())})`,
   }),
   defineAction({
@@ -107,28 +107,28 @@ export const coloringActions = Object.freeze([
     reads: [],
     context: SHOWN_FIELD_READS,
     effect: 'view',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Drew ${fieldWords(p.field, quote)} in ${COLORMAP_LABELS.get(p.colormap) ?? p.colormap}`,
+    describe: p => `Color map: ${COLORMAP_LABELS.get(p.colormap) ?? p.colormap}`,
     code: p => `colormap(${fieldArgument(p.field)}, ${JSON.stringify(p.colormap)})`,
   }),
   switchAction({
     type: 'color.continuous.log',
     title: 'Log color scale',
     summary: 'Color a continuous field or gene on a log scale, or a linear one, in the view in focus (each view keeps its own).',
-    word: 'the log color scale',
+    word: 'Log color scale',
     code: 'log_color_scale',
   }),
   switchAction({
     type: 'color.continuous.zero-gray',
     title: 'Gray for zero',
     summary: 'Draw a gene\'s zeros in gray beneath the expressing cells, or in the color map\'s lowest color, in the view in focus (each view keeps its own).',
-    word: 'gray for zero',
+    word: 'Gray for zero',
     code: 'gray_for_zero',
   }),
   switchAction({
     type: 'color.continuous.rescale',
     title: 'Rescale colors to the visible range',
     summary: 'Stretch the color map over the visible range of a continuous field or gene, or over all its values, in the view in focus (each view keeps its own).',
-    word: 'rescaling to the visible range',
+    word: 'Rescale to range',
     code: 'rescale_colors',
     // Turned on, the colors span the visible range: the filter's, else the open cells' values.
     reads: ['filters', 'cells'],
@@ -149,7 +149,7 @@ export const coloringActions = Object.freeze([
     context: [...SHOWN_FIELD_READS, 'cells'],
     effect: 'view',
     coalesce: p => fieldCoalesceKey(p.field),
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Spanned the colors of ${fieldWords(p.field, quote)} over ${formatBound(p.min)} – ${formatBound(p.max)}`,
+    describe: p => `Colors: ${rangeWords(p.min, p.max)}`,
     code: p => `color_range(${fieldArgument(p.field)}, ${p.min}, ${p.max})`,
   }),
 ]);

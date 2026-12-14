@@ -20,7 +20,7 @@ const REFERENCE = Object.freeze({ package: 'palantir', function: 'presults.compu
 const USUAL_BINS = 100;
 const USUAL_SPAN = 0.1;
 
-/** The lineages of a recipe in words: one that weighs every cell says none. */
+/** The lineages of a recipe in a step's sentence: one that weighs every cell says none. */
 function lineagesWords(lineages, quote) {
   if (!Array.isArray(lineages) || (lineages.length === 1 && lineages[0] === ONE_LINEAGE)) return '';
   return ` in ${formatCountOf(lineages.length, 'lineage')} (${lineages.map(lineage => quote.bare(lineage)).join(', ')})`;
@@ -122,7 +122,8 @@ export const GENE_TRENDS = defineMethod({
     summary.non_finite > 0 ? nonFiniteSentence(summary.non_finite) : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [{ id: 'trends', title: 'Gene trends', plot: 'gene-heatmap', reads: { elements: ['trends', 'strength', 'peak'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Fitted gene trends',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const along = typeof params.pseudotime === 'string' ? ` along ${quote.bare(params.pseudotime)}` : '';
     const made = typeof outcome?.genes === 'number' ? `: ${formatCountOf(outcome.genes, 'gene')}` : '';
     return `Computed gene trends${along}${lineagesWords(params.lineages, quote)}${cellsWords(params.cells, quote)}${made}`;

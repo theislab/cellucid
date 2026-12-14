@@ -300,6 +300,22 @@ export function initCommunityAnnotationControls({
   let lastRoleContext = '';
   let contextGeneration = 0;
   let authenticationGeneration = 0;
+  /**
+   * A sign-in whose own file this page has not taken in yet: the person's
+   * file as GitHub holds it (`loadMyProfileFromGitHub`) is taken in once the
+   * first connected context after it has its role (`takeInOwedOwnFile`). A sign-in completes as a page load,
+   * during start-up, before these controls exist, and a restored one emits
+   * nothing, so a person signed in when the controls start is owed it as one
+   * who signs in later is (`changed` below).
+   */
+  let ownFileOwed = githubAuth.isAuthenticated?.() === true;
+  /**
+   * The context owner whose take-in of the own file is under way, else null.
+   * A context replaced while it runs (the link's repository connected, its
+   * branch resolved) stops it; the take-in then goes on for the context that
+   * replaced it, or stays owed when that one is not connected.
+   */
+  let ownFileTakingIn = null;
   let publishedContextIdentity = null;
   /** @type {AbortController|null} */
   let publishedContextAbort = null;
@@ -846,6 +862,42 @@ export function initCommunityAnnotationControls({
     return owner;
   }
 
+  /**
+   * The person's own file as GitHub holds it, taken in for `owner` once its
+   * role is settled (`resolveConnectedRoleOrDisconnect`, whose failures say
+   * what went wrong and keep the repository): their votes and suggestions
+   * published from another device are theirs here before any Pull. Only
+   * what a sign-in owes (`ownFileOwed`), or a take-in a replaced context
+   * stopped, is taken in. `sync`: the repository as the role's resolution
+   * read it, whose snapshot the own file is read from (null: read anew).
+   */
+  function takeInOwedOwnFile(owner, sync = null) {
+    const owed = ownFileOwed || (ownFileTakingIn !== null && !isSameContextOwner(ownFileTakingIn, owner));
+    if (!owed || !isContextOwnerCurrent(owner) || !owner.repoRef || owner.simulated) return;
+    if (githubAuth.isAuthenticated?.() !== true || !realmHosts.online()) return;
+    ownFileOwed = false;
+    ownFileTakingIn = owner;
+    const task = (async () => {
+      // Profile and config reads share the raw-file cache scope: no network
+      // work until IndexedDB is ready for that exact owner.
+      await fileCache.init();
+      if (!isContextOwnerCurrent(owner)) return;
+      await loadMyProfileFromGitHub(owner, sync);
+    })()
+      .finally(() => {
+        if (ownFileTakingIn === owner) {
+          ownFileTakingIn = null;
+          // Replaced by a context that took nothing in (not connected): owed to the next one.
+          if (!isContextOwnerCurrent(owner) && githubAuth.isAuthenticated?.() === true) ownFileOwed = true;
+        }
+        if (isContextOwnerCurrent(owner)) render();
+      });
+    observeBackgroundTask(task, {
+      label: 'Unable to synchronize the authenticated GitHub identity',
+      owner,
+    });
+  }
+
   function scheduleResolveConnectedRole(
     owner,
     { retryIfBusy = false } = {},
@@ -859,7 +911,10 @@ export function initCommunityAnnotationControls({
     if (!owner.datasetId || !owner.repoRef) return;
     if (!githubAuth.isAuthenticated?.()) return;
     if (!isAnnotationRepoConnected(owner.datasetId, owner.userKey)) return;
-    if (access.getRole() !== 'unknown') return;
+    if (access.getRole() !== 'unknown') {
+      takeInOwedOwnFile(owner);
+      return;
+    }
     if (
       activeRoleResolutionOwner !== null &&
       isSameContextOwner(activeRoleResolutionOwner, owner)
@@ -975,6 +1030,7 @@ export function initCommunityAnnotationControls({
       ) {
         pendingSyncBusyRoleRetryOwner = null;
       }
+      takeInOwedOwnFile(owner, sync);
       return true;
     } catch (err) {
       if (!isContextOwnerCurrent(owner)) return false;
@@ -1182,126 +1238,35 @@ export function initCommunityAnnotationControls({
     return true;
   }
 
-  async function loadMyProfileFromGitHub(owner) {
+  /**
+   * The person's own file as GitHub holds it, merged into this page's
+   * session for `owner`: a connected, signed-in context whose role is
+   * settled (`resolveConnectedRoleOrDisconnect` read the repository, its
+   * branch and the person's role, and said any failure). Only the own file
+   * is read: what it holds that this device has not seen fills the gaps of
+   * the local state (`ownUserFileNeedsHydration`), and local intent wins.
+   *
+   * @param {object} owner
+   * @param {object|null} [opened] - The repository as the role's resolution read it (its snapshot), else null
+   * @returns {Promise<boolean>} whether the file was taken in
+   */
+  async function loadMyProfileFromGitHub(owner, opened = null) {
     if (!isContextOwnerCurrent(owner)) return false;
-    const did = owner.datasetId;
-    const userId = owner.userId;
-    const cacheUser = owner.userKey;
-    const repo = owner.repoRef;
-    if (
-      !did ||
-      !userId ||
-      cacheUser === 'local' ||
-      !repo ||
-      !githubAuth.isAuthenticated?.()
-    ) {
-      return false;
-    }
-    let currentOwner = owner;
+    const { datasetId, userKey, repoRef } = owner;
+    if (!datasetId || userKey === 'local' || !repoRef || !githubAuth.isAuthenticated?.()) return false;
     try {
-      await githubAuth.ensureWorkerCompatible({
-        signal: currentOwner.signal,
-      });
-      if (!isContextOwnerCurrent(currentOwner)) return false;
-      const sync = getGitHubSyncForDataset({
-        datasetId: did,
-        username: cacheUser,
-      });
+      const sync = opened ?? getGitHubSyncForDataset({ datasetId, username: userKey });
       if (!sync) return false;
-      const meta = getAnnotationRepoMetaForDataset(did, cacheUser);
-      const branchMode = requireAnnotationBranchMode(meta);
-      const {
-        repoInfo,
-        datasetConfig,
-        config,
-        datasetId: didResolved,
-      } = await sync.validateAndLoadConfig({
-        datasetId: did,
-        signal: currentOwner.signal,
-      });
-      if (!isContextOwnerCurrent(currentOwner)) return false;
-      if (getAnnotationRepoForDataset(did, cacheUser) !== repo) return false;
-
-      const parsed = parseOwnerRepo(repo);
-      lastRepoInfo = repoInfo;
-      access.setRoleFromRepoInfo(repoInfo);
-      if (access.getRole() === 'unknown') {
-        if (!parsed) {
-          throw new Error('Stored annotation repository reference is invalid');
-        }
-        const repoLabel = parsed.ownerRepo;
-        disconnectAnnotationRepo({
-          datasetId: did,
-          userKey: cacheUser,
-          message:
-            `Cannot determine your role for ${repoLabel}.\n` +
-            'GitHub did not return repository permissions for your account. Disconnected annotation repo.',
-          notify: 'error'
-        });
-        return false;
-      }
-      if (!parsed) {
-        throw new Error('Stored annotation repository reference is invalid');
-      }
-      const repoLabel = parsed.ownerRepo;
-      const isDatasetMismatch =
-        didResolved &&
-        Array.isArray(config?.supportedDatasets) &&
-        config.supportedDatasets.length &&
-        !datasetConfig;
-      if (isDatasetMismatch && !access.isAuthor()) {
-        disconnectAnnotationRepo({
-          datasetId: did,
-          userKey: cacheUser,
-          message:
-            `Dataset mismatch for ${repoLabel}.\n\n` +
-            `This repo does not list the current dataset id "${didResolved}" in annotations/config.json.\n\n` +
-            'Ask an author (maintain/admin) to Publish updated settings, then reconnect.',
-          notify: 'error'
-        });
-        return false;
-      }
-
-      const ownerRepo = parsed.ownerRepo;
-      const branch = requireResolvedAnnotationBranch(sync);
-      const canonicalRepoRef = `${ownerRepo}@${branch}`;
-      if (!isContextOwnerCurrent(currentOwner)) return false;
-      if (canonicalRepoRef !== repo) {
-        // Avoid wiping the role we just inferred when the repo-map dispatches
-        // the connection-changed event (which calls applySessionCacheContext()).
-        lastRoleContext =
-          `${did}::${cacheUser}::${canonicalRepoRef}`;
-        setAnnotationRepoForDataset(
-          did,
-          canonicalRepoRef,
-          cacheUser,
-          { branchMode }
-        );
-        setUrlAnnotationRepo(canonicalRepoRef);
-        currentOwner = applySessionCacheContext({ datasetId: did });
-      } else {
-        session.setCacheContext({
-          datasetId: did,
-          repoRef: canonicalRepoRef,
-          userId,
-        });
-      }
-      const mine = await sync.pullUserFile({
-        userKey: cacheUser,
-        signal: currentOwner.signal,
-      });
-      if (!isContextOwnerCurrent(currentOwner)) return false;
-      if (!mine?.doc) return false;
+      const mine = await sync.pullUserFile({ userKey, signal: owner.signal });
+      if (!isContextOwnerCurrent(owner) || mine === null) return false;
       session.mergeFromUserFiles([mine.doc], {
         preferLocalVotes: true,
-        hydrateFromOwnFile: mine?.path && mine?.sha
-          ? session.ownUserFileNeedsHydration({ [mine.path]: mine.sha })
-          : true,
+        hydrateFromOwnFile: session.ownUserFileNeedsHydration({ [mine.path]: mine.sha }),
       });
-      if (mine?.path && mine?.sha) session.setRemoteFileSha(mine.path, mine.sha);
+      session.setRemoteFileSha(mine.path, mine.sha);
       return true;
     } catch (error) {
-      if (!isContextOwnerCurrent(currentOwner)) return false;
+      if (!isContextOwnerCurrent(owner)) return false;
       const message = String(error?.message || 'Failed to load your annotation profile');
       syncError = message;
       const notify = isTransientRoleResolutionFailure(error)
@@ -1712,6 +1677,8 @@ export function initCommunityAnnotationControls({
   const unsubscribeAuth = githubAuth.on?.('changed', () => {
     authenticationGeneration += 1;
     syncError = null;
+    ownFileOwed = githubAuth.isAuthenticated?.() === true;
+    ownFileTakingIn = null;
     if (!githubAuth.isAuthenticated?.()) {
       lastRepoInfo = null;
       access.clearRole?.();
@@ -1745,12 +1712,13 @@ export function initCommunityAnnotationControls({
       return;
     }
 
-    let owner;
     try {
-      // Synchronize the exact authenticated cache identity before any async
-      // repository work. A restored auth session does not emit "changed", so
-      // startup uses this same path through applySessionCacheContext().
-      owner = applySessionCacheContext({ resolveRole: false });
+      // The exact authenticated cache identity, synchronized before any
+      // async repository work; connected, its role is settled and then the
+      // own file taken in (`ownFileOwed`), else on the first connected
+      // context. A sign-in made before these controls existed takes the same
+      // path at start-up.
+      applySessionCacheContext({});
     } catch (error) {
       syncError =
         typeof error?.message === 'string' && error.message
@@ -1760,25 +1728,8 @@ export function initCommunityAnnotationControls({
         category: 'annotation',
         duration: 10_000,
       });
-      render();
-      return;
     }
-
-    const authenticationTask = (async () => {
-      if (!owner.repoRef || owner.simulated) return;
-      // Profile/config reads share the raw-file cache scope. Do not begin
-      // network work until IndexedDB is ready for that exact owner.
-      await fileCache.init();
-      if (!isContextOwnerCurrent(owner)) return;
-      await loadMyProfileFromGitHub(owner);
-    })()
-      .finally(() => {
-        if (isContextOwnerCurrent(owner)) render();
-      });
-    observeBackgroundTask(authenticationTask, {
-      label: 'Unable to synchronize the authenticated GitHub identity',
-      owner,
-    });
+    render();
   }) || null;
   const unsubscribeAccess = access.on?.('changed', () => render()) || null;
   const unsubscribePause = onAnnotationPauseChange(() => render());

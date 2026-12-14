@@ -6,15 +6,17 @@
  * new step in time with the display: the rows are kept by key and written
  * again only when what they show changed.
  *
- * **Rows grow, never truncate.** A long label wraps to more lines; each
- * row's height is measured when it is drawn (one line until then), and the
- * rows above the view keep their place while heights settle.
+ * **A row is its label's line.** The label takes the row's width; when the
+ * step was is in its hover hint and its details. A label longer than the row
+ * (a name a person typed) wraps rather than being cut, and the row grows:
+ * each row's height is measured when it is drawn (one line until then), and
+ * the rows above the view keep their place while heights settle.
  *
  * **Interaction.** A click only selects a row (and gives
  * it the keyboard focus); Shift+click extends the selection over consecutive
  * rows of one line. A double-click (a double tap on a touch screen) shows
  * the step. The row's `›` button opens or closes its details, inline under
- * it. The ▸ toggle expands a stub, a turn, a group or a run.
+ * it. The toggle expands a stub, a turn, a group or a run.
  *
  * **Keyboard** (the tree pattern): ↑/↓ move (with Shift, extend the
  * selection), →/← expand or go in / collapse or go to the parent, Home/End,
@@ -32,7 +34,9 @@
  */
 
 import { layoutGraph, rowOfStep, revealPlan, selectedSteps } from './graph-layout.js';
-import { describeRow, rowGlyph } from './model.js';
+import { describeRow, rowMark } from './model.js';
+import { ROW_MARKS } from './shared.js';
+import { createShape, shapeMarkup } from '../../components/shape.js';
 import { isPanelShown } from '../../core/visibility-gate.js';
 import { StyleManager } from '../../../../utils/style-manager.js';
 import { isValueEntry } from '../../../../utils/key-ownership.js';
@@ -50,6 +54,7 @@ const TIME_REFRESH_MS = 30_000;
 
 /** A small chevron the details button draws (decorative). */
 const DETAILS_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6"/></svg>';
+const CHAT_ICON = shapeMarkup('arrow-up-right');
 const MORE_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
 
 /**
@@ -214,16 +219,17 @@ export function createGraph({ container, where, handlers, expandAll = false, now
    * and a draw that changes none writes nothing.
    */
   function rowFacts(row, words) {
+    // The flags' marks (`ROW_MARKS`), in the order they are drawn.
     const flags = [];
     if (row.kind === 'step') {
-      if (row.step.bookmark) flags.push('★');
-      if ((row.step.notes?.length ?? 0) > 0) flags.push('✎');
-      if (row.stale !== null || row.flagged) flags.push('⚠');
+      if (row.step.bookmark) flags.push('bookmark');
+      if ((row.step.notes?.length ?? 0) > 0) flags.push('note');
+      if (row.stale !== null || row.flagged) flags.push('stale');
     } else if (row.kind === 'fork') {
-      if (row.branch.id === view.mainBranch) flags.push('★');
-      if (row.branch.locked) flags.push('🔒');
+      if (row.branch.id === view.mainBranch) flags.push('bookmark');
+      if (row.branch.locked) flags.push('locked');
     } else if ((row.kind === 'group' && (row.group.notes?.length ?? 0) > 0) || (row.kind === 'turn' && (row.turn?.notes?.length ?? 0) > 0)) {
-      flags.push('✎');
+      flags.push('note');
     }
     return {
       key: row.key,
@@ -239,13 +245,12 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       color: row.color,
       segments: row.segments.map(segment => ({ part: segment.part, column: segment.column, color: segment.color, faded: segment.faded })),
       elbow: row.elbow === null ? null : { from: row.elbow.from, color: row.elbow.color },
-      glyph: rowGlyph(row),
-      flags: flags.join(''),
+      mark: rowMark(row),
+      flags,
       label: words.label,
       meta: words.meta,
       badge: words.badge,
       origin: row.kind === 'step' ? row.step.by?.origin ?? '' : '',
-      time: words.time,
       name: words.name,
       chat: row.kind === 'turn' && handlers.canOpenChat(row.turnId),
       details: row.kind === 'paused' ? null : { noun: detailsNoun(row), open: detailsKey === row.key },
@@ -269,6 +274,7 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const toggle = ownerDocument.createElement('span');
     toggle.className = 'hg-toggle';
     toggle.setAttribute('aria-hidden', 'true');
+    toggle.append(createShape(ROW_MARKS.toggle, ownerDocument));
     const flags = ownerDocument.createElement('span');
     flags.className = 'hg-flags';
     flags.setAttribute('aria-hidden', 'true');
@@ -280,20 +286,21 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const badge = ownerDocument.createElement('span');
     badge.className = 'history-badge';
     badge.setAttribute('aria-hidden', 'true');
-    const time = ownerDocument.createElement('span');
-    time.className = 'hg-time';
-    time.setAttribute('aria-hidden', 'true');
     const tools = ownerDocument.createElement('span');
     tools.className = 'hg-tools';
-    // The row's words wrap within their own column; its buttons keep one line
-    // at the row's end, in the same place on every kind of row (a turn's ↗ and
-    // details went onto a line of their own under a long label).
+    // The row's words take their own column; its buttons keep one line at the
+    // row's end, in the same place on every kind of row. The label leads the
+    // words (`hg-lead`, with the toggle and the flags): what follows it, a
+    // count or a badge, never takes its width.
+    const lead = ownerDocument.createElement('span');
+    lead.className = 'hg-lead';
+    lead.append(toggle, flags, label);
     const words = ownerDocument.createElement('span');
     words.className = 'hg-words';
-    words.append(toggle, flags, label, meta, badge, time);
+    words.append(lead, meta, badge);
     line.append(rail, words, tools);
     element.append(line);
-    return { element, signature: null, parts: { line, rail, toggle, flags, label, meta, badge, time, tools } };
+    return { element, signature: null, parts: { line, rail, toggle, flags, label, meta, badge, tools } };
   }
 
   function laneSpan(className, column, color, faded) {
@@ -352,28 +359,29 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       rail.push(elbow);
     }
     const node = laneSpan(`hg-node hg-node-${facts.kind}`, facts.column, facts.color, facts.dim);
-    node.textContent = facts.glyph;
+    node.dataset.mark = facts.mark;
+    node.append(createShape(ROW_MARKS[facts.mark], ownerDocument));
     rail.push(node);
     parts.rail.replaceChildren(...rail);
 
-    parts.toggle.textContent = facts.expanded === null ? '' : facts.expanded ? '▾' : '▸';
     parts.toggle.dataset.toggle = facts.expanded === null ? '' : 'true';
+    if (facts.expanded === null) delete parts.toggle.dataset.expanded;
+    else parts.toggle.dataset.expanded = String(facts.expanded);
 
-    parts.flags.textContent = facts.flags;
-    parts.flags.hidden = facts.flags === '';
+    parts.flags.dataset.marks = facts.flags.join(' ');
+    parts.flags.replaceChildren(...facts.flags.map(flag => createShape(ROW_MARKS[flag], ownerDocument)));
+    parts.flags.hidden = facts.flags.length === 0;
     parts.label.textContent = facts.label;
     parts.meta.textContent = facts.meta;
     parts.meta.hidden = facts.meta === '';
     parts.badge.textContent = facts.badge ?? '';
     parts.badge.hidden = facts.badge === null;
     parts.badge.dataset.origin = facts.origin;
-    parts.time.textContent = facts.time;
-    parts.time.hidden = facts.time === '';
 
     // The row's buttons stay the same elements while the row is rewritten (its words, its
-    // time): one under the pointer or with the focus is never replaced by a copy.
+    // name): one under the pointer or with the focus is never replaced by a copy.
     const tools = [];
-    if (facts.chat) tools.push(rowTool(parts, 'hg-chat', `Show this turn in the chat`, '↗', 'chat'));
+    if (facts.chat) tools.push(rowTool(parts, 'hg-chat', `Show this turn in the chat`, CHAT_ICON, 'chat'));
     if (facts.details !== null) {
       const details = rowTool(parts, 'hg-details-btn', `Details of ${facts.details.noun}`, DETAILS_ICON, 'details');
       details.setAttribute('aria-expanded', String(facts.details.open));
@@ -457,8 +465,11 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const box = readBox();
     // While the tree scrolls, its rows end clear of the overlay scrollbar's
     // strip (CSS, `[data-overflows]`): WebKit takes the clicks there once its
-    // scrollbar has shown, over the Details buttons at the rows' ends.
-    const overflows = offsets[rows.length] > box.height;
+    // scrollbar has shown, over the Details buttons at the rows' ends. Its
+    // height is its rows' total up to its most, so it scrolls exactly when the
+    // total passes the most (the height laid out is a whole pixel, and of the
+    // total before this draw).
+    const overflows = offsets[rows.length] > box.most;
     const width = `${box.width}${overflows ? ' less the strip' : ''}`;
     const rewrapped = width !== lastWidth;
     if (rewrapped) {
@@ -535,8 +546,10 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     let moved = rows.length;
     const toMeasure = rewrapped ? [...drawn.keys()] : changed;
     if (detailsKey !== null && drawn.has(detailsKey) && !toMeasure.includes(detailsKey)) toMeasure.push(detailsKey);
+    // A row's height as laid out, to the fraction of a pixel: rows placed by whole pixels each end a fraction
+    // below the next row's top, and the last one past the tree's height, which then scrolls by that fraction.
     for (const key of toMeasure) {
-      const height = drawn.get(key).element.offsetHeight;
+      const height = drawn.get(key).element.getBoundingClientRect().height;
       if (height > 0 && heights.get(key) !== height) {
         heights.set(key, height);
         moved = Math.min(moved, indexOf.get(key));
@@ -613,8 +626,8 @@ export function createGraph({ container, where, handlers, expandAll = false, now
       }
       return;
     }
-    // What the details show, without the clock's words (a row's "4 m ago" moves on by itself).
-    const words = signatureOf(rowFacts(row, { ...describeRow(row, { view, now: 0 }), time: '', name: '' }));
+    // What the details show, without the clock's words (a row's name says "4 minutes ago", which moves on by itself).
+    const words = signatureOf(rowFacts(row, { ...describeRow(row, { view, now: 0 }), name: '' }));
     // A field of the details in use (`utils/key-ownership.js`), or a note being written, keeps them as they are.
     const editing = detailsElement !== null && ((detailsElement.contains(ownerDocument.activeElement)
       && isValueEntry(ownerDocument.activeElement))
@@ -737,6 +750,8 @@ export function createGraph({ container, where, handlers, expandAll = false, now
 
   container.addEventListener('scroll', () => {
     hideHint();
+    // The rows moved under a pointer resting on the tree: the hint of the row under it once the scroll rests.
+    if (pointerAt !== null) showHintSoon();
     schedule();
   }, { signal, passive: true });
 
@@ -886,10 +901,22 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     const view = ownerDocument.defaultView;
     return typeof view?.matchMedia === 'function' && mediaMatches(view, '(hover: hover) and (pointer: fine)');
   };
-  // The hint shows once the pointer rested on a row for HINT_DELAY_MS.
+  // The hint shows once the pointer rested on a row for HINT_DELAY_MS, for the row under it then: a scroll moves the
+  // rows under a pointer that stays where it is, and no engine is bound to say so by a pointer event (Firefox says
+  // nothing until the pointer moves), so a scroll hides the hint and asks again from where the pointer last was.
   // The row's and the tree's boxes are read before the hint is written; the hint's own height, once its words
   // are in, is the one measure that follows a write.
-  const showHintSoon = debounce(hit => {
+  /** Where a fine pointer over the tree last was (client coordinates), or null while it is elsewhere. @type {{x: number, y: number}|null} */
+  let pointerAt = null;
+  /** The row a hint can be shown for under `target`: none on a paused row or within the details. */
+  function hintedRow(target) {
+    const hit = rowFromEvent({ target });
+    return hit === null || hit.row.kind === 'paused' || (detailsElement?.contains(target) ?? false) ? null : hit;
+  }
+  const showHintSoon = debounce(() => {
+    if (pointerAt === null) return;
+    const hit = hintedRow(ownerDocument.elementFromPoint(pointerAt.x, pointerAt.y));
+    if (hit === null) return;
     const box = hit.element.getBoundingClientRect();
     const host = container.getBoundingClientRect();
     const hostTop = container.offsetTop;
@@ -910,23 +937,34 @@ export function createGraph({ container, where, handlers, expandAll = false, now
   }
   container.addEventListener('pointerover', event => {
     if (!finePointer()) return;
-    const hit = rowFromEvent(event);
-    if (hit === null || hit.row.kind === 'paused' || detailsElement?.contains(event.target)) { hideHint(); return; }
+    pointerAt ??= { x: 0, y: 0 };
+    pointerAt.x = event.clientX;
+    pointerAt.y = event.clientY;
+    const hit = hintedRow(event.target);
+    if (hit === null) { hideHint(); return; }
     if (hint.dataset.key === hit.row.key && !hint.hidden) return;
     hideHint();
-    showHintSoon(hit);
+    showHintSoon();
   }, { signal });
-  container.addEventListener('pointerleave', hideHint, { signal });
+  container.addEventListener('pointermove', event => {
+    if (pointerAt === null) return;
+    pointerAt.x = event.clientX;
+    pointerAt.y = event.clientY;
+  }, { signal, passive: true });
+  container.addEventListener('pointerleave', () => {
+    pointerAt = null;
+    hideHint();
+  }, { signal });
   container.addEventListener('pointerdown', hideHint, { signal });
 
-  // Labels wrap again when the sidebar's width changes.
+  // A label longer than the row wraps again when the sidebar's width changes.
   const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => schedule()) : null;
   resize?.observe(container);
 
-  // The clock moves a row's words on by itself ("4 m ago"): a draw writes
-  // again only the rows whose words it changed (each row's signature holds
-  // everything it shows, `rowFacts`), so a refresh that changes none writes
-  // nothing.
+  // The clock moves a row's name on by itself ("4 minutes ago"): a draw
+  // writes again only the rows whose words it changed (each row's signature
+  // holds everything it shows and says, `rowFacts`), so a refresh that
+  // changes none writes nothing.
   const timer = setInterval(() => {
     if (view === null || !container.isConnected || !isPanelShown(container)) return;
     schedule();

@@ -51,7 +51,7 @@ test('under reduced motion camera-path.play says it went to the end at once, in 
       const end = module.viewer.getCameraState().orbit;
       assert.deepEqual([end.radius, end.target], [5, [2, 0, 0]], 'the camera is at the last keyframe');
       const definition = getActionCatalog().get('camera-path.play');
-      assert.equal(definition.describe({}, played.outcome), 'Went to the end of the camera path at once (reduced motion)');
+      assert.equal(definition.describe({}, played.outcome), 'Jumped to the end');
       assert.match(definition.summary, /"reduced-motion"/);
     });
   } finally {

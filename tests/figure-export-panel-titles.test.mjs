@@ -5,11 +5,13 @@
  * panel title, because both renderers clip the title to the panel (seven named
  * views at 24 px text in three columns would read "C. Neurog3 (endocrine
  * pro"). One function makes the title (`panelTitle`), the layout measures it
- * and both renderers draw it.
+ * and both renderers draw it: the SVG's titles are read in
+ * `figure-export-multiview-parity.test.mjs` (a named view titled by its name,
+ * an unnamed one by its label), the PNG's in
+ * `browser/figure-export-multiview-parity.spec.mjs` (the text it draws).
  */
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { computeGridFigureLayout } from '../assets/js/app/ui/modules/figure-export/utils/layout.js';
@@ -79,12 +81,4 @@ test('a panel title is its letter and its view\'s name, else its label, else its
   assert.equal(panelTitle({ id: 'v1', name: null, label: 'cell_type · UMAP' }, 1), 'B. cell_type · UMAP');
   assert.equal(panelTitle({ id: 'v9' }, 26), 'AA. v9');
   assert.equal(panelTitle(null, 2), 'C. live');
-});
-
-test('both renderers draw the title the layout measured', () => {
-  for (const file of ['png-renderer.js', 'svg-renderer.js']) {
-    const source = readFileSync(new URL(`../assets/js/app/ui/modules/figure-export/renderers/${file}`, import.meta.url), 'utf8');
-    assert.match(source, /const viewTitle = panelTitle\(view, idx\);/, `${file} titles a panel with panelTitle`);
-    assert.doesNotMatch(source, /panelLetter\(idx\)\}?\.\s*\$\{/, `${file} builds no title of its own`);
-  }
 });

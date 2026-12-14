@@ -284,7 +284,7 @@ test('a method is declared whole or refused by name, and the structures it may w
     outputs: [{ role: 'labels', structure: 'obs.labels', final: true }],
     name: { form: 'named', base: () => 'example', keys: base => ({ labels: base }) },
     kernel: LEIDEN.kernel, recorded: {}, summary: [{ key: 'cells', label: 'Cells', type: 'integer' }],
-    notes: () => [], diagnostics: [], describe: () => 'Computed', code: () => 'sc.tl.example(adata)',
+    notes: () => [], diagnostics: [], describe: () => 'Computed', sentence: () => 'Computed an example', code: () => 'sc.tl.example(adata)',
     cite: [{ text: 'A paper.', doi: '10.1000/example' }], differsFromReference: ['It is an example.'],
   };
   const method = defineMethod(spec);
@@ -354,7 +354,7 @@ function plantedScale(more = {}) {
     inputs: [], outputs: [{ role: 'labels', structure: 'obs.labels', final: true }],
     name: { form: 'named', base: () => 'example', keys: base => ({ labels: base }) },
     kernel: LEIDEN.kernel, recorded: {}, summary: [{ key: 'cells', label: 'Cells', type: 'integer' }],
-    notes: () => [], diagnostics: [], describe: params => `Computed at ${params.scale ?? params.factor}`, code: () => 'sc.tl.example(adata)',
+    notes: () => [], diagnostics: [], describe: params => `Computed at ${params.scale ?? params.factor}`, sentence: params => `Computed an example at ${params.scale ?? params.factor}`, code: () => 'sc.tl.example(adata)',
     cite: [{ text: 'A paper.', doi: '10.1000/example' }], differsFromReference: ['It is an example.'], ...more,
   });
 }

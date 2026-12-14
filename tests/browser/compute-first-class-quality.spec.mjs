@@ -24,7 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { expect, test } from './helpers/test.mjs';
-import { QUALITY_FIXTURE } from './helpers/compute-first-class.mjs';
+import { QUALITY_FIXTURE, fixturesOf } from './helpers/compute-first-class.mjs';
 import { act, firstClassTests, openFixture, rowsOf, settled, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
 import { copyElements, saveAnnDataCopy } from './helpers/anndata-copy-file.mjs';
@@ -37,7 +37,7 @@ const CHECK = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'
 /** Pancreas's cells. */
 const PANCREAS_CELLS = 3696;
 
-firstClassTests(test, [QUALITY_FIXTURE]);
+firstClassTests(test, fixturesOf(import.meta.url));
 
 test('every quality check and graph tool is taken back and brought again, and the cells read again under a view that wears what was computed', async ({ page }) => {
   test.setTimeout(300_000);

@@ -417,7 +417,8 @@ test('sections float, move, dock and open, the sidebar hides and the theme chang
     .toBe('Navigation is docked in the sidebar; undock it first (layout.panel.float).');
   expect((await dispatch(page, 'layout.panel.float', { panel: 'Nowhere' })).error).toMatch(/^There is no sidebar section "Nowhere"; the sections are Session, State, Agents, Visualization/);
 
-  expect((await dispatch(page, 'layout.section.open', { section: 'Compare views', open: false })).outcome).toEqual({ panel: 'Compare views' });
+  // The section as its steps name it (`data-step-label`: Compare views is "Views" in the history).
+  expect((await dispatch(page, 'layout.section.open', { section: 'Compare views', open: false })).outcome).toEqual({ panel: 'Views' });
   await expect(page.locator('#compare-views-section')).not.toHaveAttribute('open', '');
   expect((await dispatch(page, 'layout.theme.set', { theme: 'dark' })).outcome).toEqual({ theme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -591,11 +592,11 @@ test('how an analysis is shown, and an analysis sent another\'s genes, are steps
   await panel.getByRole('button', { name: 'Test', exact: true }).click();
   expect(await headStep(page)).toMatchObject({ type: 'analysis.view.set', params: { analysis: 'markers', in: 'panel', view: { groups: ['filters'] } }, origin: 'user' });
   await panel.getByRole('button', { name: 'Heatmap', exact: true }).click();
-  expect(await headStep(page)).toMatchObject({ type: 'analysis.view.set', params: { analysis: 'markers', in: 'panel', view: { show: 'heatmap' } }, label: 'Showed Marker genes as a heatmap' });
+  expect(await headStep(page)).toMatchObject({ type: 'analysis.view.set', params: { analysis: 'markers', in: 'panel', view: { show: 'heatmap' } }, label: 'Showed the heatmap' });
   const before = await headStep(page);
   await panel.getByRole('button', { name: 'Score as signature', exact: true }).click();
   const sent = await headStep(page);
-  expect(sent).toMatchObject({ type: 'analysis.signature.set', params: { in: 'panel', show: true }, label: expect.stringMatching(/^Opened Gene signature: Gene sets set to /) });
+  expect(sent).toMatchObject({ type: 'analysis.signature.set', params: { in: 'panel', show: true }, label: 'Opened Signature' });
   expect(sent.params.options.geneSets.length, 'the markers of each group, one set each').toBeGreaterThan(0);
   expect(await page.evaluate(() => window._comparisonModule.getOpenMode())).toBe('signature');
   await page.evaluate(() => window._cellucidHistories.current().undo());
@@ -822,7 +823,7 @@ test('a figure export option a person changes is one figure-export.set step, as 
   await page.locator('#figure-export-axes').click();
   expect(await headStep(page)).toMatchObject({
     type: 'figure-export.set', params: { include_axes: !before.includeAxes }, origin: 'user',
-    label: `Figure export: include axes ${before.includeAxes ? 'off' : 'on'}`,
+    label: `Figure: axes ${before.includeAxes ? 'off' : 'on'}`,
   });
   expect(await stepCount(page)).toBe(count + 1);
   // Typing a title: one step for the burst, the title no longer following the dataset.
@@ -841,7 +842,7 @@ test('a figure export option a person changes is one figure-export.set step, as 
   // An agent's: the same action by name; what does not go together is refused in its words, changing nothing.
   // The width in millimetres: a width alone that is no preset's makes the preset custom.
   const agent = await dispatch(page, 'figure-export.set', { width: 150, legend_position: 'bottom' }, { origin: 'agent', agent: 'Claude' });
-  expect(agent.step).toMatchObject({ type: 'figure-export.set', origin: 'agent', label: 'Figure export: width 150, legend position bottom' });
+  expect(agent.step).toMatchObject({ type: 'figure-export.set', origin: 'agent', label: 'Figure: 2 settings' });
   expect((await figureExport()).width).toBe(150);
   expect((await figureExport()).sizePreset).toBe('custom');
   await expect(page.locator('#figure-export-width')).toHaveValue('150');

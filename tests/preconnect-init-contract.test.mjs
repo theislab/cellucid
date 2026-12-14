@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 
+import { parsePage } from './helpers/parsed-page.mjs';
+
 const read = async relative => readFile(new URL(`../${relative}`, import.meta.url), 'utf8');
 
 const SCRIPT_PATH = 'assets/js/app/ui/core/preconnect-init.js';
@@ -72,17 +74,23 @@ test('no meta element, a same-origin catalog, or an unparsable one preconnects n
 });
 
 test('index.html loads the bootstrap from the head, after the catalog meta and before the stylesheet, and ships no static preconnect', () => {
-  const head = INDEX.slice(0, INDEX.indexOf('</head>'));
-  // Its URL names its bytes (index.html, CELLUCID_MODULE_VERSIONS).
-  const scripts = [...head.matchAll(/<script src="assets\/js\/app\/ui\/core\/preconnect-init\.js\?v=[0-9a-f]{12}"><\/script>/g)];
-  assert.equal(scripts.length, 1, 'exactly one preconnect bootstrap');
-  const script = scripts[0].index;
-  const meta = head.indexOf('<meta name="cellucid-sample-catalog"');
+  // The head as the page's reader builds it, in document order.
+  const head = parsePage(INDEX).querySelector('head').descendants();
+  const at = (predicate, what) => {
+    const index = head.findIndex(predicate);
+    assert.ok(index > -1, `the head holds ${what}`);
+    return index;
+  };
+  const bootstraps = head.filter(element => element.tagName === 'script' && element.getAttribute('src')?.split('?')[0] === SCRIPT_PATH);
+  assert.equal(bootstraps.length, 1, 'exactly one preconnect bootstrap');
+  const script = head.indexOf(bootstraps[0]);
+  const meta = at(element => element.tagName === 'meta' && element.getAttribute('name') === 'cellucid-sample-catalog', 'the catalog meta');
   // The first stylesheet request: a preload of one main.css imports, or main.css.
-  const stylesheet = head.search(/<link rel="(?:preload" as="style"|stylesheet)" href="assets\/css\//);
-  assert.ok(meta > -1 && meta < script, 'the meta element the bootstrap reads comes first');
+  const stylesheet = at(element => element.tagName === 'link' && element.getAttribute('href')?.startsWith('assets/css/')
+    && (element.getAttribute('rel') === 'stylesheet' || (element.getAttribute('rel') === 'preload' && element.getAttribute('as') === 'style')), 'a stylesheet');
+  assert.ok(meta < script, 'the meta element the bootstrap reads comes first');
   assert.ok(stylesheet > script, 'the connection starts before the stylesheet is requested');
   for (const [name, text] of [['index.html', INDEX], ['404.html', NOT_FOUND]]) {
-    assert.doesNotMatch(text, /rel="preconnect"/, `${name} opens no connection unconditionally`);
+    assert.deepEqual(parsePage(text).querySelectorAll('link[rel="preconnect"]'), [], `${name} opens no connection unconditionally`);
   }
 });

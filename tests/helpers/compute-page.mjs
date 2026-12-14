@@ -109,9 +109,10 @@ export function plantedLatent({ n = 480, broken = 0 } = {}) {
  * it measured, where `modalityGroups` is `'adt'`; `modalityGraph`: the graph
  * (with its distances and record where those are asked) is `hto`'s, in its
  * `obsp` and `uns` (`hto:connectivities`), not the root's;
- * `modalityElements`: `hto`'s own `obsm` and `uns` entries
- * (`{obsm, uns}`); `groups`: the categories the planted groups are named by
- * (`GROUPS` unless said).
+ * `modalityElements`: each modality's own `obsm` and `uns` entries, by
+ * modality (`{hto: {obsm, uns}, adt: {obsm, uns}}`; `adt`'s on the cells it
+ * measured, in its row order); `groups`: the categories the planted groups
+ * are named by (`GROUPS` unless said).
  *
  * @returns {{files: Map<string, File>, rootName: string}} A folder a person picked
  */
@@ -189,18 +190,24 @@ export function plantedDataset({
       adt: annData({
         X: proteins, var: stringFrame([...PROTEINS]),
         obs: stringFrame(cellNames(measured), modalityGroups === 'adt' ? { cell_type: categorical(Int8Array.from(measured, cell => groupOf(cell)), [...groups]) } : {}),
+        ...ownElements(modalityElements.adt ?? {}),
       }),
       hto: annData({
         X: tree.children.X, obs: stringFrame(cellNames(Array.from({ length: n }, (_, cell) => cell)), modalityGroups ? { cell_type: grouped() } : {}), var: tree.children.var,
         ...(modalityGraphs === null ? {} : { obsp: modalityGraphs.obsp }),
-        ...(modalityElements.obsm === undefined ? {} : { obsm: mapping(modalityElements.obsm) }),
-        ...(modalityGraphs?.neighbors === undefined && modalityElements.uns === undefined ? {} : {
-          uns: mapping({ ...(modalityGraphs?.neighbors === undefined ? {} : { neighbors: modalityGraphs.neighbors }), ...(modalityElements.uns ?? {}) }),
-        }),
+        ...ownElements({ obsm: modalityElements.hto?.obsm, uns: { ...(modalityGraphs?.neighbors === undefined ? {} : { neighbors: modalityGraphs.neighbors }), ...(modalityElements.hto?.uns ?? {}) } }),
       }),
     }, { 'mod-order': ['adt', 'hto'] }),
   }, { 'encoding-type': 'MuData', 'encoding-version': '0.1.0', axis: 0 });
   return pickedFolder(muData, 'planted.zarr');
+}
+
+/** A modality's own `obsm` and `uns` groups, each where it holds an entry. */
+function ownElements({ obsm = {}, uns = {} }) {
+  return {
+    ...(Object.keys(obsm).length === 0 ? {} : { obsm: mapping(obsm) }),
+    ...(Object.keys(uns).length === 0 ? {} : { uns: mapping(uns) }),
+  };
 }
 
 /** The proteins the `adt` modality of a two-modality fixture measures (`plantedDataset`'s `adt`). */
@@ -375,11 +382,11 @@ export async function palantirPricedTightest(t, n) {
   return { page, params, room, held, low, tight: await priceIn(low) };
 }
 
-/** The steps of the history in use, oldest first, each as `[label, group's title or null]`. */
+/** The steps of the history in use, oldest first, each as `[label, group's title or null, action type]`. */
 export function stepsOf(history) {
   const tracker = history.snapshot().trackers.find(each => each.id === history.snapshot().activeTracker) ?? history.snapshot().trackers[0];
   const groups = new Map(tracker.groups.map(group => [group.id, group.name]));
-  return tracker.steps.filter(step => step.parent !== null).map(step => [step.label, groups.get(step.group) ?? null]);
+  return tracker.steps.filter(step => step.parent !== null).map(step => [step.label, groups.get(step.group) ?? null, step.type, step.sentence]);
 }
 
 /** The queue's events as short words, one a change of what a run is doing. */

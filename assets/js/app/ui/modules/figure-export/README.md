@@ -32,7 +32,7 @@ why the figure comes out as it does is `36_decisions_figure_export.md`.
 | --- | --- |
 | `index.js` | `initFigureExport({state, viewer, dom, dataSourceManager})`: wires the panel and the engine |
 | `figure-export-ui.js` | The sidebar panel: collects the settings, previews, exports; observes its own settings for the history (`observeSettings`) |
-| `figure-export-engine.js` | Snapshots the view's buffers, builds the payload, drives the renderers, the download and the notifications; also the figure `view.picture` and the printable report draw (`renderFigure`) |
+| `figure-export-engine.js` | Snapshots the view's buffers, builds the payload, drives the renderers, the download and the notifications; also the figure `view.picture` and the printable report draw (`renderFigure`), and a view's points as the preview draws them in the density ink (`figurePlotPoints`) |
 | `figure-export-contract.js` | Exact validators of a request and a payload: nothing is coerced, clamped, defaulted or repaired |
 
 ## Renderers
@@ -42,15 +42,21 @@ why the figure comes out as it does is `36_decisions_figure_export.md`.
 | `renderers/svg-renderer.js` | The SVG (no DOM): the page writes annotations as strings, the worker writes the points and returns them as one Blob, and the file is assembled from Blob parts, never one string |
 | `renderers/svg-point-markup.js` | The `<circle>` markup of the two vector strategies, encoded in the worker into a reused 1 MiB buffer whose contents become Blob parts |
 | `renderers/png-renderer.js` | The Canvas composer; `buildPngTextMetadata()` publishes the chunk map the SVG's description is compared with |
+| `renderers/plot-points.js` | A plot's points as every drawer asks for them (`requestPlotPoints`: the one point pass at a plot's pixels, its sizes, centroids, layers and paper; `requestPlotPointsAlone` in a session of its own, for the preview), and the render state a figure's paper gives them (`figurePaperRenderState`) |
+| `renderers/plot-panel.js` | Where a plot's points land and the frame around them: a plot on whole device pixels (`snapPlotRectToDevicePixels`), the points copied one to one (`drawPlotPoints`), and the frame drawn after them, one figure pixel wide just outside the plot (`drawCanvasPlotFrame`, `svgPlotFrame`) |
 
 Strategies: Full vector draws every visible point as a circle; Optimized vector draws a
 density-preserving reduction to the target count the person entered; Hybrid embeds the
 shader-rendered point pass as a PNG and keeps every annotation vector.
 
-The density ink (shader quality `ink`) is a density, not discs: the PNG and Hybrid draw it through
-the screen's own passes (`rendering/ink/`, in `utils/webgl-point-rasterizer.js`), over the
-figure's paper where nothing lies beneath the points, so a figure of a pane is the pane's bytes;
-the two strategies that write circles are blocked (`app/exports/figure/ink-fidelity.js`).
+Every look's point pass is drawn over the figure's paper where nothing lies beneath the points
+(an opaque background and no grid, studio backdrop or backdrop look), as the screen draws over its
+background, and the plot's frame is drawn after the points, just outside the plot: a figure of a
+pane is the pane's bytes in every look. The density ink (shader quality `ink`) is a density, not
+discs: the PNG and Hybrid draw it through the screen's own passes (`rendering/ink/`, in
+`utils/webgl-point-rasterizer.js`), and so does the preview, from every cell
+(`engine.figurePlotPoints`); the two strategies that write circles are blocked
+(`app/exports/figure/ink-fidelity.js`).
 
 ## The worker
 

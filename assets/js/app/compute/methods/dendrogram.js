@@ -98,7 +98,8 @@ export const DENDROGRAM_METHOD = defineMethod({
   // The tree over the groups' correlations, its leaves in order with each one's cells and joining height (what
   // `compute.result` answers of it).
   diagnostics: [{ id: 'dendrogram', title: 'Dendrogram', plot: 'gene-heatmap', reads: { elements: ['dendrogram'], inputs: ['groups'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Built a dendrogram',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const groups = typeof params.groupby === 'string' ? ` of ${quote.bare(params.groupby)}` : '';
     const made = typeof outcome?.groups === 'number'
       ? `: ${formatCountOf(outcome.groups, 'group')} joined at ${formatSignificant(outcome.height)}`

@@ -133,7 +133,7 @@
  *   session names its columns by their keys), one an earlier apply wrote,
  *   and the object's own, alike (`changes.groupingNames`, which the copy
  *   writes by: `write/copy.js`). A column renamed says so in its row
- *   (`RENAMED_COLUMN_NOTE`); a record of another structure is left as it
+ *   (`structure-homes.js` `renamedColumnNote`); a record of another structure is left as it
  *   is. A save into the folder renames nothing and moves no key: what it
  *   writes names its columns as the folder holds them.
  *
@@ -146,7 +146,7 @@
 
 import { DOMAIN_IDS, domainName } from '../../actions/domains.js';
 import { liveTracker, valuesAt, stepOf, pathTo } from '../tree.js';
-import { categoryLabelText, nameKey, sameNumbers, validateRecord } from '../model.js';
+import { categoryLabelText, columnNamePart, highlightColumn, nameKey, sameNumbers, uniqueColumnName, validateRecord } from '../model.js';
 import { PUSHED_METHOD } from '../../compute/methods/index.js';
 import { elementKey } from '../../compute/computed-value.js';
 import { STRUCTURES } from '../../compute/structures.js';
@@ -158,14 +158,14 @@ import { folderKey, requireElementKey } from '../../../data/anndata/write/names.
 import { requireUnsValue } from '../../../data/anndata/write/changes.js';
 import { requireFrameColumns } from '../../../data/kept/computed-format.js';
 import { COMPUTE_AGAIN, pagaAligned } from '../../../data/anndata/paga-record.js';
-import { movedGroupingKey, renamedGrouping } from '../../../data/anndata/structure-homes.js';
+import { movedGroupingKey, renamedColumnNote, renamedGrouping } from '../../../data/anndata/structure-homes.js';
 import { elementOfKey } from '../../../data/anndata-cellucid-metadata.js';
 import { PLACES, placePath } from '../../../words/place-names.js';
 import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { requireExpressionTransform } from '../../../data/expression-transform.js';
 import { getCategoryColor } from '../../../data/palettes.js';
 import { HEX_COLOR, bytesOfHex, hexOfBytes, hexOfRgb01 } from '../../../utils/hex-color.js';
-import { GENE_SET_PREFIX, HIGHLIGHT_PREFIX } from '../../../data/anndata/reserved-names.js';
+import { GENE_SET_PREFIX } from '../../../data/anndata/reserved-names.js';
 
 /** The domains an apply writes; every other domain is presentation. */
 const DATA_DOMAINS = Object.freeze(['cells', 'computed', 'field-overlays', 'gene-sets', 'highlights']);
@@ -262,13 +262,6 @@ export const REMOVED_IN_PLACE_NOTE = 'Written by an earlier save into this folde
 /** What a save into the folder never does to its own columns, and a copy does. */
 const FOLDER_NEVER = 'A save into the folder never';
 const inPlaceRenameNote = column => `${FOLDER_NEVER} renames its own column "${column}"; a copy does.`;
-/**
- * What goes with a column an apply renames (the packages' words): its
- * colors and scanpy's records that name it (`structure-homes.js`
- * `GROUPINGS`).
- */
-const RENAMED_COLUMN_NOTE = "Its colors and scanpy's records that name it (marker genes, dendrogram, PAGA, embedding density, "
-  + 'doublet scores) name it anew; uns records of other structures are left as they are.';
 const inPlaceRelabelNote = column => `${FOLDER_NEVER} relabels its own column "${column}"; a copy does.`;
 const inPlaceRecolorNote = column => `${FOLDER_NEVER} rewrites its own uns['${column}_colors']; a copy does.`;
 const folderOwnColorsNote = key => `${FOLDER_NEVER} rewrites its own uns['${key}']; a copy does.`;
@@ -314,7 +307,7 @@ export const COPY_NOTES = Object.freeze({
   folderOwnElement: folderOwnElementNote,
   folderOwnColumn: folderOwnColumnNote,
   inPlaceRename: inPlaceRenameNote,
-  renamedColumn: RENAMED_COLUMN_NOTE,
+  renamedColumn: renamedColumnNote(),
   inPlaceRelabel: inPlaceRelabelNote,
   inPlaceRecolor: inPlaceRecolorNote,
   folderOwnColors: folderOwnColorsNote,
@@ -327,31 +320,6 @@ export const COPY_NOTES = Object.freeze({
 
 // ---------------------------------------------------------------------------
 // Names and labels
-
-const NOT_A_WORD = /[^A-Za-z0-9]+/g;
-
-/**
- * A name as part of a column name: each run of characters other than ASCII
- * letters and digits one underscore, none at either end; `identifier` when
- * nothing is left.
- */
-function columnPart(text, identifier) {
-  const part = text.replace(NOT_A_WORD, '_').replace(/^_+|_+$/g, '');
-  return part === '' ? identifier : part;
-}
-
-/** `name`, or `name_2`, `name_3`… -- the first not in `taken` -- added to `taken`. */
-function uniqueColumn(name, taken) {
-  let candidate = name;
-  for (let number = 2; taken.has(candidate); number++) candidate = `${name}_${number}`;
-  taken.add(candidate);
-  return candidate;
-}
-
-/** A highlight group's obs column: `cellucid_highlight__<page>__<group>`. */
-export function highlightColumn(page, pageId, label, groupId) {
-  return `${HIGHLIGHT_PREFIX}${columnPart(page, pageId)}__${columnPart(label, groupId)}`;
-}
 
 /** Sorted as JavaScript sorts text (by UTF-16 code units). */
 const sortText = values => [...values].sort();
@@ -1650,7 +1618,7 @@ function planHighlights(highlights, nObs, unknown) {
   const candidates = [];
   for (const page of highlights.pages) {
     for (const group of page.groups) {
-      const name = uniqueColumn(highlightColumn(page.name, page.id, group.label, group.id), taken);
+      const name = uniqueColumnName(highlightColumn(page.name, page.id, group.label, group.id), taken);
       const made = membershipColumn(group.cells, nObs, unknown);
       candidates.push({ kind: 'highlight', domain: 'highlights', name, column: made.column, cells: made.cells, note: null, id: `highlight:${page.id}:${group.id}` });
     }
@@ -1671,7 +1639,7 @@ function geneSetRow(name, status, note = null) {
  */
 export function geneSetColumns(sets) {
   const taken = new Set();
-  return new Map(sets.map(entry => [entry.name, uniqueColumn(`${GENE_SET_PREFIX}${columnPart(entry.name, 'gene_set')}`, taken)]));
+  return new Map(sets.map(entry => [entry.name, uniqueColumnName(`${GENE_SET_PREFIX}${columnNamePart(entry.name, 'gene_set')}`, taken)]));
 }
 
 /** A row per gene set of the step, and the entries to write. */

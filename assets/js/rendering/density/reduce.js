@@ -87,6 +87,28 @@ function levelSizes(width, height) {
 }
 
 /**
+ * The GPU bytes the levels of a reduction of a `width` × `height` input in
+ * `format` hold: what `ReductionLevels` allocates for it, known before it is
+ * made (a refusal names the bytes it could not get).
+ *
+ * @param {number} width
+ * @param {number} height
+ * @param {keyof typeof LEVEL_FORMATS} format
+ * @returns {number}
+ */
+export function reductionLevelsBytes(width, height, format) {
+  if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) {
+    throw new RangeError(`A reduction's input is a whole number of texels each way, not ${width}×${height}.`);
+  }
+  if (!Object.hasOwn(LEVEL_FORMATS, format)) {
+    throw new RangeError(`A reduction keeps ${Object.keys(LEVEL_FORMATS).join(' or ')}, not ${format}.`);
+  }
+  let bytes = 0;
+  for (const size of levelSizes(width, height)) bytes += size.width * size.height * LEVEL_FORMATS[format];
+  return bytes;
+}
+
+/**
  * The levels of one reduction: a texture and a framebuffer holding it for
  * each, made complete once. Owned by the caller, who deletes them.
  */
@@ -98,19 +120,14 @@ export class ReductionLevels {
    * @param {keyof typeof LEVEL_FORMATS} format
    */
   constructor(gl, width, height, format) {
-    if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) {
-      throw new RangeError(`A reduction's input is a whole number of texels each way, not ${width}×${height}.`);
-    }
-    if (!Object.hasOwn(LEVEL_FORMATS, format)) {
-      throw new RangeError(`A reduction keeps ${Object.keys(LEVEL_FORMATS).join(' or ')}, not ${format}.`);
-    }
+    const bytes = reductionLevelsBytes(width, height, format);
     this.gl = gl;
     this.deleted = false;
     this.width = width;
     this.height = height;
     /** @type {{width: number, height: number, texture: WebGLTexture, framebuffer: WebGLFramebuffer}[]} */
     this.levels = [];
-    /** GPU bytes the levels hold. */
+    /** GPU bytes the levels hold (`reductionLevelsBytes`), once made. */
     this.bytes = 0;
     const previousTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const previousFramebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
@@ -137,8 +154,8 @@ export class ReductionLevels {
         if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
           throw new Error(`A ${format} reduction level of ${size.width}×${size.height} cannot be drawn into.`);
         }
-        this.bytes += size.width * size.height * LEVEL_FORMATS[format];
       }
+      this.bytes = bytes;
     } catch (error) {
       this.delete();
       throw error;

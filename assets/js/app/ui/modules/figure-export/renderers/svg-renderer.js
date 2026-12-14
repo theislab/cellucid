@@ -80,26 +80,20 @@ import {
   renderBackdropLookForPlot,
   renderSvgBackdropLookImage,
 } from '../components/backdrop-look-export.js';
-import {
-  createPlotPlacement,
-  figureSourceRect,
-  planPlotRaster,
-  sourceRect01,
-} from '../utils/plot-fit.js';
+import { createPlotPlacement } from '../utils/plot-fit.js';
 import { fnv1a32 } from '../../../../../utils/fnv1a.js';
 import {
   openFigureExportWorkerSession,
   pagePixels,
   pointPassRenderState,
-  pointPassPaper,
-  pointRasterArgs,
   requestPngDataUrl,
   requestDrawnCells,
   shareLodMembership,
 } from '../utils/figure-export-worker-client.js';
-import { scalePointDiameterToRaster } from '../utils/point-size.js';
 import { figurePointLayersOf } from '../utils/lod-membership.js';
-import { hexOfRgb01, rgb01OfHex } from '../../../../../utils/hex-color.js';
+import { hexOfRgb01 } from '../../../../../utils/hex-color.js';
+import { svgPlotFrame } from './plot-panel.js';
+import { figurePaperRenderState, requestPlotPoints } from './plot-points.js';
 import { resolveFigureInk } from '../utils/figure-ink.js';
 import { assertCameraState } from '../../../../../rendering/camera-state-contract.js';
 import {
@@ -126,21 +120,6 @@ import {
 const HYBRID_RASTER_DPI = 300;
 /** CSS pixels per inch: the SVG's own unit. */
 const CSS_PX_PER_INCH = 96;
-
-function applyExportBackgroundToRenderState(renderState, background, backgroundColor) {
-  if (background === 'viewer' || background === 'transparent') return renderState;
-
-  const rgb = rgb01OfHex(backgroundColor);
-  if (rgb === null) {
-    throw new TypeError('SVG export backgroundColor must be an exact #RRGGBB color.');
-  }
-
-  return {
-    ...renderState,
-    fogColor: new Float32Array(rgb),
-    bgColor: new Float32Array(rgb),
-  };
-}
 
 	function buildSvgMetadata(meta, payload) {
 	  const dataset = meta?.datasetName || meta?.datasetId || '';
@@ -175,128 +154,30 @@ function applyExportBackgroundToRenderState(renderState, background, backgroundC
 	}
 
 /**
- * Rasterize points to a data URL for embedding in SVG (hybrid mode).
- *
- * The worker draws the exact WebGL2 point pass for 3D-shaded spheres matching
- * the viewer, places it for a crop, and encodes it.
+ * A Hybrid panel's points as a PNG data URL: the one point pass
+ * (`requestPlotPoints`), drawn at 300 dpi at the figure's size, as a 300 DPI
+ * PNG is (the resolution journals ask of images, not a fixed 2× of the
+ * screen), and stretched over the plot rectangle by the SVG.
  *
  * @param {ReturnType<typeof openFigureExportWorkerSession>} session
- * @param {object} options
- * @returns {Promise<string>} Base64 data URL of the point pass
+ * @param {Omit<Parameters<typeof requestPlotPoints>[1], 'deviceWidth'|'deviceHeight'> & {plotRect: {width: number, height: number}}} options
+ * @returns {Promise<{dataUrl: string, centroidPointsRasterized: boolean}>}
  */
-async function rasterizePointsToDataUrl(session, {
-  positions,
-  dimension,
-  colors,
-  transparency,
-  lodMembership = null,
-  drawOrder = null,
-  renderState,
-  plotRect,
-  radiusPx,
-  highlightArray = null,
-  emphasizeSelection = false,
-  selectionMutedOpacity = 0.15,
-  crop = null,
-  overlayPositions = null,
-  overlayColors = null,
-  overlayPointDiameterViewportPx = null,
-  pointLayers = null,
-  paper = null,
-  signal = null
-}) {
-  throwIfFigureExportAborted(signal);
-  if (!positions || !colors) {
-    throw new TypeError('SVG Hybrid export requires positions and colors');
-  }
-  if (!renderState?.mvpMatrix) {
-    throw new TypeError('SVG Hybrid export requires a complete renderState');
-  }
-  if (
-    !Number.isFinite(plotRect?.width) ||
-    plotRect.width <= 0 ||
-    !Number.isFinite(plotRect?.height) ||
-    plotRect.height <= 0
-  ) {
-    throw new TypeError('SVG Hybrid export requires a positive plot rectangle');
-  }
-  if (!Number.isFinite(radiusPx) || radiusPx <= 0) {
-    throw new TypeError('SVG Hybrid export requires a positive point radius');
-  }
-
-  // The points are drawn at 300 dpi at the figure's size, as a 300 DPI PNG is: the resolution
-  // journals ask of images, not a fixed 2× of the screen.
+async function rasterizePlotToDataUrl(session, { plotRect, ...options }) {
   const rasterScale = HYBRID_RASTER_DPI / CSS_PX_PER_INCH;
   const pxW = Math.round(plotRect.width * rasterScale);
   const pxH = Math.round(plotRect.height * rasterScale);
-  // The plot has the source's aspect (the view, or the crop), so the raster
-  // is the whole plot and draws the whole source at those pixels: never
-  // letterboxed (see png-renderer.js planPointRaster).
-  const source = figureSourceRect({ renderState, crop });
-  const zoomLimit = await session.request('spriteZoomLimit', {});
-  throwIfFigureExportAborted(signal);
-  const rasterPlan = planPlotRaster({ source, deviceWidth: pxW, deviceHeight: pxH, zoomLimit });
-  const pointDiameterViewportPx = radiusPx * 2;
-
-  const hasAnyOverlayInput =
-    overlayPositions != null ||
-    overlayColors != null ||
-    overlayPointDiameterViewportPx != null;
-  if (
-    hasAnyOverlayInput &&
-    (!overlayPositions || !overlayColors ||
-      !Number.isFinite(overlayPointDiameterViewportPx) ||
-      overlayPointDiameterViewportPx <= 0)
-  ) {
-    throw new TypeError(
-      'SVG Hybrid centroid overlay requires positions, colors, and a positive point diameter together'
-    );
-  }
-
-  const raster = pointRasterArgs(session, {
-    positions,
-    dimension,
-    colors,
-    transparency,
-    lodMembership,
-    drawOrder,
-    renderState,
-    outputWidthPx: rasterPlan.width,
-    outputHeightPx: rasterPlan.height,
-    viewRect01: sourceRect01(source),
-    pointSizePx: scalePointDiameterToRaster(
-      pointDiameterViewportPx,
-      rasterPlan.zoom
-    ),
-    overlayPoints: hasAnyOverlayInput
-      ? {
-        positions: overlayPositions,
-        colors: overlayColors,
-        pointSizePx: scalePointDiameterToRaster(
-          overlayPointDiameterViewportPx,
-          rasterPlan.zoom
-        )
-      }
-      : null,
-    highlightArray,
-    emphasizeSelection,
-    selectionMutedOpacity,
-    pointLayers,
-    paper,
+  const { raster, exact, centroidPointsRasterized } = await requestPlotPoints(session, {
+    ...options,
+    deviceWidth: pxW,
+    deviceHeight: pxH,
   });
-  // The PNG is stretched over the whole plot rectangle (pxW x pxH is the
-  // plot at rasterScale): one to one, unless it was zoomed past the GPU's
-  // sprite range (`planPlotRaster`) and is scaled up to it here.
-  const placement = rasterPlan.exact ? null : { width: pxW, height: pxH };
-  const frame = await session.request('rasterizePoints', raster);
-  try {
-    throwIfFigureExportAborted(signal);
-  } catch (error) {
-    frame.close();
-    throw error;
-  }
-  const pixels = pagePixels(frame);
-  return session.request('encodeRasterPngDataUrl', { pixels, placement }, [pixels.data.buffer]);
+  // One to one, unless it was zoomed past the GPU's sprite range
+  // (`planPlotRaster`) and is scaled up to the plot's pixels here.
+  const placement = exact ? null : { width: pxW, height: pxH };
+  const pixels = pagePixels(raster);
+  const dataUrl = await session.request('encodeRasterPngDataUrl', { pixels, placement }, [pixels.data.buffer]);
+  return { dataUrl, centroidPointsRasterized };
 }
 
 /**
@@ -459,6 +340,9 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
 
   const session = openFigureExportWorkerSession({ signal });
   try {
+  // Read once from the export's GL context: every Hybrid plot's raster plan needs it.
+  const zoomLimit = strategy === 'hybrid' ? await session.request('spriteZoomLimit', {}) : null;
+  throwIfFigureExportAborted(signal);
   const parts = [];
   parts.push(
     // Its size in millimetres (the figure pixel is 1/96 inch): an editor opens it at its
@@ -493,7 +377,6 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
     const drawOrder = view.scientificState.drawOrder;
     const pointDiameterViewportPx =
       renderState.pointSize * view.scientificState.lodSizeMultiplier;
-    const pointRadiusViewportPx = pointDiameterViewportPx / 2;
 
     const layout = singleLayout;
 
@@ -532,9 +415,10 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
       if (legend.svg) parts.push(legend.svg);
     }
 
-    // Plot background + frame.
-    const plotFill = background === 'transparent' ? 'none' : escapeXml(backgroundColor);
-    parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${plotFill}" stroke="${ink.frame}" stroke-width="1"/>`);
+    // The plot's paper; its frame is written after the points.
+    if (background !== 'transparent') {
+      parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${escapeXml(backgroundColor)}"/>`);
+    }
 
     // Points + centroid overlay (WYSIWYG).
     parts.push(`<g clip-path="url(#${clipId})">`);
@@ -572,11 +456,6 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
     const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
       ? opts.includeCentroidLabels
       : Boolean(centroidFlags?.labels);
-    const hasCentroidPoints =
-      centroidPositions instanceof Float32Array &&
-      centroidPositions.length > 0 &&
-      centroidColors instanceof Uint8Array &&
-      centroidColors.length === (centroidPositions.length / 3) * 4;
 
     // The viewer draws centroids with `u_pointSize` four times the base point
     // size (without LOD multipliers), sized by depth as the cells are.
@@ -585,32 +464,24 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
     let centroidPointsRasterized = false;
 
     if (strategy === 'hybrid') {
-      const renderStateForPoints = applyExportBackgroundToRenderState(renderState, background, backgroundColor);
-      const dataUrl = await rasterizePointsToDataUrl(session, {
-        positions,
-        dimension: dim,
-        colors,
-        transparency,
-        lodMembership,
-        drawOrder,
-        renderState: renderStateForPoints,
+      const points = await rasterizePlotToDataUrl(session, {
+        view,
         plotRect,
-        radiusPx: pointRadiusViewportPx,
+        zoomLimit,
+        crop,
+        background,
+        backgroundColor,
+        referenceGrid,
         highlightArray,
         emphasizeSelection,
         selectionMutedOpacity,
-        crop,
-        overlayPositions: includeCentroidPoints && hasCentroidPoints ? centroidPositions : null,
-        overlayColors: includeCentroidPoints && hasCentroidPoints ? centroidColors : null,
-        overlayPointDiameterViewportPx: includeCentroidPoints && hasCentroidPoints ? centroidDiameterViewportPx : null,
-        pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, renderStateForPoints.bgColor),
-        paper: pointPassPaper({ renderState: renderStateForPoints, background, referenceGrid }),
+        includeCentroidPoints,
         signal,
       });
       throwIfFigureExportAborted(signal);
-      centroidPointsRasterized = includeCentroidPoints && hasCentroidPoints;
+      centroidPointsRasterized = points.centroidPointsRasterized;
       parts.push(
-        `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${dataUrl}" preserveAspectRatio="none"/>`
+        `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${points.dataUrl}" preserveAspectRatio="none"/>`
       );
     } else if (strategy === 'full-vector' || strategy === 'optimized-vector') {
       // The worker writes the circles.
@@ -624,8 +495,8 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
         drawOrder,
         renderState,
         // A sculpted point fogs toward the fog color: here, the paper.
-        fogRenderState: applyExportBackgroundToRenderState(renderState, background, backgroundColor),
-        pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, applyExportBackgroundToRenderState(renderState, background, backgroundColor).bgColor),
+        fogRenderState: figurePaperRenderState(renderState, background, backgroundColor),
+        pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, figurePaperRenderState(renderState, background, backgroundColor).bgColor),
         highlightArray,
         emphasizeSelection,
         selectionMutedOpacity,
@@ -672,6 +543,7 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
     if (centroidSvg) parts.push(centroidSvg);
 
     parts.push(`</g>`);
+    parts.push(svgPlotFrame(plotRect, ink.frame));
 
     // Plot annotations are overlays: emit them after the point/centroid pass so
     // dense point clouds cannot obscure orientation or selection state.
@@ -753,8 +625,10 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
         `<clipPath id="${panelClipId}"><rect x="${panelRect.x}" y="${panelRect.y}" width="${panelRect.width}" height="${panelRect.height}"/></clipPath>` +
         `</defs>`
       );
-      const cellFill = background === 'transparent' ? 'none' : escapeXml(backgroundColor);
-      parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${cellFill}" stroke="${ink.frame}" stroke-width="1"/>`);
+      // The plot's paper; its frame is written after the points.
+      if (background !== 'transparent') {
+        parts.push(`<rect x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" fill="${escapeXml(backgroundColor)}"/>`);
+      }
       parts.push(`<g clip-path="url(#${clipId})">`);
 
       const renderState = view?.renderState || null;
@@ -794,7 +668,6 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
       const drawOrder = view.scientificState.drawOrder;
       const pointDiameterViewportPx =
         renderState.pointSize * view.scientificState.lodSizeMultiplier;
-      const pointRadiusViewportPx = pointDiameterViewportPx / 2;
       const hasVisibleCells = await requestDrawnCells(session, {
         positions,
         dimension: dim,
@@ -815,45 +688,28 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
       const includeCentroidLabels = typeof opts.includeCentroidLabels === 'boolean'
         ? opts.includeCentroidLabels
         : Boolean(centroidFlags?.labels);
-      const hasCentroidPoints =
-        centroidPositions instanceof Float32Array &&
-        centroidPositions.length > 0 &&
-        centroidColors instanceof Uint8Array &&
-        centroidColors.length === (centroidPositions.length / 3) * 4;
       const centroidDiameterViewportPx = renderState.pointSize * 4;
       let centroidPointsRasterized = false;
 
       if (strategy === 'hybrid') {
-        const renderStateForPoints = applyExportBackgroundToRenderState(
-          renderState,
-          background,
-          backgroundColor
-        );
-        const dataUrl = await rasterizePointsToDataUrl(session, {
-          positions,
-          dimension: dim,
-          colors,
-          transparency,
-          lodMembership,
-          drawOrder,
-          renderState: renderStateForPoints,
+        const points = await rasterizePlotToDataUrl(session, {
+          view,
           plotRect,
-          radiusPx: pointRadiusViewportPx,
+          zoomLimit,
+          crop,
+          background,
+          backgroundColor,
+          referenceGrid,
           highlightArray,
           emphasizeSelection,
           selectionMutedOpacity,
-          crop,
-          overlayPositions: includeCentroidPoints && hasCentroidPoints ? centroidPositions : null,
-          overlayColors: includeCentroidPoints && hasCentroidPoints ? centroidColors : null,
-          overlayPointDiameterViewportPx: includeCentroidPoints && hasCentroidPoints ? centroidDiameterViewportPx : null,
-          pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, renderStateForPoints.bgColor),
-          paper: pointPassPaper({ renderState: renderStateForPoints, background, referenceGrid }),
+          includeCentroidPoints,
           signal,
         });
         throwIfFigureExportAborted(signal);
-        centroidPointsRasterized = includeCentroidPoints && hasCentroidPoints;
+        centroidPointsRasterized = points.centroidPointsRasterized;
         parts.push(
-          `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${dataUrl}" preserveAspectRatio="none"/>`
+          `<image x="${plotRect.x}" y="${plotRect.y}" width="${plotRect.width}" height="${plotRect.height}" href="${points.dataUrl}" preserveAspectRatio="none"/>`
         );
       } else if (strategy === 'full-vector' || strategy === 'optimized-vector') {
         // The worker writes the circles.
@@ -868,8 +724,8 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
           drawOrder,
           renderState,
           // A sculpted point fogs toward the fog color: here, the paper.
-          fogRenderState: applyExportBackgroundToRenderState(renderState, background, backgroundColor),
-          pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, applyExportBackgroundToRenderState(renderState, background, backgroundColor).bgColor),
+          fogRenderState: figurePaperRenderState(renderState, background, backgroundColor),
+          pointLayers: figurePointLayersOf(colors, view.scientificState.pointLayers, figurePaperRenderState(renderState, background, backgroundColor).bgColor),
           highlightArray,
           emphasizeSelection,
           selectionMutedOpacity,
@@ -915,6 +771,7 @@ export async function renderFigureToSvgBlob({ payload, signal = null }) {
       if (centroidSvg) parts.push(centroidSvg);
 
       parts.push(`</g>`);
+      parts.push(svgPlotFrame(plotRect, ink.frame));
 
       if (
         showOrientation &&

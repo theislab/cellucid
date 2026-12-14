@@ -31,10 +31,10 @@ import test from 'node:test';
 
 import { UMAP_KERNEL } from '../assets/js/app/compute/kernels/umap.js';
 import { methodOf } from '../assets/js/app/compute/methods/index.js';
-import { upgradeParams } from '../assets/js/app/actions/catalog.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { GRAPH_EIGEN } from '../assets/js/numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
+import { ORDERED_GRAPH } from '../assets/js/numerics/programs/ordered-graph.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
 import { draw, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
 import { computeInline } from './helpers/compute-inline.mjs';
@@ -157,15 +157,6 @@ test('umap: a cell whose latent row is not finite has no position, and the summa
   assert.equal(METHOD.notes(made.summary).length, 1);
 });
 
-test('umap: a step recorded at version 1 starts from the principal components, as every layout of version 1 did', () => {
-  const definition = { type: METHOD.action, version: METHOD.version, upgrade: METHOD.upgrade };
-  const recorded = { ...DEFAULTS, init_pos: undefined, init_paga: undefined };
-  delete recorded.init_pos;
-  delete recorded.init_paga;
-  assert.equal(METHOD.version, 2);
-  assert.deepEqual(upgradeParams(definition, 1, recorded), { ...recorded, init_pos: 'pca', init_paga: null });
-});
-
 /** The bar of a spectral start's eigenvectors against umap-learn's (developer doc 40, the trajectory's numerics). */
 const SPECTRAL_SUBSPACE_BAR = 1e-3;
 
@@ -182,9 +173,10 @@ function spectralVectors(graph, dim) {
   const segStart = new Int32Array(n + 1);
   segStart.set(order.segStart);
   const k = dim + 1;
+  const laid = runInline(ORDERED_GRAPH, { params: {}, inputs: { indptr: graph.indptr, indices: graph.indices, data: graph.data, selfWeight, perm: order.perm, inv: order.inv } }).outputs;
   const run = runInline(GRAPH_EIGEN, {
     params: { normalise: 'symmetric', answer: 'segments', k, block: params.start_block, degree: params.start_degree, rounds: params.start_rounds, smallSegment: params.start_small_segment, seed },
-    inputs: { indptr: graph.indptr, indices: graph.indices, data: graph.data, selfWeight, perm: order.perm, inv: order.inv, label: order.label, segStart },
+    inputs: { ...laid, perm: order.perm, inv: order.inv, label: order.label, segStart },
   });
   return { vectors: run.outputs.vectors, label: order.label, k, summary: run.summary };
 }

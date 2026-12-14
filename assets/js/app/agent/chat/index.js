@@ -97,6 +97,7 @@ import {
 import { askHowToUndoTurn } from '../undo-turn-question.js';
 import { catalogDocument } from '../../actions/catalog.js';
 import { getCurrentHistory, subscribeCurrentHistory } from '../../history/current.js';
+import { stepOfReader } from '../../history/describe.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
 import { downloadBlob, fileTimestamp } from '../../utils/download.js';
 import { sayFailure } from '../../../utils/errors.js';
@@ -728,7 +729,9 @@ export function initAgentChat({
         const kept = conversationFrom(saved);
         // Kept mid-turn (the page closed while a call ran or waited): each call left is answered with what became of it.
         if (closeInterrupted(kept, {
-          stepsOfTurn: turn => [...tree.steps.values()].filter(step => step.by.turn === turn && step.type !== null),
+          // As the model may be sent them: under the dataset's switch, without what the data guard withholds.
+          stepsOfTurn: turn => [...tree.steps.values()].filter(step => step.by.turn === turn && step.type !== null)
+            .map(step => (dataScope.now().summariesOnly ? stepOfReader(step, actions.catalog) : step)),
           toolOf: name => toolIndex.get(name),
         }) > 0) saveConversation({ history: watched, trackerId: tree.id }, kept);
         show(kept);

@@ -1,72 +1,174 @@
 /**
- * The vendored Plotly's point layer (`_cellucidPointLayer`; see the header of
- * assets/external/plotly.min.js): box and violin points, and a scatter
- * trace's markers, are handed to the layer instead of becoming SVG paths;
- * hover reads the positions the layer lays out (point-layout.js mirrors
- * Plotly's point loop), and a scatter whose layer drew its markers from their
- * values asks the layer for the hovered marker; a box or violin of every value
- * keeps its sorted values as one array. The bundle must carry each patched spot
- * exactly once and none of the upstream text it replaced.
- * tests/browser/analysis-point-layer-identity.spec.mjs compares the positions
- * and the hover with Plotly's SVG points in the real engine.
+ * The point layer's side of Cellucid's Plotly (`_cellucidPointLayer`;
+ * `scripts/plotly-patches/point-layer.mjs`): box and violin points, and a
+ * scatter trace's markers, are handed to the layer instead of becoming SVG
+ * paths; hover reads the positions the layer lays out (point-layout.js
+ * mirrors Plotly's point loop, which the patch requires unchanged), and a
+ * scatter whose layer drew its markers from their values asks the layer for
+ * the hovered marker. The patch's functions run here in their module's
+ * scope; tests/browser/analysis-point-layer-identity.spec.mjs compares the
+ * positions and the hover with Plotly's SVG points in each engine.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-const BUNDLE = readFileSync(new URL('../assets/external/plotly.min.js', import.meta.url), 'utf8');
+import { plotlyPseudoRandom } from '../assets/js/app/analysis/plots/point-layout.js';
+import {
+  CLOSEST,
+  NEAREST_POINT,
+  POINT_LAYER,
+  UPSTREAM_PSEUDO_RANDOM,
+} from '../scripts/plotly-patches/point-layer.mjs';
 
-const once = (text, label) => {
-  const first = BUNDLE.indexOf(text);
-  assert.notEqual(first, -1, `${label} is present`);
-  assert.equal(BUNDLE.indexOf(text, first + 1), -1, `${label} is present once`);
-};
+const compile = (text, name) => new Function(`${text};return ${name};`)();
+const nearestPoint = compile(NEAREST_POINT, 'cellucidNearestPoint');
+const pointLayer = compile(POINT_LAYER, 'cellucidPointLayer');
+const closest = compile(CLOSEST, 'cellucidClosest');
 
-test('every point-layer patch is present once and the upstream text it replaced is gone', () => {
-  once('function cellucidPointLayer(t,e,r,n,o,s,c,D){', 'the point hand-off');
-  once('if(r._input&&r._input._cellucidPointLayer){var D=0;return void f.each((function(t){D+=cellucidPointLayer(this,t,r,n,o,s,c,D)}))}', 'the layer branch of plotPoints');
-  once('function cellucidNearestPoint(o,h,c,f,p,d,D){', 'the typed hover');
-  once('if((o=u[y])._cellucidPos){var Q=cellucidNearestPoint(o,h,c,f,p,d,t.distance);', 'the hover branch');
-  once('l=-1===g[1]?(o=u[g[0]])._cellucidHover:(o=u[g[0]]).pts[g[1]];', 'the hovered point');
-  once('o._input&&o._input._cellucidPointLayer&&o._input._cellucidPointLayer.restyle(this,o)', 'the box restyle');
-  once('r._input&&r._input._cellucidPointLayer&&r._input._cellucidPointLayer.restyle(this,r)', 'the violin restyle');
-  once('E._cellucidVals=e._input._cellucidPointLayer&&"all"===(e.boxpoints||e.points)&&0===P.pts.length?P.sorted:void 0,', 'the typed points of a precomputed box or violin');
-  once('var z={v:V[k],i:k,mrc:M};', 'the hovered typed point, at its position in the values');
-  assert.equal(BUNDLE.includes('o=u[y];for(var m=0;m<(o.pts||[]).length;m++)'), false);
-  once('if(!Array.isArray(l)&&l&&"object"==typeof l&&!a(l))for(r=0;r<i.length;r++)o.clean(i[r])', 'Color.clean skips typed arrays');
-  once('f&&c._input&&c._input._cellucidPointLayer&&(c._input._cellucidPointLayer.drawScatter(e.node(),{points:d(a),trace:c,xa:b,ya:_,fns:l.makePointStyleFns(c)}),d=rt);', 'the scatter point layer');
-  once('r._input&&r._input._cellucidPointLayer&&r._input._cellucidPointLayer.restyleScatter(this,r,i.makePointStyleFns(r))', 'the scatter restyle');
-  once('function cellucidClosest(f,d,v,u,t){var q=f._cellucidNearest(d,v,t.distance,u);', 'the scatter hover of markers drawn from values');
-  once('if(f._cellucidNearest?cellucidClosest(f,d,v,u,t):i.getClosest(c,w,t),!1!==t.index){var T=f._cellucidNearest?t._cellucidPoint:c[t.index],', 'the scatter hover branch');
-  assert.equal(BUNDLE.includes('if(i.getClosest(c,w,t),!1!==t.index){var T=c[t.index],'), false);
-  assert.equal(BUNDLE.includes('if(!Array.isArray(l)&&l&&"object"==typeof l)for(r=0;r<i.length;r++)o.clean(i[r])'), false);
-});
+function lcg(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
 
-test('the layer is handed everything the upstream point loop reads', () => {
-  const start = BUNDLE.indexOf('function cellucidPointLayer(');
-  const source = BUNDLE.slice(start, BUNDLE.indexOf('function s(t,e,r,n){', start));
-  // Upstream reads t.max, t.min, t.q1, t.q3, t.lf, t.uf, t.lo, t.uo, t.pos,
-  // r.jitter, r.pointpos, n.bPos, n.bdPos and the points mode.
-  for (const field of ['min:e.min', 'max:e.max', 'q1:e.q1', 'q3:e.q3', 'lf:e.lf', 'uf:e.uf', 'lo:e.lo', 'uo:e.uo', 'pos:e.pos',
-    'jitter:r.jitter', 'pointpos:r.pointpos', 'bPos:n.bPos', 'bdPos:n.bdPos', 'mode:c', 'drawsBefore:D']) {
-    assert.ok(source.includes(field), field);
+/** An axis whose calcdata-to-pixel map is linear or log10, either way round. */
+function axis(type, offset, scale) {
+  const c2p = type === 'log'
+    ? value => (value > 0 ? offset + scale * Math.log10(value) : NaN)
+    : value => offset + scale * value;
+  return { type, c2p };
+}
+
+/**
+ * Upstream's hover over a box's points: every point, by its hover distance,
+ * the last of equals winning.
+ */
+function everyPoint(entry, trace, xa, ya, px, py, distance) {
+  const vertical = trace.orientation !== 'h';
+  const mrc = (trace.marker.size || 6) / 2;
+  const reach = Math.max(3, mrc);
+  let best = distance;
+  let found = -1;
+  for (let m = 0; m < entry._cellucidVals.length; m++) {
+    const x = vertical ? entry._cellucidPos[m] : entry._cellucidVals[m];
+    const y = vertical ? entry._cellucidVals[m] : entry._cellucidPos[m];
+    const dx = Math.max(Math.abs(xa.c2p(x) - px) - reach, 1 - 3 / reach);
+    const dy = Math.max(Math.abs(ya.c2p(y) - py) - reach, 1 - 3 / reach);
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d <= best) {
+      best = d;
+      found = m;
+    }
   }
-  // The upstream loop the layout mirrors (point-layout.js) is unchanged.
-  assert.ok(BUNDLE.includes('var m=Math.sqrt(f*(g-d)/(y-v+s))||0;m=i.constrain(Math.abs(m),0,1),h.push(m),p=Math.max(m,p)}n=2*r.jitter/(p||1)}'));
-  assert.ok(BUNDLE.includes('_=r.jitter?n*h[e]*(i.pseudoRandom()-.5):0,w=t.pos+u+l*(r.pointpos+_)'));
-  // The seed is reset once per trace, before the layer branch, and only box
-  // and violin points draw from it.
-  const plotPoints = BUNDLE.slice(BUNDLE.indexOf('function s(t,e,r,n){var o=e.x,s=e.y'), BUNDLE.indexOf('D+=cellucidPointLayer('));
-  assert.ok(plotPoints.includes('i.seedPseudoRandom();'));
-  assert.equal(BUNDLE.split('pseudoRandom()').length - 1, 2, 'pseudoRandom is drawn by its own recursion and the box point loop only');
+  return found < 0 ? null : { distance: best, index: found };
+}
+
+test('hover finds the point upstream\'s loop over every point finds', () => {
+  const random = lcg(19);
+  let compared = 0;
+  let found = 0;
+  for (const orientation of ['v', 'h']) {
+    for (const valueType of ['linear', 'log']) {
+      for (const valueScale of [-40, 25]) {
+        // Values with ties (quantized) and, on a log axis, some not positive.
+        const count = 400;
+        const vals = new Float64Array(count);
+        for (let k = 0; k < count; k++) vals[k] = Math.round((random() * 12 - (valueType === 'log' ? 2 : 6)) * 4) / 4;
+        vals.sort();
+        const pos = new Float64Array(count);
+        for (let k = 0; k < count; k++) pos[k] = 2 + (random() - 0.5) * 0.6;
+        const entry = { _cellucidVals: vals, _cellucidPos: pos };
+        const trace = { orientation, marker: { size: random() < 0.5 ? 8 : undefined } };
+        const valueAxis = axis(valueType, 300, valueScale);
+        const positionAxis = axis('linear', 10, 90);
+        const [xa, ya] = orientation === 'h' ? [valueAxis, positionAxis] : [positionAxis, valueAxis];
+        for (let probe = 0; probe < 300; probe++) {
+          const px = xa.c2p(orientation === 'h' ? vals[Math.floor(random() * count)] : 2) + (random() - 0.5) * 40;
+          const py = ya.c2p(orientation === 'h' ? 2 : vals[Math.floor(random() * count)]) + (random() - 0.5) * 40;
+          for (const distance of [2, 20, 200]) {
+            const expected = everyPoint(entry, trace, xa, ya, px, py, distance);
+            const actual = nearestPoint(entry, trace, xa, ya, px, py, distance);
+            compared++;
+            if (expected === null) {
+              assert.equal(actual, null);
+              continue;
+            }
+            found++;
+            const k = expected.index;
+            assert.equal(actual.distance, expected.distance);
+            const value = vals[k];
+            assert.deepEqual(actual.point, {
+              v: value, i: k, mrc: (trace.marker.size || 6) / 2,
+              x: orientation === 'h' ? value : pos[k], y: orientation === 'h' ? pos[k] : value,
+            });
+          }
+        }
+      }
+    }
+  }
+  // Both answers are taken: a point in reach, and none.
+  assert.ok(found > compared / 4 && found < compared, `${found} of ${compared}`);
 });
 
-test('the layout draws Plotly\'s pseudo-random sequence', async () => {
-  const { plotlyPseudoRandom } = await import('../assets/js/app/analysis/plots/point-layout.js');
-  const source = BUNDLE.slice(BUNDLE.indexOf('var V=2e9;f.seedPseudoRandom='), BUNDLE.indexOf(',f.fillText=function'));
-  const f = {};
-  new Function('f', source)(f);
-  f.seedPseudoRandom();
+test('a box\'s points are handed to the layer with everything the point loop reads', () => {
+  const drawn = [];
+  const layer = { draw: (element, args) => drawn.push({ element, args }) };
+  const trace = { _input: { _cellucidPointLayer: layer }, jitter: 0.3, pointpos: -1.5 };
+  const box = { bPos: 0.1, bdPos: 0.35 };
+  const xa = { name: 'x' };
+  const ya = { name: 'y' };
+  const stats = { min: 1, max: 9, q1: 3, q3: 7, lf: 1, uf: 9, lo: -9, uo: 19, pos: 2 };
+  const layout = { ...stats, jitter: 0.3, pointpos: -1.5, bPos: 0.1, bdPos: 0.35 };
+
+  // The points it draws as records: their values become one array.
+  const records = [{ v: -4, i: 0 }, { v: 12, i: 7 }];
+  const outliers = { ...stats, pts2: records };
+  assert.equal(pointLayer('group 1', outliers, trace, box, xa, ya, 'outliers', 5), 2);
+  assert.equal(drawn[0].element, 'group 1');
+  const first = drawn[0].args;
+  assert.deepEqual(Object.keys(first).sort(), ['cd', 'layout', 'records', 'trace', 'vals', 'xa', 'ya']);
+  assert.equal(first.cd, outliers);
+  assert.equal(first.trace, trace);
+  assert.equal(first.xa, xa);
+  assert.equal(first.ya, ya);
+  assert.equal(first.records, records);
+  assert.deepEqual(first.vals, new Float64Array([-4, 12]));
+  assert.deepEqual(first.layout, { ...layout, mode: 'outliers', drawsBefore: 5 });
+
+  // Every value, kept as the ascending values: no records.
+  const vals = new Float64Array([1, 2, 2, 9]);
+  const all = { ...stats, pts2: [], _cellucidVals: vals };
+  assert.equal(pointLayer('group 2', all, trace, box, xa, ya, 'all', 7), 4);
+  const second = drawn[1].args;
+  assert.equal(second.records, null);
+  assert.equal(second.vals, vals);
+  assert.deepEqual(second.layout, { ...layout, mode: 'all', drawsBefore: 7 });
+});
+
+test('a scatter marker drawn from its values is hovered by asking the layer', () => {
+  const asked = [];
+  const point = { i: 41, x: 1, y: 2 };
+  const trace = {
+    _cellucidNearest: (px, py, distance, mode) => {
+      asked.push([px, py, distance, mode]);
+      return px > 0 ? { point, distance: 3.5 } : null;
+    },
+  };
+  const hover = { distance: 20, index: 0 };
+  closest(trace, 10, 12, 'closest', hover);
+  assert.deepEqual(asked, [[10, 12, 20, 'closest']]);
+  assert.deepEqual(hover, { distance: 3.5, index: 41, _cellucidPoint: point });
+  const missed = { distance: 20, index: 0 };
+  closest(trace, -1, 12, 'x', missed);
+  assert.deepEqual(missed, { distance: 20, index: false });
+});
+
+test('the layout draws Plotly\'s pseudo-random sequence', () => {
+  const lib = {};
+  new Function('f', UPSTREAM_PSEUDO_RANDOM)(lib);
+  lib.seedPseudoRandom();
   const mine = plotlyPseudoRandom();
-  for (let i = 0; i < 100000; i++) assert.equal(mine(), f.pseudoRandom(), `draw ${i}`);
+  for (let i = 0; i < 100000; i++) assert.equal(mine(), lib.pseudoRandom(), `draw ${i}`);
 });

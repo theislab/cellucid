@@ -767,18 +767,19 @@ export const highlightStateMethods = {
     };
     const combined = pageCells(page1, label1, capacity1);
     const other = pageCells(page2, label2, capacity2);
-    let operationSymbol;
+    // The derived name says the operation in a word: the page's font holds no set symbol.
+    let operationWord;
     if (operation === 'intersection') {
       combined.intersectWith(other);
-      operationSymbol = '∩';
+      operationWord = 'and';
     } else {
       combined.unionWith(other);
-      operationSymbol = '∪';
+      operationWord = 'or';
     }
     const resultIndices = combined.toUint32Array();
 
     // Create the new page with the given or derived name
-    const newName = name ?? this.freeHighlightPageName(`${page1.name} ${operationSymbol} ${page2.name}`);
+    const newName = name ?? this.freeHighlightPageName(`${page1.name} ${operationWord} ${page2.name}`);
     const newPage = this.createHighlightPage(newName);
 
     // Add a single combined group if there are results

@@ -102,10 +102,15 @@ for (const [transport, isolated] of [['shared', true], ['handed', false]]) {
     assert.deepEqual(events, ['queued leiden action', 'started leiden action', 'progress leiden action', 'ended leiden action done'], 'one run, whatever it needed first');
     const labels_ = stepsOf(history).map(([label]) => label);
     assert.equal(labels_.length, 2);
-    assert.ok(labels_[0].startsWith('Computed neighbors') && labels_[0].endsWith(', for Compute Leiden'), labels_[0]);
-    assert.ok(labels_[1].startsWith('Computed Leiden clusters'), labels_[1]);
+    // Each label is its action's alone, one line of a history row; what the first was for is said by the group the
+    // run's steps make, named by the action that required it, and by its sentence.
+    assert.deepEqual(labels_, ['Neighbors: 15', 'Leiden at 1']);
     const groups = stepsOf(history).map(([, group]) => group);
     assert.ok(groups[0] !== null && groups[0] === groups[1], 'the run\'s steps are one group');
+    assert.equal(groups[0], 'Compute Leiden');
+    const sentences = stepsOf(history).map(([, , , sentence]) => sentence);
+    assert.ok(sentences[0].startsWith('Computed neighbors') && sentences[0].endsWith(', for Compute Leiden'), sentences[0]);
+    assert.ok(sentences[1].startsWith('Computed Leiden clusters') && !sentences[1].includes(', for '), sentences[1]);
 
     // The outcome: the result, where it was written, the method's numbers, what it followed.
     assert.equal(outcome.result, idOf(page, 'obs/leiden'));
@@ -641,11 +646,12 @@ test('a step\'s fills are counted beside its chain\'s arena while the reader hol
   assert.deepEqual(countedNow().parts, [], 'nothing is counted once the run ended');
 });
 
-test('a share of the cells reads the stretches of a chunked latent space that hold its rows: it is priced and counted at those, under the latent space whole, a share in chunks of its own under one whose chunks are joined across the rows between, and the price holds what is counted', async t => {
+test('a share of the cells reads its rows of a chunked latent space by runs: it is priced and counted at those rows alone, under the latent space whole, rows far apart as rows close together, and the price holds what is counted', async t => {
   const n = 20_000;
   const width = 8;
-  // A latent space stored in compressed chunks of 64 rows, each decoded whole: two kept rows at most a chunk apart are
-  // read in one stretch, with the rows between them, and two further apart each in its own.
+  // A latent space stored in compressed chunks of 64 rows, each decoded whole: the store reads a share's rows by runs,
+  // each chunk's rows copied out as it is decoded (`values.js` `readKeptRowsByRuns`), so kept rows a chunk apart hold
+  // no rows between them, as rows 500 apart do not.
   const values = new Float32Array(n * width).map((_, at) => (at % width) + Math.floor(at / width) % 7);
   const page = await openComputePage(t, { dataset: { n, obsm: { X_chunked: array(values, { dtype: '<f4', shape: [n, width], chunks: [64, width], compressed: true }) } } });
   const cells = 40;
@@ -668,8 +674,8 @@ test('a share of the cells reads the stretches of a chunked latent space that ho
     assert.ok(held.bytes <= price.peakBytes, `${what}: priced ${price.peakBytes} bytes at its peak, the memory model counted ${held.bytes}: ${JSON.stringify(held.parts)}`);
     prices[what] = price.peakBytes;
   }
-  // Forty rows each in a stretch of its own read less than forty rows in one stretch with every row between them.
-  assert.ok(prices.apart < prices.joined, `apart priced at ${prices.apart} bytes, joined at ${prices.joined}`);
+  // Forty rows hold forty rows, wherever they lie.
+  assert.equal(prices.apart, prices.joined, `apart priced at ${prices.apart} bytes, joined at ${prices.joined}`);
 });
 
 test('a pass over a small matrix is priced and counted at what it holds, its reads bounded by the matrix, and the price holds what is counted', async t => {
@@ -1310,7 +1316,7 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   const stored = await openComputePage(t, { dataset: { graph: true, distances: true, labels: true } });
   const plan = pagaPlans(stored);
   const [own] = await plan();
-  assert.deepEqual(own.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { file: DATASET_KEY }, columns: null, directed: true, ownRows: false });
+  assert.deepEqual(own.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { file: DATASET_KEY }, columns: null, directed: true, readAhead: 0, ownRows: false });
   assert.deepEqual(own.recipe.inputs.find(input => input.role === 'graph').directed, true);
   assert.equal(own.shape.distances, true);
   // The groups left to Automatic are a clustering by its name; a field named is read; the sizes follow its key.
@@ -1322,7 +1328,7 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   // A graph stored alone is read as itself.
   const alone = pagaPlans(await openComputePage(t, { dataset: { graph: true } }));
   const [symmetric] = await alone();
-  assert.deepEqual(symmetric.inputs.graph, { slot: 'obsp', key: 'connectivities', modality: null, from: { file: DATASET_KEY }, columns: null, ownRows: false });
+  assert.deepEqual(symmetric.inputs.graph, { slot: 'obsp', key: 'connectivities', modality: null, from: { file: DATASET_KEY }, columns: null, readAhead: 0, ownRows: false });
   assert.equal(symmetric.shape.distances, false);
   assert.equal(symmetric.recipe.params.counted, 'symmetric');
   assert.deepEqual(symmetric.shape.labelings.groups, { key: 'cell_type', categories: GROUPS.length }, 'no clustering by its name: the first categorical field');
@@ -1334,7 +1340,7 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   const [neighbors, leiden, made] = plans;
   assert.deepEqual(leiden.feeds, { graph: { method: 0, output: 'connectivities' } });
   assert.deepEqual(made.feeds, { graph: { method: 0, output: 'distances' }, groups: { method: 1, output: 'labels' } });
-  assert.deepEqual(made.inputs.graph, { slot: 'obsp', key: neighbors.keys.distances, modality: null, from: { result: neighbors.id }, columns: null, directed: true, ownRows: false });
+  assert.deepEqual(made.inputs.graph, { slot: 'obsp', key: neighbors.keys.distances, modality: null, from: { result: neighbors.id }, columns: null, directed: true, readAhead: 0, ownRows: false });
   // Its categories are known once Leiden is stored: the plan made then is another step, read from what was stored.
   assert.deepEqual(made.shape.labelings.groups, { key: 'leiden', categories: null });
   assert.notEqual(planSignature({ ...made, shape: { ...made.shape, labelings: { groups: { key: 'leiden', categories: 5 } } } }), planSignature(made));
@@ -1342,7 +1348,26 @@ test('a plan reads a graph\'s distances where its neighbors record or result nam
   // A computed neighbors result: its own distances.
   const result = await bare.act('compute.neighbors', {});
   const [after] = (await pagaPlans(bare)()).slice(-1);
-  assert.deepEqual(after.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { result: result.result }, columns: null, directed: true, ownRows: true });
+  assert.deepEqual(after.inputs.graph, { slot: 'obsp', key: 'distances', modality: null, from: { result: result.result }, columns: null, directed: true, readAhead: 0, ownRows: true });
+});
+
+test('a run\'s graph is read as far ahead as its planning judged the link, once: a judgement made since reaches neither its plan nor its fill', async t => {
+  const page = await openComputePage(t, { dataset: { graph: true } });
+  const { graphReadAhead, fillGraph } = page.adapter;
+  // The link judged anew at every ask, as a web host measured near the line is.
+  const judged = [];
+  page.adapter.graphReadAhead = async options => judged[judged.push(1_000 * (judged.length + 1) + await graphReadAhead.call(page.adapter, options)) - 1];
+  const handed = [];
+  page.adapter.fillGraph = (key, options) => {
+    handed.push({ readAhead: options.readAhead, judged: judged.at(-1) });
+    return fillGraph.call(page.adapter, key, options);
+  };
+  t.after(() => Object.assign(page.adapter, { graphReadAhead, fillGraph }));
+  const [plan] = await pagaPlans(page)();
+  assert.equal(plan.inputs.graph.readAhead, judged.at(-1), 'a plan carries its planning\'s judgement');
+  await page.act('compute.paga', {});
+  await page.compute.queue.whenIdle();
+  assert.deepEqual(handed.map(fill => fill.readAhead), [handed[0].judged], 'the fill reads as its run\'s planning judged, and judges nothing itself');
 });
 
 test('a method that reads two labelings is told each by its role, and its plan is another once either one\'s categories change', async t => {

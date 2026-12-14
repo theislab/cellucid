@@ -11659,7 +11659,7 @@
         "camera"
       ],
       "type": "compute.dpt",
-      "version": 2
+      "version": 1
     },
     {
       "captures": [],
@@ -17547,7 +17547,7 @@
         "camera"
       ],
       "type": "compute.leiden",
-      "version": 2
+      "version": 1
     },
     {
       "captures": [],
@@ -20310,7 +20310,7 @@
         "camera"
       ],
       "type": "compute.palantir",
-      "version": 2
+      "version": 1
     },
     {
       "captures": [],
@@ -23105,7 +23105,7 @@
         "settings"
       ],
       "type": "compute.remove",
-      "version": 2
+      "version": 1
     },
     {
       "captures": [],
@@ -27374,7 +27374,7 @@
         "camera"
       ],
       "type": "compute.umap",
-      "version": 2
+      "version": 1
     },
     {
       "captures": [],
@@ -32271,7 +32271,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {
-            "description": "The new page's name; omitted, \"A ∩ B\" or \"A ∪ B\".",
+            "description": "The new page's name; omitted, \"A and B\" or \"A or B\".",
             "examples": [
               "Page 1"
             ],
@@ -34273,8 +34273,8 @@
             "uniqueItems": true
           },
           "limit": {
-            "default": 200,
-            "description": "The steps of one page (200 when left out: well under what a tool result carries).",
+            "default": 150,
+            "description": "The steps of one page (150 when left out: well under what a tool result carries).",
             "minimum": 1,
             "type": "integer"
           },
@@ -34389,7 +34389,7 @@
                   ]
                 },
                 "label": {
-                  "description": "What the step did, in a sentence.",
+                  "description": "Its label, as its history row shows it: the act and its value in a few words.",
                   "type": "string"
                 },
                 "note": {
@@ -34533,6 +34533,13 @@
                     "null"
                   ]
                 },
+                "sentence": {
+                  "description": "What it did in full, as the methods text says it: on which cells and fields, with which inputs and results (null but for an action, whose label says it whole).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "shown": {
                   "description": "On the path to the step shown now.",
                   "type": "boolean"
@@ -34589,6 +34596,7 @@
                 "kind",
                 "squash",
                 "label",
+                "sentence",
                 "type",
                 "v",
                 "code",
@@ -36858,7 +36866,7 @@
         ],
         "type": "object"
       },
-      "summary": "The steps whose label, parameters, notes or bookmark match, filtered by who took them, their kind, the part of the state they changed, notes, bookmarks and flags.",
+      "summary": "The steps whose label, sentence, parameters, notes or bookmark match, filtered by who took them, their kind, the part of the state they changed, notes, bookmarks and flags.",
       "title": "Search the history",
       "tool": "history_search",
       "touches": [],
@@ -37597,6 +37605,13 @@
               }
             ]
           },
+          "sentence": {
+            "description": "What it did in full, as the methods text says it: on which cells and fields, with which inputs and results (null but for an action).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "shown": {
             "description": "On the path to the step shown now.",
             "type": "boolean"
@@ -37837,6 +37852,13 @@
               "integer",
               "null"
             ]
+          },
+          "views": {
+            "description": "The views it changed, when several were open and it changed some of them, not all.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -37849,6 +37871,7 @@
           "type",
           "v",
           "label",
+          "sentence",
           "code",
           "params",
           "by",
@@ -37857,6 +37880,7 @@
           "merged",
           "ms",
           "touches",
+          "views",
           "reads",
           "status",
           "reason",
@@ -37870,7 +37894,7 @@
         ],
         "type": "object"
       },
-      "summary": "One step in full: its parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale.",
+      "summary": "One step in full: its sentence, parameters, pseudocode, who took it and when, what it changed and read, its notes and bookmark, and why it is stale.",
       "title": "Read a step",
       "tool": "history_step",
       "touches": [],

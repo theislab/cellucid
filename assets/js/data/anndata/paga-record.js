@@ -50,6 +50,7 @@
  */
 
 import { symmetricCsrFromLines } from '../connectivity-edges.js';
+import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { allocateTypedArray, isTypedArray } from '../../utils/large-arrays.js';
 
@@ -378,6 +379,8 @@ const ABSTRACTION_PART_NAMES = Object.freeze(['edgeA', 'edgeB', 'edgeW', 'pos'])
  *   elements of its connectivities' rows (`indptr`, `indices`) and of its
  *   places (`pos`), before it is made: its rows hold each edge both ways.
  * - `partOf(record, part)`: a part's array; null for places it holds none of.
+ *   A part not among `parts` is the caller's error (`ContractError`
+ *   `unknown-part`).
  */
 export const ABSTRACTION_PARTS = Object.freeze({
   parts: ABSTRACTION_PART_NAMES,
@@ -415,7 +418,7 @@ export const ABSTRACTION_PARTS = Object.freeze({
       case 'edgeB': return record.connectivities.b;
       case 'edgeW': return record.connectivities.w;
       case 'pos': return record.pos?.values ?? null;
-      default: throw new RangeError(`A graph of groups is read as ${ABSTRACTION_PART_NAMES.join(', ')}, not '${part}'.`);
+      default: throw new ContractError('unknown-part', `A graph of groups is read as ${ABSTRACTION_PART_NAMES.join(', ')}, not '${part}'.`);
     }
   },
 });

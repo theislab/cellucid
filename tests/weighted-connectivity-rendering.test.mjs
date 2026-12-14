@@ -1,13 +1,13 @@
+/**
+ * Each edge is drawn with its relative strength: its weight over the graph's
+ * largest, as the reader worker computes it. What the draw does with it (the
+ * strength as the line's opacity, the records gathered by copying bits) is
+ * read back from the GPU in `tests/browser/connectivity-edge-gather-parity.spec.mjs`.
+ */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { extractConnectivityEdges } from '../assets/js/data/connectivity-edges.js';
-import {
-  EDGE_GATHER_VARYINGS,
-  EDGE_GATHER_VS_SOURCE,
-  LINE_INSTANCED_FS_SOURCE,
-  LINE_INSTANCED_VS_SOURCE,
-} from '../assets/js/rendering/shaders/edge-grid-shaders.js';
 import { edgeListOf } from './helpers/connectivity-edges.mjs';
 
 /** A symmetric CSR graph of 3 cells with edges (0, 1) and (1, 2). */
@@ -42,21 +42,4 @@ test('weighted rendering uses one deterministic relative-strength encoding', () 
     Array.from(edgeListOf(extractConnectivityEdges(graphOf(Number.MIN_VALUE, Number.MAX_VALUE), 3)).strength),
     [2 ** -126, 1]
   );
-});
-
-test('instanced edge shaders read each shown edge\'s strength from its instance record as alpha', () => {
-  assert.match(LINE_INSTANCED_VS_SOURCE, /layout\(location = 3\) in float a_strength;/);
-  assert.match(
-    LINE_INSTANCED_VS_SOURCE,
-    /v_alpha = u_lineAlpha \* a_strength \*/
-  );
-  // The draw fetches nothing: positions and strength are attributes.
-  assert.doesNotMatch(LINE_INSTANCED_VS_SOURCE, /texelFetch|sampler/);
-  assert.match(LINE_INSTANCED_VS_SOURCE, /layout\(location = 1\) in vec3 a_source;/);
-  assert.match(LINE_INSTANCED_FS_SOURCE, /fragColor = vec4\([^;]*, v_alpha\);/);
-  // The instance records are gathered on the GPU by copying bits: no
-  // arithmetic on a position or a strength.
-  assert.match(EDGE_GATHER_VS_SOURCE, /floatBitsToUint\(texelFetch\(/);
-  assert.match(EDGE_GATHER_VS_SOURCE, /v_strength = a_strengthBits;/);
-  assert.deepEqual(EDGE_GATHER_VARYINGS, ['v_source', 'v_destination', 'v_strength']);
 });

@@ -53,7 +53,7 @@ const SLIDERS = [
 
 function markupSlider(id) {
   const input = new RegExp(
-    `<input id="${id}" type="range" min="0" max="100" step="1" value="(\\d+)" />`
+    `<input id="${id}" type="range" min="0" max="100" step="1" value="(\\d+)"[^>]*/>`
   ).exec(INDEX_HTML);
   assert.ok(input, `${id} is not a 0-100 step-1 range in index.html`);
   const display = new RegExp(

@@ -39,6 +39,8 @@ import {
   requireInkColoring,
 } from '../assets/js/rendering/ink/ink-coloring.js';
 import { INK_MIXES } from '../assets/js/rendering/ink/ink-shaders.js';
+import { inkTargetBytes } from '../assets/js/rendering/ink/ink-pass.js';
+import { formatBytes } from '../assets/js/utils/format-units.js';
 import { CONTINUOUS_COLORMAPS } from '../assets/js/data/palettes.js';
 import { BENEATH_ALPHA_BYTE, UNREAD_ALPHA_BYTE } from '../assets/js/rendering/alpha-visibility.js';
 import {
@@ -343,9 +345,11 @@ test('the look\'s targets and positions are made on entering it, counted, and de
   const targetsBefore = heldTargets(context);
 
   viewer.setShaderQuality('ink');
-  const frameBytes = context.gl.drawingBufferWidth * context.gl.drawingBufferHeight * 24;
+  const { drawingBufferWidth: width, drawingBufferHeight: height } = context.gl;
+  const frameBytes = inkTargetBytes(width, height);
   const entered = gpuBytes(viewer);
-  assert.ok(entered - bytesBefore >= frameBytes, 'the targets are counted on entering');
+  assert.equal(entered - bytesBefore, frameBytes, 'the targets are counted on entering, as many bytes as they hold');
+  assert.ok(frameBytes > width * height * 24, 'with their blocks and the blocks\' levels');
   harness.frame();
   assert.equal(gpuBytes(viewer), entered, 'a frame of the same size makes nothing');
 
@@ -369,6 +373,22 @@ test('the look\'s targets and positions are made on entering it, counted, and de
   harness.frame();
   assert.ok(gpuBytes(viewer) - bytesBefore >= frameBytes);
   assert.deepEqual(harness.reported, []);
+});
+
+test('a GPU that cannot hold the targets is refused in words naming the bytes they hold, and keeps its look', async t => {
+  const harness = await viewerInNode(t, { extensions: FLOAT_SUMS });
+  const { viewer, context } = harness;
+  harness.publishCells(1000, 3);
+  viewer.start();
+  harness.frame();
+  const { drawingBufferWidth: width, drawingBufferHeight: height } = context.gl;
+  const targets = heldTargets(context);
+  context.gl.getError = () => GL.OUT_OF_MEMORY;
+  assert.throws(() => viewer.setShaderQuality('ink'), error => error instanceof RangeError
+    && error.message.includes(`${width}×${height}`) && error.message.includes(formatBytes(inkTargetBytes(width, height))));
+  context.gl.getError = () => GL.NO_ERROR;
+  assert.equal(heldTargets(context), targets, 'nothing is left behind');
+  assert.equal(inkPasses(drawFrame(harness)).length, 0, 'the look it had draws on');
 });
 
 test('a browser that cannot sum into float targets is refused the look in words, and keeps its own', async t => {

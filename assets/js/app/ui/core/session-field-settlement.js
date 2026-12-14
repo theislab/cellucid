@@ -12,6 +12,8 @@
  * @module ui/core/session-field-settlement
  */
 
+import { ContractError } from '../../../utils/errors.js';
+
 /**
  * Bind a session serializer's save and load to the fields of `state`.
  *
@@ -26,7 +28,7 @@ export function settleSessionsOnFields({ sessionSerializer, state, fieldSelector
     typeof sessionSerializer.setCaptureSettlement !== 'function'
     || typeof sessionSerializer.setRestoreSettlement !== 'function'
   ) {
-    throw new TypeError('Session serializer must implement capture and restore settlement.');
+    throw new ContractError('session-settlement-owner', 'Session serializer must implement capture and restore settlement.');
   }
   sessionSerializer.setCaptureSettlement(async () => {
     await state.whenGenesListed();

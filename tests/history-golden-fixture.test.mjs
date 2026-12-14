@@ -33,7 +33,6 @@ import {
 import { KIND_ORDER, openHistoryFile, readHistoryFileManifest } from '../assets/js/app/session/history-file.js';
 import { METHODS, citeText, methodOf } from '../assets/js/app/compute/methods/index.js';
 import { actionTypeOf, citesOf, resolvedParams } from '../assets/js/app/compute/methods/define-method.js';
-import { transformLineWords, transformOfOutcome } from '../assets/js/app/state/domains/expression.js';
 import { UNRESTORED_MODES, goldenAnalysisProblems } from './helpers/golden-analysis-results.mjs';
 
 const REGENERATE = 'Run node scripts/generate-history-golden.mjs (it writes the three copies).';
@@ -92,7 +91,7 @@ test('the generator makes the same files again', async () => {
     `The golden's current state only no longer matches what Share writes. ${REGENERATE}`);
 });
 
-test('the golden\'s steps say what their recipes did: the methods text names the median the values were normalized to, and each computation cites its own recipe\'s references, apart', async () => {
+test('the golden\'s steps say what their recipes did: each computation cites its own recipe\'s references, apart, and the median the values were normalized to is its step\'s', async () => {
   const file = await openHistoryFile(new Blob([readFileSync(HISTORY_GOLDEN_SESSION_PATH)]), { signal: null, onProgress: null });
   const { history } = await file.readEager();
   const reading = JSON.parse(readFileSync(HISTORY_GOLDEN_EXPECTED_PATH, 'utf8'));
@@ -117,9 +116,8 @@ test('the golden\'s steps say what their recipes did: the methods text names the
   assert.ok(hvg !== undefined, 'the golden selects genes by seurat');
   assert.ok(citesOf(selection, resolvedParams(selection, hvg.params, hvg.outcome.resolved)).length < selection.cite.length);
   assert.equal(hvg.outcome.cite.split('; ').length, citesOf(selection, resolvedParams(selection, hvg.params, hvg.outcome.resolved)).length, 'its references are apart by "; "');
-  // The median the Expression values froze is said in the methods text, in the words of its history line.
+  // The median the Expression values froze is the step's outcome (its label is one line of the history's narrowest row).
   const median = steps.map(({ step }) => step).find(step => step.type === 'expression.transform.set' && step.outcome?.target === 'median');
   assert.ok(median !== undefined, 'the golden normalizes to the median');
   assert.equal(typeof median.outcome.target_sum, 'number');
-  assert.ok(reading.methods.some(entry => entry.text.includes(transformLineWords(transformOfOutcome(median.outcome)))), 'the methods text names the median total');
 });

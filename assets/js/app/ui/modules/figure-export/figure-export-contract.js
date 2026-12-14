@@ -15,6 +15,7 @@ import { VECTOR_POINT_STRATEGIES } from '../../../exports/figure/ink-fidelity.js
 import { isBackdropLook } from '../../../../rendering/backdrops/backdrop-looks.js';
 import { requireExactKeys, requirePlainRecord } from '../../../../utils/exact-record.js';
 import { abortReason, onAbort, requireSignal } from '../../../../utils/abort.js';
+import { ContractError } from '../../../../utils/errors.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 import { assertFigurePagaGraph, pagaProvenance } from './components/paga-figure.js';
 
@@ -602,7 +603,7 @@ function assertBackdrop(backdrop, context) {
  */
 function assertRenderInk(ink, shaderQuality, context) {
   if (!SHADER_QUALITY_TRAITS[shaderQuality].ink) {
-    if (ink !== null) throw new TypeError(`${context} must be null for the ${shaderQuality} look.`);
+    if (ink !== null) throw new ContractError('ink-without-the-look', `${context} must be null for the ${shaderQuality} look.`);
     return;
   }
   requireExactKeys(ink, INK_KEYS, context);
@@ -613,21 +614,21 @@ function assertRenderInk(ink, shaderQuality, context) {
   assertFiniteNumber(ink.readSizeMultiplier, `${context}.readSizeMultiplier`, ink.sizeMultiplier);
   if (ink.mix !== 'values') {
     if (ink.colorMap !== null || ink.values !== null) {
-      throw new TypeError(`${context} holds a colour map and its cells' positions on it only for the mix of values.`);
+      throw new ContractError('ink-map-without-values', `${context} holds a colour map and its cells' positions on it only for the mix of values.`);
     }
     return;
   }
   if (!Array.isArray(ink.colorMap) || ink.colorMap.length < 2) {
-    throw new TypeError(`${context}.colorMap must be two stops or more.`);
+    throw new ContractError('ink-color-map', `${context}.colorMap must be two stops or more.`);
   }
   ink.colorMap.forEach((stop, index) => {
     if (!Array.isArray(stop) || stop.length !== 3) {
-      throw new TypeError(`${context}.colorMap[${index}] must be an RGB triple.`);
+      throw new ContractError('ink-color-map', `${context}.colorMap[${index}] must be an RGB triple.`);
     }
     stop.forEach((channel, k) => assertFiniteNumber(channel, `${context}.colorMap[${index}][${k}]`, 0, 1));
   });
   if (!(ink.values instanceof Float32Array)) {
-    throw new TypeError(`${context}.values must be a Float32Array of each cell's position on the colour map.`);
+    throw new ContractError('ink-values', `${context}.values must be a Float32Array of each cell's position on the colour map.`);
   }
 }
 
@@ -1038,7 +1039,7 @@ export function assertFigureExportPayload(payload) {
     assertRenderState(view.renderState, `${context}.renderState`);
     const ink = view.renderState.ink;
     if (ink !== null && ink.values !== null && ink.values.length !== pointCount) {
-      throw new RangeError(`${context}.renderState.ink.values must hold one position a point.`);
+      throw new ContractError('ink-values', `${context}.renderState.ink.values must hold one position a point.`);
     }
     // The density ink is a density, not a set of discs: a strategy that
     // draws each point as a circle cannot draw it (PNG and Hybrid do).

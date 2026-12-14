@@ -59,6 +59,18 @@ export const DOMAIN_IDS = Object.freeze(DOMAINS.map(([id]) => id));
 export const PER_VIEW_DOMAINS = Object.freeze(['active-field', 'filters', 'colors', 'visibility', 'camera']);
 
 /**
+ * The domains whose change is part of an analysis a methods section reports
+ * (what the data means, what is shown of it, what was computed); the others
+ * only present it (the camera, panels, render settings, kept views, colors).
+ * A step that changes one is listed in the methods text, in its sentence
+ * (`catalog.js` `sentence`); the history model holds this list for Python
+ * and R (`x-methodDomains`).
+ */
+export const METHOD_DOMAINS = Object.freeze(new Set([
+  'computed', 'mapping', 'expression', 'field-overlays', 'gene-sets', 'active-field', 'filters', 'visibility', 'highlights', 'analysis',
+]));
+
+/**
  * The domains whose restore reads the dataset again (`cells`): every other
  * domain's value may come out of it changed (cells not open are left out of
  * a value), so a restore captures every domain again after one.

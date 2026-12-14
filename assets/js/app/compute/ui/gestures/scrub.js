@@ -10,12 +10,19 @@
  *   none, one button computes the ladder the method's sweep offers
  *   (`gestureOptions` `ladder`), priced on the line; the slider appears when
  *   it lands. Scrub draws nothing on the plot: no stroke is armed.
- * - **Before the slider is on**, every rung's codes are read, so a move
- *   never waits on a read.
+ * - **Before the slider is on**, every rung's codes are read and what
+ *   showing a rung does over every cell is done ahead, in slices
+ *   (`prepareRung`: its per-category totals and its centroids for the
+ *   view's layout), so a move never waits on a read or on that work.
  * - **A move** recolors the view by the rung with the coloring's own setter
  *   (the state's, as a step's restore and a landing color a view), at most
  *   once an animation frame, the latest move winning; nothing is recorded
- *   while the slider moves. **Letting go** (the pointer released, the slider
+ *   while the slider moves. The slider's input runs at the top of the
+ *   viewer's frame (`rendering/frame-phases.js`), so a rung read already is
+ *   shown there and that frame draws its colours; what only reflects the
+ *   coloring (the legend, the Color by menus: `refreshView`) is drawn once
+ *   that frame has ended, once however many rungs a drag passed in it
+ *   (`reflect`). **Letting go** (the pointer released, the slider
  *   left, `SCRUB_SETTLE_MS` after a key, a move of the history, or another
  *   action on the coloring starting) records one step,
  *   `recordObserved('color.by', …)`, from the coloring before the scrub to
@@ -35,6 +42,8 @@
  */
 
 import { createButton, createSliderField } from '../../../ui/components/controls.js';
+import { runAfterNextFrame } from '../../../../rendering/frame-phases.js';
+import { onNextMacrotask } from '../../../../utils/yield-macrotask.js';
 import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
 import { debounce } from '../../../../utils/debounce.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
@@ -117,13 +126,17 @@ export function createScrub(ctx) {
   let dragging = false;
   /** The rung asked for last. */
   let wanted = -1;
+  /** A recolor under way: showing `wanted` until the view shows it. */
+  let recolorUnderWay = false;
+  /** The surfaces that reflect the coloring are to be drawn again once the frame under way has ended (`reflect`). */
+  let reflectAsked = false;
   /**
    * The step of the key moves not let go yet: observed at the last key, at its rung, with the let-go as its work
    * (`keyed`); null with none.
    * @type {{at: number, letGo: (shown: Promise<boolean>|boolean) => void, recorded: Promise<void>}|null}
    */
   let keyStep = null;
-  /** The recolors in turn, one at a time: settled once the view shows `wanted`. @type {Promise<void>} */
+  /** The recolor in turn: settled once the view shows `wanted`. @type {Promise<void>} */
   let recoloring = Promise.resolve();
   const abort = new AbortController();
 
@@ -132,27 +145,74 @@ export function createScrub(ctx) {
   /** Whether the view in focus is colored by `key` now (read from the view: a step or a restore may have colored it). */
   const isShown = key => key !== undefined && ctx.coloredKey(state.getActiveViewId()) === key;
 
-  /** Color the view in focus by rung `at`, as a step's restore does: nothing recorded. */
+  /**
+   * Read the rung field at `index` and do ahead, in slices, what showing it
+   * does over every cell (`prepareCategoryFieldActivation`): a move then
+   * shows it in the frame it runs in.
+   */
+  async function prepareRung(index, signal) {
+    await state.ensureFieldLoaded(index, { silent: true, signal });
+    const field = state.getFields()[index];
+    if (field.kind === 'category') await state.prepareCategoryFieldActivation(field, { signal });
+  }
+
+  /**
+   * The surfaces that only reflect the coloring (`refreshView`: the legend,
+   * the Color by menus) drawn again once the frame under way has drawn the
+   * rung and ended: after the viewer's frame (`runAfterNextFrame`), on the
+   * task after it, so the frame that recolors holds the recolor and its draw
+   * alone. One a frame, however many rungs were shown in it.
+   */
+  function reflect() {
+    if (reflectAsked) return;
+    reflectAsked = true;
+    runAfterNextFrame(() => onNextMacrotask(() => {
+      reflectAsked = false;
+      if (!abort.signal.aborted) ctx.refreshView();
+    }));
+  }
+
+  /**
+   * Color the view in focus by rung `at`, as a step's restore does: nothing
+   * recorded. A rung the page holds is shown at once (`setActiveField`, in
+   * the frame the move runs in); one the page let go since the slider turned
+   * on is read and prepared first.
+   */
   async function show(at) {
     const index = fieldIndexOf(rungs[at].key);
     if (index < 0) return;
-    const field = state.getFields()[index];
-    await state.ensureFieldLoaded(index, { silent: true, signal: abort.signal });
-    if (field.kind === 'category') await state.prepareCategoryFieldActivation(field, { signal: abort.signal });
-    if (abort.signal.aborted) return;
+    if (!state.getFields()[index].loaded) {
+      await prepareRung(index, abort.signal);
+      if (abort.signal.aborted) return;
+    }
     state.setActiveField(index);
-    ctx.refreshView();
+    reflect();
   }
 
-  /** Have the view show rung `at`: after the recolor under way, which a newer ask makes the last. */
+  /** Show `wanted` until the view shows it: a move made while a rung is read is shown once that read ends. */
+  async function showWanted() {
+    recolorUnderWay = true;
+    try {
+      let asked = -1;
+      while (asked !== wanted && !abort.signal.aborted) {
+        asked = wanted;
+        if (asked >= 0 && !isShown(rungs[asked]?.key)) await show(asked);
+      }
+    } catch (error) {
+      if (!isCancellation(error)) ctx.fail(error);
+    } finally {
+      recolorUnderWay = false;
+    }
+  }
+
+  /**
+   * Have the view show rung `at`: now, where no recolor is under way (its
+   * synchronous part runs before this returns), else once the one under way
+   * has read its rung, which a newer ask makes the last.
+   */
   function recolor(at) {
     wanted = at;
-    recoloring = recoloring.then(async () => {
-      if (wanted < 0 || isShown(rungs[wanted]?.key)) return;
-      await show(wanted);
-    }).catch(error => {
-      if (!isCancellation(error)) ctx.fail(error);
-    });
+    if (!recolorUnderWay) recoloring = showWanted();
     return recoloring;
   }
 
@@ -258,7 +318,7 @@ export function createScrub(ctx) {
     (async () => {
       for (const key of keys) {
         const index = fieldIndexOf(key);
-        if (index >= 0) await state.ensureFieldLoaded(index, { silent: true, signal: asked.signal });
+        if (index >= 0) await prepareRung(index, asked.signal);
       }
     })().then(() => {
       if (asked.signal.aborted || reading !== asked) return;

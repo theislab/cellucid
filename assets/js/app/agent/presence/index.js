@@ -45,6 +45,7 @@ import {
 } from './permissions.js';
 import { keepAboveModals, wireAppDialog } from '../../ui/components/app-dialog.js';
 import { ICONS, createButton, createIconButton } from '../../ui/components/controls.js';
+import { shapedText } from '../../ui/components/shape.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { plainSentence } from '../../actions/targets/names.js';
 import { getCurrentHistory, subscribeCurrentHistory } from '../../history/current.js';
@@ -107,22 +108,21 @@ export function confirmTextOf({ definition, params, meta, estimate = null, detai
 }
 
 /**
- * One sentence for an activity line; ⏸ first while the history's recording
- * is paused (the agent's changes make no step meanwhile).
+ * One sentence for an activity line (its line draws a pause mark before it
+ * while the history's recording is paused: the agent's changes make no step
+ * meanwhile).
  * @param {object} line
- * @param {{paused?: boolean}} [options]
  */
-export function activityTextOf(line, { paused = false } = {}) {
+export function activityTextOf(line) {
   const steps = line.steps > 0 ? ` · ${formatCountOf(line.steps, 'step')}` : '';
   // What it did outside the state stays done whatever is undone: said as such.
   const outside = outsideText(line.outside);
   const acts = outside === null ? '' : ` · ${outside}, not undoable`;
-  const mark = paused ? '⏸ ' : '';
   switch (line.state) {
-    case 'acting': return `${mark}${line.label} is working${steps}${acts}${line.doing ? ` · ${line.doing}` : ''}`;
-    case 'stopped': return `${mark}${line.label} stopped${steps}${acts}`;
-    case 'undone': return `${mark}${line.label}'s turn is undone${acts}`;
-    default: return `${mark}${line.label}${steps}${acts}${line.lastLabel ? ` · ${line.lastLabel}` : ''}`;
+    case 'acting': return `${line.label} is working${steps}${acts}${line.doing ? ` · ${line.doing}` : ''}`;
+    case 'stopped': return `${line.label} stopped${steps}${acts}`;
+    case 'undone': return `${line.label}'s turn is undone${acts}`;
+    default: return `${line.label}${steps}${acts}${line.lastLabel ? ` · ${line.lastLabel}` : ''}`;
   }
 }
 
@@ -252,9 +252,11 @@ export function initAgentPresence({
     parts.line = line;
     parts.root.dataset.state = line.state;
     const paused = recordingPaused();
-    const text = activityTextOf(line, { paused });
-    if (parts.text.textContent !== text) {
-      parts.text.textContent = text;
+    const text = activityTextOf(line);
+    const shown = `${paused}\n${text}`;
+    if (parts.text.dataset.shown !== shown) {
+      parts.text.dataset.shown = shown;
+      parts.text.replaceChildren(...(paused ? shapedText('pause', text) : [text]));
       parts.text.title = paused ? `${text} (recording is paused: changes make no step)` : text;
     }
     parts.stop.hidden = line.state !== 'acting';
@@ -718,7 +720,7 @@ export function initAgentPresence({
   function watchShown() {
     unwatchShown();
     unwatchShown = shownHistory?.subscribe?.(event => {
-      // Pausing or resuming, or another tracker in use: the lines say ⏸ while paused.
+      // Pausing or resuming, or another tracker in use: the lines draw a pause mark while paused.
       if (event.kind === 'recording' || event.kind === 'tracker') render();
       if (event.kind !== 'loaded') return;
       refuseAll('A saved state was loaded before the person answered; nothing was done.', 'state-loaded');

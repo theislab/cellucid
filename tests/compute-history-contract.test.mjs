@@ -403,7 +403,7 @@ test('Show when done shows a result to someone still where they asked: a step re
   held.release();
   assert.equal((await running).shown, false);
   assert.equal(mapped(), 'four_connectivities');
-  assert.deepEqual(stepsOf(page.history).slice(-2).map(([label]) => label.split(' ')[0]), ['cam', 'Computed'], 'the gesture is a step before the landing');
+  assert.deepEqual(stepsOf(page.history).slice(-2).map(([, , type]) => type), ['cam.set', 'compute.neighbors'], 'the gesture is a step before the landing');
   removeSettler();
 
   // A selection gesture under way when it lands (a lasso being drawn is no step until it is let go) is not ended:
@@ -478,7 +478,7 @@ test('Show when done asked while the dataset opens: its history beginning meanwh
     await page.compute.queue.whenIdle();
     assert.equal(page.mapped() === 'near_connectivities', shown);
     assert.deepEqual(page.offers.map(offer => offer.label), shown ? [] : ['Show']);
-    assert.equal(stepsOf(page.history).at(-1)[0].split(' ')[0], 'Computed', 'the run is a step of the history it landed in');
+    assert.equal(stepsOf(page.history).at(-1)[2], 'compute.neighbors', 'the run is a step of the history it landed in');
     assert.equal(historyProblem(page.history), null);
   }
 });

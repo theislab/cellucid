@@ -176,7 +176,9 @@ const TESTED = 'nrow(res) == ncol(miloR::nhoods(milo)) && all(c("logFC", "PValue
  * The chains. `needs`: the packages a chain loads beside its steps'
  * references, the dataset's opener (scanpy and anndata; R's
  * SingleCellExperiment) and their own dependencies: what a reference calls
- * only for some of its options (igraph, scikit-misc).
+ * only for some of its options (igraph, scikit-misc, and scikit-image, which
+ * Scrublet finds its threshold with when none is given), each by the name it
+ * is imported by.
  *
  * @type {ReadonlyArray<ReturnType<typeof chain>>}
  */
@@ -432,7 +434,7 @@ export const CHAINS = Object.freeze([
     ],
   },
   {
-    id: 'doublets by a sample field, and as one sample with its threshold given', dataset: 'pbmc', needs: [], steps: [
+    id: 'doublets by a sample field, and as one sample with its threshold given', dataset: 'pbmc', needs: ['skimage'], steps: [
       {
         ...step('scrublet', { batch_key: 'sample' }, { ...matrix(), samples: read('obs', 'sample') },
           'adata.uns["scrublet"]["batched_by"] == "sample" and sorted(adata.uns["scrublet"]["batches"]) == ["a", "b"] and adata.obs["doublet_score"].notna().all()'),

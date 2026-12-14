@@ -814,10 +814,11 @@ export function createControlsPanel(controller) {
     for (const key of allKeys) {
       const enabled = annotated.includes(key);
       const closed = enabled ? Boolean(session.isFieldClosed(key)) : false;
-      const prefix = enabled ? (closed ? '🗳️🏁 ' : '🗳️ ') : '';
+      // An option holds text only: whether voting is on, and closed, is said in words (`field-selector.js` alike).
+      const voting = enabled ? (closed ? ' (voting closed)' : ' (voting)') : '';
       const shown = shownNameOf.get(key);
       const name = shown === key ? key : `${shown} (${key} in the repository)`;
-      fieldSelect.appendChild(el('option', { value: key, text: `${prefix}${name}` }));
+      fieldSelect.appendChild(el('option', { value: key, text: `${name}${voting}` }));
     }
     if (selectedFieldKey) fieldSelect.value = selectedFieldKey;
     fieldSelect.addEventListener('change', () => {

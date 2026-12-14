@@ -56,8 +56,11 @@ person must hear of is published to `utils/notices.js`.
 
 `tests/high-perf-*`, `tests/highlight-*`, `tests/camera-*`, `tests/viewer-*`,
 `tests/alpha-*`, `tests/ink-*`; browser specs `tests/browser/renderer-smoke.spec.mjs`, `tests/browser/ink-passes.spec.mjs` and the `*-parity.spec.mjs` specs;
+what a shader draws is read back from the GPU, never matched in its text (`tests/browser/point-sprite-pixels.spec.mjs`,
+`velocity-pass-pixels.spec.mjs`, `smoke-composite-pixels.spec.mjs`);
 find others with `grep -l "rendering/<module>" tests/*.test.mjs`. The viewer runs in Node on a
-context that records its calls (`tests/helpers/viewer-in-node.mjs`, `tests/helpers/fake-webgl2.mjs`),
+context that records its calls and answers a uniform's location only for a name the program declares
+(`tests/helpers/viewer-in-node.mjs`, `tests/helpers/fake-webgl2.mjs`),
 with the frames, the clock and the timers in the test's hands: most `tests/viewer-*`,
 `tests/render-*` and `tests/frame-*` files drive it.
 

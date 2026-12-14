@@ -14,7 +14,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { fillGraph, fillObsmRows, fillObsValues, graphShape } from '../../assets/js/data/anndata/reader/compute-reads.js';
+import { fillGraph, fillObsmRows, fillObsValues, graphReadAhead, graphShape } from '../../assets/js/data/anndata/reader/compute-reads.js';
 import { fillPassOrder, matrixPassMajors, streamFree, streamMatrix } from '../../assets/js/data/anndata/reader/matrix-pass.js';
 import { readHandoff } from '../../assets/js/numerics/engine/handoff.js';
 import { siblingRoot, skipAbsentSibling } from '../../scripts/shared-files.mjs';
@@ -97,9 +97,10 @@ export async function datasetReader(t, name) {
 
 /** The graph `obsp[key]` as a computation is handed it: its rows, and each cell's weight to itself apart. */
 export async function readGraph(reader, key) {
-  const shape = await graphShape(reader, key);
+  const readAhead = graphReadAhead(reader);
+  const shape = await graphShape(reader, key, { readAhead });
   const given = graphTargets(shape.n, shape.nnzBound, { diagonal: true });
-  await fillGraph(reader, key, { targets: given.targets, signal: new AbortController().signal });
+  await fillGraph(reader, key, { targets: given.targets, signal: new AbortController().signal, readAhead });
   return given.taken();
 }
 

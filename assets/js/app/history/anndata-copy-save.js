@@ -28,7 +28,8 @@
  *      (`local-file-handles.js` `writePermission`, inside the click that said
  *      yes), then the reader worker writes it (`BaseAnnDataAdapter.writeInPlace`),
  *      and the page follows the file as the save left it (`computed-data.js`
- *      `fileChanged`: what was written is the file's own). Once written, the
+ *      `fileChanged`: what was written is the file's own), or as its undoing
+ *      left it, before a save that failed says so. Once written, the
  *      folder's handle is kept again with what it holds now. Where the
  *      question lists what only a copy saves, the person may take the copy
  *      instead, saved inside that click. A cancel is the writer's to answer:
@@ -89,6 +90,7 @@ import { cancelled, isCancellation, onAbort, throwIfAborted } from '../../utils/
 import { formatBytes, formatCountOf } from '../../utils/format-units.js';
 import { pageVersion } from '../utils/page-version.js';
 import { failureSentence, joinFailure, sayFailure } from '../../utils/errors.js';
+import { folderChangesOf } from '../../utils/error-wire.js';
 import { fileFormatOfName, inputFormat } from '../../data/input-formats.js';
 import { sha256Hex } from '../../utils/sha256.js';
 import { safeFileName } from '../utils/download.js';
@@ -542,11 +544,20 @@ export function provideAnnDataCopyAction({
       if (!await writePermission(folder, { waitOnPerson })) throw new ActionRefused(refusedWriteLine(name), { code: 'refused', type: 'history.anndata.save' });
       job.step('Writing into the folder');
       // A cancel is the writer's to answer: past its commit it finishes, and resolves.
-      const result = await source.writeInPlace(folder, made.save, {
-        signal: job.signal, owner: job.id,
-        // What the plan does not write of the computed elements the reader presents (their values are not here).
-        without: made.computed.left,
-      });
+      let result;
+      try {
+        result = await source.writeInPlace(folder, made.save, {
+          signal: job.signal, owner: job.id,
+          // What the plan does not write of the computed elements the reader presents (their values are not here).
+          without: made.computed.left,
+        });
+      } catch (error) {
+        // Undone, the save changed the folder all the same (what it was removing is gone): the page follows the
+        // reader, which took that in, before the failure is said.
+        const undone = folderChangesOf(error);
+        if (undone !== null) await computed?.fileChanged(undone.mount, { signal: null });
+        throw error;
+      }
       committed = true;
       // What was written is the file's own now: the page follows the reader, which took it in with the save, whatever
       // a cancel asked since.

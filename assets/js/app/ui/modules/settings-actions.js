@@ -72,7 +72,7 @@ export function installSettingsActions({ sidebar, actions }) {
         throw error;
       }
       if (after.value === before.value) return null;
-      return { label: after.label, shown: after.shown ?? null, value: after.value };
+      return { ...controls.stepWords(setting), value: after.value };
     }),
     actions.provide('settings.list', ({ section }) => {
       const settings = controls.listSettings();
@@ -107,7 +107,7 @@ export function installSettingsActions({ sidebar, actions }) {
       'setting.set',
       { setting: key, value: setting.value },
       {},
-      { label: setting.label, shown: setting.shown ?? null, value: setting.value },
+      { ...controls.stepWords(key), value: setting.value },
       // A control's event, never fired by a restore (`isApplyingControls` above): the person's act.
       { person: true },
     ).catch(error => console.error(`[Settings] The change of "${key}" could not be recorded:`, error));

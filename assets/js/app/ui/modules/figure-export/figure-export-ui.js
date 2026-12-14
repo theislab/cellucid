@@ -75,6 +75,8 @@ import { getActions } from '../../../actions/index.js';
 import { ActionRefused } from '../../../actions/dispatcher.js';
 import { hexOfRgb01, isHexColor } from '../../../../utils/hex-color.js';
 import { resolveFigureInk } from './utils/figure-ink.js';
+import { drawCanvasPlotFrame, drawPlotPoints, snapPlotRectToDevicePixels } from './renderers/plot-panel.js';
+import { SHADER_QUALITY_TRAITS } from '../../../../rendering/shader-quality.js';
 import {
   buildViewerBackgroundFidelityWarnings,
   readActiveReferenceGridAppearance,
@@ -1579,6 +1581,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     syncAutoTitleSoon.cancel();
     endCropDrag();
     releasePreviewSamples();
+    releasePreviewPoints();
     lastAutoTitle = '';
   });
 
@@ -2138,6 +2141,12 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const emptyNote =
       sampleCount === 0 ? ' • no visible cells' : '';
     // One short line; how the sample was drawn is its detail, not part of the line.
+    if (SHADER_QUALITY_TRAITS[candidate.renderState.shaderQuality].ink) {
+      // The density ink is drawn as the file draws it, from every cell (`previewPlotPoints`).
+      previewStatus.textContent = `${wantsCrop ? 'Framed preview' : 'Preview'}: every visible cell${emptyNote}`;
+      previewStatus.title = 'Density ink is a density of every cell: the preview draws it as the export does.';
+      return true;
+    }
     previewStatus.textContent =
       `${label}: ${formatCountOf(sampleCount, 'cell')}${emptyNote}`;
     previewStatus.title = cappedSample
@@ -2240,6 +2249,47 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
       previewPaga = { ...previewPaga, pending: false };
       reportPreviewFailure('PAGA graph', error);
     });
+  }
+
+  /**
+   * The preview's points in a look its sampled dots cannot stand for: the
+   * density ink is a density of every cell, so the preview draws it as the
+   * file does, through the figure's own point pass at the preview's pixels
+   * (`engine.figurePlotPoints`). Asked once for each sample and what the pass
+   * is drawn with (its pixels, the paper, the reference layer, the emphasis,
+   * the framing), and drawn again when it lands.
+   */
+  let previewPoints = { sample: null, key: null, points: null, pending: null };
+
+  /** Close the points the preview holds, and forget any asked for. */
+  function releasePreviewPoints() {
+    previewPoints.points?.raster.close();
+    previewPoints = { sample: null, key: null, points: null, pending: null };
+  }
+
+  /**
+   * The points the preview draws now for `sample` and `request`
+   * (`figurePlotPoints`'s), or null while they are drawn.
+   */
+  function previewPlotPoints(sample, request) {
+    const key = JSON.stringify(request);
+    if (previewPoints.sample === sample && previewPoints.key === key) return previewPoints.points;
+    if (previewPoints.pending?.sample === sample && previewPoints.pending.key === key) return null;
+    const pending = { sample, key };
+    previewPoints = { ...previewPoints, pending };
+    engine.figurePlotPoints(sample.viewId, request).then((points) => {
+      if (previewDisposed || previewPoints.pending !== pending) {
+        points.raster.close();
+        return;
+      }
+      previewPoints.points?.raster.close();
+      previewPoints = { sample, key, points, pending: null };
+      schedulePreviewDraw();
+    }, (error) => {
+      if (previewPoints.pending === pending) previewPoints = { ...previewPoints, pending: null };
+      reportPreviewFailure('points', error);
+    });
+    return null;
   }
 
   /**
@@ -2431,9 +2481,6 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     }
 
     const plotRect = layout.plotRect;
-    ctx.strokeStyle = ink.frame;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
 
     // The on-screen (full) viewport's place in plot space: the plot itself
     // unless a crop is applied (the source fills the plot).
@@ -2492,6 +2539,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     }
 
     if (!reduced) {
+      drawCanvasPlotFrame(ctx, plotRect, ink.frame);
       if (!previewStatus.textContent || previewStatus.textContent === 'Preview is off.') {
         previewStatus.textContent = 'Click Refresh to build preview.';
       }
@@ -2542,7 +2590,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     const minPreviewRadiusPx = (1.2 * previewPixelsPerCss / Math.max(0.0001, s)) / 2; // 1.2 CSS px diameter on screen
     const pointDiameters = sample.pointDiameters;
 
-    // Points (preview always uses the reduced sample).
+    // Points: the sample's dots, or in the density ink the figure's own pass of every cell.
     ctx.save();
     ctx.beginPath();
     ctx.rect(plotRect.x, plotRect.y, plotRect.width, plotRect.height);
@@ -2564,58 +2612,84 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         ? reduced.highlighted
         : null;
 
-    const outN = reduced.x.length;
-    for (let i = 0; i < outN; i++) {
-      let a = reduced.alpha[i];
-      a = Number.isFinite(a) ? a : 1.0;
-      if (a < 0) a = 0;
-      else if (a > 1) a = 1;
-      const j = i * 4;
-      let r = reduced.rgba[j];
-      let g = reduced.rgba[j + 1];
-      let b = reduced.rgba[j + 2];
-
-      if (
-        emphasizeSelection &&
-        sampledHighlights &&
-        sampledHighlights[i] < MIN_VISIBLE_ALPHA_BYTE
-      ) {
-        r = 160;
-        g = 160;
-        b = 160;
-        a *= mutedAlpha;
-      }
-      if (a < POINT_VISIBILITY_THRESHOLD) continue;
-
-      const vx = reduced.x[i];
-      const vy = reduced.y[i];
-      if (appliedFraming && !usingCropSample && cropPxForBounds) {
-        if (vx < cropPxForBounds.x || vx > cropPxForBounds.x + cropPxForBounds.width) continue;
-        if (vy < cropPxForBounds.y || vy > cropPxForBounds.y + cropPxForBounds.height) continue;
-      }
-      const mapped = mapFigurePreviewPointToPlot({
-        viewportX: vx,
-        viewportY: vy,
-        sourceOriginX: srcX0,
-        sourceOriginY: srcY0,
-        plotOffsetX,
-        plotOffsetY,
-        plotScale,
+    // Centroids drawn as points: in the ink's pass, as the file draws them, or as vector dots over the sketch.
+    const centroidFlags = viewer.getCentroidFlags(String(sample.viewId));
+    const showCentroidPoints = Boolean(centroidFlags?.points);
+    const showCentroidLabels = Boolean(centroidFlags?.labels);
+    let centroidPointsRasterized = false;
+    if (SHADER_QUALITY_TRAITS[sample.renderState.shaderQuality].ink) {
+      const deviceRect = snapPlotRectToDevicePixels(ctx, plotRect);
+      const points = previewPlotPoints(sample, {
+        deviceWidth: deviceRect.width,
+        deviceHeight: deviceRect.height,
+        crop: appliedFraming ? getCropOptionForExport() : null,
+        background,
+        backgroundColor,
+        referenceGrid: previewReferenceGrid,
+        emphasizeSelection,
+        selectionMutedOpacity: mutedAlpha,
+        includeCentroidPoints: showCentroidPoints,
       });
-      const { x, y } = mapped;
-      ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
-      const pointRadiusPx = Math.max(pointDiameters[i] * 0.5 * plotScale, minPreviewRadiusPx);
-      if (pointRadiusPx <= 1) {
-        const sz = pointRadiusPx * 2;
-        ctx.fillRect(x - pointRadiusPx, y - pointRadiusPx, sz, sz);
-      } else {
-        ctx.beginPath();
-        ctx.arc(x, y, pointRadiusPx, 0, Math.PI * 2);
-        ctx.fill();
+      if (points !== null) {
+        drawPlotPoints(ctx, points.raster, deviceRect, points.exact);
+        centroidPointsRasterized = points.centroidPointsRasterized;
+      }
+    } else {
+      // Another look draws the sample's dots: the ink's points are let go.
+      if (previewPoints.points !== null || previewPoints.pending !== null) releasePreviewPoints();
+      const outN = reduced.x.length;
+      for (let i = 0; i < outN; i++) {
+        let a = reduced.alpha[i];
+        a = Number.isFinite(a) ? a : 1.0;
+        if (a < 0) a = 0;
+        else if (a > 1) a = 1;
+        const j = i * 4;
+        let r = reduced.rgba[j];
+        let g = reduced.rgba[j + 1];
+        let b = reduced.rgba[j + 2];
+
+        if (
+          emphasizeSelection &&
+          sampledHighlights &&
+          sampledHighlights[i] < MIN_VISIBLE_ALPHA_BYTE
+        ) {
+          r = 160;
+          g = 160;
+          b = 160;
+          a *= mutedAlpha;
+        }
+        if (a < POINT_VISIBILITY_THRESHOLD) continue;
+
+        const vx = reduced.x[i];
+        const vy = reduced.y[i];
+        if (appliedFraming && !usingCropSample && cropPxForBounds) {
+          if (vx < cropPxForBounds.x || vx > cropPxForBounds.x + cropPxForBounds.width) continue;
+          if (vy < cropPxForBounds.y || vy > cropPxForBounds.y + cropPxForBounds.height) continue;
+        }
+        const mapped = mapFigurePreviewPointToPlot({
+          viewportX: vx,
+          viewportY: vy,
+          sourceOriginX: srcX0,
+          sourceOriginY: srcY0,
+          plotOffsetX,
+          plotOffsetY,
+          plotScale,
+        });
+        const { x, y } = mapped;
+        ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
+        const pointRadiusPx = Math.max(pointDiameters[i] * 0.5 * plotScale, minPreviewRadiusPx);
+        if (pointRadiusPx <= 1) {
+          const sz = pointRadiusPx * 2;
+          ctx.fillRect(x - pointRadiusPx, y - pointRadiusPx, sz, sz);
+        } else {
+          ctx.beginPath();
+          ctx.arc(x, y, pointRadiusPx, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
-
     ctx.restore();
+    drawCanvasPlotFrame(ctx, plotRect, ink.frame);
 
     // The vector field the view shows, as the export draws it: arrows on a grid.
     drawPreviewVectorField(ctx, sample, plotRect, appliedFraming ? getCropOptionForExport() : null, {
@@ -2635,9 +2709,6 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
     });
 
     // Centroid points + labels (matches the viewer overlay; no separate export toggles).
-    const centroidFlags = viewer.getCentroidFlags(String(sample.viewId));
-    const showCentroidPoints = Boolean(centroidFlags?.points);
-    const showCentroidLabels = Boolean(centroidFlags?.labels);
 
     if (sample?.renderState?.mvpMatrix && (showCentroidPoints || showCentroidLabels)) {
       const vctx = state?.viewContexts?.get?.(String(sample.viewId || 'live')) || state?.viewContexts?.get?.('live') || null;
@@ -2652,7 +2723,7 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
         positions: centroidPositions,
         colors: centroidColors,
         labelTexts: centroidLabelTexts,
-        flags: { points: showCentroidPoints, labels: showCentroidLabels },
+        flags: { points: showCentroidPoints && !centroidPointsRasterized, labels: showCentroidLabels },
         renderState: sample.renderState,
         plotRect,
         pointDiameterViewportPx: sample.renderState.pointSize * 4,

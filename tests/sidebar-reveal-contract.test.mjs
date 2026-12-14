@@ -12,10 +12,10 @@
  * the sidebar hidden).
  */
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { revealInSidebar } from '../assets/js/app/ui/modules/sidebar-controls.js';
+import { revealGeneReadControl } from '../assets/js/app/ui/modules/gene-read-control.js';
 
 function fakeDocument({ peek, hidden }) {
   const stored = new Map();
@@ -85,12 +85,39 @@ test('once wired, a closed sidebar opens through its toggle, and an open one is 
   assert.deepEqual(closed.observers.map(observer => observer.on), [false]);
 });
 
-test('every way into the sidebar opens it first and its sections after, through revealInSidebar', async () => {
-  for (const file of ['ui/modules/data-mapping-controls.js', 'ui/modules/gene-read-control.js', 'ui/onboarding/keyboard-shortcuts.js']) {
-    const source = await readFile(new URL(`../assets/js/app/${file}`, import.meta.url), 'utf8');
-    assert.match(source, /revealInSidebar\(ownerDocument, /, file);
-    assert.doesNotMatch(source, /getElementById\('sidebar-toggle'\)\?\.click\(\)/, file);
-  }
+test('Genes read for, reached from outside a hidden sidebar: the sidebar opens first, then its section and the slider\'s focus', async () => {
+  // The other ways in are walked in a browser from a hidden sidebar: `?`
+  // (keyboard-menus-and-focus.spec) and Data mapping's Show (data-mapping.spec, on a phone).
+  const closed = fakeDocument({ peek: false, hidden: true });
+  const order = [];
+  const reading = {
+    expanded: false,
+    getAttribute: name => (name === 'aria-expanded' ? String(reading.expanded) : null),
+    click: () => { reading.expanded = !reading.expanded; order.push('section'); },
+  };
+  const elements = {
+    'gene-read-block': { hidden: false, scrollIntoView: () => order.push('scrolled') },
+    'gene-read-slider': { focus: () => order.push('focused') },
+    'session-section': { open: false },
+    'reading-toggle': reading,
+  };
+  const getElementById = closed.documentOwner.getElementById;
+  closed.documentOwner.getElementById = id => elements[id] ?? getElementById(id);
+
+  assert.equal(revealGeneReadControl(closed.documentOwner), true);
+  assert.deepEqual(closed.clicks, ['sidebar-toggle']);
+  await Promise.resolve();
+  assert.deepEqual(order, [], 'nothing in the hidden sidebar is opened or focused');
+  closed.show();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ['section', 'scrolled', 'focused']);
+  assert.equal(elements['session-section'].open, true);
+
+  // No gene sample to change: the control is hidden, and nothing is opened.
+  const none = fakeDocument({ peek: false, hidden: true });
+  none.documentOwner.getElementById = id => (id === 'gene-read-block' ? { hidden: true } : null);
+  assert.equal(revealGeneReadControl(none.documentOwner), false);
+  assert.deepEqual(none.clicks, []);
 });
 
 test('revealInSidebar opens what it is given only once the sidebar is shown', async () => {

@@ -63,6 +63,7 @@
  * @module numerics/engine/inline
  */
 
+import { ContractError } from '../../utils/errors.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import {
   FoldTile, UnitRead, buffersOf, bytesOfBuffers, callWidthsOf, checkedStreams, exchangesOf, foldTileOf, heldBlockOf, isOutputStream, isResident, outputStreamsOf,
@@ -526,7 +527,7 @@ function requireOnePair(program, specs, call, S, P, paired) {
     u: 0,
     write(name) {
       if (Object.hasOwn(specs, name) && specs[name].pair !== null && name !== paired) {
-        throw new TypeError(`Program '${program.id}', phase '${call.name}', unit ${this.u} writes '${name}' of a pair, and its call writes '${paired}': a call writes one of a pair at most.`);
+        throw new ContractError('pair-call-writes-both', `Program '${program.id}', phase '${call.name}', unit ${this.u} writes '${name}' of a pair, and its call writes '${paired}': a call writes one of a pair at most.`);
       }
     },
   };

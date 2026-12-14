@@ -41,6 +41,7 @@ import { methodOf } from '../assets/js/app/compute/methods/index.js';
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { GRAPH_EIGEN } from '../assets/js/numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER, patternOfEdges } from '../assets/js/numerics/programs/graph-order.js';
+import { ORDERED_GRAPH } from '../assets/js/numerics/programs/ordered-graph.js';
 import { MULTISCALE_SPACE, eigengapEigs } from '../assets/js/numerics/programs/multiscale-space.js';
 import { makeStream } from '../assets/js/numerics/rng.js';
 import { elementOf } from './helpers/compute-run.mjs';
@@ -180,7 +181,8 @@ test('palantir-diffmap: the right eigenvectors are the transitions\' own, of uni
   const order = runInline(GRAPH_ORDER, { params: {}, inputs: { indptr: graph.indptr, indices: graph.indices, selfWeight: graph.selfWeight } }).outputs;
   const k = 6;
   const params = { normalise: 'symmetric', vectors: 'right', k, block: 12, degree: 20, rounds: 8, seed: 0, smallSegment: 16 };
-  const { outputs } = runInline(GRAPH_EIGEN, { params, inputs: { ...graph, ...order } });
+  const laid = runInline(ORDERED_GRAPH, { params: {}, inputs: { indptr: graph.indptr, indices: graph.indices, data: graph.data, selfWeight: graph.selfWeight, perm: order.perm, inv: order.inv } }).outputs;
+  const { outputs } = runInline(GRAPH_EIGEN, { params, inputs: { ...laid, ...order } });
   const degree = new Float64Array(n);
   for (let v = 0; v < n; v++) for (let e = pattern.indptr[v]; e < pattern.indptr[v + 1]; e++) degree[v] += data[e];
   for (let j = 0; j < k; j++) {
@@ -208,9 +210,9 @@ test('palantir-diffmap: the right eigenvectors are the transitions\' own, of uni
     }
   }
   // The same graph's symmetric vectors are another array: the right ones are `r · φ`, scaled to unit length.
-  const symmetric = runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'symmetric' }, inputs: { ...graph, ...order } }).outputs;
+  const symmetric = runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'symmetric' }, inputs: { ...laid, ...order } }).outputs;
   assert.deepEqual(symmetric.values, outputs.values);
-  assert.throws(() => runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'left' }, inputs: { ...graph, ...order } }), /vectors is 'left', not one of symmetric, right/);
+  assert.throws(() => runInline(GRAPH_EIGEN, { params: { ...params, vectors: 'left' }, inputs: { ...laid, ...order } }), /vectors is 'left', not one of symmetric, right/);
 });
 
 test('the multiscale space: Palantir\'s eigengap rule, case by case', () => {

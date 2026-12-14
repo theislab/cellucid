@@ -29,18 +29,17 @@
 import { defineAction, valuesOnlyUpgrade } from '../catalog.js';
 import { formatCountOf } from '../../../utils/format-units.js';
 import { PLAIN_QUOTE, quoteName } from '../targets/names.js';
-import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, categoriesWords, fieldArgument, fieldWords } from './params.js';
+import { CATEGORY_FIELD, CATEGORY_LABEL, FIELD, categoriesInSentence, fieldArgument, fieldWords } from './params.js';
 import { UNASSIGNED_LABEL } from '../../utils/field-constants.js';
 
-/** What a category of an annotated column came to: an agreed label, or none yet. */
 /**
  * What a grouping makes, in one list: "Progenitor, Endocrine and Other";
  * past three groups counted, "4 groups and non-epithelial". The rest is its
  * own category unless it names a group (the rest joins that group).
  */
 function groupedIntoWords(labels, rest, quote) {
-  if (rest === null || labels.includes(rest)) return categoriesWords(labels, quote, ['group', 'groups']);
-  if (labels.length > 3) return `${categoriesWords(labels, quote, ['group', 'groups'])} and ${quote.bare(rest)}`;
+  if (rest === null || labels.includes(rest)) return categoriesInSentence(labels, quote, ['group', 'groups']);
+  if (labels.length > 3) return `${categoriesInSentence(labels, quote, ['group', 'groups'])} and ${quote.bare(rest)}`;
   return `${labels.map(quote.bare).join(', ')} and ${quote.bare(rest)}`;
 }
 
@@ -63,8 +62,11 @@ const DELETED_WHICH = Object.freeze({
   description: 'Only when several deleted fields have this name: which, 1 the first of them as Deleted fields lists them.',
 });
 const ORDINALS = ['first', 'second', 'third'];
+/** Which of several deleted fields of one name a step took, in its sentence: " (the second of that name)". */
 const whichWords = p => (p.which === undefined ? '' : ` (the ${ORDINALS[p.which - 1] ?? `${p.which}th`} of that name)`);
 const whichArgument = p => (p.which === undefined ? '' : `, which=${p.which}`);
+/** A field deleted: its label and its sentence. */
+const deletedWords = (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${fieldWords(p.field, quote)}`;
 
 /**
  * Why the field `field` is not renamed, deleted or edited, its names marked
@@ -101,7 +103,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Renamed ${fieldWords(p.field, quote)} to ${quote.bare(p.name)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(p.name)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Renamed ${fieldWords(p.field, quote)} to ${quote.bare(p.name)}`,
     code: p => `rename_field(${fieldArgument(p.field)}, ${JSON.stringify(p.name)})`,
   }),
   defineAction({
@@ -118,6 +121,9 @@ export const fieldActions = Object.freeze([
     context: ['mapping'],
     effect: 'state',
     describe: (p, outcome, quote = PLAIN_QUOTE) => (typeof outcome?.name === 'string'
+      ? `Renamed: ${quote.bare(outcome.name)}`
+      : 'Restored the name'),
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => (typeof outcome?.name === 'string'
       ? `Renamed ${fieldWords(p.field, quote)} back to ${quote.bare(outcome.name)}`
       : `Restored the original name of ${fieldWords(p.field, quote)}`),
     code: p => `revert_field_name(${fieldArgument(p.field)})`,
@@ -135,7 +141,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${fieldWords(p.field, quote)}`,
+    describe: deletedWords,
+    sentence: deletedWords,
     code: p => `delete_field(${fieldArgument(p.field)})`,
   }),
   defineAction({
@@ -155,7 +162,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Restored ${fieldWords(p.field, quote)}${whichWords(p)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Restored ${fieldWords(p.field, quote)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Restored ${fieldWords(p.field, quote)}${whichWords(p)}`,
     code: p => `restore_field(${fieldArgument(p.field)}${whichArgument(p)})`,
   }),
   defineAction({
@@ -175,7 +183,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['mapping'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${fieldWords(p.field, quote)}${whichWords(p)} for good`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Purged ${fieldWords(p.field, quote)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${fieldWords(p.field, quote)}${whichWords(p)} for good`,
     code: p => `purge_field(${fieldArgument(p.field)}${whichArgument(p)})`,
   }),
   defineAction({
@@ -195,7 +204,8 @@ export const fieldActions = Object.freeze([
     // in the expression values shown).
     reads: ['mapping', 'expression', 'cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Duplicated ${fieldWords(p.field, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (copy)`)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Duplicated ${fieldWords(p.field, quote)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Duplicated ${fieldWords(p.field, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (copy)`)}`,
     code: p => `duplicate_field(${fieldArgument(p.field)}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`})`,
   }),
   defineAction({
@@ -244,7 +254,8 @@ export const fieldActions = Object.freeze([
     // Its categories are the pages' cells; the open cells outside them are uncovered.
     reads: ['highlights', 'cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Made ${quote.bare(p.key)} from ${formatCountOf(p.pages.length, 'highlight page')}${p.rest === undefined ? '' : `, the rest as ${fieldWords(p.rest, quote)}`}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Made column ${quote.bare(p.key)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Made ${quote.bare(p.key)} from ${formatCountOf(p.pages.length, 'highlight page')}${p.rest === undefined ? '' : `, the rest as ${fieldWords(p.rest, quote)}`}`,
     code: p => `field_from_pages(${JSON.stringify(p.key)}, {${p.pages.map(e => `${JSON.stringify(e.page)}: ${JSON.stringify(e.label)}`).join(', ')}}${p.overlap === undefined ? '' : `, overlap=${JSON.stringify(p.overlap)}`}${p.rest === undefined ? '' : `, rest=${fieldArgument(p.rest)}`})`,
   }),
   defineAction({
@@ -276,7 +287,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Added the ${p.kind} column ${quote.bare(p.key)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Added column ${quote.bare(p.key)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Added the ${p.kind} column ${quote.bare(p.key)}`,
     code: p => `push_column(${JSON.stringify(p.key)}, kind=${JSON.stringify(p.kind)})`,
   }),
   defineAction({
@@ -334,7 +346,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Built the consensus column ${quote.bare(p.key)} of ${quote.bare(p.field.key)}`,
+    describe: () => 'Built the consensus',
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Built the consensus column ${quote.bare(p.key)} of ${quote.bare(p.field.key)}`,
     code: p => `consensus_column(${JSON.stringify(p.key)}, of=${JSON.stringify(p.field.key)}, mapping={${p.mapping.map(e => `${JSON.stringify(e.category)}: ${JSON.stringify(e.status === 'consensus' ? e.label : e.status)}`).join(', ')}})`,
   }),
   defineAction({
@@ -353,7 +366,8 @@ export const fieldActions = Object.freeze([
     touches: ['field-overlays', 'filters', 'colors', 'highlights', 'views'],
     reads: [],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Renamed ${quote.bare(p.category)} to ${quote.bare(p.name)} in ${quote.bare(p.field.key)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Renamed: ${quote.bare(p.name)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Renamed ${quote.bare(p.category)} to ${quote.bare(p.name)} in ${quote.bare(p.field.key)}`,
     code: p => `rename_category(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)}, ${JSON.stringify(p.name)})`,
   }),
   defineAction({
@@ -378,7 +392,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Merged ${quote.bare(p.category)} into ${quote.bare(p.into)}${p.label === undefined || p.label === p.into ? '' : ` as ${quote.bare(p.label)}`} in ${quote.bare(p.field.key)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Merged into ${quote.bare(p.label ?? p.into)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Merged ${quote.bare(p.category)} into ${quote.bare(p.into)}${p.label === undefined || p.label === p.into ? '' : ` as ${quote.bare(p.label)}`} in ${quote.bare(p.field.key)}`,
     code: p => `merge_categories(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)}, into=${JSON.stringify(p.into)}${p.label === undefined ? '' : `, label=${JSON.stringify(p.label)}`})`,
   }),
   defineAction({
@@ -403,7 +418,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Deleted the category ${quote.bare(p.category)} of ${quote.bare(p.field.key)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Deleted ${quote.bare(p.category)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Deleted the category ${quote.bare(p.category)} of ${quote.bare(p.field.key)}`,
     code: p => `delete_category(${JSON.stringify(p.field.key)}, ${JSON.stringify(p.category)})`,
   }),
   defineAction({
@@ -439,7 +455,8 @@ export const fieldActions = Object.freeze([
     reads: [],
     context: ['cells'],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Grouped ${quote.bare(p.field.key)} into ${groupedIntoWords(p.groups.map(group => group.label), p.rest ?? null, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (grouped)`)}`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Grouped ${quote.bare(p.field.key)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Grouped ${quote.bare(p.field.key)} into ${groupedIntoWords(p.groups.map(group => group.label), p.rest ?? null, quote)} as ${quote.bare(outcome?.name ?? p.name ?? `${p.field.key} (grouped)`)}`,
     code: p => `group_categories(${JSON.stringify(p.field.key)}, {${p.groups.map(group => `${JSON.stringify(group.label)}: [${group.categories.map(category => JSON.stringify(category)).join(', ')}]`).join(', ')}}${p.rest === null || p.rest === undefined ? '' : `, rest=${JSON.stringify(p.rest)}`}${p.name === undefined ? '' : `, name=${JSON.stringify(p.name)}`})`,
   }),
   defineAction({
@@ -458,7 +475,8 @@ export const fieldActions = Object.freeze([
     touches: ['gene-sets'],
     reads: [],
     effect: 'state',
-    describe: (p, outcome, quote = PLAIN_QUOTE) => `Kept the gene set ${quote.bare(p.name)} (${formatCountOf(p.genes.length, 'gene')})`,
+    describe: (p, outcome, quote = PLAIN_QUOTE) => `Gene set: ${quote.bare(p.name)}`,
+    sentence: (p, outcome, quote = PLAIN_QUOTE) => `Kept the gene set ${quote.bare(p.name)} (${formatCountOf(p.genes.length, 'gene')})`,
     code: p => `gene_set(${JSON.stringify(p.name)}, [${p.genes.slice(0, 5).map(g => JSON.stringify(g)).join(', ')}${p.genes.length > 5 ? ', …' : ''}])`,
   }),
 ]);

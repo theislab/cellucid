@@ -20,7 +20,7 @@ has all of them installed (``.environments/`` beside the workspace's
 repositories, or ``CELLUCID_ENVIRONMENTS``):
 
 - Python: ``datasets`` (scanpy 1.11.5, the dataset builder's), then
-  ``compute-references`` (scanpy 1.11.5 with scikit-misc; no GPL package),
+  ``compute-references`` (scanpy 1.11.5 with scikit-misc and scikit-image; no GPL package),
   then ``palantir-ref`` (scanpy 1.12, with what is GPL or needs it, run as
   black boxes: igraph, Palantir, scib). A Python chain's lines run in one
   namespace of ``sc``, ``np``, ``pd``, ``adata`` (the dataset as anndata
@@ -62,7 +62,7 @@ DATASETS = Path(os.environ.get("CELLUCID_DATASETS_ROOT", ROOT.parent / "cellucid
 ENVIRONMENTS = {"python": ("datasets", "compute-references", "palantir-ref"), "r": ("r", "milor-ref")}
 INTERPRETERS = {"python": Path("venv", "bin", "python"), "r": Path("bin", "Rscript")}
 #: What a Python environment says of itself: the packages a line's result may depend on (R's: the worker's).
-NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc", "fa2_modified")
+NAMED = ("scanpy", "anndata", "umap-learn", "igraph", "palantir", "scikit-misc", "scikit-image", "fa2_modified")
 ABOUT = (
     "The lines of the methods of Compute that were run (scripts/generate-method-lines.py), in chains on Pancreas and "
     "the PBMC, each with the packages it ran on."

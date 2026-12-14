@@ -66,7 +66,8 @@ export const PAGA_METHOD = defineMethod({
     ...(summary.ungrouped > 0 ? [`${formatCountOf(summary.ungrouped, 'cell')} in no category ${summary.ungrouped === 1 ? 'is' : 'are'} left out: no edge to or from a cell in no category is counted.`] : []),
   ],
   diagnostics: [{ id: 'connectivity', title: 'Connectivity of the groups', plot: 'gene-heatmap', reads: { elements: ['paga', 'sizes'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome, quote = PLAIN_QUOTE) => (typeof params.groups === 'string' ? `PAGA: ${quote.bare(params.groups)}` : 'Computed PAGA'),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const groups = typeof params.groups === 'string' ? ` by ${quote.bare(params.groups)}` : '';
     const made = typeof outcome?.groups === 'number' ? `: ${formatCountOf(outcome.groups, 'group')}, ${formatCountOf(outcome.edges, 'edge')}` : '';
     return `Computed PAGA${groups}${cellsWords(params.cells, quote)}${made}`;

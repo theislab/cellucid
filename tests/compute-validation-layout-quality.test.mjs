@@ -207,8 +207,8 @@ test('layout quality on a page: the second layout none by default, Automatic\'s 
   assert.deepEqual(compared.arrays.map(each => each.key).sort(), [
     'umap_2d_crushed', 'umap_2d_quality', 'umap_2d_torn', 'umap_2d_vs_umap_3d_quality', 'umap_3d_crushed', 'umap_3d_quality', 'umap_3d_torn',
   ]);
-  const label = stepsOf(page.history).at(-1)[0];
-  assert.ok(label.includes('X_umap_2d') && label.includes('X_umap_3d'), label);
+  // Both layouts it compared are its recipe's (its step's parameters); its label is one line.
+  assert.deepEqual([compared.resolved?.basis, compared.resolved?.basis2], ['X_umap_2d', 'X_umap_3d']);
   const [first, second, difference] = await Promise.all(['umap_2d_quality', 'umap_3d_quality', 'umap_2d_vs_umap_3d_quality']
     .map(async key => (await readElement(page, compared.result, 'obs', key)).parts.values));
   assert.deepEqual(Array.from(difference), Array.from(first, (value, cell) => Math.fround(value - second[cell])));

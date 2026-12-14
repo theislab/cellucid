@@ -310,7 +310,7 @@ test('UI restore applies one complete exact record synchronously', () => {
   }
 });
 
-test('UI restore validates the complete record before deferring exact controls', () => {
+test('UI restore applies the complete record now and the deferred controls when asked', () => {
   const enabled = new FakeControl({
     id: 'enabled',
     type: 'checkbox',
@@ -329,10 +329,6 @@ test('UI restore validates the complete record before deferring exact controls',
       enabled: { type: 'checkbox', checked: true },
       mode: { type: 'select', value: 'smoke' },
     };
-    serializer.validateUIControls(controls);
-    assert.equal(enabled.checked, false);
-    assert.equal(mode.value, 'points');
-
     const restoreDeferred = serializer.restoreUIControls(controls, {
       deferControlIds: ['mode'],
     });
@@ -401,12 +397,12 @@ test('a control whose choices follow the embedding is checked and applied only o
       'velocity-field': { type: 'select', value: 'velocity_tsne' },
       'theme-select': { type: 'select', value: 'dark' },
     };
-    // Shape is checked now; the value is not held against today's choices.
-    serializer.validateUIControls(controls);
-    assert.throws(
-      () => serializer.validateUIControls({ ...controls, 'velocity-field': { type: 'select', value: 3 } }),
-      /value must be a string/,
-    );
+    // Read now, its shape is checked and its value is not held against
+    // today's choices: the saved field is kept for later.
+    assert.deepEqual(serializer.readSavedControls(controls), { controls, unread: [] });
+    const misshapen = serializer.readSavedControls({ ...controls, 'velocity-field': { type: 'select', value: 3 } });
+    assert.deepEqual(misshapen.unread.map(({ id }) => id), ['velocity-field']);
+    assert.match(misshapen.unread[0].reason, /value must be a string/);
 
     const restoreDeferred = serializer.restoreUIControls(controls);
     assert.equal(theme.value, 'dark');

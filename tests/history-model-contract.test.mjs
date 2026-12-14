@@ -19,7 +19,7 @@ import {
 } from '../assets/js/app/history/model.js';
 import { ACTION_ORIGINS } from '../assets/js/app/actions/dispatcher.js';
 import { ACTION_READ_INPUTS } from '../assets/js/app/actions/catalog.js';
-import { DOMAIN_IDS } from '../assets/js/app/actions/domains.js';
+import { DOMAIN_IDS, METHOD_DOMAINS } from '../assets/js/app/actions/domains.js';
 import { OUTSIDE_CHANGE_TYPE as STEP_TEXT_OUTSIDE } from '../assets/js/app/history/exports/step-text.js';
 
 const TRACKER_ID = 't-00000000-0000-4000-8000-000000000001';
@@ -148,7 +148,8 @@ test('a new tracker: root s0 on branch b0 "Main", shown, active and main, counte
     id: 'b0', name: 'Main', base: null, tip: 's0', createdAt: 5, by: START, lane: 0, locked: false, archived: false, notes: [],
   }]);
   const [root] = tracker.steps;
-  assert.deepEqual(Object.keys(root), recordFields('Step'));
+  // The root records no action: it holds every field of a step but an action's sentence and views.
+  assert.deepEqual(Object.keys(root), recordFields('Step').filter(key => key !== 'sentence' && key !== 'views'));
   assert.equal(root.label, 'Opened');
   assert.deepEqual(root.after, ROOT_VALUES);
   assert.deepEqual([tracker.nextStep, tracker.nextBranch, tracker.nextGroup, tracker.nextNote, tracker.nextJournal], [1, 1, 0, 0, 0]);
@@ -242,6 +243,13 @@ test('steps of each kind; the squashed step and the recording switch', () => {
   rejects(t => { step(t, 's1').v = null; }, 'tracker.steps["s1"] records the version of its action\'s parameters (v)');
   rejects(t => { step(t, 's1').v = 0; }, 'tracker.steps["s1"].v must be a whole number from 1 or null');
   rejects(t => { step(t, 's7').v = 1; }, 'tracker.steps["s7"] records a parameters version (v) only for an action');
+  // An action's step says it twice: its label (its history row) and its sentence (the methods text's); only it.
+  rejects(t => { delete step(t, 's1').sentence; }, 'tracker.steps["s1"] holds sentence exactly when it records an action');
+  rejects(t => { delete step(t, 's1').views; }, 'tracker.steps["s1"] holds views exactly when it records an action');
+  rejects(t => { step(t, 's1').sentence = null; }, 'tracker.steps["s1"].sentence must be a non-empty text');
+  rejects(t => { step(t, 's7').sentence = 'Changed outside the history'; }, 'tracker.steps["s7"] holds sentence exactly when it records an action');
+  rejects(t => { step(t, 's7').views = ['View 2']; }, 'tracker.steps["s7"] holds views exactly when it records an action');
+  rejects(t => { step(t, 's0').sentence = 'Opened'; }, 'tracker.steps["s0"] is the root and records no action');
   rejects(t => { step(t, 's7').kind = 'action'; },
     'tracker.steps["s7"] is of kind "outside" exactly when it is a change made outside an action (history.outside-change)');
   rejects(t => { step(t, 's1').kind = 'root'; }, 'tracker.steps["s1"] is the root (kind "root") exactly when it has no parent');
@@ -768,6 +776,7 @@ test('the document describes every record the validators check, field for field'
   assert.deepEqual(document.$defs.Reads.required, [], 'every read input is optional');
   assert.deepEqual(document['x-journalOps'], JOURNAL_OPS);
   assert.deepEqual(document['x-domains'], DOMAIN_IDS);
+  assert.deepEqual(document['x-methodDomains'], DOMAIN_IDS.filter(domain => METHOD_DOMAINS.has(domain)), 'the methods text\'s domains, in domain order');
   for (const pattern of Object.values(document['x-ids'])) {
     assert.doesNotMatch(pattern, /\\d|\\s|\(\?<|\(\?=/, 'patterns read the same in JavaScript, Python and R');
   }

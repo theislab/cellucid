@@ -11,10 +11,10 @@
  * again, the cells read again under a view that wears what it wrote.
  */
 import { test } from './helpers/test.mjs';
-import { REFERENCE_FIXTURE } from './helpers/compute-first-class.mjs';
+import { REFERENCE_FIXTURE, fixturesOf } from './helpers/compute-first-class.mjs';
 import { firstClassTests, openFixture, rowsOf, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
 
-firstClassTests(test, [REFERENCE_FIXTURE]);
+firstClassTests(test, fixturesOf(import.meta.url));
 
 test('the mapping is taken back and brought again, and the cells read again under a view that wears what it wrote', async ({ page }) => {
   test.setTimeout(300_000);

@@ -259,6 +259,33 @@ export const FIRST_CLASS_FIXTURES = Object.freeze({
   [REFERENCE_FIXTURE]: Object.freeze({ cells: REFERENCE_CELLS, runs: REFERENCE_RUNS, groups: 'sample', r: true }),
 });
 
+/**
+ * The spec that walks each fixture's rows, by its file name under `tests/browser/`: each spec takes its fixtures from
+ * here (`fixturesOf`), and `tests/compute-methods-contract.test.mjs` holds the fixtures listed to those of
+ * `FIRST_CLASS_FIXTURES`, so a fixture no spec walks fails there.
+ */
+export const FIRST_CLASS_SPECS = Object.freeze({
+  'compute-first-class.spec.mjs': Object.freeze([FIRST_CLASS_FIXTURE]),
+  'compute-first-class-prepare.spec.mjs': Object.freeze([PREPARE_FIXTURE, RAW_FIXTURE]),
+  'compute-first-class-trajectory.spec.mjs': Object.freeze([TRAJECTORY_FIXTURE]),
+  'compute-first-class-embeddings.spec.mjs': Object.freeze([EMBEDDINGS_FIXTURE]),
+  'compute-first-class-clustering.spec.mjs': Object.freeze([CLUSTERING_FIXTURE]),
+  'compute-first-class-quality.spec.mjs': Object.freeze([QUALITY_FIXTURE]),
+  'compute-first-class-reference.spec.mjs': Object.freeze([REFERENCE_FIXTURE]),
+});
+
+/**
+ * The fixtures a spec walks, by its own address (`import.meta.url`).
+ *
+ * @param {string} specUrl
+ * @returns {ReadonlyArray<string>}
+ */
+export function fixturesOf(specUrl) {
+  const name = new URL(specUrl).pathname.split('/').at(-1);
+  if (!Object.hasOwn(FIRST_CLASS_SPECS, name)) throw new RangeError(`${name} walks no fixture of FIRST_CLASS_SPECS.`);
+  return FIRST_CLASS_SPECS[name];
+}
+
 /** The walks of a column of an `obsm` element: a field of the cells. */
 const COLUMN_WALKS = Object.freeze([
   { id: 'column-listed', says: 'each of its columns is a continuous field of the dataset, named by its key and the column' },

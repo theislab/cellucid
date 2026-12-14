@@ -1,4 +1,4 @@
-obs_name,cellucid_highlight__highlight_1,leiden,flag,score
+obs_name,cellucid_highlight__QC__Doublets,leiden,flag,score
 kind,highlight,categorical,categorical,continuous
 categories,,"[""10"",""1"",""0"",""unused, \""quoted\""""]","[""False"",""True""]",
 c0,true,0,True,0.5

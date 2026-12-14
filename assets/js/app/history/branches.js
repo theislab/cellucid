@@ -608,6 +608,9 @@ export function squashRun(tracker, edit, run, { cause = 'steps', by, domainName 
     reads: {}, status: 'applied', reason: null, outcome: null, coalesceKey: null, replayOf: null, squashed,
     notes, bookmark: null, group: keepGroup,
   });
+  // A squashed step records no action: no sentence, no views.
+  delete last.sentence;
+  delete last.views;
   if (last.parent !== parent) throw new Error('A squashed run must hang from its first step\'s parent');
   if (run.some(step => step.id === tracker.headId)) {
     edit.field('headId');

@@ -202,7 +202,7 @@ test('batch mixing on a page: its own neighbors made first and read again, both 
   }
   const outcome = await page.act('compute.batch-mixing', { batch_key: 'leiden', label_key: 'cell_type', perplexity: 10 });
   await page.compute.queue.whenIdle();
-  assert.deepEqual(stepsOf(page.history).map(([label]) => label.split(' ').slice(0, 2).join(' ')), ['Computed neighbors', 'Computed batch']);
+  assert.deepEqual(stepsOf(page.history).map(([, , type]) => type), ['compute.neighbors', 'compute.batch-mixing']);
   assert.deepEqual(outcome.arrays, [{ slot: 'obs', key: 'leiden_lisi' }, { slot: 'obs', key: 'cell_type_lisi' }]);
   assert.deepEqual([outcome.batches, outcome.labels], [2, GROUPS.length]);
   const ilisi = (await readElement(page, outcome.result, 'obs', 'leiden_lisi')).parts.values;

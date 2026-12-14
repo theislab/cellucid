@@ -188,6 +188,10 @@ class FakeHTMLElement {
     return child;
   }
 
+  append(...nodes) {
+    for (const node of nodes) if (typeof node !== 'string') this.appendChild(node);
+  }
+
   insertBefore(child, reference) {
     const index = reference === null ? -1 : this.children.indexOf(reference);
     if (index < 0) return this.appendChild(child);

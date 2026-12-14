@@ -67,7 +67,7 @@ test.describe('agent chat: a long turn', () => {
       // The answer's own controls: Copy, and the turn's footer (steps, Sent, Undo turn).
       const turn = await log.locator('.agent-msg-user').getAttribute('data-turn');
       const foot = log.locator(`.agent-turn-foot[data-turn="${turn}"]`);
-      await expect(foot.locator('.agent-turn-steps')).toHaveText('1 step ↗');
+      await expect(foot.locator('.agent-turn-steps')).toHaveText('1 step');
       await expect(foot.locator('.agent-turn-undo')).toBeVisible();
 
       // A real disclosure: Enter opens it, the turn as it was made, every row named by what it read.
@@ -80,7 +80,7 @@ test.describe('agent chat: a long turn', () => {
       await expect(log.locator('.agent-tool[data-tool="fields_list"] .agent-tool-label')).toHaveText('Listed the fields');
       await expect(log.locator('.agent-tool[data-tool="field_categories"] .agent-tool-label')).toHaveText(['Read the categories of cell_type', 'Read the categories of cell_type']);
       await expect(log.locator('.agent-tool[data-tool="views_state"] .agent-tool-label')).toHaveText('Read the views');
-      await expect(log.locator('.agent-tool[data-tool="color_by"][data-state="step"] .agent-tool-label')).toHaveText('Colored by score');
+      await expect(log.locator('.agent-tool[data-tool="color_by"][data-state="step"] .agent-tool-label')).toHaveText('Color: score');
       // A row still opens to what was asked and answered.
       await log.locator('.agent-tool[data-tool="field_categories"] .agent-tool-head').first().click();
       await expect(log.locator('.agent-tool[data-tool="field_categories"] .agent-tool-args').first()).toContainText('"key": "cell_type"');

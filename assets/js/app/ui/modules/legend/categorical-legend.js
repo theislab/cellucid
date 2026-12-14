@@ -49,6 +49,8 @@ import { categoryCellLimitAt } from '../../../state/managers/category-cell-sampl
 import { createLatestDispatch, dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { watchEdits } from '../../components/edits.js';
 import { undoKeys } from '../state/shared.js';
+import { createShape } from '../../components/shape.js';
+import { voteCountNodes } from '../community-annotation/dom.js';
 
 const CATEGORY_DRAG_MIME = 'application/x-cellucid-category';
 const INIT_KEYS = new Set(['state', 'legendEl', 'dataSourceManager']);
@@ -985,7 +987,7 @@ export function initCategoricalLegend(options) {
       highlightBtn = ownerDocument.createElement('button');
       highlightBtn.type = 'button';
       highlightBtn.className = 'legend-highlight-btn';
-      highlightBtn.textContent = '◉';
+      highlightBtn.append(createShape('ring-dot', ownerDocument));
       highlightBtn.setAttribute('aria-label', `Highlight category ${label}`);
       // The accessible name carries the category, which is dataset content.
       // Declaring the analytics id keeps the click countable without the
@@ -994,9 +996,7 @@ export function initCategoricalLegend(options) {
       syncCategoryHighlightButton(highlightBtn, catIdx, visibleCount > 0);
       const right = ownerDocument.createElement('span');
       right.className = 'legend-consensus-counts';
-      right.textContent = consensus === null
-        ? '▲0 ▼0'
-        : `▲${consensus.up} ▼${consensus.down}`;
+      right.append(...voteCountNodes(consensus === null ? 0 : consensus.up, consensus === null ? 0 : consensus.down, ownerDocument));
       sub.append(left, right, highlightBtn);
       labelSpan.appendChild(sub);
     }

@@ -133,9 +133,27 @@
  *   (`ui/modules/state/step-details.js`); an action that adds another of
  *   what it made (a kept view, a copy of a field, a keyframe) or only sets
  *   options does not. Needs `reads` (only a step with inputs is stale).
- * - `describe(params, outcome, quote)`: the timeline label and the sentence
- *   the methods paragraph uses; the confirm card and a decline say it too.
- *   Every name it writes goes through `quote` (`targets/names.js`):
+ * - `describe(params, outcome, quote)`: a step's label, its history row;
+ *   the confirm card, a decline and an agent's activity line say it too.
+ *   It is one line of the history's narrowest row (the compact sidebar's):
+ *   the act and its value in a few words ("Shader: Density ink", "Hid T
+ *   cells", "Leiden at 0.5"), with the names a dataset usually has; what the
+ *   step acted within (a category's field, a highlight's page, an
+ *   analysis's window, a run's outcome) is in its sentence, its parameters
+ *   and its outcome, which its details show.
+ *   `tests/browser/history-graph.spec.mjs` renders every action's labels
+ *   (`tests/helpers/step-label-cases.mjs`) in that row in each engine.
+ * - `sentence(params, outcome, quote)`: a step's sentence, what the methods
+ *   text, the report and the step's details say of it: what was done, on
+ *   which cells and fields, with which inputs and results ("Computed PCA of
+ *   values normalized to the median · log1p on T cell of cell_type: 50
+ *   components of 2,000 genes, 23.4% of the variance"). The history adds the
+ *   views it changed and the action that required it (`app/history/model.js`
+ *   `Step.sentence`; `sentenceOf`). Every action of the catalog whose step
+ *   the methods text lists, one that touches a domain of `METHOD_DOMAINS`
+ *   (`domains.js`), says one (`tests/action-catalog-document-contract.test.mjs`);
+ *   left out, a step's sentence is its label.
+ *   Every name `describe` and `sentence` write goes through `quote` (`targets/names.js`):
  *   `quote(name)` a quoted name, `quote.bare(name)` one shown without
  *   quotes. Left out, it is `PLAIN_QUOTE` (a person reads it); a sentence an
  *   agent reads passes `MARKED_QUOTE`, so a name written by others is marked
@@ -193,6 +211,22 @@ export function outsideActOf(definition, params, outcome) {
   }
 }
 
+/**
+ * A step's sentence as its action says it (`sentence`), else its label
+ * (`describe`): what the methods text, the report and the step's details
+ * say of it before the history adds the views it changed and what it was
+ * for (`app/history/model.js` `stepSentence`).
+ *
+ * @param {{describe: Function, sentence: Function|null}} definition
+ * @param {object} params
+ * @param {unknown} outcome
+ * @param {any} [quote] - `targets/names.js`
+ * @returns {string}
+ */
+export function sentenceOf(definition, params, outcome, quote = undefined) {
+  return (definition.sentence ?? definition.describe)(params, outcome, quote);
+}
+
 export const ACTION_EFFECTS = Object.freeze(['state', 'view', 'layout', 'read', 'control', 'history', 'dataset', 'outside']);
 
 /**
@@ -238,7 +272,7 @@ const ACTION_CONFIRM_TIMES = Object.freeze(['start', 'handler']);
 export const ACTION_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.[a-z][a-z0-9]*(?:-[a-z0-9]+)*)+$/;
 const DEFINITION_KEYS = new Set([
   'type', 'title', 'summary', 'group', 'params', 'touches', 'reads', 'captures', 'context', 'effect', 'confirm', 'confirmAt', 'opensLinks', 'keepsLinks',
-  'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'rerun', 'describe', 'code', 'result', 'version', 'upgrade', 'acts', 'names',
+  'coalesce', 'supersede', 'keepsWhenStopped', 'prepares', 'rerun', 'describe', 'sentence', 'code', 'result', 'version', 'upgrade', 'acts', 'names',
   'reading',
 ]);
 
@@ -338,6 +372,12 @@ export function defineAction(definition) {
   for (const key of ['describe', 'code']) {
     if (typeof definition[key] !== 'function') throw new ContractError('action-function', `Action "${type}" needs ${key}(params)`);
   }
+  if (definition.sentence !== undefined) {
+    if (typeof definition.sentence !== 'function') throw new ContractError('action-sentence', `Action "${type}" sentence must be a function`);
+    if (isSteplessEffect(definition.effect)) {
+      throw new ContractError('action-sentence-stepless', `Action "${type}" records no step, so no methods text says it (sentence)`);
+    }
+  }
   if (definition.coalesce !== undefined && typeof definition.coalesce !== 'function') {
     throw new ContractError('action-coalesce', `Action "${type}" coalesce must be a function`);
   }
@@ -422,6 +462,7 @@ export function defineAction(definition) {
     keepsWhenStopped: definition.keepsWhenStopped === true,
     prepares: definition.prepares === true,
     rerun: definition.rerun === true,
+    sentence: definition.sentence ?? null,
     coalesce: definition.coalesce ?? null,
     result: definition.result ?? null,
     acts: counted ? Object.freeze({ one: definition.acts.one, other: definition.acts.other, when: definition.acts.when ?? (() => true) }) : null,

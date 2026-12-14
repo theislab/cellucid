@@ -77,6 +77,7 @@
 
 import { isGroup } from '../../../formats/store.js';
 import { formatCountOf } from '../../../utils/format-units.js';
+import { ContractError } from '../../../utils/errors.js';
 import { cellSetDigest, createCellIdentity, decodeCellSet, encodeCellSet } from '../../cell-identity.js';
 import { ComputedNotMade } from '../../kept/not-made.js';
 import { setWorkingSet } from '../../memory-budget.js';
@@ -714,7 +715,7 @@ export class AnnDataReaderMountedMethods {
         // which a save writes over it (`write/in-place.js` `writtenByCellucid`); every other stored element keeps
         // its key.
         if (!this._writtenByCellucid(entry)) {
-          throw new Error(`${presented.slot}['${presented.key}'] is part of the dataset as stored: a computed element never takes a stored one's key.`);
+          throw new ContractError('stored-key', `${presented.slot}['${presented.key}'] is part of the dataset as stored: a computed element never takes a stored one's key.`);
         }
         entry.over = true;
       }
@@ -723,7 +724,7 @@ export class AnnDataReaderMountedMethods {
       const frame = slotOf(entry.slot).form === 'column' ? child(this._baseFullRoot, elementGroupPath(entry)) : null;
       const index = frame === null ? undefined : attributeValue(frame, '_index');
       const refusal = computedKeyRefusal(entry.slot, entry.key, typeof index === 'string' ? { frameIndex: index } : {});
-      if (refusal !== null) throw new Error(refusal.words);
+      if (refusal !== null) throw new ContractError(refusal.code, refusal.words);
     }
     await this._originalsOfStoredRows({ signal });
     await this._readModalityRows(new Set([...wanted.values()].filter(onModalityRows).map(entry => entry.modality)), signal);

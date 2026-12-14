@@ -185,7 +185,7 @@ test('a running long turn shows its latest calls (and the words that made them),
   assert.deepEqual(turnFoldOf(running, { running: true, expanded: true }).rows, running.map(item => item.rows.map(() => true)));
 });
 
-test('the exported chat keeps every call, each named as its row is', () => {
+test('the exported chat keeps every call, each named as its row is, a step by what it did in full', () => {
   const index = toolIndexOf(createActionCatalog(ACTION_DEFINITIONS));
   const chat = createConversation({ id: 'c', now: 1 });
   appendMessage(chat, { role: 'user', text: 'What are the organs?', turn: 't', at: 1 });
@@ -196,7 +196,7 @@ test('the exported chat keeps every call, each named as its row is', () => {
   ] });
   appendMessage(chat, { role: 'tool', turn: 't', results: [
     { id: 'a', name: 'field_categories', title: 'x', isError: false, step: null, content: [{ type: 'text', text: '{}' }] },
-    { id: 'b', name: 'color_by', title: 'x', isError: false, step: { id: 's1', label: 'Colored by organ' }, content: [{ type: 'text', text: '{}' }] },
+    { id: 'b', name: 'color_by', title: 'x', isError: false, step: { id: 's1', label: 'Color: organ', sentence: 'Colored by organ' }, content: [{ type: 'text', text: '{}' }] },
     { id: 'c', name: 'genes_search', title: 'x', isError: true, step: null, content: [{ type: 'text', text: 'Give query or names.' }] },
   ] });
   const markdown = conversationMarkdown(chat, { now: 0, toolIndex: index });

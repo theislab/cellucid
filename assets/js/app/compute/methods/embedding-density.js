@@ -113,7 +113,8 @@ export const EMBEDDING_DENSITY_METHOD = defineMethod({
   // Each group's density on its own [0, 1] scale: where its cells sit between its sparsest and densest, what an agent
   // reads of it by group (`compute.result`'s tables).
   diagnostics: [{ id: 'by-group', title: 'Density by group', plot: 'boxplot', reads: { elements: ['density'], inputs: ['groups'] }, when: params => params.groupby !== null }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: (params, outcome, quote = PLAIN_QUOTE) => (typeof params.basis === 'string' ? `Density: ${quote.bare(params.basis)}` : 'Computed density'),
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const embedding = typeof params.basis === 'string' ? ` in ${quote.bare(params.basis)}` : '';
     const groups = typeof params.groupby === 'string' ? ` by ${quote.bare(params.groupby)}` : '';
     const made = typeof outcome?.cells === 'number' ? `: ${formatCountOf(outcome.cells, 'cell')}` : '';

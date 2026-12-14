@@ -22,8 +22,10 @@
  * **Components.** A graph of several connected components has the
  * eigenvalue 1 once a component, its vector on that component alone. The
  * rows come in the locality order of `graph-order.js` (its `perm`, `inv`,
- * `label` and `segStart`, linked from its step; the graph laid out in it by
- * `ordered-graph.js`): each component a segment
+ * `label` and `segStart`, linked from its step), and the graph is read laid
+ * out in it, as the step `ordered-graph.js` before this one makes it: a
+ * chain lets go of the graph as it was made once that step ends, so the
+ * solve holds one graph, not two. Each component a segment
  * of contiguous rows, largest first, the vertices with no edge and no
  * weight of their own last and in none. Each segment is solved on its own
  * rows: one of more than `max(smallSegment, 2 · block)` rows by the
@@ -97,8 +99,10 @@
  * and the parameters, so the answer is the same bits on any gang and either
  * transport. Only `+ − × ÷` and `Math.sqrt`.
  *
- * Inputs: the graph (`indptr`, `indices`, `data`), `selfWeight` (one a
- * vertex, or none), and `graph-order`'s `perm`, `inv`, `label`, `segStart`.
+ * Inputs: the graph in the locality order (`rowStart`, `column`, `weight`:
+ * `ordered-graph`'s outputs), `rowSelf` (each row's weight to itself, as
+ * `ordered-graph` lays it out, or none), and
+ * `graph-order`'s `perm`, `inv`, `label`, `segStart`.
  * Outputs: `vectors` (f32, n × k), `values` (f64, k), `segmentOf` (i32, k).
  * Summary: `segments`, `isolated`, `iterated` (segments solved by the
  * iteration), `pairs` (columns that hold one), `products`, `residual`.
@@ -113,9 +117,8 @@ import {
 import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from '../linalg/sym-eigen.js';
 import { AGAIN, defineProgram } from '../program.js';
 import { draw, key3 } from '../rng.js';
-import { graphBuffers, graphShapeOf } from './graph-input.js';
 import { patternOfEdges } from './graph-order.js';
-import { ORDERED_GRAPH_PHASES, orderGraph, orderedGraphBuffers, orderedGraphWork } from './ordered-graph.js';
+import { laidOut, orderedGraphBuffers, orderedGraphShapeOf } from './ordered-graph.js';
 
 /** The normalisations of the operator, by the name a caller gives (module overview); a unit is told its index. */
 const GRAPH_NORMALISATIONS = Object.freeze(['density', 'symmetric']);
@@ -144,7 +147,7 @@ const UPPER = 1;
  * The most a filter amplifies the top of the spectrum over its cut: a
  * filter's degree stops below the degree whose value at the cut would fall
  * under this share of its value at the top, so the block keeps its rank and
- * the iteration its accuracy (measured: developer doc 40, the trajectory's numerics).
+ * the iteration its accuracy (a stated bound; developer doc 40, the trajectory's numerics, states the rule).
  */
 const AMPLIFICATION_MOST = 2 ** 24;
 
@@ -248,8 +251,8 @@ export const GRAPH_EIGEN = defineProgram({
     const answerAt = GRAPH_EIGEN_ANSWERS.indexOf(answer);
     if (answerAt < 0) refuse(`answer is '${String(answer)}', not one of ${GRAPH_EIGEN_ANSWERS.join(', ')}.`);
     if (answerAt !== TOP && answered === RIGHT) refuse('each segment\'s own pairs (answer \'segments\') are its symmetric vectors, not its right ones.');
-    const { n, entriesMost } = graphShapeOf('graph-eigen', lengths);
-    if (lengths.selfWeight !== 0 && lengths.selfWeight !== n) refuse(`selfWeight holds ${formatCountOf(lengths.selfWeight, 'value')}: one a vertex (${n}), or none.`);
+    const { n, entriesMost } = orderedGraphShapeOf('graph-eigen', lengths);
+    if (lengths.rowSelf !== 0 && lengths.rowSelf !== n) refuse(`rowSelf holds ${formatCountOf(lengths.rowSelf, 'value')}: one a row (${n}), or none.`);
     for (const name of ['perm', 'inv', 'label']) {
       if (lengths[name] !== n) refuse(`${name} holds ${formatCountOf(lengths[name] ?? 0, 'value')}: one a vertex (${n}), as graph-order writes it.`);
     }
@@ -258,7 +261,7 @@ export const GRAPH_EIGEN = defineProgram({
     const l = block - 1;
     const smallLimit = Math.max(smallSegment, 2 * block);
     return {
-      n, entriesMost, starts: lengths.segStart, self: lengths.selfWeight === 0 ? 0 : 1, kind, right: answered === RIGHT ? 1 : 0, own: answerAt === TOP ? 0 : 1, k, l, smallLimit,
+      n, entriesMost, starts: lengths.segStart, self: lengths.rowSelf === 0 ? 0 : 1, kind, right: answered === RIGHT ? 1 : 0, own: answerAt === TOP ? 0 : 1, k, l, smallLimit,
       smallMost: Math.min(n, smallLimit), groups: Math.max(1, groupsOfRows(n)),
     };
   },
@@ -266,17 +269,17 @@ export const GRAPH_EIGEN = defineProgram({
   buffers: S => {
     const { n, l, k } = S;
     return {
-      ...graphBuffers(S),
-      selfWeight: { type: 'f32', length: S.self * n, role: 'input' },
+      // The graph in the locality order (`ordered-graph.js`): row p is vertex perm[p], its columns its neighbours' rows.
+      ...orderedGraphBuffers(S, 'input'),
+      // Each row's vertex's weight to itself (`ordered-graph`'s `rowSelf`), or none.
+      rowSelf: { type: 'f32', length: S.self * n, role: 'input' },
       perm: { type: 'i32', length: n, role: 'input' },
       inv: { type: 'i32', length: n, role: 'input' },
       label: { type: 'i32', length: n, role: 'input' },
       // Read up to the segments only: past them, a linked array holds whatever its arena did.
       segStart: { type: 'i32', length: S.starts, role: 'input' },
-      // By vertex: its strength (density: q; symmetric: d).
+      // By row: its vertex's strength (density: q; symmetric: d).
       strength: { type: 'f64', length: n, role: 'state' },
-      // The graph in the locality order (`ordered-graph.js`): row p is vertex perm[p], its columns its neighbours' rows.
-      ...orderedGraphBuffers(S),
       // By row: r, s·r (a vertex's own weight, scaled once), the trivial vector (normalised on its segment once solved).
       scale: { type: 'f64', length: n, role: 'state' },
       own: { type: 'f64', length: S.self * n, role: 'state' },
@@ -338,7 +341,7 @@ export const GRAPH_EIGEN = defineProgram({
       },
     },
 
-    // Each vertex's strength: its weights summed in its row's order, its own weight last.
+    // Each row's strength: its weights summed in their order, its vertex's own weight last.
     strength: {
       units: S => S.groups,
       scratch: [],
@@ -346,20 +349,18 @@ export const GRAPH_EIGEN = defineProgram({
       writes: (S, a, u, P, into) => into.write('strength', allFirst(S, u), allEnd(S, u)),
       run(c, u) {
         const { S, v } = c;
-        const { indptr, data, selfWeight, strength } = v;
-        for (let vertex = allFirst(S, u), to = allEnd(S, u); vertex < to; vertex++) {
+        const { rowStart, weight, rowSelf, strength } = v;
+        for (let p = allFirst(S, u), to = allEnd(S, u); p < to; p++) {
           let sum = 0;
-          for (let e = indptr[vertex], end = indptr[vertex + 1]; e < end; e++) sum += data[e];
-          if (S.self === 1) sum += selfWeight[vertex];
-          strength[vertex] = sum;
+          for (let e = rowStart[p], end = rowStart[p + 1]; e < end; e++) sum += weight[e];
+          if (S.self === 1) sum += rowSelf[p];
+          strength[p] = sum;
         }
       },
     },
 
-    ...ORDERED_GRAPH_PHASES,
-
-    // Each row's scale, own weight and trivial value, from its vertex's strength and its neighbours', its entries in
-    // the order the graph holds them.
+    // Each row's scale, own weight and trivial value, from its strength and its neighbours', its entries in the order
+    // the graph holds them.
     scales: {
       units: S => S.groups,
       scratch: [],
@@ -371,13 +372,12 @@ export const GRAPH_EIGEN = defineProgram({
       },
       run(c, u) {
         const { S, v } = c;
-        const { indptr, indices, data, selfWeight, perm, strength, scale, own, trivial } = v;
+        const { rowStart, column, weight, rowSelf, strength, scale, own, trivial } = v;
         for (let p = allFirst(S, u), to = allEnd(S, u); p < to; p++) {
-          const vertex = perm[p];
-          const q = strength[vertex];
-          const self = S.self === 1 ? selfWeight[vertex] : 0;
+          const q = strength[p];
+          const self = S.self === 1 ? rowSelf[p] : 0;
           let sum = 0;
-          if (S.kind === DENSITY) for (let e = indptr[vertex], end = indptr[vertex + 1]; e < end; e++) sum += data[e] / strength[indices[e]];
+          if (S.kind === DENSITY) for (let e = rowStart[p], end = rowStart[p + 1]; e < end; e++) sum += weight[e] / strength[column[e]];
           let r = 0;
           let t = 0;
           if (q > 0) {
@@ -939,7 +939,6 @@ export const GRAPH_EIGEN = defineProgram({
     const placed = counted[1];
     const large = counted[2];
     yield ['strength'];
-    yield* orderGraph();
     yield ['scales'];
     let products = 0;
     for (let s = 0; s < large; s++) {
@@ -1029,7 +1028,6 @@ export const GRAPH_EIGEN = defineProgram({
     return [
       { phase: 'count', count: n + 1, calls: 1 },
       { phase: 'strength', count: entriesMost + n, calls: 1 },
-      ...orderedGraphWork(S),
       { phase: 'scales', count: entriesMost + n, calls: 1 },
       { phase: 'segment', count: 1, calls: eachLarge(1) },
       { phase: 'trivialNorm', count: n, calls: eachLarge(1) },
@@ -1065,8 +1063,8 @@ export const GRAPH_EIGEN = defineProgram({
   // each worker slowed by the others it is delivered beside (`StatedRate`'s `perOther`). The first run's own rates
   // take their place.
   rates: {
-    shared: { count: 2.39, strength: 4.53, offsets: 34.7, permute: 15.3, scales: 11.8, segment: 45000, trivialNorm: 33.1, trivialScale: 46.5, fold: 1.32, start: 6.23, project: 2.72, deflate: 1.87, gram: 1.11, ritz: 19.4, svqb: 16.2, rotate: 0.583, product: 1.4, combine: 2.81, largest: 5.26, pairs: 24100, keep: 13.4, choose: 0.365, rightNorm: 20.7, place: 19.9, smallCuts: 3750, small: 376 },
-    handed: { count: 131, strength: 7.99, offsets: 42.7, permute: 67, scales: 28, segment: 100000, trivialNorm: 51.3, trivialScale: 35.6, fold: 3.1, start: 89.2, project: 3.81, deflate: 13.9, gram: { alone: 0.89, perOther: 0.094 }, ritz: 47.5, svqb: 31.7, rotate: { alone: 0.39, perOther: 0.109 }, product: { alone: 0.8, perOther: 0.138 }, combine: { alone: 0.3, perOther: 1.55 }, largest: 10.8, pairs: 148000, keep: 82, choose: 11.4, rightNorm: 61.3, place: 58.9, smallCuts: 3750, small: 376 },
+    shared: { count: 2.39, strength: 4.53, scales: 11.8, segment: 45000, trivialNorm: 33.1, trivialScale: 46.5, fold: 1.32, start: 6.23, project: 2.72, deflate: 1.87, gram: 1.11, ritz: 19.4, svqb: 16.2, rotate: 0.583, product: 1.4, combine: 2.81, largest: 5.26, pairs: 24100, keep: 13.4, choose: 0.365, rightNorm: 20.7, place: 19.9, smallCuts: 3750, small: 376 },
+    handed: { count: 131, strength: 7.99, scales: 28, segment: 100000, trivialNorm: 51.3, trivialScale: 35.6, fold: 3.1, start: 89.2, project: 3.81, deflate: 13.9, gram: { alone: 0.89, perOther: 0.094 }, ritz: 47.5, svqb: 31.7, rotate: { alone: 0.39, perOther: 0.109 }, product: { alone: 0.8, perOther: 0.138 }, combine: { alone: 0.3, perOther: 1.55 }, largest: 10.8, pairs: 148000, keep: 82, choose: 11.4, rightNorm: 61.3, place: 58.9, smallCuts: 3750, small: 376 },
   },
 
   examples: [
@@ -1362,12 +1360,14 @@ function weighted({ indptr, indices }) {
 
 /**
  * The inputs of a run on a graph whose connected components are known:
- * the graph, its own weights, and a locality order as `graph-order` lays
- * one out (each component a segment of contiguous rows, the largest first,
- * the vertices of none last), the vertices of a segment in the order
- * `components` lists them. Any such order is one the program reads; which
- * one `graph-order` makes is its own (`tests/numerics-trajectory.test.mjs`
- * runs the two together).
+ * a locality order as `graph-order` lays one out (each component a segment
+ * of contiguous rows, the largest first, the vertices of none last), the
+ * vertices of a segment in the order `components` lists them, the graph
+ * laid out in it as `ordered-graph` lays it out, and its own weights. Any
+ * such order is one the program reads; which one `graph-order` makes is its
+ * own (`tests/numerics-trajectory.test.mjs` runs the three together). The
+ * graph's elements past its entries (`spare`) stay past them in the laid
+ * out graph, with the values no graph has that they hold.
  *
  * @param {{indptr: Int32Array, indices: Int32Array, data: Float32Array}} graph
  * @param {ReadonlyArray<Int32Array>} components - Each component's vertices, the components by falling size
@@ -1393,7 +1393,11 @@ function segmentedOf(graph, components, selfWeight = new Float32Array(0)) {
     perm[at] = vertex;
     inv[vertex] = at++;
   }
-  return { ...graph, selfWeight, perm, inv, label, segStart };
+  const ordered = laidOut(graph, { perm, inv }, selfWeight);
+  const entries = graph.indptr[n];
+  ordered.column.set(graph.indices.subarray(entries), entries);
+  ordered.weight.set(graph.data.subarray(entries), entries);
+  return { ...ordered, perm, inv, label, segStart };
 }
 
 /**

@@ -14,9 +14,9 @@
  *   neighbours its layout keeps is no lower than `fa2_modified`'s with the
  *   exact repulsion, from the references' five jittered starts, less two of
  *   their standard deviations, read from `forceatlas2.json`
- *   (`exact.jittered`). The planted set's 300 cells decide no bar: one
- *   run's share moves by more than its references' spread from one θ to
- *   the next (doc 40), so it holds the start and what a run writes;
+ *   (`exact.jittered`). The planted set's 300 cells are too few to bar a
+ *   run's share against its references', so it holds the start and what a
+ *   run writes;
  * - scanpy's keys and record in 2 and 3 dimensions, its summary and notes,
  *   a cell whose start is not finite, a PAGA start, its lines and its
  *   refusal's words.

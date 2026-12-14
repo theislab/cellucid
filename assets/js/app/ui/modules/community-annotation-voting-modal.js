@@ -12,6 +12,7 @@ import { getCommunityAnnotationSession } from '../../community-annotations/sessi
 import { getCommunityAnnotationAccessStore, isAnnotationRepoConnected } from '../../community-annotations/access-store.js';
 import { showConfirmDialog } from '../components/confirm-dialog.js';
 import { formatCountOf, countNoun, formatPercent, formatAgo } from '../../../utils/format-units.js';
+import { createShape } from '../components/shape.js';
 import { wireAppDialog } from '../components/app-dialog.js';
 import * as capApi from '../../community-annotations/cap-api.js';
 import { ANNOTATION_CONNECTION_CHANGED_EVENT } from '../../community-annotations/connection-events.js';
@@ -23,7 +24,7 @@ import { annotationCategories, annotationFieldKey } from '../../community-annota
 import {
   claimCommunityAnnotationModal
 } from './community-annotation-modal-owner.js';
-import { el } from './community-annotation/dom.js';
+import { el, voteCountNodes } from './community-annotation/dom.js';
 import { runExactCleanup } from './community-annotation/cleanup.js';
 import { toCleanString } from '../../../utils/clean-string.js';
 import { createDomId } from '../../utils/dom-id.js';
@@ -2099,10 +2100,7 @@ function openMergedSuggestionsModal({
         bundleInfo.button
       ]));
       content.appendChild(bundleInfo.popover);
-      content.appendChild(el('div', {
-        className: 'status-line',
-        text: `Votes: ▲${target.upvotes?.length || 0} ▼${target.downvotes?.length || 0}`
-      }));
+      content.appendChild(el('div', { className: 'status-line' }, ['Votes: ', ...voteCountNodes(target.upvotes?.length || 0, target.downvotes?.length || 0)]));
 
       const traversal = buildMergeTraversal({
         targetSuggestionId: targetId,
@@ -2217,13 +2215,11 @@ function renderSuggestionCard({
   card.appendChild(top);
 
   if ((isDelegated && (myVote === 'up' || myVote === 'down')) || isDelegationTie) {
-    const icon = isDelegationTie ? '±' : (myVote === 'up' ? '▲' : '▼');
     const label = isDelegationTie ? 'Delegation tie' : (myVote === 'up' ? 'Delegated upvote' : 'Delegated downvote');
-    const detail = (delegatedUp || delegatedDown) ? ` (${delegatedUp}▲ / ${delegatedDown}▼)` : '';
+    const detail = (delegatedUp || delegatedDown) ? [' (', ...voteCountNodes(delegatedUp, delegatedDown), ')'] : [];
     card.appendChild(el('div', {
-      className: `community-annotation-delegated-vote ${isDelegationTie ? 'delegated-tie' : `delegated-${myVote}`}`,
-      text: `${icon} ${label}${detail}`
-    }));
+      className: `community-annotation-delegated-vote ${isDelegationTie ? 'delegated-tie' : `delegated-${myVote}`}`
+    }, [...(isDelegationTie ? ['± '] : [createShape(myVote === 'up' ? 'up' : 'down'), ' ']), label, ...detail]));
   }
 
   const meta = el('div', { className: 'community-annotation-suggestion-meta' });
@@ -2272,19 +2268,17 @@ function renderSuggestionCard({
   const upBtn = el('button', {
     type: 'button',
     className: 'btn btn-compact community-annotation-vote-btn vote-up',
-    text: `▲ ${up}`,
     disabled: !canInteract,
     'aria-label': `Upvote ${toCleanString(suggestion?.label) || 'suggestion'}; ${formatCountOf(up, 'upvote')}`,
     'aria-pressed': myVote === 'up' ? 'true' : 'false'
-  });
+  }, [createShape('up'), ` ${up}`]);
   const downBtn = el('button', {
     type: 'button',
     className: 'btn btn-compact community-annotation-vote-btn vote-down',
-    text: `▼ ${down}`,
     disabled: !canInteract,
     'aria-label': `Downvote ${toCleanString(suggestion?.label) || 'suggestion'}; ${formatCountOf(down, 'downvote')}`,
     'aria-pressed': myVote === 'down' ? 'true' : 'false'
-  });
+  }, [createShape('down'), ` ${down}`]);
   ownModalFocusKey(upBtn, `${suggestionFocusPrefix}:vote-up`);
   ownModalFocusKey(downBtn, `${suggestionFocusPrefix}:vote-down`);
   if (myVote === 'up') upBtn.classList.add('is-mine');

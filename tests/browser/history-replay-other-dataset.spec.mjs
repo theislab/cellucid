@@ -204,7 +204,7 @@ test('a history recorded on one dataset replays on another, in a new tracker lin
   await takeSteps(page, [['color.by', { field: { source: 'obs', key: 'score' } }]]);
   await waitForPageAtRest(page);
   const own = (await trackerFacts(page)).active;
-  expect(own.steps.map(step => step.label)).toEqual(['Colored by score']);
+  expect(own.steps.map(step => step.label)).toEqual(['Color: score']);
   const startedOn = await shownAndRecorded(page);
   expect(startedOn.shown).toEqual(startedOn.recorded);
 

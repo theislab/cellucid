@@ -204,7 +204,8 @@ export const INGEST = defineMethod({
     { id: 'confidence', title: 'Confidence by label', plot: 'boxplot', reads: { elements: ['confidence', 'labels'] }, when: carriesLabels },
     { id: 'placement', title: 'Where the cells land', plot: 'gene-heatmap', reads: { elements: ['record'] }, when: placesCells },
   ],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Reference mapping',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const onto = typeof params.reference === 'string' ? ` onto ${quote.bare(params.reference)}` : ' onto a reference';
     const shared = typeof outcome?.shared === 'number' ? ` (${formatCountOf(outcome.shared, 'gene')} shared)` : '';
     const carried = [];

@@ -74,12 +74,15 @@ export function trackerBuilder({ name = 'Tracker 1', at = Date.UTC(2026, 10, 4, 
     },
     /**
      * Append a step at the step shown: on the active branch when the head is
-     * its tip and it is not locked, else on a new branch from the head.
+     * its tip and it is not locked, else on a new branch from the head. An
+     * action's sentence is its label unless given; `views`, the views it
+     * changed of several.
      * @param {string} label
-     * @param {{type?: string, touches?: string[], params?: object, kind?: string, squashed?: object}} [fields]
+     * @param {{type?: string, touches?: string[], params?: object, kind?: string, squashed?: object, sentence?: string,
+     *   views?: string[]}} [fields]
      * @returns {string} its id
      */
-    step(label, { type = 'color.by', touches = ['active-field'], params = {}, kind = 'action', squashed = null } = {}) {
+    step(label, { type = 'color.by', touches = ['active-field'], params = {}, kind = 'action', squashed = null, sentence = undefined, views = [] } = {}) {
       const head = stepOf(tracker.headId);
       let branch = branches.get(tracker.activeBranch);
       if (pending !== null || branch.tip !== head.id || branch.locked) {
@@ -94,7 +97,7 @@ export function trackerBuilder({ name = 'Tracker 1', at = Date.UTC(2026, 10, 4, 
       const after = Object.fromEntries(touches.map(domain => [domain, hash(nextHash++)]));
       const step = createStep({
         id, parent: head.id, branch: branch.id, kind, label, by, at: tick(), touches, before, after,
-        ...(kind === 'action' ? { type, params, v: 1, code: `${type}()` } : {}),
+        ...(kind === 'action' ? { type, params, v: 1, code: `${type}()`, sentence: sentence ?? label, views } : {}),
         ...(kind === 'squashed' ? { squashed } : {}),
       });
       head.children.push(id);

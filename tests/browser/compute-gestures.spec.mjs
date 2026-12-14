@@ -187,10 +187,13 @@ test.describe('the drawing mode on Pancreas', () => {
         await page.mouse.move(box.x + 4, box.y + box.height / 2, { steps: 10 });
         await expect(slider).toHaveAttribute('aria-valuetext', /^0\.1 · /);
         expect(await coloredBy(page), 'held: the coloring waits').toBe('leiden_r1.5');
-        // The recolor at the let-go reads its field slowly, as a large one is read: its step comes after that read,
-        // and the history's idle, asked at once, waits for it.
-        await page.evaluate(() => {
+        // The rung let go is one the page let go since the slider turned on (its memory wanted elsewhere): the recolor
+        // at the let-go reads its field again, slowly, as a large one is read. Its step comes after that read, and the
+        // history's idle, asked at once, waits for it.
+        await page.evaluate(async () => {
           const state = window._cellucidState;
+          const { releaseInactiveFieldsOverBudget } = await import('/assets/js/app/state/managers/field/residency.js');
+          releaseInactiveFieldsOverBudget(state, 0);
           const read = state.ensureFieldLoaded;
           window.__readAsIs = () => { state.ensureFieldLoaded = read; };
           state.ensureFieldLoaded = async (...args) => {

@@ -110,8 +110,8 @@ try:
     obs = adata.obs
     say({
         "columns": sorted(summary.columns),
-        "python": plain(obs["cellucid_highlight__highlight_1"].tolist()),
-        "lasso": plain(obs["cellucid_highlight__highlight_2"].tolist()),
+        "python": plain(obs["cellucid_highlight__Page_2__From_Python"].tolist()),
+        "lasso": plain(obs["cellucid_highlight__Page_2__Lasso"].tolist()),
         "annotation": plain(obs["annotation"].astype(object).tolist()),
         "annotation_colors": list(adata.uns["annotation_colors"]),
         "leiden_nb": plain(obs["leiden_nb"].astype(object).tolist()),
@@ -237,7 +237,7 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
       // Each action's request is answered: the field's outcome, the highlight's step.
       pushed: { name: 'leiden_nb', kind: 'categorical' },
       // One of the four steps (the actions on disjoint state may finish in any order).
-      step: { id: expect.stringMatching(/^s[1-4]$/), label: 'Highlighted 3 cells as "From Python" on page "Page 2"' },
+      step: { id: expect.stringMatching(/^s[1-4]$/), label: 'Highlighted From Python' },
     });
 
     // A person lassos two cells, labels the open cells and recolors T in the
@@ -275,7 +275,7 @@ test('columns and gene sets pushed from Python, highlights and labels made in th
     child.stdin.write('\n');
     expect(await next()).toEqual({
       columns: [
-        'annotation', 'cellucid_highlight__highlight_1', 'cellucid_highlight__highlight_2', 'leiden_2', 'leiden_nb', 'score',
+        'annotation', 'cellucid_highlight__Page_2__From_Python', 'cellucid_highlight__Page_2__Lasso', 'leiden_2', 'leiden_nb', 'score',
         'total_counts',
       ],
       python: [true, false, true, null, false, true],

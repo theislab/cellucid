@@ -65,7 +65,7 @@ import { ANALYSIS_MODES } from '../../analysis/options/analysis-modes.js';
 import { METHODS, resultMethodOf } from '../../compute/methods/index.js';
 import { TARGET_SUM, cellsNamedBy, groupingFields, medianTargetSum } from '../../compute/methods/define-method.js';
 import { DIAGNOSTIC_BUILDERS } from '../../compute/diagnostics.js';
-import { isSteplessEffect } from '../../actions/catalog.js';
+import { isSteplessEffect, sentenceOf } from '../../actions/catalog.js';
 import { SUMMARIES_ONLY_LABEL, SUMMARIES_ONLY_PLACE } from '../data-scope.js';
 import { setOwnDataProperty } from '../../../utils/exact-record.js';
 
@@ -390,17 +390,19 @@ export function withoutSingleCellStatistics(type, json) {
 /**
  * A step as an agent under names and summaries only is sent it: its outcome
  * without the numbers the guard withholds (`withoutSingleCellStatistics`),
- * and its label said again from that outcome, with what the history added
- * to it (the views it changed, the action it was made for) kept. A step's
- * label is said from its parameters and outcome alone (`describe`), so the
- * two are the same words but for what is withheld. The step itself when
- * its outcome holds none. The tool call sends a change's step so, and the
- * history says every step so to such a reader (`history/describe.js`
- * `trackerAsSent`), and makes every name it takes from a label from this
- * one, since a name is said to every reader as it was made.
+ * its label said again from that outcome, and its sentence too, with what
+ * the history added to it (the views it changed, the action it was made
+ * for) kept. A step's label and sentence are said from its parameters and
+ * outcome alone (`describe`, `sentence`), so each is the same words but for
+ * what is withheld. The step itself when its outcome holds none. The tool
+ * call sends a change's step so, and the history says every step so to such
+ * a reader (`history/describe.js` `trackerAsSent`), and makes every name it
+ * takes from a label from this one, since a name is said to every reader as
+ * it was made.
  *
- * @template {{label: string, params: object|null, outcome: object|null}} Step
- * @param {{type: string, describe: (params: object, outcome: object|null) => string}} definition
+ * @template {{label: string, sentence?: string|null, params: object|null, outcome: object|null}} Step
+ * @param {{type: string, describe: (params: object, outcome: object|null) => string,
+ *   sentence: ((params: object, outcome: object|null) => string)|null}} definition
  * @param {Step} step - The step as the history records it
  * @returns {Step}
  */
@@ -409,10 +411,14 @@ export function stepAsSent(definition, step) {
   const { json: withheld, leftOut } = withoutSingleCellStatistics(definition.type, step.outcome);
   if (leftOut.length === 0) return step;
   const params = step.params ?? {};
-  const said = definition.describe(params, step.outcome);
-  const sent = definition.describe(params, /** @type {object} */ (withheld));
-  // What the history added follows the action's words; a label it cannot find them in is said again whole.
-  return { ...step, label: step.label.startsWith(said) ? `${sent}${step.label.slice(said.length)}` : sent, outcome: /** @type {object} */ (withheld) };
+  const sent = { ...step, label: definition.describe(params, /** @type {object} */ (withheld)), outcome: /** @type {object} */ (withheld) };
+  if (typeof step.sentence === 'string') {
+    const said = sentenceOf(definition, params, step.outcome);
+    const told = sentenceOf(definition, params, /** @type {object} */ (withheld));
+    // What the history added follows the action's words; a sentence it cannot find them in is said again whole.
+    sent.sentence = step.sentence.startsWith(said) ? `${told}${step.sentence.slice(said.length)}` : told;
+  }
+  return sent;
 }
 
 /** The note that says which single-cell statistics were left out. */

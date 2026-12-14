@@ -201,9 +201,9 @@ export class AnnDataReaderGraphMethods {
    * chunks' share of memory (`decodedBlocks`, what slabs being decoded are):
    * a large atlas's graph over a web host with every request the link runs
    * filled holds gigabytes of slabs in flight (measured:
-   * 24_decisions_graph_edges_at_scale.md).
+   * 24_decisions_graph_edges_at_scale.md). A computation's read takes it
+   * from its plan, which asked once (`compute-reads.js` `graphReadAhead`).
    * @this {import('../reader.js').AnnDataReader}
-   * @private
    */
   _graphReadAhead() {
     if (this._readsAhead()) return 0;

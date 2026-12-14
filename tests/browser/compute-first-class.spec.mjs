@@ -6,13 +6,13 @@
  * was computed.
  */
 import { expect, test } from './helpers/test.mjs';
-import { FIRST_CLASS_FIXTURE, FIRST_CLASS_RUNS } from './helpers/compute-first-class.mjs';
+import { FIRST_CLASS_FIXTURE, FIRST_CLASS_RUNS, fixturesOf } from './helpers/compute-first-class.mjs';
 import { act, firstClassTests, openFixture, rowsOf, runFixture, undoneAndReread } from './helpers/compute-first-class-walks.mjs';
 
 /** The fixture's own obs fields, in the order the page lists them. */
 const FILE_FIELDS = ['cell_type', 'batch'];
 
-firstClassTests(test, [FIRST_CLASS_FIXTURE]);
+firstClassTests(test, fixturesOf(import.meta.url));
 
 test('a computed clustering is listed after the file\'s own fields, and says its count before anything read it', async ({ page }) => {
   await openFixture(page, FIRST_CLASS_FIXTURE);

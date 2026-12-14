@@ -26,6 +26,31 @@
       "use_early_cell_as_start": false
     },
     {
+      "cells": "all",
+      "diffusion": null,
+      "if_exists": "replace",
+      "key_added": null,
+      "knn": 30,
+      "max_iterations": 25,
+      "n_components": 10,
+      "num_waypoints": 1200,
+      "pca_key": null,
+      "random_state": 0,
+      "root": {
+        "category": "T cells",
+        "cell": null,
+        "field": "x"
+      },
+      "show": false,
+      "terminal_states": {
+        "categories": [
+          "T cells"
+        ],
+        "field": "x"
+      },
+      "use_early_cell_as_start": false
+    },
+    {
       "cells": {
         "categories": [
           "T cells"
@@ -159,12 +184,21 @@
           },
           "cell": {
             "default": null,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-cell": true
+            "oneOf": [
+              {
+                "default": null,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "x-cell": true
+              },
+              {
+                "minLength": 1,
+                "type": "string"
+              }
+            ]
           },
           "field": {
             "minLength": 1,

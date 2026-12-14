@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import {
   settlePublishedDatasetUi
 } from '../assets/js/app/dataset-reload-outcome.js';
 import { cancelled, isCancellation } from '../assets/js/utils/abort.js';
+import { datasetChanges } from './helpers/dataset-changes.mjs';
 
 function deferred() {
   let resolve;
@@ -295,52 +295,37 @@ test('a cancellation is the publication superseded only once it is no longer cur
   assert.deepEqual(dismissed, { status: 'superseded' });
 });
 
-test('main awaits every published dataset UI settlement owner', async () => {
-  // Every module that publishes a runtime, the one that declares the
-  // settlement helper first: the publication, a dataset change, the start-up, the benchmark.
-  const sources = await Promise.all([
-    'app/dataset/publication.js',
-    'app/dataset/reload.js',
-    'app/main.js',
-    'app/ui/modules/benchmark/benchmark-controls.js',
-  ].map(file => readFile(new URL(`../assets/js/${file}`, import.meta.url), 'utf8')));
-  const mainSource = sources.join('\n');
-  const settlementCalls = [
-    ...mainSource.matchAll(/\bsettlePublishedDatasetUi\s*\(\{/g)
-  ];
-  assert.equal(
-    settlementCalls.length,
-    3,
-    'all direct publication settlement owners must remain explicit'
-  );
-  for (const call of settlementCalls) {
-    const lineStart = mainSource.lastIndexOf('\n', call.index) + 1;
-    assert.match(
-      mainSource.slice(lineStart, call.index),
-      /\bawait\s*$/,
-      'a direct settlement owner must finish before publication continues'
-    );
-  }
+test('a dataset change waits for the interface to settle on what it published before it goes on', async t => {
+  const settling = deferred();
+  const change = datasetChanges(t, { hold: { 'synchronize interface': settling.promise } });
+  let opened = null;
+  const opening = change.open().then(value => { opened = value; });
+  while (!change.effects.includes('synchronize interface')) await new Promise(resolve => setImmediate(resolve));
+  for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(change.effects.at(-1), 'synchronize interface', 'nothing after it while it settles');
+  assert.equal(opened, null);
+  settling.resolve();
+  await opening;
+  assert.equal(opened, true);
+  assert.deepEqual(change.effects.slice(change.effects.indexOf('synchronize interface') + 1), ['finalize previous selection', 'restore starting view', 'begin history']);
+});
 
-  assert.match(
-    mainSource,
-    /async function synchronizePublishedDatasetUi\s*\(/
-  );
-  const synchronizationCalls = [
-    ...mainSource.matchAll(/\bsynchronizePublishedDatasetUi\s*\(/g)
-  ];
-  assert.equal(
-    synchronizationCalls.length,
-    2,
-    'the helper declaration and its one publication caller (the reload, ' +
-      'which also loads the startup selection) must stay exact'
-  );
-  for (const call of synchronizationCalls.slice(1)) {
-    const lineStart = mainSource.lastIndexOf('\n', call.index) + 1;
-    assert.match(
-      mainSource.slice(lineStart, call.index),
-      /\bawait\s*$/,
-      'callers must await the helper-owned settlement promise'
-    );
-  }
+test('showing no dataset waits for the interface to settle, and an owner that fails late is said once, after the previous runtime goes', async t => {
+  const resetting = deferred();
+  const failure = new Error('the analyses could not be reset');
+  const change = datasetChanges(t, { hold: { 'reset analyses': resetting.promise }, fail: { 'reset analyses': failure } });
+  t.mock.method(console, 'error', () => {});
+  let cleared = null;
+  const clearing = change.clear().then(value => { cleared = value; });
+  while (!change.effects.includes('reset analyses')) await new Promise(resolve => setImmediate(resolve));
+  for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(change.effects.at(-1), 'reset analyses', 'nothing after it while it settles');
+  assert.equal(cleared, null);
+  resetting.resolve();
+  await clearing;
+  const after = change.effects.slice(change.effects.indexOf('reset analyses') + 1);
+  // The controls are not refreshed over a failed reset; the previous runtime is let go all the same, then the
+  // failure is said, and only then the previous selection is let go and the change ends.
+  assert.deepEqual(after.map(effect => (Array.isArray(effect) ? effect[0] : effect)), ['retire previous runtime', 'error notice', 'finalize previous selection']);
+  assert.equal(cleared, true);
 });

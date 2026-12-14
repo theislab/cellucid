@@ -142,22 +142,17 @@ test('the analysis panels by keyboard and by name: headers, every control, page 
       Object.keys(beforeControls).sort()
     );
 
-    // A session captured with the analysis panels closed still restores while
-    // they are open.
-    const validation = await page.evaluate(async payload => {
+    // A session captured with the analysis panels closed is read whole while
+    // they are open: the restore uses every control and skips none.
+    const unread = await page.evaluate(async payload => {
       const { createUiControlSerializer } = await import(
         '/assets/js/app/state-serializer/ui-controls.js'
       );
-      try {
-        createUiControlSerializer({
-          sidebar: document.getElementById('sidebar')
-        }).validateUIControls(payload);
-        return { ok: true, error: null };
-      } catch (error) {
-        return { ok: false, error: `${error.name}: ${error.message}` };
-      }
+      return createUiControlSerializer({
+        sidebar: document.getElementById('sidebar')
+      }).readSavedControls(payload).unread;
     }, beforeControls);
-    expect(validation).toEqual({ ok: true, error: null });
+    expect(unread).toEqual([]);
 
     expect(productErrors).toEqual([]);
   });

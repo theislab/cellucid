@@ -59,6 +59,7 @@ import {
 import { onAbort } from '../../../../utils/abort.js';
 import { sayFailure } from '../../../../utils/errors.js';
 import { NO_DATASET_OPEN } from '../../../../words/no-dataset.js';
+import { createShape, shapedText } from '../../components/shape.js';
 
 /** Where a person installs Cellucid's GitHub App on their account, or changes which repositories it reaches. */
 export const GITHUB_APP_INSTALL_URL = 'https://github.com/apps/cellucid-community-annotations/installations/new';
@@ -88,6 +89,18 @@ function describePublished(outcome) {
   return 'Published.';
 }
 
+/**
+ * Show a sync's outcome in `status`: its words, after a warning mark when it failed.
+ * @param {HTMLElement} status
+ * @param {object} outcome
+ * @param {string|((outcome: object) => string)} doneText
+ */
+function showSyncOutcome(status, outcome, doneText) {
+  const text = describeSyncOutcome(outcome, doneText);
+  const failed = outcome.status === 'failed' || outcome.status === 'unknown';
+  status.replaceChildren(...(failed ? shapedText('warning', text) : [text]));
+}
+
 export function describeSyncOutcome(outcome, doneText) {
   if (!(typeof doneText === 'function' || (typeof doneText === 'string' && doneText))) {
     throw new TypeError('Sync outcome success text must be a non-empty string or a function of the outcome');
@@ -107,7 +120,7 @@ export function describeSyncOutcome(outcome, doneText) {
       if (typeof outcome.error !== 'string' || !outcome.error) {
         throw new TypeError('A failed GitHub sync outcome must carry its error message');
       }
-      return `⚠ ${outcome.error}`;
+      return outcome.error;
     default:
       throw new TypeError(
         `Unknown GitHub sync outcome status: ${String(outcome.status)}`
@@ -673,7 +686,8 @@ export function createGitHubConnectionFlow(controller) {
               const num = elStep.querySelector?.('.community-annotation-step-num') || null;
               if (num) {
                 const isActive = elStep.classList.contains('community-annotation-step--active');
-                num.textContent = isDone && !isActive ? '✓' : String(step);
+                if (isDone && !isActive) num.replaceChildren(createShape('check'));
+                else num.textContent = String(step);
               }
             }
           };
@@ -1292,10 +1306,7 @@ export function createGitHubConnectionFlow(controller) {
                 signal: modalAbort.signal,
               });
               if (!isModalOwnerCurrent()) return;
-              status.textContent = describeSyncOutcome(
-                result,
-                'Connected and up to date.'
-              );
+              showSyncOutcome(status, result, 'Connected and up to date.');
               if (result.status === 'done') {
                 selectedRepoFullName = '';
                 uiStep = 4;
@@ -1497,7 +1508,7 @@ export function createGitHubConnectionFlow(controller) {
               throw error;
             }
             if (!isModalOwnerCurrent()) return;
-            status.textContent = describeSyncOutcome(outcome, doneText);
+            showSyncOutcome(status, outcome, doneText);
           };
           pullBtn.addEventListener('click', () => {
             startBackgroundTask(

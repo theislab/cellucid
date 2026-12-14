@@ -10,6 +10,7 @@ import { announceKeyboardMove } from './ui/keyboard-move.js';
 import { cancel } from '../utils/abort.js';
 import { ActionRefused } from './actions/dispatcher.js';
 import { quoteName } from './actions/targets/names.js';
+import { createShape } from './ui/components/shape.js';
 
 const DRAG_THRESHOLD_PX = 6;
 const DETACH_DISTANCE_PX = 30;     // Distance from sidebar right edge to detach
@@ -195,6 +196,17 @@ function ensureFloatingRoot() {
 }
 
 /**
+ * A sidebar section's name in a history step's label: its `data-step-label`
+ * where its title is too wide for one line of the history's narrowest row
+ * ("Coloring" for "Coloring & filtering"), else its title.
+ * @param {HTMLElement} details
+ * @returns {string}
+ */
+export function sectionStepName(details) {
+  return details.dataset.stepLabel || details.querySelector(':scope > summary')?.textContent?.replace(/\s+/g, ' ').trim() || details.id;
+}
+
+/**
  * @param {{sidebar: HTMLElement, actions: ReturnType<typeof import('./actions/dispatcher.js').createActionDispatcher>}} options
  *   `actions`: the dispatcher the sidebar sections' float, dock and place
  *   actions are provided on (`app/actions/definitions/layout.js`); their
@@ -358,12 +370,13 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
   // stylesheet's call, keyed off the frame's `accordion-floating` class.
   // ═══════════════════════════════════════════════════════════════════════════
 
-  function ensurePanelButton(actions, selector, className, label, signal, onActivate) {
+  function ensurePanelButton(actions, selector, className, shape, label, signal, onActivate) {
     const existing = actions.querySelector(selector);
     if (existing) return existing;
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = className;
+    btn.append(createShape(shape));
     btn.setAttribute('aria-label', label);
     btn.title = label;
     btn.addEventListener('click', () => onActivate(), { signal });
@@ -385,14 +398,15 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
 
     // `.accordion-copy-btn` is this app's existing "show this panel as its own
     // floating window" control — the analysis accordions already use it for
-    // exactly that, and it carries the ⧉ glyph. `.accordion-undock-btn` is the
-    // behavioral hook.
+    // exactly that, and it carries the same mark. `.accordion-undock-btn` is
+    // the behavioral hook.
     const signal = state.controller?.signal;
     const title = panelTitle(summary);
     ensurePanelButton(
       actions,
       '.accordion-undock-btn',
       'accordion-copy-btn accordion-undock-btn',
+      'squares',
       `Undock ${title} panel into a floating window`,
       signal,
       () => undockFromButton(details)
@@ -401,6 +415,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       actions,
       '.accordion-dock-btn',
       'accordion-dock-btn',
+      'undo',
       `Dock ${title} panel back into sidebar`,
       signal,
       () => dockFromButton(details)
@@ -931,7 +946,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       return;
     }
     if (details.id.length === 0) return;
-    const outcome = { panel: sectionTitle(details) };
+    const outcome = { panel: sectionStepName(details) };
     const [type, params] = kind === 'dock'
       ? ['layout.panel.dock', { panel: details.id }]
       : [kind === 'float' ? 'layout.panel.float' : 'layout.panel.place', { panel: details.id, ...boxOf(details) }];
@@ -962,7 +977,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       throw new ActionRefused(`${sectionTitle(details)} cannot float.`, { code: 'refused' });
     }
     if (meta.origin === 'user') followMoveWithFocus(details);
-    return { panel: sectionTitle(details) };
+    return { panel: sectionStepName(details) };
   });
 
   actions.provide('layout.panel.dock', (params, { meta }) => {
@@ -970,7 +985,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     if (!isFloating(details)) return null;
     dock(details);
     if (meta.origin === 'user') followMoveWithFocus(details);
-    return { panel: sectionTitle(details) };
+    return { panel: sectionStepName(details) };
   });
 
   actions.provide('layout.panel.dock-all', (_params, { meta }) => {
@@ -978,7 +993,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
     if (floating.length === 0) return null;
     for (const details of floating) dock(details);
     if (meta.origin === 'user') followDockAllWithFocus(floating);
-    return { panels: floating.map(sectionTitle) };
+    return { panels: floating.map(sectionStepName) };
   });
 
   actions.provide('layout.panel.place', params => {
@@ -990,7 +1005,7 @@ export function initDockableAccordions({ sidebar, actions } = {}) {
       );
     }
     interactions.placeFloating(details, params);
-    return { panel: sectionTitle(details) };
+    return { panel: sectionStepName(details) };
   });
 
   sidebar.querySelectorAll('details.accordion-section').forEach((details) => {

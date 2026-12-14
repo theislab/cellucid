@@ -41,14 +41,15 @@
  * The frame callback records the frame's time and nothing else. Anything it
  * did besides would be script inside the very frames it measures: reading
  * the memory model there (`_cellucidMemory`, which sums every holder of
- * every thread) added its own milliseconds to each frame. The memory model
- * is read instead each time what it counts changes (`_cellucidMemoryChanges`,
- * the model's own `onMemoryChange`): a computation's part is set and let go
- * through the model, so its most is seen however briefly it is held, where
- * a timer misses a part held between two of its ticks. The longest one read
- * took is in the
- * result (`sampledMs`), so a record says what its own sampling cost the
- * page.
+ * every thread) added its own milliseconds to each frame. The working set's
+ * parts are read instead (`_cellucidWorkingSet`, a copy of the model's
+ * parts, no holder summed) each time what the model counts changes
+ * (`_cellucidMemoryChanges`, the model's own `onMemoryChange`): a
+ * computation's part is set and let go through the model, so its most is
+ * seen however briefly it is held, where a timer misses a part held between
+ * two of its ticks. The whole report is read once, before the run, for the
+ * room it is planned in. The longest one read took is in the result
+ * (`sampledMs`), so a record says what its own sampling cost the page.
  *
  * `installFrameWatch`, `measureRun` and `endFrames` run in the page
  * (`page.evaluate`), so they use nothing from this module's scope:
@@ -216,12 +217,15 @@ export async function measureRun({ type, params, search = null, opensReference =
    * that worker's label (`reference: compute read matrix`). @type {Record<string, number>}
    */
   const countedParts = {};
-  /** The longest one read of the memory model took: what the measurement's own sampling cost the page's thread. */
+  /**
+   * The longest one read of the working set's parts took: what the measurement's own sampling cost the page's thread.
+   * It reads the parts alone (`_cellucidWorkingSet`), never the whole report, which sums every holder of every thread.
+   */
   let sampledMs = 0;
   const sampleMemory = () => {
     const began = scope.performance.now();
     let bytes = 0;
-    for (const [counted, held] of Object.entries(scope._cellucidMemory().workingSet)) {
+    for (const [counted, held] of Object.entries(scope._cellucidWorkingSet())) {
       // A worker's part is `<label>-<n>: <part>` (`data/memory-budget.js` `connectMemoryWorker`).
       const [, label = 'worker', part] = /^(?:([a-z][a-z-]*)-\d+: )?(.*)$/s.exec(counted) ?? [];
       // A computation's parts are `compute` and `compute …`; the reader's `computed maps` are what it holds of results.

@@ -221,15 +221,6 @@ test('a hidden live view is in no link group', async t => {
   assert.deepEqual(viewer.getCameraLinkGroups(), []);
 });
 
-/**
- * Two matrices of one camera. The focused camera's matrix and a stored
- * camera's are each made in float32 from the same state, and agree to its
- * rounding; another camera differs by far more.
- */
-function sameCamera(a, b) {
-  return a.every((value, index) => Math.abs(value - b[index]) <= 1e-6);
-}
-
 test('the panes drawn and the state presented read the one link', async t => {
   const { harness, viewer, ids } = await viewsOf(t, [['X_umap_3d', 3], ['X_pca_3d', 3]]);
   const [live, kept, other] = ids;
@@ -239,15 +230,17 @@ test('the panes drawn and the state presented read the one link', async t => {
   viewer.setCameraState(turned(viewer, live, 0.9));
   const [linkedLive, linkedKept, linkedOther] = paneMatrices(harness, 3);
   assert.deepEqual(linkedKept, linkedLive, 'linked panes are drawn from one camera');
-  assert.ok(!sameCamera(linkedOther, linkedLive), 'a pane of another representation from its own, linked or not');
+  assert.notDeepEqual(linkedOther, linkedLive, 'a pane of another representation from its own, linked or not');
   assert.deepEqual(presentedEye(kept), presentedEye(live), 'figure export is given the camera the panes share');
   assert.ok(apart(other, live) > 0.5, 'and the other representation\'s own');
 
   viewer.setCamerasLocked(false);
   viewer.setCameraState(turned(viewer, live, 2.4));
   const [ownLive, ownKept, ownOther] = paneMatrices(harness, 3);
-  assert.ok(!sameCamera(ownKept, ownLive), 'an unlinked pane is drawn from its own camera');
-  assert.ok(sameCamera(ownKept, linkedKept), 'which is what it showed when unlinked');
-  assert.ok(sameCamera(ownOther, linkedOther));
+  assert.notDeepEqual(ownKept, ownLive, 'an unlinked pane is drawn from its own camera');
+  // The focused camera's matrix and a stored camera's are made in one place
+  // from the same numbers: a pane that stops following does not move by a bit.
+  assert.deepEqual(ownKept, linkedKept, 'which is what it showed when unlinked');
+  assert.deepEqual(ownOther, linkedOther);
   assert.ok(apart(kept, live) > 0.5, 'and the camera each pane shows once unlinked');
 });

@@ -794,7 +794,7 @@ test('genes analysis preserves numeric zero and false category labels', async ()
               loaded.codes,
               code => (code === 255 ? 65_535 : code)
             ),
-            colors: {}
+            categoryCss: () => 'rgb(0,0,0)'
           };
         }
       }

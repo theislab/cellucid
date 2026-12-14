@@ -21,6 +21,7 @@ import { runBeforeNextFrame } from '../../../rendering/frame-phases.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { renderInfoTip } from './info-tips.js';
 import { parseDecimalText } from '../../../utils/format-units.js';
+import { shapedText } from './shape.js';
 
 function requireText(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) {
@@ -465,15 +466,18 @@ export function buttonClassName(variant, className) {
  * @param {string} [options.title]
  * @param {string} [options.ariaLabel] - When the visible words need the row's subject ("Open Pancreas").
  * @param {string} [options.className] - Extra hook class for the caller.
+ * @param {string} [options.shape] - A mark beside the label (`shape.js`): a menu's caret, "opens elsewhere".
+ * @param {'start'|'end'} [options.shapeAt='end'] - Which side of the label the mark is on.
  * @param {(event: MouseEvent) => void} [options.onClick]
  * @returns {HTMLButtonElement}
  */
-export function createButton({ label, variant = 'secondary', title, ariaLabel, className, onClick }) {
+export function createButton({ label, variant = 'secondary', title, ariaLabel, className, shape, shapeAt = 'end', onClick }) {
   requireText(label, 'Button label');
   const button = document.createElement('button');
   button.type = 'button';
   button.className = buttonClassName(variant, className);
-  button.textContent = label;
+  if (shape === undefined) button.textContent = label;
+  else button.append(...shapedText(requireText(shape, 'Button shape'), label, { at: shapeAt }));
   if (title !== undefined) button.title = requireText(title, 'Button title');
   if (ariaLabel !== undefined) button.setAttribute('aria-label', requireText(ariaLabel, 'Button accessible name'));
   const handler = optionalFunction(onClick, 'Button click handler');

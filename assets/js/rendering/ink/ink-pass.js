@@ -26,13 +26,33 @@ import { createProgram, deleteProgramReleasingUse, deleteTextureTracked } from '
 import { missingFloatAccumulation } from '../density/float-accumulation.js';
 import { FullPaneTriangle, FULL_PANE_VS } from '../density/full-pane.js';
 import { capturePipelineState, restorePipelineState } from '../density/pipeline-state.js';
-import { ReductionChain, ReductionLevels } from '../density/reduce.js';
+import { ReductionChain, ReductionLevels, reductionLevelsBytes } from '../density/reduce.js';
 import { INK_BLOCK, INK_BLOCK_FS, INK_MIXES, INK_RESOLVE_FS } from './ink-shaders.js';
 
 /** Bytes per texel of the two accumulation targets: RGBA32F and RG32F. */
 const TARGET_BYTES_PER_TEXEL = 16 + 8;
 /** Bytes per texel of the block statistics (RG32F). */
 const BLOCK_BYTES_PER_TEXEL = 8;
+/**
+ * The GPU bytes the targets of a frame of `width` × `height` pixels hold
+ * (`InkPass.resize`): the two accumulation targets, the block statistics
+ * and their reduction's levels. Known before they are made, so a refusal
+ * names the bytes it could not get, and counted from here once they are.
+ *
+ * @param {number} width
+ * @param {number} height
+ * @returns {number}
+ */
+export function inkTargetBytes(width, height) {
+  if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) {
+    throw new RangeError(`The ink's targets are a whole number of pixels each way, not ${width}×${height}.`);
+  }
+  const blockWidth = Math.ceil(width / INK_BLOCK);
+  const blockHeight = Math.ceil(height / INK_BLOCK);
+  return width * height * TARGET_BYTES_PER_TEXEL + blockWidth * blockHeight * BLOCK_BYTES_PER_TEXEL
+    + reductionLevelsBytes(blockWidth, blockHeight, 'RG32F');
+}
+
 /** Bytes per stop of the colour map (RGBA32F). */
 const STOP_BYTES = 16;
 /** The texture unit the colour map is read from in the resolve. */
@@ -176,9 +196,7 @@ export class InkPass {
   get bytes() {
     const targets = this._targets;
     const colorMap = (this._colorMapStops.length / 4) * STOP_BYTES;
-    if (targets === null) return colorMap;
-    const blocks = Math.ceil(targets.width / INK_BLOCK) * Math.ceil(targets.height / INK_BLOCK);
-    return targets.width * targets.height * TARGET_BYTES_PER_TEXEL + blocks * BLOCK_BYTES_PER_TEXEL + targets.levels.bytes + colorMap;
+    return targets === null ? colorMap : inkTargetBytes(targets.width, targets.height) + colorMap;
   }
 
   /**

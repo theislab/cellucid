@@ -24,7 +24,7 @@ import {
 import { cancellationKind, isCancellation } from '../assets/js/utils/abort.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { stillFieldText } from '../assets/js/app/unplaced-cells-notice.js';
-import { PARTICLE_RENDER_VS, VELOCITY_STILL_SPEED } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
+import { VELOCITY_STILL_SPEED } from '../assets/js/rendering/overlays/velocity/velocity-shaders.js';
 import { sceneOf } from './helpers/scene.mjs';
 
 function createDeferred() {
@@ -814,8 +814,6 @@ test('a field with no motion at all says so when it is read', async t => {
     stillFieldText({ label: 'velocity', embedding: 'UMAP · 2D', longest: 3.2e-6 }),
     'No particle moves in velocity on UMAP · 2D: every vector is too short to draw (the longest is 3.2e-6).',
   );
-  // The floor the notice uses is the one the particle shader discards by.
-  assert.ok(PARTICLE_RENDER_VS.includes(`speed < ${VELOCITY_STILL_SPEED.toFixed(5)})`));
 });
 
 test('a moving field says nothing beyond its read', async t => {

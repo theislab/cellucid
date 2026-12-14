@@ -829,10 +829,11 @@ async function forgetVersions(identity, environment, { current }) {
  * `{parts}`), filed anew here; any other (a gene index's group,
  * `kept-column-index.js`) is filed anew by `rekey(manifest)`, which answers
  * the identity it was filed under (checked against its manifest's digest)
- * and the one it is filed under now, or null. A directory none of these
- * names stays as it is. Under the space's queue, as every change of what
- * is kept here. Resolves to how many directories were filed anew; never
- * throws.
+ * and the one it is filed under now, or null. A gene index none of these
+ * names is forgotten: filed under the folder as it was, no opening of the
+ * folder as it is finds it. Any other directory none of these names stays
+ * as it is. Under the space's queue, as every change of what is kept here.
+ * Resolves to how many directories were filed anew; never throws.
  *
  * @param {Object} from
  * @param {Object} to
@@ -872,7 +873,12 @@ async function refileDirectories(from, to, environment, rekey) {
     let identity = made.get(manifest.key) ?? null;
     if (identity === null) {
       const named = rekey(manifest);
-      if (named === null || await identityDigest(named.was) !== manifest.key) continue;
+      if (named === null || await identityDigest(named.was) !== manifest.key) {
+        // A gene index of the folder as it was that the folder now cannot name (of a matrix it no longer holds, or
+        // whose group cannot be made again): no opening of the folder can find it, so it goes.
+        if (manifest.kind === 'column-index') await forgetKept(environment, record.path);
+        continue;
+      }
       identity = named.now;
     }
     const filed = {

@@ -158,6 +158,8 @@ High-level map:
 - `cellucid/assets/workers/`: generated worker bundles and `scripts.js` (never edited; see Testing & validation)
 - `cellucid/assets/page/`: the generated page bundle a deployed site loads (`scripts/build-page-bundle.mjs`; never edited)
 - `cellucid/assets/wasm/`: `codecs.wasm`, the zstd, lz4 and c-blosc decoders built from pinned sources by `scripts/build-wasm-codecs.mjs` (never edited), with their licenses; `numerics.wasm` and `numerics64.wasm`, the app's own numeric kernels built from `scripts/wasm-numerics/` by `scripts/build-wasm-numerics.mjs` (never edited)
+- `cellucid/assets/external/plotly.min.js`: Plotly as the app ships it, built from the pinned npm `plotly.js-dist-min` and the patches of `scripts/plotly-patches/` by `scripts/build-plotly.mjs` (never edited)
+- `cellucid/assets/fonts/inter-symbols.woff2`: the Inter face of the characters beyond Latin the interface writes, built from the pinned `inter-ui` release by `scripts/build-font-symbols.mjs` (never edited)
 - `cellucid/assets/css/`: design system (tokens/themes/components)
 
 ---

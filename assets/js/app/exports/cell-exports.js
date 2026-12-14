@@ -5,8 +5,10 @@
  * call.
  *
  * - **A page's highlight groups as an obs-column CSV**: one column per
- *   highlight group of the page, `cellucid_highlight__<group id>`, of kind
- *   `highlight`, each `true` or `false`; a row per open cell.
+ *   highlight group of the page, `cellucid_highlight__<page>__<group>` (the
+ *   one name every writer gives a group: `history/model.js`
+ *   `highlightColumn`), of kind `highlight`, each `true` or `false`; a row
+ *   per open cell.
  * - **A field as an obs-column CSV**: the field's values under its name, of
  *   kind `categorical` (its labels) or `continuous` (its numbers), empty
  *   where a cell has none; a row per open cell.
@@ -25,9 +27,10 @@
  *   Python and R.)
  * - **Highlighted cells as an `.h5ad` subset** (`formats/hdf5/writer.js`):
  *   the cells' obs names and every obs field (user-defined ones included),
- *   each highlight group as a boolean column, the genes, the rows of the
- *   expression matrix the data mapping reads (CSR, float32), and the
- *   embeddings the mapping shows; a continuous field as the page holds it
+ *   each highlight group as a boolean column (named as in the CSV), the
+ *   genes, the rows of the expression matrix the data mapping reads (CSR,
+ *   float32), and the embeddings the mapping shows; a continuous field as
+ *   the page holds it
  *   (float32, float64 for an integer column float32 cannot hold), an
  *   embedding in its float32 or float64, a flag as a categorical of
  *   booleans, a categorical with its order flag, its categories
@@ -75,7 +78,7 @@ import { releaseInactiveFieldsOverBudget } from '../state/managers/field/residen
 import { throwIfAborted } from '../../utils/abort.js';
 import { hexOfRgb01 } from '../../utils/hex-color.js';
 import { portableElementName } from '../../data/anndata/write/names.js';
-import { HIGHLIGHT_PREFIX } from '../../data/anndata/reserved-names.js';
+import { highlightColumn, uniqueColumnName } from '../history/model.js';
 import { csvText } from '../analysis/operations/csv-export.js';
 import { openFileWritable } from '../../utils/file-writable.js';
 
@@ -154,6 +157,20 @@ function groupMembership(groups, cells, pointCount) {
     for (const cell of entry.cellIndices) flags[positionOf[cell]] = 1;
     return { entry, flags };
   });
+}
+
+/**
+ * Each of a page's `groups`' column, in their order: the name every writer
+ * gives a highlight group (`highlightColumn`), one an earlier group of the
+ * page took already numbered `_2`, `_3`, … (`uniqueColumnName`).
+ *
+ * @param {{name: string, id: string}} page
+ * @param {Array<{label: string, id: string}>} groups
+ * @returns {string[]}
+ */
+function groupColumns(page, groups) {
+  const taken = new Set();
+  return groups.map(entry => uniqueColumnName(highlightColumn(page.name, page.id, entry.label, entry.id), taken));
 }
 
 /** Rows of an obs-column CSV made at once: a few MB of text, then a yield. */
@@ -289,7 +306,7 @@ export async function highlightsCsv({ state, adapter, pageId, onProgress, signal
   if (cells.length === 0) throw new Error('No cells are highlighted on this page.');
   const every = inOriginalOrder(state);
   const memberships = groupMembership(groups, every, state.pointCount);
-  const columns = groups.map(entry => [`${HIGHLIGHT_PREFIX}${entry.id}`, 'highlight']);
+  const columns = groupColumns(page, groups).map(name => [name, 'highlight']);
   const filename = `${fileStem(page.name)}_cells.csv`;
   const blob = await csvBlob(columns, adapter, every,
     row => memberships.map(({ flags }) => (flags[row] === 1 ? 'true' : 'false')).join(','), { onProgress, signal });
@@ -630,8 +647,9 @@ export async function highlightsH5ad({ state, adapter, pageId, onProgress = () =
     // the residency budget, so the export never holds every field at once.
     releaseInactiveFieldsOverBudget(state);
   }
-  for (const { entry, flags } of groupMembership(groups, cells, state.pointCount)) {
-    const name = columnName(`${HIGHLIGHT_PREFIX}${entry.id}`, taken, renamed);
+  const groupNames = groupColumns(page, groups);
+  for (const [index, { flags }] of groupMembership(groups, cells, state.pointCount).entries()) {
+    const name = columnName(groupNames[index], taken, renamed);
     columns.push([name, numericDataset('bool', [n], flags, ENCODING('array', '0.2.0'))]);
   }
   const obs = group(

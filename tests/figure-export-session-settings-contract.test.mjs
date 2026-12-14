@@ -211,11 +211,12 @@ test('every setting of the record is a parameter of figure-export.set, in its sn
   const definition = getActionCatalog().get('figure-export.set');
   assert.deepEqual(definition.touches, ['settings']);
   assert.equal(definition.params, FIGURE_EXPORT_PARAMS);
-  assert.match(definition.describe({ width: 180, include_axes: false, frame: null }, null), /^Figure export: width 180, include axes off, frame none$/);
+  assert.equal(definition.describe({ width: 180, include_axes: false, frame: null }, null), 'Figure: 3 settings');
+  assert.equal(definition.describe({ include_axes: false }, null), 'Figure: axes off');
   // Fit the cells: a step's frame "cells", read back as the rect it made.
   assert.equal(schemaProblem(FIGURE_EXPORT_PARAMS, { frame: 'cells' }), null);
   assert.notEqual(schemaProblem(FIGURE_EXPORT_PARAMS, { frame: 'view' }), null);
-  assert.equal(definition.describe({ frame: 'cells' }, null), 'Figure export: frame fitted to the cells');
+  assert.equal(definition.describe({ frame: 'cells' }, null), 'Figure: frame');
   const { FIGURE_EXPORT_SETTINGS } = await import('../assets/js/app/exports/figure/session-settings.js');
   assert.equal(getActionCatalog().get('figure-export.get').result, FIGURE_EXPORT_SETTINGS);
   assert.equal(schemaProblem(FIGURE_EXPORT_SETTINGS, params), null);

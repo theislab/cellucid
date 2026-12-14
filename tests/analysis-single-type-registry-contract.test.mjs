@@ -27,7 +27,7 @@ import { AnalysisUIManager } from '../assets/js/app/analysis/ui/analysis-ui-mana
 import { INFO_TIPS } from '../assets/js/app/ui/components/info-tips.js';
 
 const FAMILIES = Object.freeze([
-  { id: 'neighbors', title: 'Neighbors and embeddings', tip: 'analysis-quick' },
+  { id: 'neighbors', title: 'Neighbors and embeddings', stepName: 'Embeddings', tip: 'analysis-quick' },
   { id: 'clustering', title: 'Clustering', tip: 'analysis-detailed' },
 ]);
 
@@ -76,9 +76,9 @@ test('with the method families, a Compute section follows the analyses: a row a 
   const compute = sections.at(-1);
   assert.equal(compute.title, 'Compute');
   assert.deepEqual(compute.rows, [
-    { id: 'neighbors', name: 'neighbors', title: 'Neighbors and embeddings', tip: 'analysis-quick', kind: 'family' },
-    { id: 'clustering', name: 'clustering', title: 'Clustering', tip: 'analysis-detailed', kind: 'family' },
-    { id: 'computed', name: 'computed', title: 'Computed', tip: 'analysis-composition', kind: 'computed' },
+    { id: 'neighbors', name: 'neighbors', title: 'Neighbors and embeddings', stepName: 'Embeddings', tip: 'analysis-quick', kind: 'family' },
+    { id: 'clustering', name: 'clustering', title: 'Clustering', stepName: 'Clustering', tip: 'analysis-detailed', kind: 'family' },
+    { id: 'computed', name: 'computed', title: 'Computed', stepName: 'Computed', tip: 'analysis-composition', kind: 'computed' },
   ]);
   // No family has a method yet: what was computed (a pushed array) is still listed.
   assert.deepEqual(analysisRows({ families: [], computedTip: 'analysis-composition' }).at(-1).rows.map(row => row.id), ['computed']);

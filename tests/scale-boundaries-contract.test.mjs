@@ -106,7 +106,7 @@ function exportState(identity, codes) {
   return {
     cellIdentity: identity,
     pointCount: identity.n,
-    getHighlightPages: () => [{ id: 'p', name: 'page', highlightedGroups: [{ id: 'g', enabled: true, cellIndices: highlighted }] }],
+    getHighlightPages: () => [{ id: 'p', name: 'page', highlightedGroups: [{ id: 'g', label: 'group', enabled: true, cellIndices: highlighted }] }],
     ensureFieldLoaded: async () => ({ key: 'kind', kind: 'category', codes, categories: ['a', 'b'] }),
   };
 }

@@ -27,15 +27,8 @@ function validResponse(count, overrides = {}) {
 }
 
 test('the worker covers every pattern the benchmark UI offers', async () => {
-  const indexHtml = await readFile(
-    new URL('../index.html', import.meta.url),
-    'utf8'
-  );
-  const select = indexHtml.slice(
-    indexHtml.indexOf('<select id="benchmark-pattern"'),
-    indexHtml.indexOf('</select>', indexHtml.indexOf('<select id="benchmark-pattern"'))
-  );
-  const offered = [...select.matchAll(/value="([^"]+)"/g)].map(match => match[1]);
+  const page = parsePage(await readFile(new URL('../index.html', import.meta.url), 'utf8'));
+  const offered = page.getElementById('benchmark-pattern').options.map(option => option.value);
   assert.ok(offered.length > 0, 'the benchmark pattern select must offer values');
   for (const pattern of offered) {
     assert.ok(
@@ -151,9 +144,7 @@ test('the point-count control and both validators enforce one rule', async () =>
   const defaultValue = Number(control.getAttribute('value'));
   assert.equal(assertSyntheticCount(defaultValue), defaultValue);
 
-  const presets = [
-    ...indexHtml.matchAll(/class="btn btn-compact benchmark-preset" data-count="(\d+)"/g)
-  ].map(match => Number(match[1]));
+  const presets = parsePage(indexHtml).querySelectorAll('.benchmark-preset').map(preset => Number(preset.dataset.count));
   assert.ok(presets.length > 0, 'the benchmark presets must publish counts');
   for (const preset of presets) {
     assert.equal(

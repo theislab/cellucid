@@ -9,7 +9,7 @@
 
 import { PLAIN_QUOTE } from '../../actions/targets/names.js';
 import { PLACES } from '../../../words/place-names.js';
-import { countNoun, formatCountOf } from '../../../utils/format-units.js';
+import { countNoun, formatCount, formatCountOf } from '../../../utils/format-units.js';
 import { NORMALIZE_TOTAL_KERNEL } from '../kernels/normalize-total.js';
 import { cellsWords, defineMethod, normalizedWords, pythonLiteral, targetSumArgument } from './define-method.js';
 import { matrixCode } from './lines.js';
@@ -67,7 +67,8 @@ export const NORMALIZE_TOTAL = defineMethod({
     summary.non_finite > 0 ? nonFiniteSentence(summary.non_finite) : null,
   ].filter(sentence => sentence !== null),
   diagnostics: [{ id: 'distributions', title: 'Size factor of each cell', plot: 'histogram', reads: { elements: ['size_factor'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: params => `Size factors: ${typeof params.target_sum === 'number' ? formatCount(params.target_sum) : 'median'}`,
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const without = params.exclude_highly_expressed === true
       ? ` without the highly expressed genes${typeof outcome?.excluded_genes === 'number' ? ` (${formatCountOf(outcome.excluded_genes, 'gene')})` : ''}`
       : '';

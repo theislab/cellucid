@@ -894,45 +894,109 @@ test('a latent space\'s columns of a subsample stored in one piece: two kept run
   assert.deepEqual(boxes, [[100, 220]]);
 });
 
-test('a computation\'s read of a share of the cells fetches only stretches that hold its rows: no chunk without one, a gap joined only when cheaper than a request', async () => {
-  const { readKeptRows } = await import('../assets/js/data/anndata/values.js');
-  const width = 30;
-  const values = Float32Array.from({ length: N * width }, (_, i) => i);
-  /** An array of `N` rows of `width` values, chunked by `chunkRows` rows (null: stored in one piece); its reads listed. */
-  const arrayOf = chunkRows => {
+test('a computation\'s read of a share of the cells fetches only the chunks of its rows, each once, and holds its own rows: by runs where the store reads them, else none between kept rows of adjacent chunks, the values as a whole read\'s', async () => {
+  const { keptRowSpan, keptRowsReadOf, readKeptRows } = await import('../assets/js/data/anndata/values.js');
+  const { ReadActivity } = await import('../assets/js/formats/io/activity.js');
+  // A latent space in compressed chunks, each decoded whole whatever part of it a read asks for.
+  const chunkRows = 512;
+  const width = 24;
+  const chunkCount = 40;
+  const n = chunkRows * chunkCount;
+  const values = Float32Array.from({ length: n * width }, (_, i) => Math.sin(i) * 1000);
+  const { store, fetched } = countingStore(group({ latent: array(values, { dtype: '<f4', shape: [n, width], chunks: [chunkRows, width], compressed: true }) }));
+  const latent = (await openZarr(store, { decodedChunkCacheBytes: 0 })).get('latent');
+  assert.equal(typeof latent.readRows, 'function', 'the store reads rows of its compressed chunks by runs');
+  const mergeGapBytes = () => 64 * 1024;
+  /**
+   * The kept `rows` read as a computation reads a share, of the store's array (`byRuns`) or of a view of it with no
+   * `readRows` (read in stretches): its reads, the rows they held, the chunks fetched, and the values as a whole
+   * read's.
+   */
+  const readShare = async (rows, { byRuns }) => {
     const reads = [];
-    return {
-      reads,
-      array: {
-        kind: 'array', path: '/obsm/X_pca', name: 'X_pca', attrs: {}, attributeType: () => null,
-        shape: [N, width], dtype: '<f4', chunks: chunkRows === null ? null : [chunkRows, width], fillValue: 0,
-        async read([[r0, r1], [c0, c1]]) {
-          reads.push([r0, r1]);
-          const out = new Float32Array((r1 - r0) * (c1 - c0));
-          for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) out[(r - r0) * (c1 - c0) + c - c0] = values[r * width + c];
-          return out;
-        },
-      },
-    };
-  };
-  /** The rows `kept` of columns [0, 2) read as a computation reads a share, each at its position; the reads made. */
-  const readShare = async (chunkRows, kept) => {
-    const { array, reads } = arrayOf(chunkRows);
-    const got = new Float32Array(kept.length * 2);
-    for await (const { values: slab, runs } of readKeptRows(array, kept, { columns: [0, 2], mergeGapBytes: () => 64 * 1024 })) {
-      got.set(slab, runs.starts[0] * 2);
+    const runReads = [];
+    const array = { path: latent.path, shape: latent.shape, dtype: latent.dtype, chunks: latent.chunks, partialChunks: latent.partialChunks,
+      storedBytes: (selection, options) => latent.storedBytes(selection, options),
+      read: (selection, options) => { reads.push(selection[0]); return latent.read(selection, options); } };
+    if (byRuns) {
+      array.readRows = async (runs, options) => {
+        const got = await latent.readRows(runs, options);
+        runReads.push(got.length / width);
+        return got;
+      };
     }
-    for (let i = 0; i < kept.length; i++) assert.equal(got[i * 2 + 1], values[kept[i] * width + 1], `kept row ${kept[i]}`);
-    return reads;
+    fetched.length = 0;
+    const activity = new ReadActivity({ label: 'share', kind: 'field' });
+    const got = new Float32Array(rows.length * width);
+    for await (const { values: slab, runs } of readKeptRows(array, rows, { mergeGapBytes, activity })) got.set(slab, runs.starts[0] * width);
+    const expected = new Float32Array(rows.length * width);
+    rows.forEach((row, i) => expected.set(values.subarray(row * width, (row + 1) * width), i * width));
+    assert.deepEqual(new Uint8Array(got.buffer), new Uint8Array(expected.buffer), 'the kept rows as a whole read holds them, byte for byte');
+    const chunks = new Set(Array.from(rows, row => `latent/${Math.floor(row / chunkRows)}.0`));
+    assert.deepEqual([...fetched].sort(), [...chunks].sort(), 'each chunk of a kept row fetched once, none other');
+    const storedOfChunks = [...chunks].reduce((sum, key) => sum + store.storedSize(key), 0);
+    assert.equal(activity.bytesExpected, storedOfChunks, 'what is left to fetch is said once a chunk');
+    const held = (byRuns ? runReads : reads.map(([start, end]) => end - start)).reduce((sum, rowsRead) => sum + rowsRead, 0);
+    assert.equal(held, keptRowsReadOf(array, rows, { mergeGapBytes }), 'the rows held are the rows counted');
+    if (byRuns) {
+      assert.deepEqual(reads, [], 'no stretch read');
+      assert.equal(held, rows.length, 'every read holds its kept rows alone');
+      assert.equal(keptRowSpan(array, mergeGapBytes), 1, 'a kept row brings in no other');
+    }
+    // The rows a read may hold beside its kept rows where they outnumber them.
+    const beside = keptRowSpan(array, mergeGapBytes) - 1;
+    for (const [start, end] of reads) {
+      const kept = rows.filter(row => row >= start && row < end).length;
+      assert.ok(end - start <= Math.max(2 * kept, kept + beside), `rows ${start} to ${end} hold ${kept} kept rows`);
+    }
+    return { reads, held };
   };
-  // Chunks of 100 rows: rows in chunks 1 and 2 are one stretch; chunk 5 is read alone, and 3 and 4, holding none, never.
-  const chunked = Uint32Array.from([150, 160, 250, 520, 530]);
-  assert.deepEqual(await readShare(100, chunked), [[150, 251], [520, 531]]);
+  // The first cells a priority-ordered file opens are spread through the file, as at Suo: a row or two in each chunk,
+  // far apart, so kept rows of adjacent chunks lie a chunk apart. Each is read and held alone.
+  const spread = [];
+  for (let chunk = 0; chunk < chunkCount; chunk++) {
+    spread.push(chunk * chunkRows + ((chunk * 211) % chunkRows));
+    if (chunk % 4 === 0) spread.push(chunk * chunkRows + ((chunk * 211 + chunkRows / 2) % chunkRows));
+  }
+  const suo = Uint32Array.from(spread.sort((x, y) => x - y));
+  // A uniform share of a few percent: kept rows a few rows apart in every chunk.
+  const uniform = Uint32Array.from({ length: n }, (_, i) => i).filter(row => (row * 2654435761) % 1000 < 50);
+  for (const rows of [suo, uniform]) await readShare(rows, { byRuns: true });
+  const { held } = await readShare(suo, { byRuns: false });
+  assert.equal(held, suo.length, `${suo.length} rows spread over every chunk hold those rows alone`);
+  // Read in stretches, kept rows close together are read together: a run, rows a row apart, and far apart rows each
+  // alone.
+  const besideStretch = keptRowSpan({ ...latent, readRows: undefined }, mergeGapBytes) - 1;
+  const mixed = Uint32Array.from([
+    ...Array.from({ length: 100 }, (_, i) => 5 * chunkRows + i),
+    ...Array.from({ length: 100 }, (_, i) => 6 * chunkRows + 2 * i),
+    ...Array.from({ length: 8 }, (_, i) => 7 * chunkRows + (besideStretch + 2) * i),
+  ]);
+  await readShare(mixed, { byRuns: true });
+  const { reads } = await readShare(mixed, { byRuns: false });
+  assert.deepEqual(reads.slice(0, 1), [[5 * chunkRows, 5 * chunkRows + 100]], 'a run of kept rows is one read');
+  assert.equal(reads.length, 1 + 1 + 8, 'rows a row apart are one read, rows further apart than a read holds beside them each its own');
   // In one piece: two blocks of 20 rows 1,000 apart (120 KB of stored rows between them) are two reads; 100 apart, one.
+  const inOnePiece = Float32Array.from({ length: N * 30 }, (_, i) => i);
+  const piece = { kind: 'array', path: '/obsm/X_pca', name: 'X_pca', attrs: {}, attributeType: () => null, shape: [N, 30], dtype: '<f4', chunks: null, fillValue: 0,
+    reads: [],
+    async read([[r0, r1], [c0, c1]]) {
+      this.reads.push([r0, r1]);
+      const out = new Float32Array((r1 - r0) * (c1 - c0));
+      for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) out[(r - r0) * (c1 - c0) + c - c0] = inOnePiece[r * 30 + c];
+      return out;
+    } };
+  const readPiece = async rows => {
+    piece.reads = [];
+    const got = new Float32Array(rows.length * 2);
+    for await (const { values: slab, runs } of readKeptRows(piece, rows, { columns: [0, 2], mergeGapBytes })) got.set(slab, runs.starts[0] * 2);
+    for (let i = 0; i < rows.length; i++) assert.equal(got[i * 2 + 1], inOnePiece[rows[i] * 30 + 1], `kept row ${rows[i]}`);
+    return piece.reads;
+  };
   const apart = Uint32Array.from([...Array.from({ length: 20 }, (_, i) => 100 + i), ...Array.from({ length: 20 }, (_, i) => 1120 + i)]);
-  assert.deepEqual(await readShare(null, apart), [[100, 120], [1120, 1140]]);
+  assert.deepEqual(await readPiece(apart), [[100, 120], [1120, 1140]]);
   const near = Uint32Array.from([...Array.from({ length: 20 }, (_, i) => 100 + i), ...Array.from({ length: 20 }, (_, i) => 200 + i)]);
-  assert.deepEqual(await readShare(null, near), [[100, 220]]);
+  assert.deepEqual(await readPiece(near), [[100, 220]]);
 });
 
 test('a later visit of a remote file kept in this browser: nothing it read before is fetched; a new gene fetches only its floor', async t => {

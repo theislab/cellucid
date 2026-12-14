@@ -83,7 +83,8 @@ export const LABEL_AGREEMENT_METHOD = defineMethod({
   },
   // The record holds the matching as a table (each category, its match, the contingency), which `compute.result` answers.
   diagnostics: [],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Compared labelings',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const which = typeof params.labels === 'string' && typeof params.reference === 'string' ? ` of ${quote.bare(params.labels)} with ${quote.bare(params.reference)}` : '';
     const made = typeof outcome?.ari === 'number' ? `: ARI ${formatSignificant(outcome.ari)}, NMI ${formatSignificant(outcome.nmi)}` : '';
     return `Compared the labelings${which}${cellsWords(params.cells, quote)}${made}`;

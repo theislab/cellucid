@@ -477,48 +477,86 @@
   padding: 0;
 }
 
+/* A row's marks are shapes (`shared.js` ROW_MARKS, `_shapes.css`), never
+   characters. */
+.hg-node > .shape {
+  display: block;
+}
+
+/* The toggle and the flags sit on the label's first line. */
 .hg-toggle {
   flex: none;
+  display: flex;
+  align-items: center;
   width: var(--space-2-5);
+  height: 1lh;
   color: var(--color-text-tertiary);
   cursor: pointer;
+}
+
+.hg-toggle > .shape {
+  width: var(--space-2-5);
+  height: var(--space-2-5);
 }
 
 .hg-toggle:not([data-toggle="true"]) {
   cursor: default;
 }
 
+.hg-toggle:not([data-toggle="true"]) > .shape {
+  visibility: hidden;
+}
+
+.hg-toggle[data-expanded="true"] > .shape {
+  transform: rotate(90deg);
+}
+
 .hg-flags {
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  height: 1lh;
   color: var(--color-warning-text);
 }
 
+
 .hg-flags[hidden],
 .hg-meta[hidden],
-.hg-time[hidden],
 .hg-words > .history-badge[hidden] {
   display: none;
 }
 
+/* The label's line: the toggle, the flags and the label, as wide as the label
+   needs, up to the whole row. When the step was is in the row's hover hint
+   and its details, not beside the label. */
+.hg-lead {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* A label longer than the row (a name a person typed) wraps rather than
+   being cut. */
 .hg-label {
-  flex: 1 1 0;
-  min-width: min(100%, var(--space-24));
+  flex: 0 1 auto;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-/* Counts, badges and times are short: they keep their words whole. The label
-   keeps a readable width; when the row is too narrow for both, what follows
-   it (count, badge, time) moves to a line of its own under it — the tools
-   stay on the first line. */
+/* Counts and badges are short and keep their words whole: after the label
+   when the row holds both, else on a line of their own under it, never
+   taking the label's width (the tools stay on the first line). */
 .hg-meta,
-.hg-time,
 .hg-words > .history-badge {
   flex: none;
   white-space: nowrap;
 }
 
-.hg-meta,
-.hg-time {
+.hg-meta {
   font-size: var(--type-hint);
   color: var(--color-text-tertiary);
   font-weight: var(--font-weight-regular);
@@ -579,7 +617,8 @@
   cursor: default;
 }
 
-.hg-tool svg {
+.hg-tool svg,
+.hg-tool .shape {
   width: var(--space-3-5);
   height: var(--space-3-5);
 }

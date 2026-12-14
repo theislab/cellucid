@@ -59,7 +59,7 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
   // The fixture opens colored by cell_type (its first coloring, part of "Opened"): color by score is a step.
   await expect(page.locator('#categorical-field option:checked')).toHaveText('cell_type');
   await takeSteps(page, [['color.by', { field: SCORE }], hide(['alpha']), hide(['beta']), hide(['gamma'])]);
-  await expect.poll(() => labels(page)).toEqual(['Opened', 'Colored by score', 'Hid alpha of cell_type', 'Hid beta of cell_type', 'Hid gamma of cell_type']);
+  await expect.poll(() => labels(page)).toEqual(['Opened', 'Color: score', 'Hid alpha', 'Hid beta', 'Hid gamma']);
   await expect(page.locator('#history-status')).toHaveText('4 steps');
 
   await page.locator('#history-undo-btn').click();
@@ -69,9 +69,9 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
   await expect.poll(async () => (await facts(page)).head).toBe('s4');
 
   // A click selects; a double-click shows; acting there starts a branch, and Main stays as a stub.
-  await row(page, 'Hid alpha of cell_type').click();
+  await row(page, 'Hid alpha').click();
   expect((await facts(page)).head).toBe('s4');
-  await row(page, 'Hid alpha of cell_type').locator('.hg-line').dblclick();
+  await row(page, 'Hid alpha').locator('.hg-line').dblclick();
   await expect.poll(async () => (await facts(page)).head).toBe('s2');
   await takeSteps(page, [hide(['gamma'])]);
   await expect.poll(async () => (await facts(page)).branches).toBe(2);
@@ -80,8 +80,8 @@ test('steps, undo and redo, a branch made by acting after going back, a group, t
   await expect(page.locator('#history-branch-btn')).toContainText('Branch 1');
 
   // Group the first two steps: Shift+click, then Ctrl/⌘+G.
-  await row(page, 'Colored by score').click();
-  await row(page, 'Hid alpha of cell_type').click({ modifiers: ['Shift'] });
+  await row(page, 'Color: score').click();
+  await row(page, 'Hid alpha').click({ modifiers: ['Shift'] });
   await page.keyboard.press('ControlOrMeta+g');
   await page.locator('dialog.confirm-dialog .confirm-dialog-textarea').fill('QC');
   await page.locator('dialog.confirm-dialog').getByRole('button', { name: 'Group', exact: true }).click();
@@ -359,17 +359,17 @@ test('a stale step: Run again brings a highlight up to date; a keyframe holds th
   const [all] = await cellsOfGroup();
   await takeSteps(page, [hide(['alpha']), ['camera.set', await turnedCamera(page, 30)]]);
 
-  const keyframe = page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: /^Saved camera path keyframe/ }) });
+  const keyframe = page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: /^Saved keyframe/ }) });
   await keyframe.locator('.hg-details-btn').click();
   // A keyframe holds the camera it captured (`captures: ['camera']`): the
   // camera moving on after it makes it no older.
   await expect(keyframe.locator('.hg-details')).toBeVisible();
   await expect(keyframe.locator('.history-detail-warning')).toHaveCount(0);
   await expect(keyframe.getByRole('button', { name: 'Run again' })).toHaveCount(0);
-  const highlight = page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: /^Highlighted score from/ }) });
+  const highlight = page.locator('#history-graph .hg-row', { has: page.locator('.hg-label', { hasText: /^Highlight: / }) });
   await highlight.locator('.hg-details-btn').click();
   // Each reason names its own input and the step that changed it.
-  await expect(highlight.locator('.history-detail-warning')).toContainText(/Stale: Filters changed at step \d+ \(“Hid alpha of cell_type”\)\./);
+  await expect(highlight.locator('.history-detail-warning')).toContainText(/Stale: Filters changed at step \d+ \(“Hid alpha”\)\./);
   // The details sit inside the list: every action is quiet (no pill, no
   // filled button), one line each, at the details' own text size.
   const detailButtons = await highlight.locator('.hg-details button').evaluateAll(buttons => buttons.map(button => {
@@ -393,7 +393,7 @@ test('a stale step: Run again brings a highlight up to date; a keyframe holds th
   const [now] = await cellsOfGroup();
   expect(now, 'the group holds the cells the view shows now').toBeLessThan(all);
   expect(await cellsOfGroup(), 'one group, brought up to date in its place').toHaveLength(1);
-  await expect(page.locator('#history-graph .hg-label', { hasText: /^Updated the cells of score from/ })).toHaveCount(1);
+  await expect(page.locator('#history-graph .hg-label', { hasText: /^Updated / })).toHaveCount(1);
   const stale = await page.evaluate(() => window._cellucidHistories.current().stale().map(entry => entry.step.label));
   expect(stale, 'nothing is stale: the highlight is brought up to date, the keyframe never was').toEqual([]);
   expect(errors).toEqual([]);
@@ -405,8 +405,8 @@ test('a group says where the step shown is inside it; search by the part changed
   // The fixture opens colored by cell_type: score first, then back to cell_type, are both steps.
   await takeSteps(page, [['color.by', { field: SCORE }], hide(['alpha']), hide(['beta']), ['color.by', { field: CELL_TYPE }]]);
   // Group the three first steps, then show the second of them: the collapsed group says "at 2 of 3".
-  await row(page, 'Colored by score').click();
-  await row(page, 'Hid beta of cell_type').click({ modifiers: ['Shift'] });
+  await row(page, 'Color: score').click();
+  await row(page, 'Hid beta').click({ modifiers: ['Shift'] });
   await page.keyboard.press('ControlOrMeta+g');
   await page.locator('dialog.confirm-dialog .confirm-dialog-textarea').fill('QC');
   await page.locator('dialog.confirm-dialog').getByRole('button', { name: 'Group', exact: true }).click();
@@ -456,7 +456,7 @@ test('Show this step’s view puts the camera back where the step kept it, even 
   await takeSteps(page, [['camera.set', await turnedCamera(page, 40)]]);
   await takeSteps(page, [hide(['alpha'])]);
   const steps = (await facts(page)).steps;
-  const first = row(page, 'Colored by score');
+  const first = row(page, 'Color: score');
   await first.locator('.hg-details-btn').click();
   await first.getByRole('button', { name: 'Show this step’s view' }).click();
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getViewCameraState('live').orbit.theta)).toBeCloseTo(kept.orbit.theta, 6);
@@ -477,7 +477,9 @@ test('memory: once the history passes what the device has room for, the status l
     setWorkingSet('spec', memoryAllowanceBytes());
   });
   await expect(chip).toBeVisible();
-  await expect(chip).toHaveText(/^⚠ \d/);
+  // Its bytes after a warning mark, drawn as a shape: no character the page's font lacks.
+  await expect(chip).toHaveText(/^\s*\d/);
+  await expect(chip.locator('.shape[data-shape="warning"]')).toHaveCount(1);
   await expect(page.locator('.notification', { hasText: 'The history keeps' })).toContainText('Largest: Highlights at step 1');
   await chip.click();
   const dialog = page.locator('#history-memory-dialog');

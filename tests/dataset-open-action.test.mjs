@@ -347,7 +347,7 @@ test('a count or fraction opens that subsample at once, read once, as cells.open
   assert.deepEqual(taken.at(-1), { mode: 'auto' });
   // The words of the turn and its pseudocode name the share.
   const definition = getActionCatalog().get('dataset.open');
-  assert.equal(definition.describe({ name: 'suo', kind: 'any', fraction: 0.1, method: null, seed: null }), 'Opened suo with 10% of the cells');
+  assert.equal(definition.describe({ name: 'suo', kind: 'any', fraction: 0.1, method: null, seed: null }), 'Opened suo with 10% of cells');
   assert.equal(definition.code({ name: 'suo', kind: 'any', count: 5000, method: 'blocks', seed: null }), 'open_dataset("suo", count=5000, method="blocks")');
 });
 

@@ -79,8 +79,13 @@
  * else it goes on. A save that fails or is cancelled finishes itself the
  * same way at once, where it can. A cancel is taken until the journal
  * records the commit's stage (`show`): from there every way on finishes the
- * save, so a cancel after it is not taken, and the save resolves whole. An
- * empty journal (made, never written) records nothing done.
+ * save, so a cancel after it is not taken, and the save resolves whole; a
+ * failure there, once the recovery finished the save, resolves it whole
+ * too. A save undone fails, and what its undoing changed of the folder
+ * (the documents rewritten, what it hid and removed) is handed over first
+ * (`onRecovered`), so whoever reads the folder takes it as after a save and
+ * the next save finds the folder as read. An empty journal (made, never
+ * written) records nothing done.
  *
  * Every path a save makes is absent from the disk when it is planned: a
  * group the folder holds without listing it (written after its metadata was
@@ -123,6 +128,8 @@ const JOURNAL_FORMAT = 'cellucid-in-place';
 const JOURNAL_VERSION = 1;
 /** The stages of a save, in order: one stopped in the first two is undone, one in the last two finished. */
 const STAGES = Object.freeze(['hide', 'write', 'show', 'records']);
+/** Whether the journal records the save's commit (`show`) or a stage after it: from there it is finished, never undone. */
+const pastCommit = journal => STAGES.indexOf(journal.stage) > STAGES.indexOf('write');
 /** Why a folder that changed since it was read is not written into. */
 const CHANGED = 'The folder changed since it was opened; open it again to save into it.';
 /** Why a save that finished an interrupted one stops there. */
@@ -402,6 +409,18 @@ async function recordFiles(path, value, version, indent) {
  */
 
 /**
+ * @typedef {Object} InPlaceChanges - What a save undone changed of the folder (`writeInPlace`'s `onRecovered`), in
+ *   the shape a save's result says it (`InPlaceResult`), so a reader takes either alike
+ * @property {Array<{slot: string, key: string, modality: string|null}>} written - None: an undone save wrote nothing
+ * @property {Array<{slot: string, key: string, modality: string|null}>} replaced - None
+ * @property {Array<{slot: string, key: string, modality: string|null}>} removed - The elements it hid that are gone
+ *   (one whose removal began cannot be shown again)
+ * @property {Map<string, File>} files - Every file the save or its undoing rewrote that is there, by key below the
+ *   store root, as it is now
+ * @property {string[]} gone - Every path removed, below the store root
+ */
+
+/**
  * Write a save into the Zarr folder at `folder`.
  *
  * @param {Object} source - The store root as the reader presents it (`AnnDataReader.storedRoot`): the folder's
@@ -410,10 +429,13 @@ async function recordFiles(path, value, version, indent) {
  * @param {InPlaceSave} save
  * @param {{read: Map<string, {size: number, lastModified: number}>, zarrFormat: 2|3,
  *   locks?: {request: Function}|null, encode?: Function, inFlight?: number, readOptions?: Object,
- *   budgetBytes?: number, slabBytes?: number, onProgress?: Function|null}} options
+ *   budgetBytes?: number, slabBytes?: number, onProgress?: Function|null,
+ *   onRecovered?: ((changes: InPlaceChanges) => Promise<void>|void)|null}} options
  *   `read`: every file of the folder as the reader read it (its `File`, or its size and time), by key below the
  *   store root; `zarrFormat`: the folder's; `locks`: a lock manager (`navigator.locks`); `encode`, `inFlight`,
- *   `budgetBytes`, `slabBytes`, `readOptions`, `onProgress`: as a copy's (`copy.js`)
+ *   `budgetBytes`, `slabBytes`, `readOptions`, `onProgress`: as a copy's (`copy.js`); `onRecovered`: told, before
+ *   the save fails, what undoing it changed of the folder, where that changed anything (awaited, under the folder's
+ *   lock; what it throws is passed over: the save's failure is what is thrown)
  * @returns {Promise<InPlaceResult>}
  */
 export async function writeInPlace(source, folder, save, {
@@ -426,6 +448,7 @@ export async function writeInPlace(source, folder, save, {
   budgetBytes = undefined,
   slabBytes = undefined,
   onProgress = null,
+  onRecovered = null,
 }) {
   if (!isGroup(source)) throw new TypeError('A save into a folder writes from a store root group.');
   if (!(read instanceof Map)) throw new TypeError('A save into a folder is checked against the files the reader read.');
@@ -461,21 +484,44 @@ export async function writeInPlace(source, folder, save, {
       documents: null,
       records: null,
     };
-    let result;
+    /** What the save says it did, once it knows (`runSave`): before its commit. */
+    const outcome = { result: null };
     try {
-      result = await runSave(context, request, planned, journal, { written, gone, encode, inFlight, budgetBytes, slabBytes, onProgress });
+      await runSave(context, request, planned, journal, { written, gone, outcome, encode, inFlight, budgetBytes, slabBytes, onProgress });
     } catch (error) {
       // Finished at once where it can be: stopped before its commit, undone; after it, its records written.
-      if (journal.stage !== null) await recover(context, journal).catch(() => {});
+      const recovered = journal.stage === null ? null : await recover(context, journal).catch(() => null);
+      // Past its commit, recovered, the folder holds the save whole: it resolves, as a cancel there does.
+      if (recovered !== null && pastCommit(journal)) {
+        return { ...outcome.result, files: await filesNow(store, [...written.keys(), ...recovered.rewritten]), gone: [...finished.gone, ...gone], finishedEarlier: finished.earlier };
+      }
+      // Undone: what the save and its undoing changed, for whoever reads the folder (a recovery refused leaves the
+      // journal and the folder as the save left it, for the next save to finish).
+      if (recovered !== null && onRecovered !== null) {
+        const changes = {
+          written: [],
+          replaced: [],
+          removed: planned.hide.filter(entry => recovered.hidden.includes(entry.path)).map(({ element }) => ({ slot: element.slot, key: element.key, modality: element.modality ?? null })),
+          // What the save rewrote before it failed (the lists it hid elements from) and what undoing it rewrote.
+          files: await filesNow(store, [...written.keys(), ...recovered.rewritten]),
+          gone: [...finished.gone, ...gone, ...recovered.undone],
+        };
+        if (changes.files.size > 0 || changes.gone.length > 0) await Promise.resolve().then(() => onRecovered(changes)).catch(() => {});
+      }
       throw error;
     }
-    const files = new Map();
-    await Promise.all([...written.keys()].map(async key => {
-      const file = await store.file(key);
-      if (file !== null) files.set(key, file);
-    }));
-    return { ...result, files, gone: [...finished.gone, ...gone], finishedEarlier: finished.earlier };
+    return { ...outcome.result, files: await filesNow(store, written.keys()), gone: [...finished.gone, ...gone], finishedEarlier: finished.earlier };
   });
+}
+
+/** The files at `keys` as the folder holds them now, by key; a key no file is at any more is left out. */
+async function filesNow(store, keys) {
+  const files = new Map();
+  await Promise.all([...new Set(keys)].map(async key => {
+    const file = await store.file(key);
+    if (file !== null) files.set(key, file);
+  }));
+  return files;
 }
 
 /**
@@ -740,11 +786,12 @@ async function checkedFile(store, read, key, changed) {
 
 /**
  * The save's stages, in order (the module's header): each recorded in the
- * journal before it starts.
+ * journal before it starts. What the save did is said in `options.outcome`
+ * before its commit.
  */
 async function runSave(context, request, planned, journal, options) {
   const { store, format, signal } = context;
-  const { written, gone, encode, inFlight, budgetBytes, slabBytes, onProgress } = options;
+  const { written, gone, outcome, encode, inFlight, budgetBytes, slabBytes, onProgress } = options;
   // A cancel stops the save until the journal records its commit (`show`); from then on any recovery finishes it
   // forward, so the save finishes now and resolves: the folder holds it whole, and the caller takes it in.
   let committing = false;
@@ -813,6 +860,16 @@ async function runSave(context, request, planned, journal, options) {
     written.set(key, true);
   }
 
+  // What the save did, said before its commit: from there a failure finishes it, and it resolves with this.
+  const replacedKeys = new Set(request.replace.map(inPlaceKey));
+  outcome.result = {
+    written: elements.written,
+    replaced: elements.written.filter(element => replacedKeys.has(inPlaceKey(element))),
+    removed: request.remove.map(({ slot, key, modality }) => ({ slot, key, modality })),
+    inPlace,
+    notes: elements.notes,
+  };
+
   // 3. Show: each frame's column order, then the consolidated metadata (the commit).
   journal.records = [];
   for (const record of planned.recordPlan) {
@@ -837,14 +894,6 @@ async function runSave(context, request, planned, journal, options) {
   // 5. Done.
   await store.remove(IN_PLACE_JOURNAL);
   written.delete(IN_PLACE_JOURNAL);
-  const replacedKeys = new Set(request.replace.map(inPlaceKey));
-  return {
-    written: elements.written,
-    replaced: elements.written.filter(element => replacedKeys.has(inPlaceKey(element))),
-    removed: request.remove.map(({ slot, key, modality }) => ({ slot, key, modality })),
-    inPlace,
-    notes: elements.notes,
-  };
 }
 
 /** Whether a key names a node's document (any other file of a store is a chunk). */
@@ -1110,12 +1159,13 @@ async function finishInterrupted(context) {
  * already. Nothing is written unless the folder is as the save, or a
  * recovery of it, could have left it (`requireAsLeft`): another program
  * may have written into it since. Returns the paths it removed while
- * undoing (`undone`: what the save added, what it hid) and the files it
- * wrote (`rewritten`).
+ * undoing (`undone`: what the save added, what it hid), the files it
+ * wrote (`rewritten`), and the paths the save hid that are gone, removed
+ * by the save or by it (`hidden`: none once the save is past its commit).
  */
 async function recover(context, journal) {
   const { store, format } = context;
-  const committed = STAGES.indexOf(journal.stage) > STAGES.indexOf('write');
+  const committed = pastCommit(journal);
   // Stopped while hiding: an element whose own documents are still there lost nothing, and is shown again as it
   // was; one whose removal began is removed. Once writing began, what is at a hidden path is the save's own.
   const kept = [];
@@ -1159,7 +1209,7 @@ async function recover(context, journal) {
     await writeRecords(context, journal, written, []);
   }
   await store.remove(IN_PLACE_JOURNAL);
-  return { undone, rewritten: [...written.keys()] };
+  return { undone, rewritten: [...written.keys()], hidden: gone };
 }
 
 /** The paths a save that passed its commit removed: those it hid and wrote no element at again. */

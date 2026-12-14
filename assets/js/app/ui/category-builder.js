@@ -45,6 +45,7 @@ import { requireNewCategoryLabel, requireNewName } from '../actions/targets/fiel
 import { failureDetails, sayFailure } from '../../utils/errors.js';
 import { isHexColor } from '../../utils/hex-color.js';
 import { openADatasetTo } from '../../words/no-dataset.js';
+import { createShape } from './components/shape.js';
 
 const DROP_MIME = 'application/x-highlight-page';
 
@@ -768,7 +769,7 @@ export class CategoryBuilder {
       const handle = this._document.createElement('span');
       handle.className = 'dropzone-item-handle';
       handle.title = 'Drag to reorder';
-      handle.textContent = '⋮⋮';
+      handle.append(createShape('grip', this._document));
       handle.setAttribute('role', 'button');
       handle.setAttribute('tabindex', '0');
       handle.setAttribute('aria-roledescription', 'movable category label');

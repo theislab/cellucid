@@ -11,6 +11,27 @@
  */
 
 import { downloadBlob } from '../../../utils/download.js';
+import { createShape } from '../../components/shape.js';
+import { formatCountOf } from '../../../../utils/format-units.js';
+
+/**
+ * A count of votes up and down, each after its mark (`shape.js`): shown as
+ * the marks and numbers, heard as words ("3 upvotes, 1 downvote").
+ *
+ * @param {number} up
+ * @param {number} down
+ * @param {Document} [doc]
+ * @returns {Array<HTMLElement>}
+ */
+export function voteCountNodes(up, down, doc = document) {
+  const heard = doc.createElement('span');
+  heard.className = 'sr-only';
+  heard.textContent = `${formatCountOf(up, 'upvote')}, ${formatCountOf(down, 'downvote')}`;
+  const shown = doc.createElement('span');
+  shown.setAttribute('aria-hidden', 'true');
+  shown.append(createShape('up', doc), String(up), ' ', createShape('down', doc), String(down));
+  return [heard, shown];
+}
 
 export function el(tag, props = {}, children = []) {
   const node = document.createElement(tag);

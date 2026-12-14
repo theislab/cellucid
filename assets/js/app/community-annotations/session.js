@@ -3844,17 +3844,18 @@ export class CommunityAnnotationSession extends EventEmitter {
         );
         next.suggestions = {};
         for (const [bucket, list] of Object.entries(parsed.suggestions)) {
-          next.suggestions[bucket] = list.map((suggestion) => ({
-            ...suggestion,
-            markers: Array.isArray(suggestion.markers)
-              ? suggestion.markers.map((marker) =>
+          next.suggestions[bucket] = list.map((suggestion) => {
+            // A suggestion kept without markers (one taken in from the
+            // person's own file, where they are optional) stays without:
+            // a key holding undefined is no marker list and fails the state.
+            const restored = { ...suggestion, upvotes: [], downvotes: [], comments: [] };
+            if (Array.isArray(suggestion.markers)) {
+              restored.markers = suggestion.markers.map((marker) =>
                 typeof marker === 'string' ? marker : { ...marker }
-              )
-              : suggestion.markers,
-            upvotes: [],
-            downvotes: [],
-            comments: [],
-          }));
+              );
+            }
+            return restored;
+          });
         }
 
         const localUser = parsed.profile.username;

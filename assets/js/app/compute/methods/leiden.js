@@ -10,7 +10,7 @@
  * @module app/compute/methods/leiden
  */
 
-import { categoriesWords } from '../../actions/definitions/params.js';
+import { categoriesInSentence, categoriesWords } from '../../actions/definitions/params.js';
 import { PLAIN_QUOTE, quoteName } from '../../actions/targets/names.js';
 import { formatCountOf, formatSignificant } from '../../../utils/format-units.js';
 import { LEIDEN_KERNEL, isRestricted } from '../kernels/leiden.js';
@@ -104,10 +104,6 @@ export const LEIDEN = defineMethod({
     base: nameOf,
     keys: base => ({ labels: base, leiden: base }),
   },
-  version: 2,
-  upgrade: {
-    1: params => ({ ...params, restrict_to: null, resolutions: null }),
-  },
   sweep: { list: 'resolutions', each: 'resolution' },
   // Each fills in a run of this method: a cut its restriction and resolution, a separation its resolution, a scrub
   // the ladder's rung colored by; a join merges two categories of the labeling shown.
@@ -141,6 +137,13 @@ export const LEIDEN = defineMethod({
     { id: 'ladder', title: 'Clusters by resolution', plot: 'barplot', reads: { summary: ['clusters', 'modularity', 'largest', 'smallest'], siblings: 'resolution' } },
   ],
   describe: (params, outcome, quote = PLAIN_QUOTE) => {
+    // A ladder by its count of resolutions; a sub-clustering by what it splits; else the resolution.
+    const ladder = sweepValues(LEIDEN, params);
+    if (ladder !== null) return `Leiden: ${formatCountOf(ladder.length, 'resolution')}`;
+    if (isRestricted(params)) return `Split ${categoriesWords(params.restrict_to.categories, quote)}`;
+    return `Leiden at ${formatSignificant(params.resolution ?? USUAL_RESOLUTION, 6)}`;
+  },
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const ladder = sweepValues(LEIDEN, params);
     if (ladder !== null) {
       // A ladder: its resolutions, and once it ran the names of its first and last rungs.
@@ -153,7 +156,7 @@ export const LEIDEN = defineMethod({
     const name = typeof outcome?.name === 'string' ? `: ${quote.bare(outcome.name)}` : '';
     const made = typeof outcome?.clusters === 'number' ? `, ${formatCountOf(outcome.clusters, 'cluster')} of ${formatCountOf(outcome.cells, 'cell')}` : '';
     const what = isRestricted(params)
-      ? `Sub-clustered ${categoriesWords(params.restrict_to.categories, quote)} of ${quote.bare(params.restrict_to.field)}`
+      ? `Sub-clustered ${categoriesInSentence(params.restrict_to.categories, quote)} of ${quote.bare(params.restrict_to.field)}`
       : 'Computed Leiden clusters';
     return `${what}${at}${cellsWords(params.cells, quote)}${name}${made}`;
   },

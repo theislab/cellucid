@@ -2,8 +2,9 @@
 
 **Owns:** the action catalog (`catalog.js`: every change and read a person, an agent, a Python
 or R host, a session and a replay can make, each defined once with a parameter schema, the state
-domains it touches, a timeline label and a pseudocode line), the parameter schema subset
-(`schema.js`), the state domain list and registry (`domains.js`), and the dispatcher
+domains it touches, a timeline label, a sentence the methods text says of its step and a
+pseudocode line), the parameter schema subset (`schema.js`), the state domain list and
+registry (`domains.js`, with the domains the methods text reports), and the dispatcher
 (`dispatcher.js`: checks, orders, passes every change of an agent to the person's permissions
 (the confirmer, with the estimate its implementation provides of its work), records through the history, rolls a
 failed action back), an outcome as the JSON an agent's tool result

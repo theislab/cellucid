@@ -4,7 +4,8 @@
  * be a multisample coverage mask with depth on, and a selection that holds
  * still.
  *
- * The pixels are checked in the browser suite; this file pins the contracts
+ * The pixels are checked in the browser suite (`point-sprite-pixels.spec`:
+ * the center's color, the rim through coverage); this file pins the contracts
  * around them that a refactor could break without changing a pixel on the
  * machine it was run on.
  */
@@ -64,25 +65,19 @@ test('a sculpted sphere centre shows exactly the legend color', () => {
   const lightDir = [0.5 / length, 0.7 / length, 0.5 / length];
   writePointShaderFrame(frame, identity, identity, lightDir, 800, 1);
   assert.equal(frame.invCenterShade, 1 / sculptedCenterShade(lightDir));
-
-  // Linear light is the square of the display value and is encoded back with
-  // a square root, so the round trip of a lit-by-one color is exact.
-  for (const source of [HP_FS_SCULPTED, HP_FS_SCULPTED_NO_DEPTH]) {
-    assert.match(source, /vec3 albedo = v_color \* v_color;/);
-    assert.match(source, /vec3 shaded = sqrt\(lit\);/);
-    assert.match(source, /sculptedShade\(normal, sky\) \* u_invCenterShade/);
-    // The gloss fades in from the vertex shader's sprite radius, never from
-    // screen-space derivatives, which are undefined along a sprite's edge.
-    assert.doesNotMatch(source, /\bfwidth\(|\bdFd[xy]\(/);
-  }
+  // That the shader then draws the legend color at the center, and its rim
+  // through coverage, is read back from the GPU (`point-sprite-pixels.spec`).
 });
 
-test('the sculpted depth pass antialiases through a coverage mask, never a blended rim', () => {
-  assert.match(HP_FS_SCULPTED, /if \(v_alpha < 0\.01 \|\| coverage <= u_coverageFloor\) discard;/);
-  // Single-sampled it writes full alpha; multisampled the coverage feeds
-  // SAMPLE_ALPHA_TO_COVERAGE.
-  assert.match(HP_FS_SCULPTED, /u_coverageFloor > 0\.0 \? 1\.0 : coverage/);
-  assert.doesNotMatch(HP_FS_SCULPTED_NO_DEPTH, /\bdiscard\b/);
+test('the sculpted gloss fades in from the sprite radius, never from screen-space derivatives', () => {
+  // A derivative (fwidth, dFdx, dFdy) is computed from the neighbours of a
+  // 2 x 2 block of fragments, and along a sprite's edge those neighbours lie
+  // outside the sprite: GLSL ES 3.00 leaves the value undefined there. A
+  // driver may draw it right on one GPU and wrong on another, so no picture
+  // can show it, and this is checked in the shaders' text.
+  for (const source of [HP_FS_SCULPTED, HP_FS_SCULPTED_NO_DEPTH]) {
+    assert.doesNotMatch(source, /\bfwidth\(|\bdFd[xy]\(/);
+  }
 });
 
 function recordingGl() {

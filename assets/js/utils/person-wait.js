@@ -18,12 +18,17 @@
  * claims is the page's alone.
  *
  * A claim is of the page (`claimWaitsOnPerson`: an opening, whose every
- * question is its own) or of one reader (`createPersonWaitClaims`, held by a
- * reader client: a computation or an analysis reading through it). A sign-in
- * a reader's read meets is asked with that reader's claims
- * (`sources/access.js` `resolveSourceAccess`), which answer before the
- * page's: the wait is the action's whose read it is, not that of another
- * action claiming the page meanwhile.
+ * question is its own), of one reader (`createPersonWaitClaims`, held by a
+ * reader client: a computation's long work reading through it from its
+ * turn), or of the reads of the page's open dataset (`claimDatasetReads`:
+ * every dispatch while its own code runs, `app/actions/dispatcher.js`). A
+ * sign-in a reader's read meets is asked with that reader's claims, then,
+ * for the page's dataset once it is open, the dispatches' (the reader
+ * client composes them; `sources/access.js` `resolveSourceAccess`), which
+ * answer before the page's: the wait is the action's whose read it is, not
+ * that of another action claiming the page meanwhile. Only an opening's
+ * reads, through a reader no action reads through yet, go to the page's
+ * claims.
  *
  * @module utils/person-wait
  */
@@ -111,6 +116,37 @@ const pageClaims = createPersonWaitClaims();
  */
 export function claimWaitsOnPerson(claim) {
   return pageClaims.claim(claim);
+}
+
+/**
+ * Each dispatch whose own code runs now (its handler, its plan, what it
+ * requires; never its long work, which claims the reads it makes from its
+ * turn itself), the newest first: what reads the page's open dataset meanwhile
+ * reads for it.
+ */
+const datasetReads = createPersonWaitClaims();
+
+/**
+ * Claim the waits on the person the reads of the page's open dataset meet
+ * while `claim` answers its wait for one: what the dispatcher does around a
+ * dispatch's own code. Returns the remover.
+ *
+ * @param {() => (<T>(answer: Promise<T>) => Promise<T>)|null} claim
+ * @returns {() => void}
+ */
+export function claimDatasetReads(claim) {
+  return datasetReads.claim(claim);
+}
+
+/**
+ * The claims of the reads of the page's open dataset now, the newest first
+ * (`claimDatasetReads`): what the page's reader asks after its own once its
+ * dataset is open.
+ *
+ * @returns {Array<() => (<T>(answer: Promise<T>) => Promise<T>)|null>}
+ */
+export function datasetReadClaims() {
+  return datasetReads.list();
 }
 
 /**

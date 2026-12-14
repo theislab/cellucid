@@ -95,7 +95,8 @@ export const SCORE_GENES_CELL_CYCLE = defineMethod({
   ].filter(sentence => sentence !== null),
   // The cells of each phase are its summary's.
   diagnostics: [{ id: 'distributions', title: 'S and G2/M scores of each cell', plot: 'histogram', reads: { elements: ['s_score', 'g2m_score'] } }],
-  describe: (params, outcome, quote = PLAIN_QUOTE) => {
+  describe: () => 'Scored the cell cycle',
+  sentence: (params, outcome, quote = PLAIN_QUOTE) => {
     const made = typeof outcome?.cells === 'number' && typeof outcome?.s === 'number'
       ? `: ${formatCountOf(outcome.g1, 'cell')} in G1, ${outcome.s} in S, ${outcome.g2m} in G2M` : '';
     return `Scored the cell cycle${cellsWords(params.cells, quote)}${made}`;

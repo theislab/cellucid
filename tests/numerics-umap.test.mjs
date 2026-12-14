@@ -46,6 +46,7 @@ import { symmetricEigen, symmetricEigenValuesAt, symmetricEigenWorkLength } from
 import { runInline } from '../assets/js/numerics/engine/inline.js';
 import { GRAPH_EIGEN } from '../assets/js/numerics/programs/graph-eigen.js';
 import { GRAPH_ORDER, patternOfEdges } from '../assets/js/numerics/programs/graph-order.js';
+import { ORDERED_GRAPH } from '../assets/js/numerics/programs/ordered-graph.js';
 import { LATENT_START } from '../assets/js/numerics/programs/latent-start.js';
 import { NEIGHBOR_WEIGHTS } from '../assets/js/numerics/programs/neighbor-weights.js';
 import { exampleGraph } from '../assets/js/numerics/programs/graph-input.js';
@@ -233,7 +234,7 @@ test('a share of the cells never costs more than a larger share, whichever the s
   assertCostsRise(shares.map(n => costOf(SPECTRAL_START, { dim: 2, components: 2 }, { vectors: n * 3, label: n, segStart: n + 1, start: n * 2, rank: 1 })), 'spectral-start');
   assertCostsRise(shares.map(n => costOf(GRAPH_EIGEN, {
     normalise: 'symmetric', answer: 'segments', k: 3, block: 8, degree: 20, rounds: 10, smallSegment: 160, seed: 0,
-  }, { indptr: n + 1, indices: n * 28, data: n * 28, selfWeight: n, perm: n, inv: n, label: n, segStart: n + 1 })), 'graph-eigen, a spectral start\'s');
+  }, { rowStart: n + 1, column: n * 28, weight: n * 28, rowSelf: n, perm: n, inv: n, label: n, segStart: n + 1 })), 'graph-eigen, a spectral start\'s');
   assertCostsRise(shares.map(n => costOf(PAGA_START, { dim: 3, groups: 69, iterations: 500, threshold: 0.01, seed: 0 }, {
     codes: n, edgeA: 400, edgeB: 400, edgeW: 400, pos: 0,
   })), 'paga-start');
@@ -360,7 +361,8 @@ function partsOf(graph, selfWeight, params) {
   const order = runInline(GRAPH_ORDER, { params: {}, inputs: { indptr: graph.indptr, indices: graph.indices, selfWeight } }).outputs;
   const segStart = new Int32Array(n + 1);
   segStart.set(order.segStart);
-  const run = runInline(GRAPH_EIGEN, { params, inputs: { ...graph, selfWeight, perm: order.perm, inv: order.inv, label: order.label, segStart } });
+  const laid = runInline(ORDERED_GRAPH, { params: {}, inputs: { ...graph, selfWeight, perm: order.perm, inv: order.inv } }).outputs;
+  const run = runInline(GRAPH_EIGEN, { params, inputs: { ...laid, perm: order.perm, inv: order.inv, label: order.label, segStart } });
   return { order, run };
 }
 

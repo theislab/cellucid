@@ -257,7 +257,7 @@ test('a read of a released field that fails: once, Verify gives no verdict and t
     await verifyFromMenu(page);
     const failed = notice(page, 'Verifying the branch failed');
     await expect(failed).toBeVisible();
-    await expect(failed.locator('.notification-message')).toHaveText(/^Verifying the branch failed: "[^"]+" was not verified, because step 1 \("Colored by pseudotime"\) could not run: .*changed on the host.*open it again to read the new version\.$/);
+    await expect(failed.locator('.notification-message')).toHaveText(/^Verifying the branch failed: "[^"]+" was not verified, because step 1 \("Color: pseudotime"\) could not run: .*changed on the host.*open it again to read the new version\.$/);
     await expect(failed.locator('.notification-details')).toHaveCount(0);
     // Reading again in this session can never succeed, so no button offers it.
     const read = notice(page, 'Cellucid could not read field pseudotime');
