@@ -26,6 +26,8 @@ with; an agent's `dataset.open` opens one this way too, `../dataset-open-action.
 - Continue opens the dataset, then its latest saved state (`openSavedState`), so the history is
   back at once and never offered.
 - Nothing here keeps a list of its own: every drawing reads the stores again.
+- All… draws the rows of the last read at once and holds its list `aria-busy` until the read its
+  opening starts is drawn; that drawing replaces every row.
 - Import adds beside: nothing kept is replaced (`library.add`, saved states "<name> (imported)").
   The export's text says conversations with agents go with the saved states, since they can be
   private.

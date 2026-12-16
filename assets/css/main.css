@@ -13,5 +13,5 @@
 @import 'utilities/_index.css?v=bdce32509232' layer(utilities);
 
 /* Component modules. */
-@import 'components/_index.css?v=925a35018614' layer(components);
+@import 'components/_index.css?v=64f746768394' layer(components);
 @import 'layouts/_index.css?v=52c30cd916af' layer(layouts);

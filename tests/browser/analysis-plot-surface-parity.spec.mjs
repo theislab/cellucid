@@ -163,24 +163,38 @@ async function expectSettledPlot(page, surfaceName, traceType) {
 }
 
 /**
- * Chooses the variable. `previousAction` is the Expand button of the result
- * the panel showed before, when it showed one: that exact button is retired
- * only once the new result commits, which fences what is read after.
+ * The preview's committed plot, or null. A candidate renders connected but
+ * hidden (`aria-hidden`) and its trace can look settled before it commits;
+ * the committed one is shown, and it is removed only once a newer one
+ * commits, so its removal fences what is read after.
  */
-async function selectVariable(page, kind, field, initialPlot, previousAction = null) {
+async function committedPreviewPlot(page) {
+  const plot = page.locator(`${DETAILED_PANEL} .analysis-preview-plot:not([aria-hidden="true"])`);
+  return (await plot.count()) > 0 ? plot.first().elementHandle() : null;
+}
+
+/** Waits until `previousPlot` (from `committedPreviewPlot`) is replaced by a newer commit. */
+async function awaitNewCommit(previousPlot, what) {
+  if (previousPlot === null) return;
+  await expect
+    .poll(
+      () => previousPlot.evaluate(element => element.isConnected),
+      { message: `${what} publishes a new analysis generation` },
+    )
+    .toBe(false);
+  await previousPlot.dispose();
+}
+
+/**
+ * Chooses the variable. `previousPlot` is the plot the panel showed before,
+ * when it showed one (`committedPreviewPlot`).
+ */
+async function selectVariable(page, kind, field, initialPlot, previousPlot = null) {
   await panelSelect(page, kind).selectOption(kind);
   const fieldSelect = panelSelect(page, field);
   await expect(fieldSelect).toBeVisible();
   await fieldSelect.selectOption(field);
-  if (previousAction !== null) {
-    await expect
-      .poll(
-        () => previousAction.evaluate(element => element.isConnected),
-        { message: `${field} publishes a new analysis generation` },
-      )
-      .toBe(false);
-    await previousAction.dispose();
-  }
+  await awaitNewCommit(previousPlot, field);
   await expect(panelSelect(page, initialPlot.id)).toHaveValue(initialPlot.id);
   await expectSettledPlot(page, 'preview', initialPlot.trace);
   await expect(
@@ -192,38 +206,26 @@ async function selectVariable(page, kind, field, initialPlot, previousAction = n
  * Render each plot type in the sidebar, expand it, and check both surfaces.
  *
  * The panel is open already. When it shows a result of another variable, the
- * retirement of that result's Expand button fences the first publication of
- * this one (`selectVariable`).
+ * retirement of that result's plot fences the first publication of this one
+ * (`selectVariable`).
  */
 async function checkPlotSurfaces(page, kind, field, plots, productErrors) {
   const expandButton = page.locator(`${DETAILED_PANEL} .analysis-expand-btn`);
-  const previousAction = (await expandButton.count()) > 0
-    ? await expandButton.elementHandle()
-    : null;
-  await selectVariable(page, kind, field, plots[0], previousAction);
+  await selectVariable(page, kind, field, plots[0], await committedPreviewPlot(page));
 
   const overlay = page.locator('.analysis-modal.open');
 
   for (const plot of plots) {
     const plotSelect = panelSelect(page, plot.id);
     if (await plotSelect.inputValue() !== plot.id) {
-      const previousAction = await expandButton.elementHandle();
-      if (previousAction === null) {
-        throw new Error('Committed analysis action disappeared before replacement');
+      const previousPlot = await committedPreviewPlot(page);
+      if (previousPlot === null) {
+        throw new Error('The committed analysis plot disappeared before replacement');
       }
       await plotSelect.selectOption(plot.id);
-
-      // A plot candidate is connected while hidden. Its trace can therefore
-      // look settled before it commits. The action button is replaced only by
-      // `_renderActions()` after that commit, so retirement of this exact old
-      // button is the publication fence for the click below.
-      await expect
-        .poll(
-          () => previousAction.evaluate(element => element.isConnected),
-          { message: `${plot.id} publishes a new analysis generation` },
-        )
-        .toBe(false);
-      await previousAction.dispose();
+      // The Expand button stays across results (a press on it keeps its
+      // click), so the old plot's retirement is the fence for the click below.
+      await awaitNewCommit(previousPlot, plot.id);
       await expect(expandButton).toBeVisible();
     }
     await expectSettledPlot(page, 'preview', plot.trace);

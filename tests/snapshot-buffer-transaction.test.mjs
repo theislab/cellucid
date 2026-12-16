@@ -309,6 +309,8 @@ function createFakeGl() {
       deletedVertexArrays.push(vertexArray);
       if (vertexArrayBinding === vertexArray) vertexArrayBinding = null;
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return gl.NO_ERROR;
     },

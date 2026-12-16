@@ -4,6 +4,7 @@ import test from 'node:test';
 import { DataStateColorMethods } from '../assets/js/app/state/managers/color-manager.js';
 import { viewContextCoreMethods } from '../assets/js/app/state/managers/view-context-core.js';
 import { viewContextViewerSyncMethods } from '../assets/js/app/state/managers/view-context-viewer-sync.js';
+import { FieldLoadingMethods } from '../assets/js/app/state/managers/field/loading.js';
 
 const NORM_TRANSFORM = Object.freeze({ center: [5, 5, 0], scale: 0.1 });
 
@@ -36,7 +37,8 @@ function publishedScene(obs) {
     _userDefinedFields: { clear() {} },
     _notifyHighlightPageChange() {},
     _resetViewContexts() {},
-    // DataState's (`outlier-quantiles.js`): the replaced dataset's jobs stop.
+    // DataState's (`field/loading.js`): the replaced dataset's reads stop.
+    beginDatasetGeneration: FieldLoadingMethods.prototype.beginDatasetGeneration,
     retireOutlierJobs() {},
     activeDimensionLevel: 2,
     clearCentroids() {},

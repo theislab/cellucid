@@ -16,6 +16,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
+import { chooseNavigationMode, whenActionsDone } from './helpers/dataset-ready.mjs';
 
 // Every test here draws a multiview grid frame by frame, some at pixel ratio
 // 2 (four times the pixels). The macOS Firefox runners render in software,
@@ -793,8 +794,7 @@ test('the left cell of a grid, beside the sidebar: clicks focus, the hidden side
 
   await test.step('a projectile launched in the left cell flies in that cell', async () => {
     const openedNavigation = await page.locator('#navigation-mode').inputValue();
-    await page.locator('#navigation-mode').selectOption('free');
-    await expect(page.locator('#navigation-mode')).toHaveValue('free');
+    await chooseNavigationMode(page, 'free');
     await page.locator('#projectiles-enabled').check();
     await page.waitForFunction(
       () => window._cellucidViewer.isProjectileSpatialIndexReady(),
@@ -850,8 +850,7 @@ test('the left cell of a grid, beside the sidebar: clicks focus, the hidden side
     }
     // Projectiles off and the navigation the page opened with: a click is a click again.
     await page.locator('#projectiles-enabled').uncheck();
-    await page.locator('#navigation-mode').selectOption(openedNavigation);
-    await expect(page.locator('#navigation-mode')).toHaveValue(openedNavigation);
+    await chooseNavigationMode(page, openedNavigation);
   });
 
   await test.step('a click at each 4-view cell centre focuses that cell', async () => {
@@ -920,9 +919,11 @@ function isolatedCell({ cells, pane }, gap = 12) {
 
 async function colorByCellType(page) {
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The fixture opens colored by cell_type, so its legend and the state's
+  // field are there before the choice: the choice's action is waited for as
+  // itself, and an Alt press after it reads the field it applied.
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
-  // An annotation press reads the pressed pane's field from the state, so
-  // the field is live for Alt+click once the state holds it.
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getActiveField()?.kind),
   ).toBe('category');

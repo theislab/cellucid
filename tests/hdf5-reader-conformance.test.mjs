@@ -20,6 +20,7 @@
  * them sorted by code point. Keys are compared as sorted sets.
  */
 
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import fs, { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';

@@ -390,6 +390,10 @@ function expectReadAsComputed(read, computed, where) {
 // The machine's cores, as a person's browser has them: doublets search every simulated cell's neighbors of each of
 // Suo's samples, and on the test device's default cores (a pool of two) that alone would take most of the walk's time.
 test.use({ device: { hardwareConcurrency: os.cpus().length } });
+// Chromium opens the folder from the private file system of a window that keeps it on the disk, as a folder of this
+// computer lasts (`helpers/test.mjs` `persistentStorage`): a Chromium test context's own loses its files after ten
+// minutes in which nothing uses it.
+test.use({ persistentStorage: async ({ browserName }, use) => use(browserName === 'chromium') });
 
 test.describe('workflow 3 on Suo', { tag: SUO_TAG }, () => {
   skipWithoutSample(test, 'suo');

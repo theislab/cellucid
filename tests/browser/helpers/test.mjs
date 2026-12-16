@@ -16,6 +16,7 @@ import { expectNoSplitClicks, forgetSplitClicks, watchSplitClicks } from './spli
 import { annotateMacWindowTransitions, annotateNonFinitePointerEvents, watchNonFinitePointerEvents } from './non-finite-pointer-events.mjs';
 import { nameWhatPagesSaid, watchWhatPagesSay } from './what-pages-said.mjs';
 import { addInitScriptOnce } from './init-scripts.mjs';
+import { hideAutomationConsole } from './automation-console.mjs';
 import { webkitEnvironment } from './run-results.mjs';
 import { closeContextWithApplicationRetirement, holdPagesToRetirement, retireContextApplications } from './retirement.mjs';
 
@@ -161,16 +162,22 @@ export const test = playwrightTest.extend({
   /**
    * Run the test in a browser context that keeps an origin-private file
    * system, as a browser's ordinary window does: `test.use({ persistentStorage: true })`.
-   * Chromium's and Firefox's test contexts have one already. Playwright's
-   * WebKit gives its ephemeral contexts none (`getDirectory()` fails with
-   * UnknownError, in the page and in workers, and IndexedDB fails with them,
-   * as in a Safari private window), so there the context is a persistent
-   * one in the test's own output folder, where Safari's sync access handles
-   * in workers work as in Safari itself. `'disk'` asks for files on this
-   * computer's disk, for a test whose page keeps more than a test context
-   * holds: Chromium's keeps them in memory, at most 2 GB of one file, so
-   * there the context is a persistent one too, its profile removed after the
-   * test.
+   * Firefox's test contexts keep one as its windows do. Chromium's are off
+   * the record, as an Incognito window is: their files are held in memory,
+   * at most 2 GB of one, and are lost after ten minutes in which nothing
+   * uses the file system (the browser closes its file system's databases
+   * then, and on reopening looks for the origin's on a disk an off-the-record
+   * profile has none on: every read fails with NotFoundError and the next
+   * write removes every file). Playwright's WebKit gives its ephemeral
+   * contexts none (`getDirectory()` fails with UnknownError, in the page and
+   * in workers, and IndexedDB fails with them, as in a Safari private
+   * window). So in Chromium and WebKit the context is a persistent one in the
+   * test's own output folder, on this computer's disk, where Safari's sync
+   * access handles in workers work as in Safari itself; Chromium's profile is
+   * removed after the test. A test that stands a folder of this computer in
+   * the private file system (`private-folder-page.mjs`) asks for it: the
+   * folder lasts there as a folder on a disk does. Developer doc 38 has the
+   * mechanism and how it was found.
    */
   persistentStorage: [false, { option: true }],
   /**
@@ -192,6 +199,7 @@ export const test = playwrightTest.extend({
     leftUnretired.length = 0;
     browser.newContext = async function newContextOnDevice({ device: own, ...options } = {}) {
       const context = await newContext.call(this, options);
+      hideAutomationConsole(context);
       opened.push(context);
       context.once('close', () => closed.add(context));
       holdPagesToRetirement(context, leftUnretired);
@@ -243,7 +251,8 @@ export const test = playwrightTest.extend({
     }
   }, { auto: true }],
   context: async ({ context, browserName, persistentStorage, device, launchOptions, playwright }, use, testInfo) => {
-    const onDisk = browserName === 'webkit' ? persistentStorage !== false : browserName === 'chromium' && persistentStorage === 'disk';
+    hideAutomationConsole(context);
+    const onDisk = persistentStorage && browserName !== 'firefox';
     if (!onDisk) {
       await guardFirefoxAriaReflection(context, browserName);
       await installDevice(context, device);

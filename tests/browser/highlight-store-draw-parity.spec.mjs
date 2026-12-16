@@ -35,7 +35,8 @@ async function loadAtlas(page) {
 
 /** The frame drawn with highlights from records, then from the store. */
 function compareDraws(page) {
-  return page.evaluate(async () => {
+  return page.evaluate(async timeout => {
+    const { untilSamePixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     const frames = count => new Promise(resolve => {
@@ -52,29 +53,25 @@ function compareDraws(page) {
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
       return { pixels, width, storeViews: viewer.getHighlightStoreDrawnViewCount() };
     };
-    const records = await capture(false);
-    const store = await capture(true);
-    let lit = 0;
-    let mismatched = 0;
-    let maxDelta = 0;
-    const first = [];
-    for (let index = 0; index < records.pixels.length; index += 4) {
-      if (records.pixels[index + 3] !== 0) lit += 1;
-      let delta = 0;
-      for (let channel = 0; channel < 4; channel++) {
-        delta = Math.max(delta, Math.abs(records.pixels[index + channel] - store.pixels[index + channel]));
-      }
-      if (delta === 0) continue;
-      mismatched += 1;
-      maxDelta = Math.max(maxDelta, delta);
-      if (first.length < 8) {
-        const pixel = index / 4;
-        first.push([pixel % records.width, Math.floor(pixel / records.width),
-          [...records.pixels.subarray(index, index + 4)], [...store.pixels.subarray(index, index + 4)]]);
-      }
-    }
-    return { lit, mismatched, maxDelta, first, recordViews: records.storeViews, storeViews: store.storeViews };
-  });
+    // Records, then the store. While the two differ both are drawn again,
+    // until they are the same bytes or the suite's bound runs out
+    // (`untilSamePixels`): a software renderer may run a program's first draws on
+    // other code than its later ones.
+    let records = null;
+    let store = null;
+    const { verdict, report } = await untilSamePixels({
+      draw: async () => {
+        records = await capture(false);
+        store = await capture(true);
+        return [records.pixels, store.pixels];
+      },
+      width: gl.drawingBufferWidth,
+      timeout,
+      renderer: rendererOf(gl),
+      label: 'records vs store',
+    });
+    return { lit: report.lit, verdict, recordViews: records.storeViews, storeViews: store.storeViews };
+  }, test.info().config.metadata.expectTimeoutMs);
 }
 
 test('highlights drawn from the point store are the highlights drawn from records', async ({ page }) => {
@@ -115,10 +112,7 @@ test('highlights drawn from the point store are the highlights drawn from record
       expect(result.recordViews).toBe(0);
       expect(result.storeViews).toBe(1);
       expect(result.lit).toBeGreaterThan(1_000);
-      expect(
-        result.mismatched,
-        `${result.mismatched} of ${result.lit} lit pixels differ, max delta ${result.maxDelta}, first ${JSON.stringify(result.first)}`
-      ).toBe(0);
+      expect(result.verdict).toBeNull();
     });
   }
 });

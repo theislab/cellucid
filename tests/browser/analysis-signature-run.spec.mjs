@@ -16,6 +16,7 @@ import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 import { openPancreas } from './helpers/pancreas-sample.mjs';
 import { whenActionsDone } from './helpers/dataset-ready.mjs';
 import { skipWithoutSample } from './helpers/datasets-host.mjs';
@@ -132,10 +133,7 @@ function lastRaw(page) {
 }
 
 async function run(panel) {
-  const button = panel.getByRole('button', { name: 'Run gene signature' });
-  await expect(button).toBeEnabled();
-  await button.click();
-  await expect(button).toHaveText('Run');
+  await runForItsResult(panel, 'Run gene signature');
   await expect(panel.locator('.js-plotly-plot')).toBeVisible();
 }
 
@@ -186,7 +184,7 @@ test('gene signature: typing and pasting never run and Run names what it lacks; 
     // Editing the genes leaves the result out of date; nothing runs.
     await input.fill('G2');
     await input.press('Enter');
-    await expect(resultLine(panel)).toHaveText('Out of date');
+    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
     expect((await lastRaw(page)).sets[0].genes).toEqual(['G0', 'G1']);
     expect(errors).toEqual([]);
   });

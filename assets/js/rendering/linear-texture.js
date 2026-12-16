@@ -25,6 +25,7 @@
  */
 
 import { formatCountOf } from '../utils/format-units.js';
+import { glStateOf } from './gl-state-shadow.js';
 
 /** GLSL: the texel of item `index` in a linear texture laid out as `layout`. */
 export const LINEAR_TEXEL_GLSL = `
@@ -108,17 +109,16 @@ export function resizedLinearPlan(plan, itemCount) {
 }
 
 /**
- * Plan a linear texture from the context's limits.
+ * Plan a linear texture from the context's limits. They are read from the
+ * context once (`glStateOf(gl).limit`): a publication a person waits on asks
+ * it nothing, and a limit's answer may come from the GPU process.
  *
  * @param {WebGL2RenderingContext} gl
  * @param {number} itemCount
  */
 export function planLinearTextureFor(gl, itemCount) {
-  return planLinearTexture(
-    itemCount,
-    gl.getParameter(gl.MAX_TEXTURE_SIZE),
-    gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS)
-  );
+  const limits = glStateOf(gl);
+  return planLinearTexture(itemCount, limits.limit(gl.MAX_TEXTURE_SIZE), limits.limit(gl.MAX_ARRAY_TEXTURE_LAYERS));
 }
 
 /**

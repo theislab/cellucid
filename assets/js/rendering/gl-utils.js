@@ -372,24 +372,120 @@ export function configureStraightAlphaBlending(gl) {
 }
 
 /**
- * Whether the GPU has passed `fence`, asked without waiting: every poll of a
- * fence goes through here. A zero timeout returns at once in every engine,
- * from the page's copy of the fence's status (updated between tasks).
+ * A fence the page polls: the sync object, the polls it has had, how often
+ * it was replaced and the calls since its last poll. Made by `placeFence`,
+ * asked by `fenceHasPassed`, released by `deleteFence`; every fence of the
+ * app goes through these three.
  *
- * Every poll carries `SYNC_FLUSH_COMMANDS_BIT`. Firefox counts the polls of
- * an unsignalled fence made without it (`getSyncParameter(SYNC_STATUS)`
- * included) and warns at the hundredth ("called 100 times without
- * SYNC_FLUSH_COMMANDS_BIT"), whatever `flush` followed the fence: a GPU that
- * takes seconds a frame reaches it (28_decisions_rendering_layers.md). The
- * flag flushes only what is queued. `WAIT_FAILED` (a lost context, a deleted
- * fence) counts as passed: nothing is left to wait for.
+ * @typedef {{ sync: WebGLSync|null, polls: number, replacements: number, callsSincePoll: number }} PolledFence
+ */
+
+/**
+ * Polls a fence takes, unsignalled, before `fenceHasPassed` puts a fresh one
+ * in its place. Firefox warns at the hundredth poll of one unsignalled sync
+ * object made without `SYNC_FLUSH_COMMANDS_BIT` ("called 100 times without
+ * SYNC_FLUSH_COMMANDS_BIT"; the count is the sync object's own, Gecko
+ * `ClientWebGLContext::ClientWaitSync`); half of that keeps every fence far
+ * from the warning, and on a GPU that keeps up a fence passes within a few
+ * polls, so the replacement only runs where the GPU takes many tasks.
+ */
+export const FENCE_POLLS_BEFORE_REPLACEMENT = 50;
+
+/**
+ * A fence its user polls again and again is polled again only once this
+ * fraction of the time since its commands were issued has passed (every
+ * time, while that is shorter than the user's own spacing, a task or a
+ * frame): a pass is then seen at most an eighth of the wait late, and a long
+ * wait takes few polls. Polled a frame apart at 120 Hz, 8 polls reach 67 ms
+ * and each later one adds an eighth, so a frame keeps its fence (and is told
+ * apart from the frames after it) for about 9 s; polled a 4 ms task apart,
+ * for about 4 s.
+ */
+export const FENCE_POLL_SPACING_DIVISOR = 8;
+
+/**
+ * Put a fence after every command issued so far, and flush them: Firefox
+ * and WebKit send a canvas's commands to the GPU only when something flushes
+ * them (a flush, a read, the canvas presented), so a fence on a canvas
+ * outside the document that nothing flushes never passes. `presented` says
+ * the fence follows a frame drawn into the page's canvas in an animation
+ * frame: the browser presents that canvas when the callback returns, and
+ * presenting sends its commands, so a flush of its own would be a second one
+ * every frame. Null when the context gives no fence (it is lost): nothing is
+ * left to wait for.
  *
  * @param {WebGL2RenderingContext} gl
- * @param {WebGLSync} fence
+ * @param {{ presented?: boolean }} [options]
+ * @returns {PolledFence|null}
+ */
+export function placeFence(gl, { presented = false } = {}) {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (sync === null) return null;
+  if (!presented) gl.flush();
+  return { sync, polls: 0, replacements: 0, callsSincePoll: 0 };
+}
+
+/**
+ * Whether the GPU has passed `fence`, asked with a zero timeout and without
+ * `SYNC_FLUSH_COMMANDS_BIT`: the answer comes from the page's copy of the
+ * fence's status, updated between tasks, so a poll never holds the page's
+ * thread. The flag would: in Firefox it flushes the context at every poll,
+ * and on a software renderer that flush waits for the renderer
+ * (28_decisions_rendering_layers.md).
+ *
+ * A fence still unsignalled after `FENCE_POLLS_BEFORE_REPLACEMENT` polls is
+ * deleted and a fresh one put in its place, after every command issued so
+ * far (the same work and what came since: it passes no earlier, so waiting
+ * on it is never too short), and flushed once. Its polls count from zero;
+ * `replacements` says a later poll no longer asks about the first fence.
+ *
+ * Each replacement doubles the calls per poll (a call between polls answers
+ * not yet, with no GL call), so a wait of N calls replaces its fence about
+ * log2(N / 50) times and notices the GPU at most about a fiftieth of the
+ * wait late. The bound matters because a flush is not free in Firefox: a
+ * context that sends more than 70 flushes while its GPU process has not
+ * answered (a software renderer busy with one long job) waits at the next
+ * one until the GPU process has caught up (Gecko `WebGLChild::
+ * FlushPendingCmds`, its sync ping); a flush every 50 polls would reach that
+ * in a wait of a few thousand polls.
+ *
+ * No fence (`placeFence` got none), `WAIT_FAILED` (a lost context, a
+ * deleted fence) and a context that gives no replacement count as passed:
+ * nothing is left to wait for.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {PolledFence|null} fence
  * @returns {boolean}
  */
 export function fenceHasPassed(gl, fence) {
-  return gl.clientWaitSync(fence, gl.SYNC_FLUSH_COMMANDS_BIT, 0) !== gl.TIMEOUT_EXPIRED;
+  if (fence === null || fence.sync === null) return true;
+  fence.callsSincePoll += 1;
+  if (fence.callsSincePoll < 2 ** fence.replacements) return false;
+  fence.callsSincePoll = 0;
+  if (gl.clientWaitSync(fence.sync, 0, 0) !== gl.TIMEOUT_EXPIRED) return true;
+  fence.polls += 1;
+  if (fence.polls < FENCE_POLLS_BEFORE_REPLACEMENT) return false;
+  const replacement = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.deleteSync(fence.sync);
+  fence.sync = replacement;
+  fence.polls = 0;
+  fence.replacements += 1;
+  if (replacement === null) return true;
+  gl.flush();
+  return false;
+}
+
+/**
+ * Release `fence`'s sync object (a null fence, or one already released, is
+ * left as it is).
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {PolledFence|null} fence
+ */
+export function deleteFence(gl, fence) {
+  if (fence === null || fence.sync === null) return;
+  gl.deleteSync(fence.sync);
+  fence.sync = null;
 }
 
 /**

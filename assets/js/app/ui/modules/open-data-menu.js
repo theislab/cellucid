@@ -29,7 +29,7 @@
  * that holds its button, at a fixed place under the button, or above it
  * when the window has no room below), never inside the panel it belongs
  * to: a sidebar section clips what overflows it (`.accordion-content`), and
- * a floating panel is a box of its own (`transform`, `overflow: hidden`), so
+ * a floating panel is a box of its own (`transform`, `overflow: clip`), so
  * a menu at the bottom of the State section was cut off. It keeps its width
  * and its alignment with the button, goes back in place when it closes, and
  * closes when a person scrolls a box holding the button while it is open (it

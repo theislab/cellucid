@@ -61,7 +61,7 @@ import {
 } from '../shared/packed-texture.js';
 import { setLinearLayoutUniform } from '../../linear-texture.js';
 import { POINT_VISIBILITY_THRESHOLD } from '../../alpha-visibility.js';
-import { requireCleanWebGLState, requireLiveContext } from '../../gl-errors.js';
+import { cancelDeferredWebGLErrorChecks, deferFramebufferCheck, deferWebGLErrorCheck, requireLiveContext } from '../../gl-errors.js';
 import {
   isProvenCellRows,
   isUnplacedCell,
@@ -909,6 +909,10 @@ export class VelocityOverlay extends OverlayBase {
     // Texture format detection
     this._textureFormat = null;
     this._renderTargetLimits = null;
+    // The trail target tiers the GPU refused memory for (their signatures,
+    // `_buildRenderTargetQualityTiers`): found once the GPU ran the frame
+    // that made them, and passed over from then on.
+    this._refusedRenderTargetTiers = new Set();
 
     // Fullscreen passes use gl_VertexID, but Firefox desktop OpenGL still
     // requires an enabled attribute-zero array to avoid emulation.
@@ -1021,9 +1025,9 @@ export class VelocityOverlay extends OverlayBase {
       texture: null,
       data: vectorsForGpu(validated.vectors, validated.components),
       itemCount: validated.cellCount,
-      components: validated.components,
-      allocationCheck: 'now'
+      components: validated.components
     });
+    this._checkWritesLater(`The vector field "${validated.id}"`);
     if (existing?.texture) {
       try {
         this._queueDerivedTextureDelete(
@@ -1283,6 +1287,15 @@ export class VelocityOverlay extends OverlayBase {
       failures,
       'VelocityOverlay dormant view retirement was incomplete.'
     );
+  }
+
+  /**
+   * Let go of every held still picture, so the next frame traces each one
+   * again (`stillFlowTrace`): the same picture, drawn again from its inputs
+   * (`viewer.redrawScene`).
+   */
+  forgetStillPictures() {
+    for (const fbos of this._fboByView.values()) fbos.stillPicture = null;
   }
 
   /**
@@ -1934,6 +1947,7 @@ export class VelocityOverlay extends OverlayBase {
   _doDispose() {
     this.enabled = false;
     this._disposePending = true;
+    if (this.gl) cancelDeferredWebGLErrorChecks(this.gl, this);
     // Fence every scheduled spawn publication before releasing ownership.
     for (const state of this._spawnByView.values()) {
       state.version++;
@@ -2227,9 +2241,9 @@ export class VelocityOverlay extends OverlayBase {
           3, 1, gl.UNSIGNED_INT, BYTES_PER_PARTICLE, 28
         );
       }
-      // One read for both buffers: a refused allocation must not stay
-      // resident (it is deleted below).
-      requireCleanWebGLState(gl, 'VelocityOverlay particle buffer storage');
+      // Checked once the GPU has run it, for both buffers
+      // (`_checkWritesLater`): nothing a frame waits on reads back.
+      requireLiveContext(gl, 'VelocityOverlay particle buffer storage');
     } catch (error) {
       allocationFailure = error;
     }
@@ -2262,6 +2276,7 @@ export class VelocityOverlay extends OverlayBase {
     }
 
     candidate.bytes = 2n * BigInt(bufferSize);
+    this._checkWritesLater('The particles');
     return candidate;
   }
 
@@ -3227,170 +3242,28 @@ export class VelocityOverlay extends OverlayBase {
     this._residentFBOBytes += bytes;
   }
 
+  /**
+   * The trail and bloom targets' format, from the extensions alone: half
+   * float where float targets can be drawn into, filtered and blended
+   * (EXT_color_buffer_float, OES_texture_float_linear, EXT_float_blend), else
+   * RGBA8. Nothing is made to try it: a probe target's answer is read back
+   * while the person waits for the overlay to show. A target the GPU refuses
+   * all the same is found by the targets' deferred check, and the next tier,
+   * RGBA8, is made instead (`_checkRenderTargetsLater`;
+   * 28_decisions_rendering_layers.md).
+   */
   _detectTextureFormat() {
     if (this._textureFormat) return this._textureFormat;
-
     const gl = this.gl;
-    const pendingError = gl.getError();
-    if (pendingError !== gl.NO_ERROR) {
-      throw new InternalError(
-        `VelocityOverlay format detection cannot start with WebGL error 0x${pendingError.toString(16)} pending.`
-      );
-    }
-    const savedState = this._captureRenderTargetState();
-    const colorBufferFloat = gl.getExtension('EXT_color_buffer_float');
-    const textureFloatLinear = gl.getExtension('OES_texture_float_linear');
-    const floatBlend = gl.getExtension('EXT_float_blend');
-    const formats = [];
-    if (
-      colorBufferFloat !== null &&
-      textureFloatLinear !== null &&
-      floatBlend !== null
-    ) {
-      formats.push(
-        {
-          internal: gl.RGBA16F,
-          format: gl.RGBA,
-          type: gl.HALF_FLOAT,
-          bytesPerPixel: 8,
-        },
-        {
-          internal: gl.RGBA32F,
-          format: gl.RGBA,
-          type: gl.FLOAT,
-          bytesPerPixel: 16,
-        }
-      );
-    }
-    formats.push({
-      internal: gl.RGBA8,
-      format: gl.RGBA,
-      type: gl.UNSIGNED_BYTE,
-      bytesPerPixel: 4,
-    });
-
-    let selected = null;
-    let detectionFailure;
-    for (const fmt of formats) {
-      const probe = {
-        bloom: [],
-        bloomFramebuffers: [],
-        bloomHeight: 0,
-        bloomTextureBytes: [],
-        bloomWidth: 0,
-        bytes: 0n,
-        height: 4,
-        textureFormat: fmt,
-        trail: [null],
-        trailFramebuffers: [null],
-        trailTextureBytes: [0n],
-        width: 4,
-      };
-      let candidateFailure;
-      try {
-        const texture = gl.createTexture();
-        if (texture === null) {
-          throw new InternalError(
-            'VelocityOverlay could not allocate a format-probe texture.'
-          );
-        }
-        probe.trail[0] = texture;
-        const framebuffer = gl.createFramebuffer();
-        if (framebuffer === null) {
-          throw new InternalError(
-            'VelocityOverlay could not allocate a format-probe framebuffer.'
-          );
-        }
-        probe.trailFramebuffers[0] = framebuffer;
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.texStorage2D(gl.TEXTURE_2D, 1, fmt.internal, 4, 4);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        const storageError = gl.getError();
-        if (storageError !== gl.NO_ERROR) {
-          throw new InternalError(
-            `VelocityOverlay format probe failed with WebGL error 0x${storageError.toString(16)}.`
-          );
-        }
-        probe.trailTextureBytes[0] =
-          16n * BigInt(fmt.bytesPerPixel);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-        gl.framebufferTexture2D(
-          gl.FRAMEBUFFER,
-          gl.COLOR_ATTACHMENT0,
-          gl.TEXTURE_2D,
-          texture,
-          0
-        );
-        if (
-          gl.checkFramebufferStatus(gl.FRAMEBUFFER) ===
-          gl.FRAMEBUFFER_COMPLETE
-        ) {
-          selected = fmt;
-        }
-      } catch (error) {
-        candidateFailure = error;
-      }
-      let cleanupFailures = null;
-      try {
-        this._deleteRenderTargetGeneration(probe);
-      } catch (error) {
-        cleanupFailures = appendFailure(cleanupFailures, error);
-        this._retainFailedRenderTargetCandidate(probe);
-      }
-      if (cleanupFailures !== null) {
-        detectionFailure = candidateFailure === undefined
-          ? new AggregateError(
-              cleanupFailures,
-              'VelocityOverlay format-probe cleanup was incomplete.'
-            )
-          : new AggregateError(
-              [candidateFailure, ...cleanupFailures],
-              'VelocityOverlay format probing and cleanup both failed.'
-            );
-        break;
-      }
-      if (selected) break;
-      // An unsupported candidate is expected; continue to the guaranteed
-      // RGBA8 candidate unless allocation itself failed catastrophically.
-      if (
-        candidateFailure &&
-        !candidateFailure.message.includes('WebGL error')
-      ) {
-        detectionFailure = candidateFailure;
-        break;
-      }
-    }
-
-    const restorationFailures = this._restoreRenderTargetState(savedState);
-    if (detectionFailure !== undefined) {
-      if (restorationFailures !== null) {
-        throw new AggregateError(
-          [detectionFailure, ...restorationFailures],
-          'VelocityOverlay format detection failed and state restoration was incomplete.'
-        );
-      }
-      throw detectionFailure;
-    }
-    if (!selected) {
-      const unavailable = new InternalError(
-        'VelocityOverlay requires a complete renderable trail texture format.'
-      );
-      if (restorationFailures !== null) {
-        throw new AggregateError(
-          [unavailable, ...restorationFailures],
-          'VelocityOverlay format detection and state restoration failed.'
-        );
-      }
-      throw unavailable;
-    }
-    throwCollectedFailures(
-      restorationFailures,
-      'VelocityOverlay format-detection state restoration was incomplete.'
+    // Each is asked for: asking is what enables it on the context.
+    const colorBufferFloat = gl.getExtension('EXT_color_buffer_float') !== null;
+    const textureFloatLinear = gl.getExtension('OES_texture_float_linear') !== null;
+    const floatBlend = gl.getExtension('EXT_float_blend') !== null;
+    this._textureFormat = Object.freeze(
+      colorBufferFloat && textureFloatLinear && floatBlend
+        ? { internal: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT, bytesPerPixel: 8 }
+        : { internal: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, bytesPerPixel: 4 }
     );
-    this._textureFormat = Object.freeze(selected);
     return this._textureFormat;
   }
 
@@ -3447,6 +3320,7 @@ export class VelocityOverlay extends OverlayBase {
         allocationByteBudget: byteBudget,
         layout,
         qualityTier: tiers.length,
+        signature,
         textureFormat,
       });
     };
@@ -3522,8 +3396,10 @@ export class VelocityOverlay extends OverlayBase {
     }
 
     if (this._renderTargetLimits === null) {
-      const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-      const maxViewportDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+      // Read once a context (`glStateOf(gl).limit`): showing the overlay
+      // again asks the context nothing.
+      const maxTextureSize = glStateOf(gl).limit(gl.MAX_TEXTURE_SIZE);
+      const maxViewportDims = glStateOf(gl).limit(gl.MAX_VIEWPORT_DIMS);
       if (
         (!Array.isArray(maxViewportDims) &&
           !(maxViewportDims instanceof Int32Array)) ||
@@ -3549,13 +3425,20 @@ export class VelocityOverlay extends OverlayBase {
       });
     }
     const preferredFormat = this._detectTextureFormat();
+    // A tier the GPU refused (found in a later frame) is passed over; with
+    // every tier refused the overlay cannot draw here, and its frame fails.
     const qualityTiers = this._buildRenderTargetQualityTiers(
       preferredFormat,
       wantsBloom,
       targetByteBudget,
       vpWidth,
       vpHeight
-    );
+    ).filter(tier => !this._refusedRenderTargetTiers.has(tier.signature));
+    if (qualityTiers.length === 0) {
+      throw new InternalError(
+        `VelocityOverlay render targets for view "${key}" at ${vpWidth}×${vpHeight} were refused by the GPU at every quality.`
+      );
+    }
     const primaryTier = qualityTiers[0];
     if (
       existing &&
@@ -3598,6 +3481,7 @@ export class VelocityOverlay extends OverlayBase {
         qualityTier: tier.qualityTier,
         requestedBloomEnabled: wantsBloom,
         requestedResolution: this.config.trailResolution,
+        signature: tier.signature,
         sourceViewportHeight: vpHeight,
         sourceViewportWidth: vpWidth,
         targetByteBudget,
@@ -3647,12 +3531,6 @@ export class VelocityOverlay extends OverlayBase {
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-          const storageError = gl.getError();
-          if (storageError !== gl.NO_ERROR) {
-            throw new InternalError(
-              `VelocityOverlay ${label} texture ${index} allocation failed with WebGL error 0x${storageError.toString(16)}.`
-            );
-          }
           textureBytes[index] =
             BigInt(width) *
             BigInt(height) *
@@ -3665,17 +3543,13 @@ export class VelocityOverlay extends OverlayBase {
             texture,
             0
           );
-          const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-          if (status !== gl.FRAMEBUFFER_COMPLETE) {
-            throw new InternalError(
-              `VelocityOverlay ${label} framebuffer ${index} is incomplete for view "${key}" (status ${status}).`
-            );
-          }
           gl.viewport(0, 0, width, height);
           gl.disable(gl.SCISSOR_TEST);
           gl.colorMask(true, true, true, true);
-          // Clearing a complete framebuffer allocates nothing: only a lost
-          // context refuses it.
+          // The format is one the context draws into (`_detectTextureFormat`),
+          // so only memory can refuse the target, and the clear allocates
+          // nothing: whether memory held it is read once the GPU has run the
+          // frame (`_checkRenderTargetsLater`).
           gl.clearBufferfv(gl.COLOR, 0, TRANSPARENT_BLACK);
           requireLiveContext(gl, `VelocityOverlay ${label} target ${index} clear`);
         };
@@ -3770,7 +3644,75 @@ export class VelocityOverlay extends OverlayBase {
       this._pendingFBORetirements.add(existing);
       this._flushPendingFBORetirements();
     }
+    this._checkRenderTargetsLater(key, candidate);
+    // A context with no fences reads the check at once (`deferWebGLErrorCheck`),
+    // and targets refused there are gone already: the next frame makes the
+    // next quality.
+    if (this._fboByView.get(key) !== candidate) {
+      throw new InternalError(`VelocityOverlay render targets for view "${key}" were refused by the GPU.`);
+    }
     return candidate;
+  }
+
+  /**
+   * Check what the overlay just wrote into new storage (a vector field, cell
+   * positions, a spawn table, particle buffers, the colormap) once the GPU
+   * has run it and every frame (`deferWebGLErrorCheck`): turning the overlay
+   * on, or choosing another field, reads nothing back while the person waits,
+   * since the read waits for every frame queued before it
+   * (28_decisions_rendering_layers.md). A texture cannot be asked what it
+   * holds, so an error no other check names is this write's: the overlay is
+   * turned off and the person told why (`_failureHandler`), as when one of
+   * its frames fails.
+   *
+   * @param {string} label - What was written, for the person.
+   */
+  _checkWritesLater(label) {
+    const gl = this.gl;
+    deferWebGLErrorCheck(gl, {
+      label,
+      owner: this,
+      onError: error => {
+        if (this.gl !== gl || this._disposePending) return;
+        const failure = new Error(`${label} could not be held on the graphics card (${error.message})`, { cause: error });
+        if (typeof this._failureHandler === 'function') this._failureHandler(failure);
+        else queueMicrotask(() => { throw failure; });
+      },
+    });
+  }
+
+  /**
+   * Check a view's trail and bloom targets once the GPU has run the frame
+   * that made them (`deferFramebufferCheck`): making them asked the context
+   * nothing, which a synchronous check at every change of the canvas's size
+   * would (28_decisions_rendering_layers.md). Refused, the targets go and
+   * their tier is passed over: the next frame makes the next tier.
+   *
+   * @param {string} key
+   * @param {{signature: string, width: number, height: number, trailFramebuffers: (WebGLFramebuffer|null)[], bloomFramebuffers: (WebGLFramebuffer|null)[]}} generation
+   */
+  _checkRenderTargetsLater(key, generation) {
+    const gl = this.gl;
+    const held = () => this.gl === gl && this._fboByView.get(key) === generation;
+    deferFramebufferCheck(gl, {
+      label: `The velocity overlay's ${generation.width}×${generation.height} trail targets of view "${key}"`,
+      owner: this,
+      framebuffers: () => (held()
+        ? [...generation.trailFramebuffers, ...generation.bloomFramebuffers].filter(framebuffer => framebuffer !== null)
+        : []),
+      onError: error => {
+        if (!held()) return;
+        this._refusedRenderTargetTiers.add(generation.signature);
+        this._fboByView.delete(key);
+        this._pendingFBORetirements.add(generation);
+        try {
+          this._flushPendingFBORetirements();
+        } catch (cleanupError) {
+          console.error(cleanupError);
+        }
+        console.warn('[VelocityOverlay] Trail targets refused; the next quality is drawn:', error);
+      },
+    });
   }
 
   _flushPendingFBORetirements() {
@@ -4346,12 +4288,7 @@ export class VelocityOverlay extends OverlayBase {
         gl.UNSIGNED_BYTE,
         data
       );
-      const uploadError = gl.getError();
-      if (uploadError !== gl.NO_ERROR) {
-        throw new InternalError(
-          `VelocityOverlay colormap upload failed with WebGL error 0x${uploadError.toString(16)}.`
-        );
-      }
+      requireLiveContext(gl, 'VelocityOverlay colormap upload');
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, previousAlignment);
       gl.bindBuffer(
         gl.PIXEL_UNPACK_BUFFER,
@@ -4398,6 +4335,7 @@ export class VelocityOverlay extends OverlayBase {
     }
 
     this._colormapTexture = candidate;
+    this._checkWritesLater('The colormap');
     if (existing !== null) {
       this._getPendingColormapTextureDeletes().add(existing);
       this._reportDerivedRetirementFailures(
@@ -4431,9 +4369,9 @@ export class VelocityOverlay extends OverlayBase {
         texture: null,
         data: positionsForGpu(positions, dimension),
         itemCount: positions.length / dimension,
-        components: dimension,
-        allocationCheck: 'now'
+        components: dimension
       });
+      this._checkWritesLater('The vector field\'s cell positions');
       entry = { source: positions, textureInfo, refs: 0 };
       this._positionTexturePool.set(positions, entry);
     }
@@ -5092,10 +5030,10 @@ export class VelocityOverlay extends OverlayBase {
           // new shape -- the first build, another cell count or level of
           // detail -- allocates. The table texture is shaped for the build's
           // capacity, so a refill with fewer visible cells keeps it too. New
-          // storage is allocated in one slice and its error queue read once,
-          // for both textures, in the next: by then the GPU process has taken
-          // the uploads, so the read does not wait on them (measured:
-          // 28_decisions_rendering_layers.md).
+          // storage is allocated in one slice and published in the next, and
+          // checked once the GPU has run it and every frame
+          // (`_checkWritesLater`): a read now waits for every frame queued
+          // before it (28_decisions_rendering_layers.md).
           const previousTextureInfo = state.textureInfo;
           const previousVisibilityTextureInfo =
             state.visibilityTextureInfo;
@@ -5119,7 +5057,6 @@ export class VelocityOverlay extends OverlayBase {
                       texture: null,
                       data: build.transparency,
                       itemCount: cellCount,
-                      allocationCheck: 'caller',
                     });
                 }
                 if (!tableFits) {
@@ -5128,7 +5065,6 @@ export class VelocityOverlay extends OverlayBase {
                     data: table,
                     itemCount: table.length,
                     capacity: build.table.length,
-                    allocationCheck: 'caller',
                   });
                 }
               } catch (error) {
@@ -5138,15 +5074,7 @@ export class VelocityOverlay extends OverlayBase {
               return;
             }
           } else {
-            try {
-              // The one read for this generation's new storage.
-              requireCleanWebGLState(
-                this.gl,
-                `VelocityOverlay view "${key}" spawn-table allocation`
-              );
-            } catch (error) {
-              this._discardStagedSpawnTextures(build, state, key, error);
-            }
+            this._checkWritesLater(`The particle spawn table of view "${key}"`);
           }
           // Storage that already had the shape takes its rows now, as the
           // generation is published.
@@ -5158,7 +5086,6 @@ export class VelocityOverlay extends OverlayBase {
                 texture: previousVisibilityTextureInfo,
                 data: build.transparency,
                 itemCount: cellCount,
-                allocationCheck: 'now',
               })
               : build.staged.visibilityTextureInfo;
           const textureInfo =
@@ -5168,7 +5095,6 @@ export class VelocityOverlay extends OverlayBase {
                 data: table,
                 itemCount: table.length,
                 capacity: build.table.length,
-                allocationCheck: 'now',
               })
               : build.staged.textureInfo;
           build.staged = null;

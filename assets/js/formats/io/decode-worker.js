@@ -126,6 +126,9 @@ class DecodeTimes {
   }
 }
 
+/** This thread, as a failure it raises names it on the page (`utils/error-wire.js`). */
+const DECODE_THREAD = 'a decode worker';
+
 const times = new DecodeTimes();
 
 /** Contexts of work tasks, by key. */
@@ -166,7 +169,7 @@ self.addEventListener('message', async event => {
       const output = await run(task);
       self.postMessage({ id: task.id, output }, [...transferablesOf(output)]);
     } catch (error) {
-      self.postMessage({ id: task.id, error: toWire(error) });
+      self.postMessage({ id: task.id, error: toWire(error, { thread: DECODE_THREAD, request: task.kind ?? 'decode' }) });
     }
     return;
   }
@@ -182,7 +185,7 @@ self.addEventListener('message', async event => {
         transfer.push(own.buffer);
         return { output: own, ms };
       } catch (error) {
-        return { error: toWire(error) };
+        return { error: toWire(error, { thread: DECODE_THREAD, request: 'decode' }) };
       }
     }));
     self.postMessage({ id: task.id, results, dropped: [...dropped] }, transfer);
@@ -194,6 +197,6 @@ self.addEventListener('message', async event => {
     // the reader transferred): the whole buffer goes back with it.
     self.postMessage({ id: task.id, output, ms, dropped: [...dropped] }, [output.buffer]);
   } catch (error) {
-    self.postMessage({ id: task.id, error: toWire(error) });
+    self.postMessage({ id: task.id, error: toWire(error, { thread: DECODE_THREAD, request: task.kind ?? 'decode' }) });
   }
 });

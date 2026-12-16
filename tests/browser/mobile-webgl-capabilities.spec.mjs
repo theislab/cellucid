@@ -16,6 +16,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -121,6 +122,9 @@ test('choosing smoke on an iPhone-class device explains why and keeps Points wor
 
   await test.step('points, highlights and figure export work on an iPhone-class device', async () => {
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    // The legend and the field are there before the choice (the fixture opens
+    // colored by cell_type): its action is waited for before the picture is taken.
+    await whenActionsDone(page);
     await expect(page.locator('.legend-item')).toHaveCount(3);
     await expect.poll(() => page.evaluate(() => {
       const state = window._cellucidState;

@@ -467,6 +467,10 @@ async function coloredAgain(page, written) {
 
 test.describe('He', () => {
   skipWithoutSample(test, 'he');
+  // Chromium opens the folder from the private file system of a window that keeps it on the disk, as a folder of this
+  // computer lasts (`helpers/test.mjs` `persistentStorage`): a Chromium test context's own loses its files after ten
+  // minutes in which nothing uses it.
+  test.use({ persistentStorage: async ({ browserName }, use) => use(browserName === 'chromium') });
 
   test.afterEach(async ({ page }) => {
     await removeFolder(page, HE.folder);

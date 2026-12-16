@@ -24,6 +24,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
 import { waitForDatasetReady } from './helpers/dataset-ready.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 
 const DATASET = 'analysis-expression-matrix';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-expression-matrix/');
@@ -139,17 +140,7 @@ async function run(page, panel, modeId, options, runLabel) {
     const ui = window._comparisonModule.getUI(modeId);
     ui._setOptions({ ...ui._options, ...options });
   }, { modeId, options });
-  const button = panel.getByRole('button', { name: runLabel });
-  await expect(button).toBeEnabled();
-  // The result of an earlier run of the same analysis is not this run's.
-  await page.evaluate(modeId => {
-    window.__resultBeforeRun = window._comparisonModule.getUI(modeId)._lastResult ?? null;
-  }, modeId);
-  await button.click();
-  await expect.poll(() => page.evaluate(modeId => {
-    const result = window._comparisonModule.getUI(modeId)._lastResult ?? null;
-    return result !== null && result !== window.__resultBeforeRun;
-  }, modeId)).toBe(true);
+  await runForItsResult(panel, runLabel);
 }
 
 const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;

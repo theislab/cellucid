@@ -184,7 +184,8 @@ function* drawnOutliersSteps(sorted, lowerfence, upperfence) {
  *   to on the axes a box is drawn on: the smallest, the smallest positive (a
  *   log axis leaves out the others) and the largest
  * @property {Uint32Array} outliers - Positions in the ascending values of the
- *   outliers the trace draws when it draws outliers (`plotlyBoxPointRecords`)
+ *   outliers the trace draws when it draws outliers: the bundle's calc makes
+ *   their point records (`{v, i}`) from them at each draw
  */
 
 /**
@@ -265,27 +266,4 @@ export function* plotlyBoxCalcSteps(values) {
  */
 export function plotlyBoxCalc(values) {
   return finishSteps(plotlyBoxCalcSteps(values));
-}
-
-/**
- * The point records a trace's entry carries, as Plotly's box calc would
- * filter them for drawing: the outliers' records (value and position in the
- * values the trace carries) when it draws outliers, and none otherwise; a
- * trace drawing every value hands its values to the point layer as one array
- * instead (the bundle's `_cellucidVals`). Plotly writes drawing state onto its
- * records, so every trace gets records of its own.
- *
- * @param {PlotlyBoxCalc} calc
- * @param {'outliers'|'all'|'none'} points
- * @returns {Array<{v: number, i: number}>}
- */
-export function plotlyBoxPointRecords({ sorted, box }, points) {
-  if (points === 'all' || points === 'none') return [];
-  if (points !== 'outliers') throw new RangeError('A box draws its outliers, every value or no points');
-  const records = new Array(box.outliers.length);
-  for (let k = 0; k < records.length; k++) {
-    const i = box.outliers[k];
-    records[k] = { v: sorted[i], i };
-  }
-  return records;
 }

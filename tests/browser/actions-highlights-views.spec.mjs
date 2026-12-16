@@ -20,6 +20,7 @@ import { applyUndoRedo, takeSteps, waitForHistory } from './helpers/state-histor
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=actions-highlights`;
@@ -326,6 +327,16 @@ test('every Highlighting control dispatches one action named by page and group, 
   await page.keyboard.press('x');
   expect(await takeDispatched(page)).toEqual([{ type: 'highlight.page.clear', params: { page: 'T cells' } }]);
   expect((await readHighlights(page)).map(entry => entry.groups.length)).toEqual([0, 0]);
+
+  // An agent changes the highlights while a group's switch, then a tab, is pressed: each press still acts.
+  await highlightCategory('alpha', 'T cells');
+  await pressAcross(page, page.locator('#highlighted-groups-list .list-item').first().locator('input[type="checkbox"]'),
+    () => dispatch(page, 'highlight.category', { field: { source: 'obs', key: 'cell_type' }, categories: ['beta'], page: 'T cells' }));
+  await expect.poll(async () => (await readHighlights(page))[1].groups.map(group => [group.label, group.enabled]))
+    .toEqual([['cell_type: alpha', false], ['cell_type: beta', true]]);
+  await pressAcross(page, tab(page, 'Page 1').locator('.highlight-page-tab-activate'),
+    () => dispatch(page, 'highlight.page.rename', { page: 'T cells', name: 'T and B' }));
+  await expect.poll(() => readTabs(page)).toEqual([['Page 1', true], ['T and B', false]]);
   expect(productErrors).toEqual([]);
 });
 

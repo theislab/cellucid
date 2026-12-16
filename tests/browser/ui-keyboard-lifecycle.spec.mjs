@@ -450,12 +450,18 @@ test('community profile modal owns focus, requests, timers, and global listeners
       timers,
     };
 
+    // Only the profile modal's own listeners are counted, named by the module
+    // that adds them: the rest of the page adds window listeners meanwhile
+    // (My datasets binds its menu again each time its list is drawn, which
+    // an opening does several times), and they are not the modal's to remove.
+    const addedByProfileModal = () => (new Error().stack ?? '')
+      .includes('/community-annotation/identity-profile-modal.js');
     window.addEventListener = function trackProfileResize(
       type,
       listener,
       options
     ) {
-      if (probe.capture && type === 'resize' && typeof listener === 'function') {
+      if (probe.capture && type === 'resize' && typeof listener === 'function' && addedByProfileModal()) {
         const wrapped = function countProfileResize(...args) {
           probe.resizeInvocations += 1;
           return listener.apply(this, args);

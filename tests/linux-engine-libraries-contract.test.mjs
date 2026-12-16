@@ -5,11 +5,14 @@
  * Held here: a transfer under the speed floor
  * is dropped and the package is fetched from the next mirror of the runner's
  * own mirror list, a file whose hash or size differs from the index is never
- * kept, and the apt and Playwright outputs the script reads are read right.
+ * kept, the apt and Playwright outputs the script reads are read right, and
+ * apt names only the distribution's own sources when the script runs (the
+ * script checks it; every workflow job that runs apt moves the rest aside
+ * first), so a third-party source on the runner image cannot fail a job.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -20,11 +23,13 @@ import {
   candidateUris,
   fetchPackage,
   fetchPackages,
+  checkDistributionSources,
   fetchWithFloor,
   mirrorListsFrom,
   parseMissingPackages,
   parsePrintUris,
 } from '../scripts/install-linux-engine-libraries.mjs';
+import { evaluate, readWorkflow } from './helpers/workflow.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const BODY = Buffer.from('a Debian package, as far as this test is concerned\n'.repeat(400));
@@ -165,4 +170,96 @@ test('the Linux browser jobs install the engine libraries through the script, no
   assert.equal(repeated('install-linux-libraries'), repeated('install-engine'), 'a job that installs an engine installs its libraries by the same step');
   assert.match(step, /run: node scripts\/install-linux-engine-libraries\.mjs \$\{\{ matrix\.browser \}\}/);
   assert.doesNotMatch(workflow, /playwright install-deps/);
+});
+
+/** Writes `files` (path under `root` to text) and returns `root`. */
+function tree(root, files) {
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    writeFileSync(path.join(root, file), text);
+  }
+  return root;
+}
+
+const UBUNTU_SOURCES = `# Ubuntu sources have moved to this file.
+# See sources.list(5).
+
+Types: deb
+URIs: mirror+file:/etc/apt/apt-mirrors.txt
+Suites: resolute resolute-updates resolute-backports
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: http://security.ubuntu.com/ubuntu/
+Suites: resolute-security
+Components: main restricted universe multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: https://packages.microsoft.com/ubuntu/26.04/prod
+Suites: resolute
+Components: main
+Enabled: no
+`;
+
+const RUNNER = {
+  'etc/os-release': 'PRETTY_NAME="Ubuntu 26.04 LTS"\nID=ubuntu\nVERSION_CODENAME=resolute\nHOME_URL="https://www.ubuntu.com/"\n',
+  'etc/apt/apt-mirrors.txt': 'http://us-west-2.ec2.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\nhttp://security.ubuntu.com/ubuntu/\tpriority:3\n',
+  'etc/apt/sources.list': '# Ubuntu sources have moved to /etc/apt/sources.list.d/ubuntu.sources\ndeb http://archive.ubuntu.com/ubuntu resolute-proposed main # trailing note\n',
+  'etc/apt/sources.list.d/ubuntu.sources': UBUNTU_SOURCES,
+  'etc/apt/sources.list.d.image/microsoft-prod.list': 'deb https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n',
+  'etc/apt/sources.list.d/notes.txt': 'deb https://not.read.example/ubuntu resolute main\n',
+};
+
+test('the script runs apt only when apt names the distribution\'s own sources alone, and names any other', (t) => {
+  const root = tree(scratch(t), RUNNER);
+  const sources = checkDistributionSources({ root });
+  // The runner's mirror list comes from those sources.
+  assert.deepEqual(mirrorListsFrom(sources, file => readFileSync(path.join(root, file), 'utf8')).map(list => list.file), ['/etc/apt/apt-mirrors.txt']);
+
+  const foreign = tree(scratch(t), {
+    ...RUNNER,
+    'etc/apt/mixed-mirrors.txt': 'http://archive.ubuntu.com/ubuntu/\nhttps://mirror.example.org/ubuntu/\n',
+    'etc/apt/sources.list.d/microsoft-prod.list': 'deb [arch=amd64 signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/26.04/prod resolute main\n',
+    'etc/apt/sources.list.d/mixed.sources': 'Types: deb\nURIs: mirror+file:/etc/apt/mixed-mirrors.txt\nSuites: resolute\nComponents: main\n',
+  });
+  assert.throws(() => checkDistributionSources({ root: foreign }), (error) => {
+    assert.ok(error.message.includes('https://packages.microsoft.com/ubuntu/26.04/prod (/etc/apt/sources.list.d/microsoft-prod.list)'), error.message);
+    assert.ok(error.message.includes('mirror+file:/etc/apt/mixed-mirrors.txt (/etc/apt/sources.list.d/mixed.sources)'), error.message);
+    assert.match(error.message, /hosts under ubuntu\.com/);
+    assert.doesNotMatch(error.message, /security\.ubuntu\.com|apt-mirrors\.txt/);
+    return true;
+  });
+
+  const none = tree(scratch(t), { 'usr/lib/os-release': 'ID=ubuntu\nHOME_URL="https://www.ubuntu.com/"\n', 'etc/apt/sources.list': '# nothing\n' });
+  assert.throws(() => checkDistributionSources({ root: none }), /no apt source of the distribution \(hosts under ubuntu\.com\)/);
+});
+
+test('every workflow job that runs apt keeps apt to the distribution\'s own sources first, by one step', () => {
+  const directory = path.join(ROOT, '.github', 'workflows');
+  const keepName = 'Keep apt to the distribution\'s own sources';
+  // apt runs in the engine-library script, in a step's own apt-get, and in r-lib/actions (setup-r, then pak).
+  const runsApt = step => /install-linux-engine-libraries\.mjs|\bapt-get\b/.test(step.run ?? '') || String(step.uses ?? '').startsWith('r-lib/actions/');
+  const keeps = [];
+  let aptJobs = 0;
+  for (const file of readdirSync(directory).filter(name => /\.ya?ml$/.test(name))) {
+    for (const [id, job] of Object.entries(readWorkflow(file).jobs ?? {})) {
+      const steps = job.steps ?? [];
+      const firstApt = steps.findIndex(runsApt);
+      const kept = steps.flatMap((step, index) => (step.name === keepName ? [index] : []));
+      if (firstApt === -1) {
+        assert.deepEqual(kept, [], `${file} ${id} runs no apt and keeps no sources`);
+        continue;
+      }
+      aptJobs += 1;
+      assert.equal(kept.length, 1, `${file} ${id}: the step once`);
+      assert.ok(kept[0] < firstApt, `${file} ${id}: the step comes before "${steps[firstApt].name}"`);
+      assert.equal(evaluate(steps[kept[0]].if ?? 'true', { runner: { os: 'Linux' }, status: 'success' }), true, `${file} ${id}: the step runs on Linux`);
+      keeps.push(steps[kept[0]]);
+    }
+  }
+  assert.ok(aptJobs >= 5, `the browser, control-walk, smoke, viewer and R drift jobs run apt (${aptJobs} found)`);
+  // One step, the same in every job that has it.
+  for (const step of keeps) assert.deepEqual(step, keeps[0]);
 });

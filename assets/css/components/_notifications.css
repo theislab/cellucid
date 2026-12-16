@@ -16,7 +16,12 @@
   pointer-events: none;
   max-width: 360px;
   max-height: calc(100vh - var(--space-8));
-  overflow: hidden;
+  /* Clipped, never scrolled: a card sliding in reaches past the stack's edge,
+     and a box that only hides its overflow can still be scrolled there by
+     anything that brings a control into view (a focus, a find in the page,
+     the click of a test). The cards would stand aside by that much and move
+     back under the pointer as the slide ends. */
+  overflow: clip;
   /* GPU acceleration for smooth animations */
   transform: translateZ(0);
   will-change: contents;
@@ -89,7 +94,6 @@
    (notification-center.js `_holdStackUnderPointer`). */
 .notification-spacer {
   flex: none;
-  max-inline-size: 100%;
 }
 
 /* Notification icon */
@@ -199,7 +203,8 @@
   height: var(--space-1);
   background: var(--color-border-light);
   border-radius: var(--radius-sm);
-  overflow: hidden;
+  /* Clipped, never scrolled, as the stack is: the running bar reaches past it. */
+  overflow: clip;
   margin-top: var(--space-0-5);
 }
 

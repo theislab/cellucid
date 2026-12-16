@@ -29,6 +29,10 @@
  * context has its initial ones (a clear color of the old background where the
  * context's own is transparent black).
  *
+ * The implementation limits targets and textures are sized by
+ * (`MAX_TEXTURE_SIZE`, `MAX_VIEWPORT_DIMS`, ...) are kept the same way
+ * (`limit`): read where the context is made, and again once it is restored.
+ *
  * What it does not do: validate. A setter given a value WebGL refuses (an
  * unknown enum, which records an error and changes nothing) is recorded as if
  * it had been accepted; the renderers pass only valid values.
@@ -209,6 +213,17 @@ function createShadow(gl) {
       const value = known.get(`generic${location}`) ?? Float32Array.of(0, 0, 0, 1);
       return new value.constructor(value);
     },
+    /**
+     * An implementation limit (`MAX_TEXTURE_SIZE`, `MAX_VIEWPORT_DIMS`, ...)
+     * as `getParameter(name)` answers it, read once: no setter changes it,
+     * and a restored context, possibly on another GPU, reads it again
+     * (`primeGlState`). An Int32Array answer (`MAX_VIEWPORT_DIMS`) is
+     * returned as a copy.
+     */
+    limit(name) {
+      const value = read(`limit${name}`, () => gl.getParameter(name));
+      return value instanceof Int32Array ? Int32Array.from(value) : value;
+    },
   });
   return shadow;
 }
@@ -233,7 +248,13 @@ export function primeGlState(gl) {
   for (const name of ['activeTexture', 'viewport', 'scissorBox', 'colorMask', 'clearColor', 'blendFunc', 'blendEquation', 'depthMask']) {
     void shadow[name];
   }
+  for (const name of READ_AT_CREATION) {
+    if (Number.isInteger(gl[name])) shadow.limit(gl[name]);
+  }
 }
+
+/** The limits the renderers size targets and textures by, read where the context is made. */
+const READ_AT_CREATION = Object.freeze(['MAX_TEXTURE_SIZE', 'MAX_ARRAY_TEXTURE_LAYERS', 'MAX_3D_TEXTURE_SIZE', 'MAX_VIEWPORT_DIMS']);
 
 /**
  * The state shadow of `gl`, installed on first use (see the module overview).

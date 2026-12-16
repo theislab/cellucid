@@ -447,6 +447,8 @@ test('at a phone\'s width, in the light theme and the dark: All… fits, its row
       const box = await dialog(page).boundingBox();
       expect(box.x).toBeGreaterThanOrEqual(0);
       expect(box.x + box.width).toBeLessThanOrEqual(390);
+      // The rows shown on opening are the last read's; the list is measured once it holds this opening's read.
+      await expect(page.locator('#my-datasets-list')).not.toHaveAttribute('aria-busy', /./);
       // Nothing scrolls sideways, and two rows need no scrolling at all: every row is whole.
       await expect.poll(() => page.evaluate(() => {
         const element = document.getElementById('my-datasets-dialog');
@@ -457,12 +459,18 @@ test('at a phone\'s width, in the light theme and the dark: All… fits, its row
           list: list.scrollHeight - list.clientHeight,
         };
       })).toEqual({ sideways: 0, dialog: 0, list: 0 });
-      // A phone's row: the actions under the name, inside the row.
-      const first = rows(page).first();
-      const toggle = await first.locator('.library-row-toggle').boundingBox();
-      const actions = await first.locator('.library-row-actions').boundingBox();
-      expect(actions.y).toBeGreaterThanOrEqual(toggle.y + toggle.height - 1);
-      expect(actions.x + actions.width).toBeLessThanOrEqual(box.x + box.width);
+      // A phone's row: the actions under the name, inside the row. Both are read from one row at
+      // once: the list draws its rows again whenever what it lists changes (an autosave lands).
+      const row = await page.evaluate(() => {
+        const first = document.querySelector('#my-datasets-list .library-row');
+        const box = selector => {
+          const { top, bottom, right } = first.querySelector(selector).getBoundingClientRect();
+          return { top, bottom, right };
+        };
+        return { toggle: box('.library-row-toggle'), actions: box('.library-row-actions') };
+      });
+      expect(row.actions.top).toBeGreaterThanOrEqual(row.toggle.bottom - 1);
+      expect(row.actions.right).toBeLessThanOrEqual(box.x + box.width);
       // The theme's own colors, from its tokens.
       const colors = await page.evaluate(() => {
         const probe = document.createElement('div');

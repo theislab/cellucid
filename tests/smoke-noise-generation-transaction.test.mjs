@@ -269,7 +269,7 @@ function createNoiseGl() {
     },
     flush() {},
     clientWaitSync(fence, flags, timeout) {
-      assert.equal(flags, gl.SYNC_FLUSH_COMMANDS_BIT, 'every poll flushes (gl-utils.js fenceHasPassed)');
+      assert.equal(flags, 0, 'no poll flushes (gl-utils.js fenceHasPassed)');
       assert.equal(timeout, 0, 'a poll never waits');
       const remaining = fences.get(fence);
       assert.notEqual(remaining, undefined, 'only a live fence is polled');

@@ -9,12 +9,13 @@
  * `{ready: true}` once, `{consumed: 1}` per input written into the
  * decompressor, `{output: Uint8Array[]}` (the decompressor's pieces as they
  * are, transferred, about `OUTPUT_BYTES` a message), `{done: true}`, or
- * `{error: message}`.
+ * `{error}` (on the one wire, `utils/error-wire.js`).
  *
  * @module formats/rds/gunzip-worker
  */
 
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
+import { toWire } from '../../utils/error-wire.js';
 
 /** Input bytes handed to the decompressor per write, as `stream.js` writes them in this thread. */
 const INFLATE_SLICE_BYTES = 64 * 1024;
@@ -40,7 +41,7 @@ let failed = false;
 function fail(error) {
   if (failed) return;
   failed = true;
-  self.postMessage({ error: String(error?.message ?? error) });
+  self.postMessage({ error: toWire(error, { thread: 'the gzip worker', request: 'decompressing' }) });
 }
 
 async function feed() {

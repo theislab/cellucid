@@ -780,6 +780,7 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
         throw new Error(`Unknown plot type: ${config.plotType}`);
       }
 
+      await this._afterPress();
       if (!this._isCurrentAnalysisRequest(requestId)) return;
       if (!(this._previewContainer instanceof HTMLElement)) {
         throw new TypeError('Detailed preview requires an initialized container');
@@ -953,9 +954,10 @@ export class DetailedAnalysisUI extends BaseAnalysisUI {
    * Render action buttons (expand, etc.)
    */
   _renderActions() {
-    this._actionsContainer.innerHTML = '';
     this._actionsContainer.hidden = false;
-
+    // Drawn with every result: the Expand already there stays, so a press on
+    // it as a result lands keeps its click (`ui/core/press-hold.js`).
+    if (this._actionsContainer.querySelector('button') !== null) return;
     this._actionsContainer.appendChild(this._plotPanel.expandButton(opener => this._openExpandedView(opener)));
   }
 

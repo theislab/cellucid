@@ -273,6 +273,8 @@ test('recoloring preserves the exact alpha generation through a position publica
     },
     enableVertexAttribArray() {},
     vertexAttribPointer() {},
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() { return 0; },
     deleteBuffer(handle) { live.delete(handle); deleted.push(handle); },
     deleteVertexArray(handle) { live.delete(handle); deleted.push(handle); },
@@ -384,6 +386,8 @@ test('a recolor is gathered into the live draw order once, at its flush, retryin
       }
       uploads.push({ buffer: boundBuffer, rgba });
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       getErrorCalls += 1;
       return this.NO_ERROR;
@@ -469,6 +473,8 @@ test('full-detail recolor reads no error back, and a lost context refuses it bef
     bufferSubData() {
       uploads += 1;
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       getErrorCalls += 1;
       return this.NO_ERROR;
@@ -560,6 +566,8 @@ test('a draw order adopted after a recolor gathers the latest renderer color gen
     },
     deleteBuffer() {},
     deleteTexture() {},
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },

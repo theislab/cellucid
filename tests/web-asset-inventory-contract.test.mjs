@@ -571,11 +571,14 @@ test('a page with a boot script starts its sources on this machine and its bundl
   // Run in a page of either kind: what it preloads, what it imports, and the
   // code cache it registers once the page has loaded, and the files it names
   // to keep once every startup file is in. `registeredBefore`: the service
-  // worker already registered for the site, by its script's address;
-  // `controlled`: whether it controls this page; `serviceWorkers`: false
-  // where the browser refuses them to the page.
+  // worker already registered, by its script's address, at `registeredAt`
+  // (the site's own folder, `site`, unless named); `controlled`: whether it
+  // controls this page; `listed`: false once it was unregistered by another
+  // page, which a page no longer finds while one it controls is open;
+  // `serviceWorkers`: false where the browser refuses them to the page.
   const run = async (hostname, {
     styleLoadFailed = false, registeredBefore = null, controlled = false, serviceWorkers = true,
+    site = '/', registeredAt = site, listed = true,
   } = {}) => {
     const appended = [];
     const imported = [];
@@ -593,7 +596,7 @@ test('a page with a boot script starts its sources on this machine and its bundl
     const scope = {
       location: { hostname, reload: () => { reloads += 1; } },
       document: {
-        baseURI: `https://${hostname}/`,
+        baseURI: `https://${hostname}${site}`,
         readyState: 'loading',
         // What the style gate leaves on the root when the stylesheet did not load.
         documentElement: { dataset: styleLoadFailed ? { styleLoadFailed: 'true' } : {} },
@@ -616,7 +619,8 @@ test('a page with a boot script starts its sources on this machine and its bundl
           if (!serviceWorkers) throw new DOMException('The operation is insecure.', 'SecurityError');
           return {
             controller: controlled ? worker : null,
-            getRegistration: async () => (worker === null ? undefined : {
+            getRegistrations: async () => (worker === null || !listed ? [] : [{
+              scope: `https://${hostname}${registeredAt}`,
               installing: null,
               waiting: null,
               active: worker,
@@ -625,7 +629,7 @@ test('a page with a boot script starts its sources on this machine and its bundl
                 startedAtUnregister = [...imported];
                 return true;
               },
-            }),
+            }]),
             register: url => {
               registered.push(url);
               return Promise.resolve();
@@ -725,18 +729,32 @@ test('a page with a boot script starts its sources on this machine and its bundl
   const sameCode = 'service-worker.js?build=2026-10-01.aaaaaaaa&v=cccccccccccc';
   assert.deepEqual(await run('www.cellucid.com', { registeredBefore: sameCode, controlled: true }), deployed);
   // A worker of other code answers as its code says: it is unregistered
-  // before the page's code starts, whether or not it controls the page (a
-  // worker's script reaches it either way, and the network once it is
-  // unregistered). The page is not reloaded, and registers its own.
+  // before the page's code starts, whether or not it controls the page, and
+  // at a scope inside the site as at the site's (a worker's script reaches it
+  // either way, and the network once it is unregistered). The page is not
+  // reloaded, and registers no code cache: registering at the scope of a
+  // registration a page still holds takes it back. The next visit does.
+  const withoutCodeCache = { ...deployed, registered: [], kept: [] };
   for (const otherCode of ['service-worker.js?build=2026-10-01.aaaaaaaa', 'service-worker.js?build=2026-10-01.aaaaaaaa&v=bbbbbbbbbbbb']) {
     for (const controlled of [true, false]) {
-      assert.deepEqual(
-        await run('www.cellucid.com', { registeredBefore: otherCode, controlled }),
-        { ...deployed, unregistered: [`https://www.cellucid.com/${otherCode}`], startedAtUnregister: [] },
-        `${otherCode} ${controlled ? 'controls' : 'does not control'} the page`
-      );
+      for (const registeredAt of ['/', '/assets/workers/']) {
+        assert.deepEqual(
+          await run('www.cellucid.com', { registeredBefore: otherCode, controlled, registeredAt }),
+          { ...withoutCodeCache, unregistered: [`https://www.cellucid.com/${otherCode}`], startedAtUnregister: [] },
+          `${otherCode} at ${registeredAt} ${controlled ? 'controls' : 'does not control'} the page`
+        );
+      }
     }
+    // Unregistered by another page, it still controls this one: no code cache either.
+    assert.deepEqual(
+      await run('www.cellucid.com', { registeredBefore: otherCode, controlled: true, listed: false }),
+      withoutCodeCache,
+    );
   }
+  // A site in a folder leaves a registration of another site of its host
+  // alone, and registers its own.
+  const inFolder = await run('www.cellucid.com', { site: '/cellucid/', registeredBefore: 'other/sw.js', registeredAt: '/other/' });
+  assert.deepEqual([inFolder.unregistered, inFolder.registered], [[], [CODE_CACHE]]);
   // A browser that refuses the page its service workers starts the code, and keeps none.
   assert.deepEqual(await run('www.cellucid.com', { serviceWorkers: false }), { ...deployed, registered: [], kept: [] });
   // A page whose stylesheet did not load starts no code: it reports the stylesheet.

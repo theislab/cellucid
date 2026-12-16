@@ -69,7 +69,7 @@ const NOT_INPUT_OR_SELECT = new Map([
   ['app/ui/modules/state/share-dialog.js', ['save']],
   ['app/ui/modules/state/step-details.js', ['element']],
   ['app/ui/modules/my-datasets/dialog.js', ['open', 'resume', 'exportConfirm']],
-  ['app/ui/modules/community-annotation/controls-panel.js', ['rebuild', 'apply', 'reset']],
+  ['app/ui/modules/community-annotation/controls-panel.js', ['apply', 'reset']],
   ['app/ui/modules/community-annotation/github-connection-flow.js', ['pager.previous', 'pager.next']],
   ['app/agent/chat/index.js', ['dom.forget']],
   ['app/agent/chat/transcript-view.js', ['parts.steps', 'parts.undo']],

@@ -2,6 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -40,9 +41,11 @@ async function openPreparedDataset(page) {
  */
 async function colorByCellType(page) {
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The fixture opens colored by cell_type, so its legend and the state's
+  // field are there before the choice: the choice's action is waited for as
+  // itself, and an Alt press after it reads the field it applied.
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
-  // An annotation press reads the pressed pane's field from the state, so
-  // the field is live for Alt+click once the state holds it.
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getActiveField()?.kind),
   ).toBe('category');
@@ -98,16 +101,16 @@ async function altDraw(page, corners) {
   await page.keyboard.up('Alt');
 }
 
+/**
+ * Drag from `from` to `to` with Alt held, in two moves: the gesture reads the
+ * distance from the press to the pointer, so the moves between would only
+ * add frames to wait for (`altDraw`).
+ */
 async function altDrag(page, from, to) {
   await page.mouse.move(from.x, from.y);
   await page.keyboard.down('Alt');
   await page.mouse.down();
-  for (let stepIndex = 1; stepIndex <= 12; stepIndex++) {
-    await page.mouse.move(
-      from.x + ((to.x - from.x) * stepIndex) / 12,
-      from.y + ((to.y - from.y) * stepIndex) / 12,
-    );
-  }
+  await page.mouse.move(to.x, to.y, { steps: 2 });
   await page.mouse.up();
   await page.keyboard.up('Alt');
 }
@@ -283,16 +286,14 @@ test(
 
       // Draw across the plot, wander onto the sidebar, and release over a
       // control. The polygon behind the sidebar covers cells the user cannot
-      // even see, so committing it would select something never drawn.
+      // even see, so committing it would select something never drawn. Each
+      // edge is two moves, as `altDraw` draws them.
       await page.mouse.move(500, 300);
       await page.keyboard.down('Alt');
       await page.mouse.down();
-      for (const [x, y] of [[1000, 300], [1000, 700], [600, 700]]) {
-        await page.mouse.move(x, y, { steps: 8 });
+      for (const [x, y] of [[1000, 300], [1000, 700], [600, 700], [box.x + box.width / 2, box.y + box.height / 2]]) {
+        await page.mouse.move(x, y, { steps: 2 });
       }
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, {
-        steps: 10,
-      });
       await page.mouse.up();
       await page.keyboard.up('Alt');
 

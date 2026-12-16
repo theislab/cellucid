@@ -16,6 +16,13 @@
  *
  * So the download is taken from apt and apt only installs:
  *
+ * 0. apt must name only the distribution's own sources (hosts under the
+ *    domain of `/etc/os-release`'s `HOME_URL`; a `mirror+file:` list when all
+ *    its mirrors are): the engine libraries come from that archive alone, and
+ *    apt fails when any source it names fails, as a third-party source of the
+ *    runner image does when it refuses a runner. The workflow step "Keep apt
+ *    to the distribution's own sources" moves the others aside before this
+ *    script runs; the script fails naming any source still outside.
  * 1. `apt-get update` refreshes the index (small; each attempt bounded).
  * 2. Playwright names what is missing (`install-deps --dry-run <engine>`: the
  *    engine's library list resolved by `apt-get install -s`, every package apt
@@ -49,7 +56,15 @@ const INDEX_ATTEMPTS = 3;
 const INDEX_ATTEMPT_MS = 120_000;
 const ENGINES = new Set(['chromium', 'firefox', 'webkit']);
 const HASHES = { SHA512: 'sha512', SHA256: 'sha256', SHA1: 'sha1', MD5Sum: 'md5' };
-const SOURCE_FILES = ['/etc/apt/sources.list', '/etc/apt/sources.list.d'];
+
+/** The mirrors' base URIs of an apt mirror list, in list order. */
+function mirrorBases(listText) {
+  return listText
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'))
+    .map((line) => line.split(/\s+/)[0].replace(/\/*$/, '/'));
+}
 
 /** The mirror lists the apt sources name (`mirror+file:<path>`): each path with its mirrors' base URIs, in list order. */
 export function mirrorListsFrom(sourcesText, readList) {
@@ -57,14 +72,89 @@ export function mirrorListsFrom(sourcesText, readList) {
   for (const [, listPath] of sourcesText.matchAll(/mirror\+file:(\/[^\s]+)/g)) {
     const file = listPath.replace(/\/+$/, '');
     if (lists.some((list) => list.file === file)) continue;
-    const bases = readList(file)
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line && !line.startsWith('#'))
-      .map((line) => line.split(/\s+/)[0].replace(/\/*$/, '/'));
-    lists.push({ file, bases });
+    lists.push({ file, bases: mirrorBases(readList(file)) });
   }
   return lists;
+}
+
+/**
+ * The source entries of one apt sources file, each with its text as written
+ * and its URIs: a deb822 stanza (`.sources`; one with `Enabled: no` is none)
+ * or a one-line `deb`/`deb-src` line (`.list`).
+ */
+function sourceEntries(fileName, text) {
+  if (!fileName.endsWith('.sources')) {
+    return text.split('\n').flatMap((line) => {
+      const match = /^\s*deb(?:-src)?\s+(?:\[[^\]]*\]\s+)?(\S+)/.exec(line.replace(/#.*/, ''));
+      return match ? [{ format: 'list', text: line.trim(), uris: [match[1]] }] : [];
+    });
+  }
+  return text.split(/\n[ \t]*\n/).flatMap((stanza) => {
+    const fields = {};
+    let key = null;
+    for (const line of stanza.split('\n')) {
+      if (line.startsWith('#')) continue;
+      const field = /^([\w-]+):(.*)$/.exec(line);
+      if (field) fields[(key = field[1].toLowerCase())] = field[2].trim();
+      else if (key && /^\s/.test(line)) fields[key] += ` ${line.trim()}`;
+    }
+    if (!fields.uris || /^(no|false|0)$/i.test(fields.enabled ?? '')) return [];
+    return [{ format: 'sources', text: stanza.trim(), uris: fields.uris.split(/\s+/).filter(Boolean) }];
+  });
+}
+
+/** The distribution's own domain: the host of `/etc/os-release`'s `HOME_URL` without `www.` (`ubuntu.com`, `debian.org`). */
+function distributionDomain(osRelease) {
+  const homeUrl = /^HOME_URL=["']?([^"'\n]+)/m.exec(osRelease)?.[1];
+  if (!homeUrl) throw new Error('/etc/os-release names no HOME_URL, so the distribution\'s own apt hosts are unknown');
+  return new URL(homeUrl).hostname.replace(/^www\./, '');
+}
+
+/** Whether apt fetches `uri` from the distribution's own hosts: a `mirror+file:` list counts when every mirror in it is one. */
+function isDistributionUri(uri, domain, readList) {
+  if (uri.startsWith('mirror+file:')) {
+    const bases = mirrorBases(readList(uri.slice('mirror+file:'.length).replace(/\/+$/, '')));
+    return bases.length > 0 && bases.every((base) => isDistributionUri(base, domain, readList));
+  }
+  let host;
+  try {
+    host = new URL(uri).hostname;
+  } catch {
+    return false;
+  }
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+/**
+ * The precondition of every apt call here: apt names only the distribution's
+ * own sources, the entries of `/etc/apt/sources.list{,.d}` under `root` whose
+ * hosts are under the domain of `/etc/os-release`'s `HOME_URL`. Throws naming
+ * each other source, and when there is none of the distribution's. Returns the
+ * sources' text, which names the runner's mirror lists.
+ */
+export function checkDistributionSources({ root = '/' } = {}) {
+  const at = (file) => path.join(root, file);
+  const osRelease = ['/etc/os-release', '/usr/lib/os-release'].find((file) => existsSync(at(file)));
+  if (!osRelease) throw new Error(`no os-release under ${root}, so the distribution's own apt hosts are unknown`);
+  const domain = distributionDomain(readFileSync(at(osRelease), 'utf8'));
+  const readList = (file) => (existsSync(at(file)) ? readFileSync(at(file), 'utf8') : '');
+  const files = [];
+  if (existsSync(at('/etc/apt/sources.list'))) files.push('/etc/apt/sources.list');
+  if (existsSync(at('/etc/apt/sources.list.d'))) {
+    files.push(...readdirSync(at('/etc/apt/sources.list.d')).filter((name) => /\.(list|sources)$/.test(name)).sort().map((name) => `/etc/apt/sources.list.d/${name}`));
+  }
+  const texts = files.map((file) => readFileSync(at(file), 'utf8'));
+  const entries = files.flatMap((file, index) => sourceEntries(file, texts[index]).map((entry) => ({ ...entry, file })));
+  const foreign = entries.flatMap((entry) => entry.uris.filter((uri) => !isDistributionUri(uri, domain, readList)).map((uri) => `${uri} (${entry.file})`));
+  if (foreign.length) {
+    throw new Error(`apt names sources outside the distribution (hosts under ${domain}): ${foreign.join(', ')}. `
+      + 'The workflow step "Keep apt to the distribution\'s own sources" (.github/workflows/test.yml) moves them aside before this script runs: '
+      + 'the engine libraries come from the distribution\'s archive, and apt fails when any source it names fails.');
+  }
+  if (entries.length === 0) {
+    throw new Error(`no apt source of the distribution (hosts under ${domain}) in ${files.join(', ') || 'no sources file'}: the engine libraries come from its archive`);
+  }
+  return texts.join('\n');
 }
 
 /** Every URI one package may be fetched from: the mirrors of the list its URI belongs to, its own mirror first. */
@@ -226,16 +316,6 @@ function playwrightDryRun(engine) {
   return parseMissingPackages(`${result.stdout}${result.stderr}`, result.status);
 }
 
-function aptSourcesText() {
-  const files = [];
-  for (const entry of SOURCE_FILES) {
-    if (!existsSync(entry)) continue;
-    if (entry.endsWith('.d')) files.push(...readdirSync(entry).filter((name) => /\.(list|sources)$/.test(name)).map((name) => path.join(entry, name)));
-    else files.push(entry);
-  }
-  return files.map((file) => readFileSync(file, 'utf8')).join('\n');
-}
-
 function refreshIndex() {
   const failures = [];
   for (let attempt = 1; attempt <= INDEX_ATTEMPTS; attempt += 1) {
@@ -250,6 +330,7 @@ function refreshIndex() {
 async function main(engine) {
   if (!ENGINES.has(engine)) throw new Error(`usage: install-linux-engine-libraries.mjs <${[...ENGINES].join('|')}>`);
   const started = Date.now();
+  const sources = checkDistributionSources();
   refreshIndex();
   const missing = playwrightDryRun(engine);
   if (missing.length === 0) {
@@ -259,7 +340,7 @@ async function main(engine) {
   const uris = sudo(['apt-get', 'install', '--print-uris', '-qq', '-y', '--no-install-recommends', ...missing], { capture: true });
   if (uris.status !== 0) throw new Error(`apt-get install --print-uris exited ${uris.status}:\n${uris.stderr}`);
   const packages = parsePrintUris(uris.stdout);
-  const mirrorLists = mirrorListsFrom(aptSourcesText(), (file) => readFileSync(file, 'utf8'));
+  const mirrorLists = mirrorListsFrom(sources, (file) => readFileSync(file, 'utf8'));
   const dir = path.join(process.env.RUNNER_TEMP ?? tmpdir(), 'cellucid-engine-libraries');
   const megabytes = (packages.reduce((sum, pkg) => sum + pkg.size, 0) / 1e6).toFixed(1);
   console.log(`${engine}: ${missing.length} packages missing, ${packages.length} to fetch (${megabytes} MB); first URI ${packages[0]?.uri}; candidates ${candidateUris(packages[0]?.uri ?? '', mirrorLists).length}`);

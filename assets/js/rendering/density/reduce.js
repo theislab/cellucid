@@ -110,7 +110,9 @@ export function reductionLevelsBytes(width, height, format) {
 
 /**
  * The levels of one reduction: a texture and a framebuffer holding it for
- * each, made complete once. Owned by the caller, who deletes them.
+ * each, made once. Making them asks the context nothing: their format is one
+ * the context draws into, and the owner reads whether memory held them
+ * (`InkPass.resize`). Owned by the caller, who deletes them.
  */
 export class ReductionLevels {
   /**
@@ -151,9 +153,6 @@ export class ReductionLevels {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
         gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-        if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-          throw new Error(`A ${format} reduction level of ${size.width}×${size.height} cannot be drawn into.`);
-        }
       }
       this.bytes = bytes;
     } catch (error) {
@@ -163,6 +162,11 @@ export class ReductionLevels {
       gl.bindTexture(gl.TEXTURE_2D, previousTexture);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, previousFramebuffer);
     }
+  }
+
+  /** The framebuffer of each level. */
+  framebuffers() {
+    return this.levels.map(level => level.framebuffer);
   }
 
   delete() {

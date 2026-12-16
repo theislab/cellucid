@@ -15,7 +15,7 @@
  */
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { captureDatasetSourceRecord } from '../assets/js/app/session/dataset-source-record.js';
@@ -30,6 +30,13 @@ import { linkLeavesOutParts, textWithPublicLinks } from '../assets/js/formats/io
 import { getProviderRegistry, publicPageAddress } from '../assets/js/data/sources/registry.js';
 import { BYTE_SOURCE_FAILURES, ByteSourceError } from '../assets/js/formats/io/byte-source.js';
 import { serveFixtureHost } from './helpers/fixture-web-host.mjs';
+import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
+
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
 
 const FIXTURES = new URL('./fixtures/cellucid-ready/', import.meta.url);
 const WEB = 'https://data.example.org/anndata/';

@@ -34,7 +34,8 @@
  * @module data/anndata/open
  */
 
-import { LOCAL_POLICY, REMOTE_POLICY, blobByteSource, httpByteSource, looksLikeWebPage } from '../../formats/io/byte-source.js';
+import { LOCAL_POLICY, REMOTE_POLICY, blobByteSource, httpByteSource, looksLikeWebPage, readFileRange, unreadableFile } from '../../formats/io/byte-source.js';
+import { isRefusedFileRead } from '../../formats/io/refused-reads.js';
 import { createByteReader } from '../../formats/io/byte-reader.js';
 import { equivalentS3Urls } from '../../formats/io/s3.js';
 import { forgetFileInMemory, forgetOtherVersionsInMemory, rangeCacheAddress, rangeCacheKey, withRangeCache } from '../../formats/io/range-cache.js';
@@ -103,7 +104,7 @@ function isRemoteFile(file) {
  */
 function readerOf(file, { onTransfer = null, sourceAccess = null, keeping = null, resumed = null } = {}) {
   if (typeof Blob !== 'undefined' && file instanceof Blob) {
-    return createByteReader(blobByteSource(file));
+    return createByteReader(blobByteSource(file, { again: CHOOSE_AGAIN }));
   }
   // A copy kept in this browser: of a remote file read whole, or of a
   // compressed copy decompressed there (`decompressedCopyOf`).
@@ -224,6 +225,9 @@ function reportArrivals(link, url, onTransfer) {
     onTransfer({ url, waiting: wait === null ? null : wait.text });
   };
 }
+
+/** What the person does when the browser refuses to read a file they picked (`unreadableFile`). */
+const CHOOSE_AGAIN = 'Choose the file again.';
 
 function explained(message, cause, extra = {}) {
   const error = new Error(message, cause === undefined ? undefined : { cause });
@@ -369,15 +373,25 @@ export function explainFormatError(error, format) {
  * @typedef {{file: File|Blob|Object} | {files: Map<string, File|Object>, rootName: string} | {url: string, name?: string, version?: string, key?: string}} DatasetSource
  */
 
-/** A Blob's bytes in order, a piece at a time (`Blob.stream()`, read without async iteration, which not every engine has). */
+/**
+ * A Blob's bytes in order, a piece at a time (`Blob.stream()`, read without
+ * async iteration, which not every engine has); a read the browser refuses
+ * fails naming the file (`unreadableFile`).
+ */
 async function* blobPieces(blob, signal) {
   const reader = blob.stream().getReader();
   try {
     for (;;) {
       throwIfAborted(signal);
-      const { value, done } = await reader.read();
-      if (done) return;
-      yield value;
+      let piece;
+      try {
+        piece = await reader.read();
+      } catch (cause) {
+        if (!isRefusedFileRead(cause)) throw cause;
+        throw unreadableFile(/** @type {any} */ (blob).name ?? 'the file', cause, { again: CHOOSE_AGAIN });
+      }
+      if (piece.done) return;
+      yield piece.value;
     }
   } finally {
     reader.cancel().catch(() => {});
@@ -405,7 +419,7 @@ async function decompressedCopyOf(file, { environment, signal }) {
 async function headOf(file) {
   if (typeof Blob !== 'undefined' && file instanceof Blob) {
     if (file.size === 0) return new Uint8Array(0);
-    return new Uint8Array(await file.slice(0, SIGNATURE_BYTES).arrayBuffer());
+    return readFileRange(file, 0, Math.min(SIGNATURE_BYTES, file.size), { path: /** @type {any} */ (file).name ?? 'the file', again: CHOOSE_AGAIN });
   }
   if (typeof Blob !== 'undefined' && file?.downloaded instanceof Blob) return headOf(file.downloaded);
   const bytes = file?.head?.bytes;
@@ -689,12 +703,7 @@ export async function openDatasetStore({ source, expect = null, fromLink = false
       const unreadable = typeof file.arrayBuffer === 'function'
         ? await file.arrayBuffer().then(() => null, error => error)
         : null;
-      if (unreadable !== null) {
-        throw explained(
-          `The selected file ${file.name ?? ''} can no longer be read by this browser (it was moved or changed since it was chosen, or the browser lost it). Choose it again.`,
-          unreadable
-        );
-      }
+      if (unreadable !== null) throw unreadableFile(file.name ?? 'the selected file', unreadable, { again: CHOOSE_AGAIN });
       throw explained((expect?.format ?? fileFormatOfName(file.name ?? '')?.format) === 'h5ad'
         ? 'The selected H5AD file is empty. Choose an AnnData .h5ad file or regenerate it with AnnData.'
         : `The selected file ${file.name ?? ''} is empty. Choose an AnnData file or store, or write it again with AnnData.`);

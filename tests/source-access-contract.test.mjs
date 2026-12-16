@@ -29,7 +29,13 @@ const SIZE = 1 << 20;
 const DISPLAY = 'https://graph.microsoft.com/v1.0/drives/d1/items/i1/content';
 const SECRET = 'SECRET-TOKEN-MARKER';
 
-/** A host answering ranges of a SIZE-byte file, deciding each answer with `decide(url, headers)`. */
+/**
+ * A host answering ranges of a SIZE-byte file, deciding each answer with
+ * `decide(url, headers)`, and a book of hosts of its own to read it through:
+ * what the realm's book learns of a host (a pace, an address left unasked)
+ * holds every later request to it (`hosts.js`), so a test reading through it
+ * would wait for what an earlier test taught.
+ */
 function host(decide = () => 206) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
@@ -47,18 +53,18 @@ function host(decide = () => 206) {
     Object.defineProperty(response, 'url', { value: finalUrl });
     return response;
   };
-  return { calls, fetchImpl };
+  return { calls, fetchImpl, hosts: createHostBook({ channel: null }) };
 }
 
 test('without access a read sends only Range to the resource URL', async () => {
-  const { calls, fetchImpl } = host();
-  const source = httpByteSource({ url: 'https://files.example.org/a.h5ad', size: SIZE }, { fetch: fetchImpl });
+  const { calls, fetchImpl, hosts } = host();
+  const source = httpByteSource({ url: 'https://files.example.org/a.h5ad', size: SIZE }, { fetch: fetchImpl, hosts });
   await source.read(0, 10);
   assert.deepEqual(calls, [{ url: 'https://files.example.org/a.h5ad', headers: { Range: 'bytes=0-9' } }]);
 });
 
 test('parallel reads share one target; the display URL is never fetched', async () => {
-  const { calls, fetchImpl } = host();
+  const { calls, fetchImpl, hosts } = host();
   // The target is answered 5 ms later on a virtual clock: every read asks while it is pending.
   const time = virtualTime();
   let asked = 0;
@@ -70,7 +76,7 @@ test('parallel reads share one target; the display URL is never fetched', async 
       return { url: `https://dl.example.org/x?tempauth=${SECRET}`, headers: { Authorization: `Bearer ${SECRET}` } };
     },
   };
-  const source = httpByteSource({ url: DISPLAY, size: SIZE, name: 'atlas.h5ad' }, { fetch: fetchImpl, access });
+  const source = httpByteSource({ url: DISPLAY, size: SIZE, name: 'atlas.h5ad' }, { fetch: fetchImpl, access, hosts });
   await Promise.all(Array.from({ length: 20 }, (_, i) => source.read(i * 100, 50)));
   assert.equal(asked, 1);
   assert.equal(calls.length, 20);
@@ -80,7 +86,7 @@ test('parallel reads share one target; the display URL is never fetched', async 
 
 test('a 401 renews the target once for every read that saw it, and is not a counted repeat', async () => {
   let token = 'old';
-  const { calls, fetchImpl } = host((url, headers) => (headers.Authorization === 'Bearer old' ? 401 : 206));
+  const { calls, fetchImpl, hosts } = host((url, headers) => (headers.Authorization === 'Bearer old' ? 401 : 206));
   const refreshes = [];
   const access = {
     target: async ({ refresh }) => {
@@ -90,7 +96,7 @@ test('a 401 renews the target once for every read that saw it, and is not a coun
       return answer;
     },
   };
-  const source = httpByteSource({ url: 'https://www.googleapis.com/drive/v3/files/f?alt=media', size: SIZE }, { fetch: fetchImpl, access });
+  const source = httpByteSource({ url: 'https://www.googleapis.com/drive/v3/files/f?alt=media', size: SIZE }, { fetch: fetchImpl, access, hosts });
   const reads = await Promise.all(Array.from({ length: 20 }, (_, i) => source.read(i * 10, 10)));
   assert.equal(reads.length, 20);
   assert.deepEqual(refreshes, [false, true]);
@@ -99,12 +105,12 @@ test('a 401 renews the target once for every read that saw it, and is not a coun
 });
 
 test('a second stale answer fails with its status, naming the display link only', async () => {
-  const { fetchImpl } = host(() => 403);
+  const { fetchImpl, hosts } = host(() => 403);
   const access = {
     target: async () => ({ url: `https://dl.example.org/x?tempauth=${SECRET}` }),
     isStale: status => status === 403,
   };
-  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access });
+  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access, hosts });
   await assert.rejects(source.read(0, 10), error => {
     assert.equal(error.status, 403);
     assert.match(error.message, /after its access was renewed/);
@@ -118,7 +124,7 @@ test('a failed connection names the display link, never the target URL', async (
     throw new TypeError('Failed to fetch');
   };
   const access = { target: async () => ({ url: `https://dl.example.org/x?tempauth=${SECRET}` }) };
-  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access });
+  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access, hosts: createHostBook({ channel: null }) });
   // The repeats after a network failure wait, on the link's timers: here a
   // virtual clock's, which does not wait.
   const time = virtualTime();
@@ -256,7 +262,7 @@ test('reads failing together share one check; an access naming an unreadable tex
 
 test('a target past its expiresAt is replaced before a request is sent', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
-  const { calls, fetchImpl } = host();
+  const { calls, fetchImpl, hosts } = host();
   let issued = 0;
   const access = {
     target: async () => {
@@ -264,7 +270,7 @@ test('a target past its expiresAt is replaced before a request is sent', async t
       return { url: `https://dl.example.org/${issued}`, expiresAt: Date.now() + 1000 };
     },
   };
-  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access });
+  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access, hosts });
   await source.read(0, 10);
   t.mock.timers.tick(999);
   await source.read(0, 10);
@@ -278,13 +284,13 @@ test('a target past its expiresAt is replaced before a request is sent', async t
 });
 
 test('a sign-out (generation change) drops the target held', async () => {
-  const { calls, fetchImpl } = host();
+  const { calls, fetchImpl, hosts } = host();
   let issued = 0;
   const access = {
     generation: 0,
     target: async () => ({ url: `https://dl.example.org/${++issued}` }),
   };
-  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access });
+  const source = httpByteSource({ url: DISPLAY, size: SIZE }, { fetch: fetchImpl, access, hosts });
   await source.read(0, 10);
   access.generation += 1;
   await source.read(0, 10);
@@ -295,10 +301,10 @@ test('a redirect that states its lifetime is reused within it, then the original
   t.mock.timers.enable({ apis: ['Date'], now: 5_000_000 });
   const ORIGINAL = 'https://ndownloader.figshare.com/files/26098397';
   let signed = 0;
-  const { calls, fetchImpl } = host(url => (url === ORIGINAL
+  const { calls, fetchImpl, hosts } = host(url => (url === ORIGINAL
     ? { status: 206, url: `https://s3.example.org/f?X-Amz-Expires=10&n=${++signed}` }
     : 206));
-  const source = httpByteSource({ url: ORIGINAL, size: SIZE }, { fetch: fetchImpl });
+  const source = httpByteSource({ url: ORIGINAL, size: SIZE }, { fetch: fetchImpl, hosts });
   await source.read(0, 10);
   t.mock.timers.tick(9_000);
   await source.read(10, 10);
@@ -316,7 +322,7 @@ test('a redirect that states its lifetime is reused within it, then the original
 test('a redirect that states no lifetime is reused until it fails once', async () => {
   const ORIGINAL = 'https://huggingface.co/datasets/a/b/resolve/c/x.h5ad';
   let failNext = false;
-  const { calls, fetchImpl } = host(url => {
+  const { calls, fetchImpl, hosts } = host(url => {
     if (url === ORIGINAL) return { status: 206, url: 'https://cdn.example.org/x' };
     if (failNext) {
       failNext = false;
@@ -324,7 +330,7 @@ test('a redirect that states no lifetime is reused until it fails once', async (
     }
     return 206;
   });
-  const source = httpByteSource({ url: ORIGINAL, size: SIZE }, { fetch: fetchImpl });
+  const source = httpByteSource({ url: ORIGINAL, size: SIZE }, { fetch: fetchImpl, hosts });
   await source.read(0, 10);
   await source.read(0, 10);
   failNext = true;
@@ -654,8 +660,10 @@ test('a preflighted target with a lane: each request in flight its own stable UR
     return response;
   };
   const base = 'https://www.googleapis.com/drive/v3/files/F?alt=media&supportsAllDrives=true';
+  const hosts = createHostBook({ channel: null });
   const source = httpByteSource({ url: base, size: SIZE }, {
     fetch: fetchImpl,
+    hosts,
     access: { target: async () => ({ url: base, headers: { Authorization: `Bearer ${SECRET}` }, lane: 'lane' }) },
   });
   await Promise.all([0, 1, 2].map(index => source.read(index * 1000, 10)));
@@ -668,6 +676,7 @@ test('a preflighted target with a lane: each request in flight its own stable UR
   // A lane is a query parameter's name, nothing else.
   const bad = httpByteSource({ url: base, size: SIZE }, {
     fetch: fetchImpl,
+    hosts,
     access: { target: async () => ({ url: base, headers: { Authorization: 'Bearer x' }, lane: 'a&b=' }) },
   });
   await assert.rejects(bad.read(0, 10), /lane is the name of a query parameter/);
@@ -675,6 +684,7 @@ test('a preflighted target with a lane: each request in flight its own stable UR
   calls.length = 0;
   const plain = httpByteSource({ url: base, size: SIZE }, {
     fetch: fetchImpl,
+    hosts,
     access: { target: async () => ({ url: base, lane: 'lane' }) },
   });
   await Promise.all([0, 1].map(index => plain.read(index * 1000, 10)));

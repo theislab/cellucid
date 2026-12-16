@@ -21,7 +21,8 @@
 import { getHeapStatistics } from 'node:v8';
 import { parentPort } from 'node:worker_threads';
 
-import { deliverToMember, runMember } from '../../assets/js/numerics/engine/member.js';
+import { runMember } from '../../assets/js/numerics/engine/member.js';
+import { memberPasses } from './node-gang-passes.mjs';
 import { programOf } from './program-of.mjs';
 import { loadPrograms } from '../../assets/js/numerics/programs/index.js';
 import { toWire } from '../../assets/js/utils/error-wire.js';
@@ -33,6 +34,8 @@ if (new URL(import.meta.url).searchParams.get('clock') === 'still') Object.defin
 // Every program loaded before the first run, so what a run makes and allocates holds none of a module's load.
 const programs = [...await loadPrograms(), ...TOYS];
 const load = async id => programOf(programs, id);
+
+const passes = memberPasses();
 
 /** The buffers made while a run of this worker goes on, and those of them it posted. @type {{made: Array<ArrayBufferLike>, sent: Set<ArrayBufferLike>}|null} */
 let watched = null;
@@ -46,16 +49,14 @@ watchArrays((kind, made) => {
 
 parentPort.on('message', async ({ id, start, pass }) => {
   if (pass !== undefined) {
-    deliverToMember(pass.run, pass.from, pass.message);
-    // A piece of an input is copied (or passed on) by now: the thread that passes pieces on counts it landed.
-    if (pass.message?.values !== undefined && (pass.message.feed !== undefined || pass.message.held !== undefined)) parentPort.postMessage({ landed: true });
+    passes.deliver(pass);
     return;
   }
   const run = { made: [], sent: new Set() };
   watched = run;
   const post = (event, transfer = []) => {
     for (const buffer of transfer) run.sent.add(buffer);
-    parentPort.postMessage({ id, event }, transfer);
+    passes.post({ id, event }, transfer);
   };
   try {
     const allocatedBefore = getHeapStatistics().total_allocated_bytes;

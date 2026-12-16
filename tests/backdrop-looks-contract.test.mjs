@@ -22,6 +22,7 @@ import {
 import { BACKDROP_LOOK_PROGRAMS } from '../assets/js/rendering/backdrops/backdrop-look-shaders.js';
 import { prefersReducedMotion } from '../assets/js/utils/reduced-motion.js';
 import { createBackdropLookRenderer } from '../assets/js/rendering/backdrops/backdrop-look-renderer.js';
+import { createFrameClock } from '../assets/js/rendering/frame-clock.js';
 import { resolveStudioPaneGeometry } from '../assets/js/rendering/studio-backdrop.js';
 import { LOOK_VIEWER_BACKGROUNDS } from '../assets/js/rendering/viewer-backgrounds.js';
 import { getCategoryColor } from '../assets/js/data/palettes.js';
@@ -250,11 +251,14 @@ test('a look asks for frames while it fades in and for none for its tints or its
     renderer.advance(BACKDROP_LOOK_FADE_SECONDS);
     assert.equal(renderer.frameCause(), null);
     // Its twin shares the bake: it appears at once, with nothing baked again and nothing to fade.
+    // The bake may still be refining its sky (a look shows at its first level and sharpens while the next is
+    // expected to fit the budget, as fast as this machine measured): the twin queues nothing of its own.
     const bakes = diagnostics().jobHistory.filter(job => job.name === 'bake abyss').length;
+    const queued = diagnostics().jobsQueued;
     renderer.setLook('abyss-dark');
     assert.equal(diagnostics().opacity, 1);
     assert.equal(renderer.frameCause(), null);
-    assert.equal(diagnostics().jobsQueued, 0);
+    assert.equal(diagnostics().jobsQueued, queued);
     assert.equal(diagnostics().jobHistory.filter(job => job.name === 'bake abyss').length, bakes);
 
     // The reduced-motion setting turned on while a look fades: the look is shown whole at once, owing no frame.
@@ -305,6 +309,66 @@ test('a look asks for frames while it fades in and for none for its tints or its
     else Object.defineProperty(globalThis, 'matchMedia', platformMatchMedia);
   }
   assert.equal(preference.listeners.size, listening - 1, 'a disposed renderer stops listening');
+});
+
+test('a look fades in for its time on any renderer: frames slower than the camera\'s step end the fade in the frame after it, and a fade asked for after stillness starts from its beginning', async () => {
+  for (const loopRuns of [true, false]) {
+    // The viewer's frame loop as it times a fade (`viewer.js` `render`, `ensureFrameScheduled`): a request arms
+    // the loop unless it is armed; a drawn frame arms the next before it draws, and advances the fade by the
+    // clock's transition step.
+    let clockAt = 0;
+    let armed = false;
+    const clock = createFrameClock({ maxMotionSeconds: 0.25, now: () => clockAt });
+    const ask = () => {
+      if (armed) return;
+      armed = true;
+      clock.asked(clockAt);
+    };
+    const renderer = createBackdropLookRenderer(quietGl(), {
+      invalidate: ask,
+      requestFrame: ask,
+      prefersReducedMotion: () => false,
+      readViewSource: () => null,
+    });
+    const drawFrameAt = at => {
+      clockAt = at;
+      clock.callbackStarted();
+      armed = false;
+      ask();
+      renderer.advance(clock.drawn(at).transitionSeconds);
+      return renderer.getDiagnostics().opacity;
+    };
+    try {
+      clockAt = 9_946;
+      if (loopRuns) {
+        // Another animation (a highlight's pulse) draws frames: the last before the landing 54 ms before it.
+        drawFrameAt(9_946);
+      } else {
+        // The page is still: the loop's last animation frame drew nothing, ten seconds before the landing.
+        clock.callbackStarted();
+        clock.stopped(0);
+      }
+      clockAt = 10_000;
+      renderer.setLook('nebula');
+      await renderer.whenReady();
+      const firstAt = loopRuns ? 10_000 : 10_016;
+      const elapsed = loopRuns ? 0.054 : 0.016;
+      // The first frame of the fade shows the time since the frame before, or since the landing asked for it.
+      const first = drawFrameAt(firstAt);
+      assert.ok(Math.abs(first - elapsed / BACKDROP_LOOK_FADE_SECONDS) < 1e-9, `loop running ${loopRuns}: the first frame of the fade shows ${first}`);
+      assert.equal(renderer.frameCause(), 'backdrop-fade');
+      // A renderer that takes 18 s a frame (Firefox on a hosted Mac's Apple Software Renderer): the next frame,
+      // drawn long after the fade's time, shows the look whole, and no frame is owed after it.
+      assert.equal(drawFrameAt(firstAt + 18_000), 1, `loop running ${loopRuns}: the frame after the fade's time`);
+      assert.equal(renderer.frameCause(), null, 'a look faded in owes no frame');
+    } finally {
+      renderer.dispose();
+    }
+  }
+  // Camera motion keeps its cap: a stall advances it by at most the cap, so the camera never leaps on resume.
+  const clock = createFrameClock({ maxMotionSeconds: 0.25, now: () => 0 });
+  assert.equal(clock.drawn(60_000).motionSeconds, 0.25);
+  assert.equal(clock.drawn(60_016).motionSeconds, 0.016);
 });
 
 /**

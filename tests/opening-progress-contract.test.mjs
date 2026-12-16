@@ -163,6 +163,17 @@ test('a failing layer may say what the failure means and offer the ways on', () 
 test('the step and detail follow the reads of the opening', () => {
   const { log, progress, seen } = harness();
   const handle = progress.begin({ title: 'a.h5ad', step: 'Connecting to ftp.ncbi.nlm.nih.gov' });
+  // A wait said by a layer with no handle ends by putting back the step it
+  // replaced, unless another was said since.
+  const waited = progress.step("Starting Cellucid's file reader");
+  assert.equal(seen.at(-1).step, "Starting Cellucid's file reader");
+  waited();
+  assert.equal(seen.at(-1).step, 'Connecting to ftp.ncbi.nlm.nih.gov');
+  const overtaken = progress.step("Starting Cellucid's file reader");
+  handle.step('Finding the file');
+  overtaken();
+  assert.equal(seen.at(-1).step, 'Finding the file');
+  handle.step('Connecting to ftp.ncbi.nlm.nih.gov');
   log.record({ id: 1, kind: 'open', label: 'the structure of a.h5ad', status: 'running', bytesFetched: 2_000_000, bytesTotal: 6_000_000, remainingMs: 3000 });
   assert.equal(seen.at(-1).step, "Reading the file's structure");
   assert.match(seen.at(-1).detail, /1\.9 MB of 5\.7 MB/);
@@ -298,7 +309,11 @@ test('an outer layer that finishes after an inner one says the outcome', () => {
   assert.equal(seen.at(-1).message, 'Opened sample: 120 cells');
 });
 
-/** Timers on a clock the test moves (`OpeningProgress`'s `after`). */
+/**
+ * Timers on a clock the test moves (`OpeningProgress`'s `after`): moved, it
+ * runs every timer due by then, a timer one of them sets included, in the
+ * order they are due.
+ */
 function virtualClock() {
   let now = 0;
   const timers = new Set();
@@ -310,10 +325,11 @@ function virtualClock() {
     },
     advance(ms) {
       now += ms;
-      for (const timer of [...timers].sort((left, right) => left.due - right.due)) {
-        if (timer.due > now || !timers.has(timer)) continue;
-        timers.delete(timer);
-        timer.callback();
+      for (;;) {
+        const [next] = [...timers].filter(timer => timer.due <= now).sort((left, right) => left.due - right.due);
+        if (next === undefined) return;
+        timers.delete(next);
+        next.callback();
       }
     },
     get pending() {
@@ -429,6 +445,10 @@ test('progress keeps an opening from stalling however long it takes', () => {
     log.record({ ...STRUCTURE, bytesFetched: bytes * 1000 });
     clock.advance(59_000);
   }
+  // Progress that came as the interval ended, waiting behind its tick (a
+  // thread busy past it), is taken in before the silence is judged.
+  clock.after(1_000, () => log.record({ ...STRUCTURE, bytesFetched: 11_000 }));
+  clock.advance(1_000);
   assert.equal(seen.at(-1).stalled, null);
   assert.deepEqual(said, []);
   file.end();

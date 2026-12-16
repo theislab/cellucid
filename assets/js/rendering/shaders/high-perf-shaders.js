@@ -262,7 +262,7 @@ uniform vec3 u_halfDir;
 out vec4 fragColor;
 ${POINT_RIM_GLSL}
 void main() {
-  vec2 coord = gl_PointCoord * 2.0 - 1.0;
+  vec2 coord = spriteCoordAtPixelCentre(v_radiusPx);
   float r2 = dot(coord, coord);
   float coverage = discCoverage(r2, v_radiusPx);
   // The cases in which HP_FS_FULL discards, as a fragment that blends to
@@ -450,7 +450,7 @@ flat in float v_radiusPx;
 out vec4 fragColor;
 ${POINT_RIM_GLSL}
 void main() {
-  vec2 coord = gl_PointCoord * 2.0 - 1.0;
+  vec2 coord = spriteCoordAtPixelCentre(v_radiusPx);
   float r2 = dot(coord, coord);
   float coverage = discCoverage(r2, v_radiusPx);
   // The cases in which HP_FS_LIGHT discards, as a fragment that blends to
@@ -588,7 +588,7 @@ uniform float u_coverageFloor;
 out vec4 fragColor;
 ${SCULPTED_SHADING_GLSL}
 void main() {
-  vec2 coord = gl_PointCoord * 2.0 - 1.0;
+  vec2 coord = spriteCoordAtPixelCentre(v_radiusPx);
   float r2 = dot(coord, coord);
   float coverage = discCoverage(r2, v_radiusPx);
   // One discard: a hidden point (second line of defence behind HP_VS_FULL's
@@ -623,7 +623,7 @@ uniform float u_invCenterShade;
 out vec4 fragColor;
 ${SCULPTED_SHADING_GLSL}
 void main() {
-  vec2 coord = gl_PointCoord * 2.0 - 1.0;
+  vec2 coord = spriteCoordAtPixelCentre(v_radiusPx);
   float r2 = dot(coord, coord);
   float coverage = discCoverage(r2, v_radiusPx);
   bool covered = v_alpha >= 0.01 && coverage > 0.0;

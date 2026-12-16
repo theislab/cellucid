@@ -22,7 +22,7 @@
 
 import { LOCAL_MERGED_READ_BYTES, batchedRanges, createLimiter } from './common.js';
 import { LinkMeter } from '../../io/link.js';
-import { LOCAL_POLICY } from '../../io/byte-source.js';
+import { LOCAL_POLICY, readFileRange } from '../../io/byte-source.js';
 import { throwIfAborted } from '../../../utils/abort.js';
 
 /** Reads of the store's blobs in flight at once (as a picked folder's, `directory.js`). */
@@ -42,16 +42,22 @@ const CONCURRENCY = 16;
 const BYTES_IN_FLIGHT = 8 * 1024 * 1024;
 
 /**
- * A blob reader over a `Blob` (or `File`).
+ * A blob reader over a `Blob` (or `File`). A read the browser refuses (a
+ * file's snapshot whose file was removed or written since) fails naming it
+ * (`byte-source.js` `unreadableFile`): `path`, else the file's own name as a
+ * file kept in this browser; a reader of a kept copy takes that failure as
+ * damage of the copy (`page-checks.js` `checkedRead`).
  *
  * @param {Blob} blob
+ * @param {{path?: string, again?: string}} [file]
  * @returns {{size: number, read: (offset: number, length: number) => Promise<Uint8Array>}}
  */
-export function blobReader(blob) {
+export function blobReader(blob, { path, again } = {}) {
+  const named = path ?? `${/** @type {any} */ (blob).name || 'a file'} kept in this browser`;
   return {
     size: blob.size,
-    async read(offset, length) {
-      return new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
+    read(offset, length) {
+      return readFileRange(blob, offset, offset + length, { path: named, again });
     },
   };
 }

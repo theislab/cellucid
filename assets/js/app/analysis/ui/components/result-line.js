@@ -68,6 +68,32 @@ export function createResultLine() {
   root.className = 'status-line-detailed analysis-result-status';
   root.append(row, info.popover);
   root.hidden = true;
+  /**
+   * The buttons shown, by their words: the line is said again several times
+   * a result (each refining pass), and a button that stays is the same
+   * element, so a press on it keeps its click (`ui/core/press-hold.js`); it
+   * runs what was said last.
+   * @type {Map<string, {button: HTMLButtonElement, run: () => void}>}
+   */
+  let shownActions = new Map();
+  function showActions(list) {
+    const next = new Map();
+    const buttons = list.map((action) => {
+      let entry = shownActions.get(action.label);
+      if (entry === undefined) {
+        const made = { button: null, run: action.onClick };
+        made.button = createButton({ label: action.label, variant: 'quiet', onClick: () => made.run() });
+        made.button.dataset.infoTipClose = '';
+        entry = made;
+      }
+      entry.run = action.onClick;
+      next.set(action.label, entry);
+      return entry.button;
+    });
+    shownActions = next;
+    const current = [...actions.children];
+    if (current.length !== buttons.length || current.some((button, at) => button !== buttons[at])) actions.replaceChildren(...buttons);
+  }
   return {
     root,
     line: status.root,
@@ -75,7 +101,7 @@ export function createResultLine() {
       if (say === null) {
         status.set('', 'muted');
         renderFactList(facts, []);
-        actions.replaceChildren();
+        showActions([]);
         root.hidden = true;
         return;
       }
@@ -83,11 +109,7 @@ export function createResultLine() {
       status.set(say.text, mostPressingTone([say.tone]));
       renderFactList(facts, (say.facts ?? []).map(fact => ({ label: fact.label, value: '', lines: [fact.value] })));
       // A button acts on the result and closes the (i): what it starts is said on the line (`data-info-tip-close`).
-      actions.replaceChildren(...(say.actions ?? []).map(action => {
-        const button = createButton({ label: action.label, variant: 'quiet', onClick: action.onClick });
-        button.dataset.infoTipClose = '';
-        return button;
-      }));
+      showActions(say.actions ?? []);
       actions.hidden = actions.childElementCount === 0;
       root.hidden = false;
     },

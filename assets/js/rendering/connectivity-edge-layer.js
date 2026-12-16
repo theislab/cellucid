@@ -138,7 +138,9 @@ export function createConnectivityEdgeLayer({
   let gatherFeedback = gl.createTransformFeedback();
   if (!gatherFeedback) throw new Error('Connectivity edges could not allocate their transform feedback.');
   // One 4-vertex triangle strip: (endpoint, side), endpoint -1 = source,
-  // +1 = destination; side -1 = left, +1 = right.
+  // +1 = destination; side -1 = right of the line, +1 = left of it, the same
+  // side at both ends (LINE_INSTANCED_VS_SOURCE), so the two triangles tile
+  // the edge's rectangle once.
   let quadBuffer = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);

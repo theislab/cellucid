@@ -489,7 +489,7 @@
   position: relative;
   width: 100%;
   min-height: 180px;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .analysis-preview-plot {
@@ -949,7 +949,7 @@
   height: 8px;
   background: var(--color-border-light);
   border-radius: var(--radius-sm);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .insights-bar-segment {

@@ -103,6 +103,8 @@ const LEFT_OUT = new Map([
   // their fetches and mirrors, the page's memory of bytes fetched).
   ['assets/js/formats/io/byte-source.js', 'transport'],
   ['assets/js/formats/io/link.js', 'link measurement'],
+  // Tells a read the browser refused (a kept file removed or written under it) from others: what is read is the same bytes.
+  ['assets/js/formats/io/refused-reads.js', 'tells a read the browser refused, which a checked read takes as damage'],
   ['assets/js/formats/zarr/stores/http.js', 'transport: the objects of a store folder on a web host'],
   // Say when work runs, on which thread, and whether it goes on: never what it makes.
   ['assets/js/utils/abort.js', 'cancellation'],

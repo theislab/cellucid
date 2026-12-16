@@ -4,6 +4,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
 /**
  * A 3D embedding that does not place 30% of 1M cells (NaN positions in
@@ -45,11 +46,10 @@ async function settled(page) {
 }
 
 function frame(page) {
-  return page.evaluate(() => {
+  return page.evaluate(async () => {
+    const { readViewerPixels } = await import('/tests/browser/helpers/settled-frame.mjs');
     const gl = window._cellucidViewer.getGLContext();
-    const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const pixels = readViewerPixels(window._cellucidViewer);
     window.__frames ??= [];
     window.__frames.push(pixels);
     // What the frame was drawn from, so a difference names the input that differed.
@@ -151,7 +151,6 @@ test('a 3D embedding that does not place 30% of 1M cells draws, picks and builds
         count++;
       }
     }
-    window.__unplaced = { placed, unplaced, count, n, unplacedOf };
     // The reference: the unplaced cells hidden, at a placed cell's position
     // (so the bounds, which the fog and the camera read, are the placed
     // cells' in both frames).
@@ -163,20 +162,28 @@ test('a 3D embedding that does not place 30% of 1M cells draws, picks and builds
       hidden[cell] = unplacedOf(cell) ? 0 : 1;
       if (unplacedOf(cell)) reference.copyWithin(cell * 3, anchor * 3, anchor * 3 + 3);
     }
-    viewer.updatePositions(reference, 3);
-    viewer.updateTransparency(hidden);
+    window.__unplaced = {
+      placed, unplaced, count, n, unplacedOf,
+      showReference: () => {
+        viewer.updatePositions(reference, 3);
+        viewer.updateTransparency(hidden);
+      },
+      showUnplaced: () => {
+        viewer.updateTransparency(new Uint8Array(n).fill(1));
+        viewer.updatePositions(unplaced, 3);
+      },
+    };
   });
-  await settled(page);
-  const reference = await frame(page);
-
-  await page.evaluate(() => {
-    const viewer = window._cellucidViewer;
-    const { unplaced, n } = window.__unplaced;
-    viewer.updateTransparency(new Uint8Array(n).fill(1));
-    viewer.updatePositions(unplaced, 3);
-  });
-  await settled(page);
-  const drawn = await frame(page);
+  // The reference frame, then the frame with the cells unplaced.
+  const drawBoth = async () => {
+    await page.evaluate(() => window.__unplaced.showReference());
+    await settled(page);
+    const reference = await frame(page);
+    await page.evaluate(() => window.__unplaced.showUnplaced());
+    await settled(page);
+    return [reference, await frame(page)];
+  };
+  const [reference, drawn] = await drawBoth();
   expect(reference.error).toBe(0);
   expect(drawn.error).toBe(0);
   expect(drawn.lit).toBeGreaterThan(10_000);
@@ -184,14 +191,25 @@ test('a 3D embedding that does not place 30% of 1M cells draws, picks and builds
   const inputs = await page.evaluate(() => window.__frameInputs.slice(-2));
   expect(inputs[0].drawOrder, 'the reference is drawn in source order').toBe('source');
   expect(inputs[1], 'camera, level, cells drawn, draw order').toEqual(inputs[0]);
-  const differing = await page.evaluate(() => {
-    const [a, b] = window.__frames.slice(-2);
-    let count = 0;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) count++;
-    return count;
+  // While the two frames differ both are drawn again, until they are the
+  // same bytes or the suite's bound runs out (`untilSame`): a software renderer may
+  // run a program's first draws on other code than its later ones.
+  const { verdict } = await untilSame({
+    draw: async round => {
+      if (round > 0) await drawBoth();
+      return page.evaluate(() => {
+        const [a, b] = window.__frames.slice(-2);
+        let count = 0;
+        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) count++;
+        return count;
+      });
+    },
+    compare: differing => (differing === 0 ? null : `the unplaced cells are drawn as if hidden: ${differing} bytes differ`),
+    timeout: test.info().config.metadata.expectTimeoutMs,
+    renderer: await pageRenderer(page),
   });
-  if (differing > 0) await attachFrameDifference(page);
-  expect(differing, 'the unplaced cells are drawn as if hidden').toBe(0);
+  if (verdict !== null) await attachFrameDifference(page);
+  expect(verdict).toBeNull();
 
   // A lookup tree's order is the view's to adopt: the view is not settled
   // while the tree is built, and is settled in its order once adopted.

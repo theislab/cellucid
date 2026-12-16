@@ -40,6 +40,7 @@ import { formatBytes, formatCount, formatCountOf, countNoun, formatShare, format
 import { describeSubsampleMethod } from '../../../data/subsample.js';
 import { onAbort } from '../../../utils/abort.js';
 import { NO_DATASET_LABEL } from '../../../words/no-dataset.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 const CARD_DOM_KEYS = Object.freeze([
   'root',
@@ -374,10 +375,6 @@ export function initDatasetCard({
   /** The dataset shown when a loading began (it may be the one read again), or null. */
   let shownBeforeLoading = null;
 
-  function setText(element, text) {
-    if (element.textContent !== text) element.textContent = text;
-  }
-
   /**
    * Keep `element` at least as tall as it is now, past `held` px; the room
    * now held. Its exact height: a whole-pixel one moved what is below by the
@@ -403,7 +400,7 @@ export function initDatasetCard({
   function setDescription(text) {
     const has = text.length > 0;
     elements.descriptionBlock.hidden = !has;
-    setText(elements.description, text);
+    writeText(elements.description, text);
     const folds = text.length > DESCRIPTION_FOLD_CHARS;
     elements.descriptionToggle.hidden = !folds;
     descriptionOpen = false;
@@ -413,7 +410,7 @@ export function initDatasetCard({
   function applyDescriptionFold(folds) {
     elements.description.dataset.folded = String(folds && !descriptionOpen);
     elements.descriptionToggle.setAttribute('aria-expanded', String(descriptionOpen));
-    setText(elements.descriptionToggle, descriptionOpen ? 'Less' : 'More');
+    writeText(elements.descriptionToggle, descriptionOpen ? 'Less' : 'More');
   }
 
   elements.descriptionToggle.addEventListener('click', () => {
@@ -431,7 +428,7 @@ export function initDatasetCard({
     const rows = describeDetails(metadata, storage, mapping, loadedEdges, cells, graphShare);
     // The graph's value is found again when its edges are counted.
     renderFactList(elements.detailsList, rows.map(row => (row.label === 'Neighbor graph' ? { ...row, id: 'dataset-connectivity' } : row)));
-    setText(elements.genes, formatCompactCount(mapping?.genes ?? metadata.stats.n_genes));
+    writeText(elements.genes, formatCompactCount(mapping?.genes ?? metadata.stats.n_genes));
   }
 
   /** Each dataset starts with its Details closed. */
@@ -473,7 +470,7 @@ export function initDatasetCard({
     paceShown = true;
     elements.pace.hidden = false;
     elements.pace.dataset.idle = 'false';
-    setText(elements.paceText, now.short);
+    writeText(elements.paceText, now.short);
     elements.pace.title = now.why;
     elements.paceForget.setAttribute('aria-label', `Forget the spacing of requests to ${now.host}`);
   }
@@ -483,7 +480,7 @@ export function initDatasetCard({
     pacedOrigin = null;
     elements.pace.hidden = true;
     elements.pace.dataset.idle = 'false';
-    setText(elements.paceText, '');
+    writeText(elements.paceText, '');
   }
 
   elements.paceForget.addEventListener('click', () => {
@@ -500,14 +497,14 @@ export function initDatasetCard({
     const entry = readUrl === null ? null : log.entryFor(readUrl);
     if (entry === null || entry.bytes === 0) {
       elements.read.hidden = true;
-      setText(elements.read, '');
+      writeText(elements.read, '');
       clearRetryNotice();
       return;
     }
     const age = entry.lastArrivalAt === null ? Infinity : view.performance.now() - entry.lastArrivalAt;
     const receiving = age < RECEIVING_MS;
     elements.read.hidden = false;
-    setText(elements.read, describeRead(entry, receiving));
+    writeText(elements.read, describeRead(entry, receiving));
     readLineHeld = holdHeight(elements.read, readLineHeld);
     // While the dataset opens, its opening progress says it is retrying.
     if (entry.retrying !== null && !opening.active) {
@@ -557,13 +554,13 @@ export function initDatasetCard({
     elements.read.hidden = true;
     elements.pace.hidden = true;
     elements.details.hidden = true;
-    setText(elements.cells, '');
-    setText(elements.genes, '');
-    setText(elements.origin, '');
+    writeText(elements.cells, '');
+    writeText(elements.genes, '');
+    writeText(elements.origin, '');
     elements.conversion.hidden = true;
-    setText(elements.conversion, '');
+    writeText(elements.conversion, '');
     setConversionPlace(null);
-    setText(elements.description, '');
+    writeText(elements.description, '');
     elements.detailsList.replaceChildren();
   }
 
@@ -598,7 +595,7 @@ export function initDatasetCard({
     graphShare = null;
     clearRetryNotice();
     hideFacts();
-    setText(elements.name, NO_DATASET_LABEL);
+    writeText(elements.name, NO_DATASET_LABEL);
     setState('empty');
   }
 
@@ -621,7 +618,7 @@ export function initDatasetCard({
     graphShare = null;
     clearRetryNotice();
     hideFacts();
-    setText(elements.name, label);
+    writeText(elements.name, label);
     setState('loading');
   }
 
@@ -657,17 +654,17 @@ export function initDatasetCard({
       cells = null;
     }
     shown = { metadata, sourceType, storage, cells };
-    setText(elements.name, metadata.name);
+    writeText(elements.name, metadata.name);
     // A subsample: the cells open of the cells in the file.
-    setText(elements.cells, cells?.kept != null
+    writeText(elements.cells, cells?.kept != null
       ? `${formatCompactCount(cells.kept.length)} of ${formatCompactCount(cells.nObs)}`
       : formatCompactCount(cells?.nObs ?? metadata.stats.n_cells));
     elements.summary.hidden = false;
     const origin = describeOrigin(storage, describeHost(sourceType));
-    setText(elements.origin, origin);
+    writeText(elements.origin, origin);
     elements.origin.hidden = origin.length === 0;
     const conversion = describeConversion(storage);
-    setText(elements.conversion, conversion);
+    writeText(elements.conversion, conversion);
     elements.conversion.hidden = conversion.length === 0;
     setConversionPlace(storage?.conversion ?? null);
     if (!sameDataset) {

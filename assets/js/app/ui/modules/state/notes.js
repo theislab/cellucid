@@ -17,6 +17,7 @@ import { formatStepTime } from '../../../../utils/format-units.js';
 import { authorOf } from './model.js';
 import { renderInlineMarkdown } from '../../../agent/chat/markdown.js';
 import { createButton } from '../../components/controls.js';
+import { focusField } from '../../core/focus-field.js';
 
 /**
  * @param {object} options
@@ -103,7 +104,7 @@ function editor(doc, { value, label, save, done }) {
   const commit = async () => {
     const text = area.value.trim();
     if (text.length === 0) {
-      area.focus();
+      focusField(area);
       return;
     }
     ok.disabled = true;
@@ -126,6 +127,6 @@ function editor(doc, { value, label, save, done }) {
       void commit();
     }
   });
-  queueMicrotask(() => area.focus());
+  queueMicrotask(() => focusField(area));
   return form;
 }

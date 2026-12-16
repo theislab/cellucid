@@ -3,7 +3,8 @@
  *
  * Rebuilds the whole section on every `render()` while the section is open
  * (a closed section only records that it is stale, and renders when it is
- * opened): the offline and sign-in
+ * opened; one asked for during a press in it renders when the press ends,
+ * `visibility-gate.js`): the offline and sign-in
  * gating, the GitHub sync block, the profile block, the per-field annotation
  * settings, the derived consensus column, and the exports/cache accordion.
  *
@@ -100,7 +101,7 @@ const REQUIRED_CONTROLLER_MEMBERS = Object.freeze([
   'useAnnotationHere',
   'pendingChanges',
   'publishNow',
-  'isSyncBusy',
+  'whenSyncIdle',
   'getSyncError',
   'getSyncErrorLink',
   'applyConsensusColumn',
@@ -352,7 +353,7 @@ export function createControlsPanel(controller) {
         type: 'button',
         className: 'btn',
         text: 'Connect repo',
-        disabled: datasetId === null || controller.isSyncBusy() || !online,
+        disabled: datasetId === null || !online,
         'data-community-annotation-action': 'github-connection',
       });
       connectBtn.addEventListener('click', () => {
@@ -387,7 +388,6 @@ export function createControlsPanel(controller) {
         label: 'Copy share link (includes @branch)',
         icon: createStatusIcon('copy').outerHTML,
       });
-      btn.disabled = controller.isSyncBusy();
       btn.addEventListener('click', () => {
         startBackgroundTask(async () => {
           const url = new URL(window.location.href);
@@ -482,7 +482,7 @@ export function createControlsPanel(controller) {
       pendingRow.appendChild(line);
       const publishBtn = createButton({ label: 'Publish', title: `Publish ${pendingDetail(pending)} to ${storedRepoName}` });
       publishBtn.dataset.communityAnnotationAction = 'publish';
-      publishBtn.disabled = controller.isSyncBusy() || !online;
+      publishBtn.disabled = !online;
       publishBtn.addEventListener('click', () => controller.publishNow());
       pendingRow.appendChild(publishBtn);
       syncBlock.appendChild(pendingRow);
@@ -495,7 +495,7 @@ export function createControlsPanel(controller) {
       text: 'GitHub sync…',
       'data-community-annotation-action': 'github-connection',
     });
-    openSyncBtn.disabled = controller.isSyncBusy() || !online;
+    openSyncBtn.disabled = !online;
     openSyncBtn.addEventListener('click', () => {
       observeBackgroundTask(
         openGitHubConnectionFlow({
@@ -568,12 +568,14 @@ export function createControlsPanel(controller) {
         title: `Build ${column.key} again from the consensus now, with the rule it was built with`,
         onClick: () => {
           startBackgroundTask(
-            () => rebuildConsensusColumn(column),
+            async () => {
+              await controller.whenSyncIdle(null);
+              await rebuildConsensusColumn(column);
+            },
             { label: 'Unable to rebuild the community consensus column' },
           );
         },
       });
-      rebuild.disabled = controller.isSyncBusy();
       line.appendChild(rebuild);
       content.appendChild(line);
     }
@@ -672,12 +674,15 @@ export function createControlsPanel(controller) {
       variant: 'primary',
       onClick: () => {
         startBackgroundTask(
-          () => applyConsensusColumn(readConsensusColumnSettings),
+          async () => {
+            await controller.whenSyncIdle(null);
+            await applyConsensusColumn(readConsensusColumnSettings);
+          },
           { label: 'Unable to build the community consensus column' },
         );
       },
     });
-    applyBtn.disabled = controller.isSyncBusy() || !consensusSourceFieldKey;
+    applyBtn.disabled = !consensusSourceFieldKey;
     applyActions.appendChild(applyBtn);
     content.appendChild(applyActions);
 
@@ -715,8 +720,8 @@ export function createControlsPanel(controller) {
     identityActions.appendChild(clearBtn);
     identityBlock.appendChild(identityActions);
 
-    editBtn.disabled = !canEdit || controller.isSyncBusy();
-    clearBtn.disabled = !canEdit || controller.isSyncBusy();
+    editBtn.disabled = !canEdit;
+    clearBtn.disabled = !canEdit;
     editBtn.title = editBtn.disabled ? 'Sign in first.' : 'Edit your attribution info (published in your GitHub user file).';
     clearBtn.title = clearBtn.disabled ? 'Sign in first.' : 'Clear your profile fields (Publish to update GitHub).';
 
@@ -751,6 +756,8 @@ export function createControlsPanel(controller) {
           signal: owner.signal,
         });
         if (!ok || !isContextOwnerCurrent(owner)) return;
+        await controller.whenSyncIdle(owner.signal);
+        if (!isContextOwnerCurrent(owner)) return;
         const currentProfile = session.getProfile();
         session.setProfile({
           ...currentProfile,
@@ -1019,7 +1026,6 @@ export function createControlsPanel(controller) {
         }
       },
     });
-    downloadBtn.disabled = controller.isSyncBusy();
     consensusDownloadActions.appendChild(downloadBtn);
     consensusDownloadBlock.appendChild(consensusDownloadActions);
     exportsContent.appendChild(consensusDownloadBlock);
@@ -1030,7 +1036,6 @@ export function createControlsPanel(controller) {
 
     const cacheActions = el('div', { className: 'community-annotation-cache-actions', role: 'group', 'aria-label': 'Local cache actions' });
     const clearSessionBtn = createButton({ label: 'Clear session' });
-    clearSessionBtn.disabled = controller.isSyncBusy();
     clearSessionBtn.addEventListener('click', () => {
       startBackgroundTask(async () => {
         const owner = publishContextOwner(getCacheContext({}));
@@ -1041,6 +1046,8 @@ export function createControlsPanel(controller) {
           signal: owner.signal,
         });
         if (!ok || !isContextOwnerCurrent(owner)) return;
+        await controller.whenSyncIdle(owner.signal);
+        if (!isContextOwnerCurrent(owner)) return;
         session.clearLocalCache({ keepVotingMode: false });
         notifications.success('Local session cleared', { category: 'annotation', duration: 2200 });
         render();
@@ -1052,7 +1059,7 @@ export function createControlsPanel(controller) {
     const cacheUserId = getCacheUserId();
     const repoRef = getAnnotationRepoForDataset(cacheDatasetId, cacheUser) || null;
     const clearFilesBtn = createButton({ label: 'Clear downloads' });
-    clearFilesBtn.disabled = controller.isSyncBusy() || !(cacheDatasetId && repoRef && cacheUserId);
+    clearFilesBtn.disabled = !(cacheDatasetId && repoRef && cacheUserId);
     clearFilesBtn.addEventListener('click', () => {
       startBackgroundTask(async () => {
         if (!cacheDatasetId || !repoRef || !cacheUserId) return;
@@ -1066,6 +1073,8 @@ export function createControlsPanel(controller) {
           signal: owner.signal,
         });
         if (!ok || !isContextOwnerCurrent(owner)) return;
+        await controller.whenSyncIdle(owner.signal);
+        if (!isContextOwnerCurrent(owner)) return;
         await fileCache.clearRepo({ datasetId: cacheDatasetId, repoRef, userId: cacheUserId });
         if (!isContextOwnerCurrent(owner)) return;
         notifications.success('Downloaded file cache cleared', { category: 'annotation', duration: 2200 });

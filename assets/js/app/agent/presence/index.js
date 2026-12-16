@@ -59,6 +59,7 @@ import { formatCountOf } from '../../../utils/format-units.js';
 import { whileWaitingOnPerson } from '../../../utils/person-wait.js';
 import { sayFailure } from '../../../utils/errors.js';
 import { isTextEntry } from '../../../utils/key-ownership.js';
+import { createPressHold } from '../../ui/core/press-hold.js';
 
 /** Why the person is asked, by the definition's `confirm`: what the history cannot do about it. */
 export const CONFIRM_REASONS = Object.freeze({
@@ -690,9 +691,12 @@ export function initAgentPresence({
     }
   }
 
+  // A change made elsewhere (a chat's grant, another dataset shown) draws the
+  // dialog's body again: never under a press in it (`press-hold.js`).
+  const holdPermissionsForPress = createPressHold(dialog.dialog, signal);
   const unsubscribePermissions = permissions.subscribe(() => {
     drawPermissionLines();
-    if (dialog.dialog.open) drawPermissions();
+    if (dialog.dialog.open) holdPermissionsForPress(drawPermissions);
   });
 
   actions.setConfirmer(confirm);
@@ -709,7 +713,7 @@ export function initAgentPresence({
       const box = notice.element.querySelector('.agent-summaries-only');
       if (box !== null) box.checked = dataStore.get(notice.datasetId).summariesOnly;
     }
-    if (dialog.dialog.open) drawPermissions();
+    if (dialog.dialog.open) holdPermissionsForPress(drawPermissions);
   }, { store: dataStore, subscribeHistory: history.subscribe });
   /**
    * A saved state loaded over the history shown (a session file, a saved

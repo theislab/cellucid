@@ -53,6 +53,7 @@ import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 import { notificationsMark, notificationsShown } from './helpers/what-pages-said.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
@@ -143,16 +144,7 @@ async function runDE(page) {
       minPct: 0,
     });
   });
-  const button = panel.getByRole('button', { name: 'Run differential expression' });
-  await expect(button).toBeEnabled();
-  // This run's result, not one shown before it (a result gone stale is kept).
-  await page.evaluate(() => { window.__resultBefore = window._comparisonModule.getUI('differential')._lastResult ?? null; });
-  await button.click();
-  await expect(button).toHaveText('Run');
-  await expect.poll(() => page.evaluate(() => {
-    const result = window._comparisonModule.getUI('differential')._lastResult;
-    return result !== null && result !== undefined && result !== window.__resultBefore;
-  })).toBe(true);
+  await runForItsResult(panel, 'Run differential expression');
   return page.evaluate(() => window._comparisonModule.getUI('differential')._lastResult.full.results.map(row => ({
     gene: row.gene, nA: row.nA, nB: row.nB, meanA: row.meanA, meanB: row.meanB, pctA: row.pctA, pctB: row.pctB, statistic: row.statistic, pValue: row.pValue,
   })));
@@ -185,15 +177,7 @@ async function runComposition(page) {
     const ui = window._comparisonModule.getUI('composition');
     ui._setOptions({ ...ui._options, cellTypes: 'cell_type', samples: 'batch', condition: '' });
   });
-  const button = panel.getByRole('button', { name: 'Run composition' });
-  await expect(button).toBeEnabled();
-  // This run's result, not one shown before it (a result gone stale is kept).
-  await page.evaluate(() => { window.__resultBefore = window._comparisonModule.getUI('composition')._lastResult ?? null; });
-  await button.click();
-  await expect.poll(() => page.evaluate(() => {
-    const result = window._comparisonModule.getUI('composition')._lastResult;
-    return result !== null && result !== undefined && result !== window.__resultBefore;
-  })).toBe(true);
+  await runForItsResult(panel, 'Run composition');
   await expect(resultLine(panel)).toHaveAttribute('data-cells-used', 'all');
   return page.evaluate(() => {
     const { types, units, counts } = window._comparisonModule.getUI('composition')._lastResult.composition;
@@ -272,7 +256,7 @@ test('raised and lowered in place: the result goes stale, is not passed on, and 
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(large.kept.length);
   await expectOpenCells(page, large);
   const panel = await openMode(page, 'differential');
-  await expect(resultLine(panel)).toHaveText('Out of date');
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
   const said = await resultFacts(page, panel);
   expect(said.facts['Out of date']).toContain('150 cells then, 300 cells now');
   await said.close();
@@ -290,13 +274,13 @@ test('raised and lowered in place: the result goes stale, is not passed on, and 
     'CSV not exported. The open cells changed since this result (150 cells then, 300 cells now). Run it again to export it.',
   ]);
   expectDE(await runDE(page), large);
-  await expect(resultLine(panel)).not.toHaveText('Out of date');
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
 
   // Lowered back to 150 in place.
   await apply((100 * small.kept.length) / REFERENCE.nObs);
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(small.kept.length);
   await expectOpenCells(page, small);
-  await expect(resultLine(panel)).toHaveText('Out of date');
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
   expectDE(await runDE(page), small);
   expectComposition(await runComposition(page), small);
   expect(errors).toEqual([]);
@@ -403,7 +387,7 @@ test('a progressive opening caught at its first view: analyses run on its cells,
   await expect.poll(() => page.evaluate(() => window._cellucidState.pointCount), { timeout: 60_000 }).toBe(asked.kept.length);
   await expectOpenCells(page, asked);
   const panel = await openMode(page, 'differential');
-  await expect(resultLine(panel)).toHaveText('Out of date');
+  await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
   expectDE(await runDE(page), asked);
   expectComposition(await runComposition(page), asked);
   expect(errors).toEqual([]);

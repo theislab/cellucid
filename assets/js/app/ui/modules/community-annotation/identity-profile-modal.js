@@ -36,6 +36,7 @@ import {
 } from './identity-assertions.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { debounce } from '../../../../utils/debounce.js';
+import { pressEnded } from '../../core/press-hold.js';
 
 /** Quiet period after the last keystroke before an ORCID lookup starts. */
 export const ORCID_SEARCH_DEBOUNCE_MS = 250;
@@ -381,6 +382,9 @@ export function createIdentityProfileModal({
                 );
               }
               const item = suggestionItems[index];
+              // A search still answering would list suggestions again over the choice.
+              cancelPendingSearchTimer();
+              abortActiveSearch();
               orcidInput.value = item.orcid;
               if (item.name) nameInput.value = item.name;
               hideSuggestions();
@@ -521,6 +525,9 @@ export function createIdentityProfileModal({
                 // nothing arrives for the link's stall timeout (orcid-client.js).
                 try {
                   const items = await searchOrcid(q, { signal: ctrl.signal });
+                  // The list is built again: never under a press on a
+                  // suggestion, whose click chooses it (`press-hold.js`).
+                  await pressEnded(suggestionBox);
                   if (
                     profileModalClosed ||
                     activeSearch !== ctrl ||

@@ -64,20 +64,30 @@ export async function scatterFigure(scatterplot, pageData, options) {
   return plotlyCalls[0];
 }
 
+/**
+ * A value in [-1, 1] for each `i`, spread over the range as a sine is: a
+ * triangle wave stepped by the golden ratio. It is made of operations IEEE 754
+ * rounds exactly (a product, a remainder, an absolute value), so it is the
+ * same bits on every machine; `Math.sin` and `Math.cos` are not, and the
+ * figures are compared with a fixture to the last bit (V8 computes them
+ * differently on x64 and arm64: `Math.cos(1000)` differs in its last bit).
+ */
+export const wave = i => 4 * Math.abs(((i * 0.6180339887498949) % 1) - 0.5) - 1;
+
 export const valuesPage = (pageName, values) => ({
   pageId: pageName, pageName, values, variableInfo: { name: 'log1p_total_counts', kind: 'continuous' }
 });
 
 export const scatterPage = (n, extra = {}) => ({
   pageId: 'genes', pageName: 'Selected', xLabel: 'means', yLabel: 'dispersions_norm',
-  xValues: Float64Array.from({ length: n }, (_, i) => 1 + i / n), yValues: Float64Array.from({ length: n }, (_, i) => Math.cos(i)),
+  xValues: Float64Array.from({ length: n }, (_, i) => 1 + i / n), yValues: Float64Array.from({ length: n }, (_, i) => wave(i + 0.25)),
   ...extra
 });
 
 /** A gene heatmap's page: a matrix of genes by groups, as the marker panel hands it. */
 export const heatmapPage = () => ({
   matrix: {
-    values: Float32Array.from({ length: 12 }, (_, i) => Math.sin(i) * 2), genes: ['Ins1', 'Gcg', 'Sst', 'Ghrl'], groupNames: ['Alpha', 'Beta', 'Delta'],
+    values: Float32Array.from({ length: 12 }, (_, i) => wave(i) * 2), genes: ['Ins1', 'Gcg', 'Sst', 'Ghrl'], groupNames: ['Alpha', 'Beta', 'Delta'],
     nRows: 4, nCols: 3, transform: 'zscore',
   },
   clustering: null,
@@ -103,7 +113,7 @@ export function figureJson(figure) {
  */
 export async function plainFigures(root) {
   const [histogram, scatterplot, barplot, boxplot, geneHeatmap] = await Promise.all(['histogram', 'scatterplot', 'barplot', 'boxplot', 'gene-heatmap'].map(name => plotTypeOf(root, name)));
-  const histogramPages = [valuesPage('Cells', Float64Array.from({ length: 200 }, (_, i) => Math.sin(i) * 3 + 5))];
+  const histogramPages = [valuesPage('Cells', Float64Array.from({ length: 200 }, (_, i) => wave(i) * 3 + 5))];
   const counted = [categoricalPage('A', ['T', 'B', 'T', 'NK']), categoricalPage('B', ['B', 'B', 'T'])];
   return {
     histogram: figureJson(figureOf(histogram, histogramPages, {})),
@@ -111,7 +121,7 @@ export async function plainFigures(root) {
     scatter: figureJson(await scatterFigure(scatterplot, [scatterPage(40)], {})),
     scatterDense: figureJson(await scatterFigure(scatterplot, [scatterPage(1200)], {})),
     barplot: figureJson(figureOf(barplot, counted, {})),
-    boxplot: figureJson(figureOf(boxplot, histogramPages.concat(valuesPage('Other', Float64Array.from({ length: 50 }, (_, i) => Math.cos(i)))), {})),
+    boxplot: figureJson(figureOf(boxplot, histogramPages.concat(valuesPage('Other', Float64Array.from({ length: 50 }, (_, i) => wave(i + 0.25)))), {})),
     geneHeatmap: figureJson(figureOf(geneHeatmap, heatmapPage(), {})),
   };
 }

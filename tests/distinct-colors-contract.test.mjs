@@ -7,6 +7,8 @@
  * not take a kept category's color; a new highlight page must not repeat a
  * remaining page's).
  */
+import { blocksRun } from './helpers/block-counts.mjs';
+
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -158,18 +160,7 @@ function givenByDefinition(given, preferredOf = place => getCategoryColor(place)
   });
 }
 
-/** The median of `runs` timings of `act`, in milliseconds. */
-function medianMs(act, runs = 5) {
-  const times = [];
-  for (let run = 0; run < runs; run++) {
-    const start = performance.now();
-    act();
-    times.push(performance.now() - start);
-  }
-  return times.sort((a, b) => a - b)[Math.floor(runs / 2)];
-}
-
-test('a labeling of 100 categories carried from 70 is colored as the rule says, well under a frame', () => {
+test('a labeling of 100 categories carried from 70 is colored as the rule says, each candidate weighed against each color once', async () => {
   // A refinement of a 70-type field (a cut of its last type into 31 parts) keeps 69 types'
   // colors and gives 31: each new one is compared with up to (designed + 2 · taken + 2)
   // candidates against every taken color.
@@ -179,18 +170,23 @@ test('a labeling of 100 categories carried from 70 is colored as the rule says, 
   // The labeling's (a refinement's, `carried-colors.js`) and a page field's (`pageFieldPalette`).
   assert.deepEqual(fillDistinctColors(given), expected);
   assert.deepEqual(pageFieldPalette(pages, 100), expected);
-  // A frame is 16.7 ms at 60 Hz; the page lands a result inside one.
-  for (const act of [() => fillDistinctColors(given), () => pageFieldPalette(pages, 100)]) {
-    const ms = medianMs(act);
-    assert.ok(ms < 8, `${ms.toFixed(1)} ms`);
-  }
+  // Blocks of the app's code run (`helpers/block-counts.mjs`), not milliseconds: the batch weighs each candidate the
+  // sequence offers (its designed colors and two more a color) against each of the 100 colors at most once, a few
+  // blocks a pair, where choosing each color afresh weighs them again for every choice, over ten times as many.
+  const pairs = (getCategoryColorSeedCount() + 2 * 100 + 2) * 100;
+  const withinPairs = async (what, act) => {
+    const blocks = await blocksRun('/assets/js/', act);
+    assert.ok(blocks < 6 * pairs, `${what} ran ${blocks} blocks for ${pairs} candidate and color pairs`);
+  };
+  await withinPairs('the labeling', () => fillDistinctColors(given));
+  await withinPairs('a page field', () => pageFieldPalette(pages, 100));
   // Settling 30 marked categories beside 70 kept ones, each marked one preferring a kept color.
   const bytes = Uint8Array.from([...pages, ...pages.slice(0, 30)].flatMap(text => [...hex(text)].map(channel => Math.round(channel * 255))));
   const settled = settleDistinctCategoryColors(bytes.slice(), index => index >= 70);
   const marked = [...Array(100).keys()].map(index => (index < 70 ? rgbAt(bytes, index) : null));
   const settledByDefinition = givenByDefinition(marked, place => rgbAt(bytes, place));
   assert.deepEqual([...settled], settledByDefinition.flatMap(color => color.map(channel => Math.round(channel * 255))));
-  assert.ok(medianMs(() => settleDistinctCategoryColors(bytes.slice(), index => index >= 70)) < 8);
+  await withinPairs('the settling', () => settleDistinctCategoryColors(bytes.slice(), index => index >= 70));
 });
 
 test('a new highlight page takes a color told apart from every page there is', () => {

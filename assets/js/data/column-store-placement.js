@@ -17,7 +17,7 @@
 import { createColumnStoreFactory } from './sparse-column-index.js';
 import { residencyBudgetBytes } from './memory-budget.js';
 import { keptCatalog } from './kept/catalog.js';
-import { holdLock } from './kept/locks.js';
+import { holdLock, removeEntryAt } from './kept/locks.js';
 import { makeRoomByEstimate, registerKeptPlace, roomToMake } from './kept/room.js';
 
 const INDEX_DIRECTORY = 'cellucid-column-index';
@@ -56,6 +56,14 @@ registerKeptPlace(INDEX_DIRECTORY, {
  * Open synchronous access handles for one new index, or null when this
  * context has no usable OPFS.
  *
+ * With the handles by name comes `release()`, called once every handle is
+ * closed (a file with an open access handle cannot be removed): it removes
+ * the index's directory, settles its intent and lets its lock go, and
+ * resolves once all three are done, to true; to false when the storage or
+ * the catalog refused, and the intent then stays for the sweep, the same
+ * recovery as a crashed tab's. It never rejects, so a reader that ends
+ * need not wait for it.
+ *
  * @param {string[]} names
  * @param {Object} [environment]
  * @returns {Promise<Object|null>}
@@ -65,37 +73,46 @@ export async function openIndexFiles(names, environment = globalThis) {
   const locks = environment?.navigator?.locks;
   if (typeof storage?.getDirectory !== 'function') return null;
   const catalog = keptCatalog(environment);
-  let releaseLock = () => {};
+  const directory = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const path = pathOf(directory);
+  let releaseLock = null;
+  /** Remove the directory and settle its intent (gone already counts as removed), then let the lock go. */
+  const letGo = async () => {
+    try {
+      if (!(await removeEntryAt(environment, path))) return false;
+      await catalog.settled([path]);
+      return true;
+    } catch {
+      // The catalog refused: the intent stays, and the sweep finds the directory gone and settles it.
+      return false;
+    } finally {
+      await releaseLock();
+    }
+  };
+  const handles = {};
+  /** What failed to open: the handles opened so far closed first, then let go (null: the index stays in memory). */
+  const refuse = async () => {
+    for (const handle of Object.values(handles)) handle.close();
+    if (releaseLock !== null) await letGo();
+    return null;
+  };
   try {
     // Without a catalog that lasts nothing would name the spill to whoever sweeps after a crash: it stays in memory.
     if (!(await catalog.lasts())) return null;
     const root = await storage.getDirectory();
     const parent = await root.getDirectoryHandle(INDEX_DIRECTORY, { create: true });
-    const directory = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     // Refused, it rejects, and the index stays in memory (null).
-    releaseLock = await holdLock(locks, pathOf(directory));
-    await catalog.begin({ path: pathOf(directory), op: 'tab' });
+    releaseLock = await holdLock(locks, path);
+    await catalog.begin({ path, op: 'tab' });
     const folder = await parent.getDirectoryHandle(directory, { create: true });
-    const handles = {};
     for (const name of names) {
       const file = await folder.getFileHandle(name, { create: true });
-      if (typeof file.createSyncAccessHandle !== 'function') {
-        releaseLock();
-        return null;
-      }
+      if (typeof file.createSyncAccessHandle !== 'function') return await refuse();
       handles[name] = await file.createSyncAccessHandle();
     }
-    handles.release = () => {
-      parent.removeEntry(directory, { recursive: true })
-        .then(() => catalog.settled([pathOf(directory)]))
-        .catch(() => {})
-        .finally(() => releaseLock());
-    };
-    return handles;
+    return { ...handles, release: letGo };
   } catch {
-    // What was made of the directory is swept once its lock goes.
-    releaseLock();
-    return null;
+    return await refuse();
   }
 }
 

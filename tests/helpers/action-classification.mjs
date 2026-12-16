@@ -272,6 +272,7 @@ export const DATA_STATE_METHODS = Object.freeze({
   createCategoricalFromPages: mutates('field-overlays', ['field.create-from-pages']),
 
   // field/loading.js
+  beginDatasetGeneration: internal('dataset'),
   setFieldLoader: internal('dataset'),
   setVarFieldLoader: internal('dataset'),
   scheduleLoaderRead: internal('derived'),
@@ -454,6 +455,8 @@ export const VIEWER_METHODS = Object.freeze({
   setPagaOverlay: internal('state-layer'),
   setFrameInvalidationTracing: internal('diagnostics'),
   getDrawnFrameWork: reads(),
+  // Draws the same scene again for a byte-parity comparison (settled-frame.mjs).
+  redrawScene: internal('diagnostics'),
   getFrameScheduleState: reads(),
   isCameraInMotion: reads(),
   isSelectionGestureActive: reads(),

@@ -38,7 +38,7 @@ import {
 } from '../dataset-lifecycle-errors.js';
 import { yieldToMacrotask } from '../../utils/yield-macrotask.js';
 import { createWorkerColumnStoreFactory } from '../column-store-placement.js';
-import { abortReason, awaitWithSignal, cancelled, SharedWorks } from '../../utils/abort.js';
+import { abortReason, awaitWithSignal, cancelled, isCancellation, SharedWorks } from '../../utils/abort.js';
 import { residencyBudgetBytes, setWorkingSet } from '../memory-budget.js';
 import { isGroup } from '../../formats/store.js';
 import {
@@ -483,7 +483,9 @@ export class AnnDataReader {
   /**
    * Run `operation(readOptions)` under one activity of `kind` named `label`,
    * read for the job `owner` (if any), finished with the outcome. `signal`
-   * cancels it: its reads stop, and so does any wait on shared work.
+   * cancels it: its reads stop, and so does any wait on shared work. A
+   * failure carries the read it failed in (`read`: the innermost, when
+   * reads nest), which crosses to the page with it (`utils/error-wire.js`).
    */
   async _track(kind, label, operation, signal = null, owner = null, keys = null) {
     const activity = this.createActivity?.({ kind, label, owner, keys }) ?? null;
@@ -494,6 +496,7 @@ export class AnnDataReader {
       return result;
     } catch (error) {
       activity?.finish(error);
+      if (error !== null && typeof error === 'object' && error.read === undefined && !isCancellation(error) && Object.isExtensible(error)) error.read = label;
       throw error;
     }
   }

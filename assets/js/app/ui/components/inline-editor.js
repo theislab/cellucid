@@ -11,6 +11,8 @@
  * - Styling is handled by CSS (`.inline-rename-input`).
  */
 
+import { focusField } from '../core/focus-field.js';
+
 const activeEditorCancelers = new WeakMap();
 const activeTargetCancelers = new WeakMap();
 
@@ -105,7 +107,7 @@ export class InlineEditor {
               input.setCustomValidity(reason);
               input.reportValidity();
               finished = false;
-              input.focus();
+              focusField(input);
               return;
             }
           }
@@ -163,8 +165,7 @@ export class InlineEditor {
 
     requestAnimationFrame(() => {
       if (finished) return;
-      input.focus();
-      input.select();
+      focusField(input, { select: true });
     });
 
     return input;

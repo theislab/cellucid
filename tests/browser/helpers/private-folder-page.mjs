@@ -10,6 +10,12 @@
  * request recorded (`window.__folderAsked`) with whether the page had the
  * click's user activation then.
  *
+ * A folder of this computer lasts; the private file system of Chromium's
+ * off-the-record context (a test context, an Incognito window) loses its
+ * files after ten minutes in which nothing uses it. A spec standing a folder
+ * here runs in a context that keeps it on the disk
+ * (`test.use({ persistentStorage: true })`, `helpers/test.mjs`).
+ *
  * Each function takes a Playwright page and imports nothing from the test
  * runner: a caller that is no spec (a scenario of the capture tool) imports
  * this module by its path in the web repository.

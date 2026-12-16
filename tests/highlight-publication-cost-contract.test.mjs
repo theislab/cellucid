@@ -74,6 +74,8 @@ function makeAlphaGl() {
       calls.texSubImage2D += 1;
       calls.uploadedBytes += w * h;
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() { return this.NO_ERROR; },
   };
   return { calls, gl };
@@ -125,6 +127,8 @@ function makeHighlightGl() {
     deleteBuffer() {},
     deleteVertexArray() {},
     enableVertexAttribArray() {},
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() { return this.NO_ERROR; },
     bufferData(_target, byteLength) {
       // Each publication sizes the store, then fills it chunk by chunk.

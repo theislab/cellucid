@@ -147,19 +147,10 @@ export function shippedModule(linked, { path, memory64, maximumPages }) {
     // Compiling validates every function: one that used the removed stack pointer or table fails here.
     new WebAssembly.Module(bytes);
   } catch (error) {
-    const reason = memory64 && !memory64Compiles()
-      ? `this Node (${process.version}) compiles no 64-bit memory; the build needs one that does (Node 24 or newer)`
-      : 'a kernel uses a stack or a function table (an array or an address-taken variable in a function, a call through a pointer)';
+    const reason = 'a kernel uses a stack or a function table (an array or an address-taken variable in a function, a call through a pointer)';
     throw new Error(`${path} does not compile once the linker's stack pointer and table are removed: ${reason}. ${error.message}`);
   }
   return bytes;
-}
-
-/** Whether this Node compiles a module that imports a 64-bit memory. */
-export function memory64Compiles() {
-  const limits = [LIMITS_SHARED_WITH_MAXIMUM | LIMITS_64_BIT, 1, 1];
-  const importBody = [1, 3, ...Buffer.from('env'), 6, ...Buffer.from('memory'), MEMORY_IMPORT, ...limits];
-  return WebAssembly.validate(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, SECTION.import, importBody.length, ...importBody]));
 }
 
 /** The modules' bytes, by path under the repository. */

@@ -28,7 +28,7 @@
  */
 
 import { createButton, createDisclosure, createSegmented, createStatusLine, createSwitch } from '../../components/controls.js';
-import { setText } from './dom.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { targetSumWords } from '../../../../data/expression-transform.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
@@ -102,7 +102,7 @@ export function buildExpressionValuesSection({ onChange }) {
   function render(model) {
     disclosure.root.hidden = !model.shown;
     if (!model.shown) return;
-    setText(description, model.summary);
+    writeText(description, model.summary);
     normalize.setChecked(model.asked.normalize);
     log1p.setChecked(model.asked.log1p);
     const reason = !model.offered

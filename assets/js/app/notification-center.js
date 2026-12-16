@@ -18,7 +18,7 @@ import { debug } from '../utils/debug.js';
 import { NotificationType, CategoryIcons } from './notification-center/constants.js';
 import { downloadTrackingMethods } from './notification-center/download-tracking.js';
 import { benchmarkNotificationMethods } from './notification-center/benchmark-notifications.js';
-import { escapeHtml } from './utils/dom-utils.js';
+import { escapeHtml, writeText } from './utils/dom-utils.js';
 import { createShape, shapeMarkup } from './ui/components/shape.js';
 import { failureDetails, pointToDetails, sayFailure } from '../utils/errors.js';
 import { keepAboveModals } from './ui/components/app-dialog.js';
@@ -448,11 +448,20 @@ class NotificationCenter {
    * closes up at once. A tap holds it until the next press elsewhere. The
    * earlier-messages control under the stack waits the same way
    * (`_evictNonActiveUntil`).
+   *
+   * The stack stands on the right edge too and is as wide as its widest
+   * card, every card stretched to it, so a wider card arriving (a read's
+   * "Retrying a read" beside a run's progress card) or a card's text growing
+   * moves every card's buttons sideways. The stack keeps its width while the
+   * pointer is over it: what arrives meanwhile wraps to it.
    */
   _holdStackUnderPointer() {
     this.container.addEventListener('pointerenter', () => {
       this._pointerOverStack = true;
       this._stopFollowingPointer();
+      if (this.container.style.inlineSize === '') {
+        this.container.style.inlineSize = `${this.container.getBoundingClientRect().width}px`;
+      }
     });
     // The stack lets the pointer through between its cards (pointer-events:
     // none), so leaving a card is not yet leaving the stack.
@@ -482,6 +491,7 @@ class NotificationCenter {
     this._stopFollowingPointer();
     for (const spacer of this._keptPlaces) spacer.remove();
     this._keptPlaces.clear();
+    this.container.style.inlineSize = '';
     if (this._overflowWaiting) this._renderOverflow();
   }
 
@@ -496,18 +506,16 @@ class NotificationCenter {
 
   /**
    * Take a card that has finished leaving off the stack. While the pointer is
-   * over the stack an empty spacer of the card's size takes its place
-   * (`_holdStackUnderPointer`): its size too, since the stack is as wide as
-   * its widest card and a narrower stack would reflow the others.
+   * over the stack an empty spacer of the card's height takes its place
+   * (`_holdStackUnderPointer`, which holds the stack's width meanwhile).
    */
   _retire(element) {
     if (element.parentNode === null) return;
     if (this._pointerOverStack || this._followingPointer) {
-      const { width, height } = element.getBoundingClientRect();
+      const { height } = element.getBoundingClientRect();
       const spacer = document.createElement('div');
       spacer.className = 'notification-spacer';
       spacer.setAttribute('aria-hidden', 'true');
-      spacer.style.inlineSize = `${width}px`;
       spacer.style.blockSize = `${height}px`;
       element.replaceWith(spacer);
       this._keptPlaces.add(spacer);
@@ -935,8 +943,16 @@ class NotificationCenter {
     if (options.reason !== undefined) element.dataset.reason = options.reason;
 
     if (options.details !== undefined) {
-      element.querySelector('.notification-details')?.remove();
-      if (options.details !== '') {
+      const shownDetails = element.querySelector('.notification-details');
+      const detailsText = shownDetails?.querySelector('.notification-details-text') ?? null;
+      if (options.details !== '' && detailsText !== null) {
+        // The same fold, its text changed: opened, it stays open, and a press
+        // on its summary keeps its click (`ui/core/press-hold.js`).
+        writeText(detailsText, options.details);
+      } else {
+        shownDetails?.remove();
+      }
+      if (options.details !== '' && detailsText === null) {
         const content = element.querySelector('.notification-content');
         if (content === null) {
           throw new Error(`Notification "${id}" has no content element.`);

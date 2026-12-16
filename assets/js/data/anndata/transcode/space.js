@@ -99,6 +99,7 @@
  */
 
 import { blobReader } from '../../../formats/zarr/stores/mapped.js';
+import { readFileRange } from '../../../formats/io/byte-source.js';
 import { CHECK_PAGE_BYTES, PageChecksums, checkedRead } from '../../../formats/io/page-checks.js';
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
 import { createOpaqueId } from '../../../utils/opaque-id.js';
@@ -133,7 +134,7 @@ export const TRANSCODED_DIRECTORY = 'cellucid-transcoded';
 async function blobBytes(blob, start, end) {
   // A kept file shorter than its region is refused, never read as zeros.
   const piece = async (from, to) => {
-    const bytes = new Uint8Array(await blob.slice(from, to).arrayBuffer());
+    const bytes = await readFileRange(blob, from, to, { path: `${blob.name ?? 'a file'} of a converted copy kept in this browser`, again: 'Open the file again: it is converted again.' });
     if (bytes.length !== to - from) throw new KeptBytesMissing(bytes.length, to - from, from);
     return bytes;
   };

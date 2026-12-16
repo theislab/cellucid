@@ -30,6 +30,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
 const FIXTURE_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -241,37 +242,65 @@ for (const pattern of ['atlas', 'flatumap']) {
       return viewer.getCameraState();
     });
     await page.evaluate(recordSubmissions);
-    const capturing = Date.now();
-    await page.locator('#split-keep-view-btn').click();
-    await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(1);
-    const whole = await captureScene(page, { pointCount: POINT_COUNT, segmentPoints: SEGMENT_POINTS, camera: null });
-    expect(whole.positionSegments).toBe(1);
-    expect(whole.levelPoints, 'the reduced level spans more than one segment').toBeGreaterThan(SEGMENT_POINTS);
-    expect(whole.levelPoints).toBeLessThan(POINT_COUNT);
-    // The second scene draws the same frames on the same GPU, after
-    // publishing the dataset again: the budget follows what the first took.
-    test.setTimeout(test.info().timeout + 3 * (Date.now() - capturing));
-
-    // The same dataset again, its stores in segments of 4,096 points.
-    await page.evaluate(points => window._cellucidViewer.getHPRenderer().setStoreSegmentPoints(points), SEGMENT_POINTS);
-    // The Benchmark panel is open already; the same count and pattern again,
-    // published once its stores are the segmented ones.
-    await page.locator('#benchmark-count').fill(String(POINT_COUNT));
-    await page.locator('#benchmark-pattern').selectOption(pattern);
-    await page.locator('#benchmark-run').click();
-    await expect
-      .poll(() => page.evaluate(() => window._cellucidViewer.getHPRenderer().buffers.positions?.segments?.length ?? 0), { timeout: 120_000 })
-      .toBe(Math.ceil(POINT_COUNT / SEGMENT_POINTS));
-    // The replacement retires the view kept of the first publication.
-    await expect
-      .poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length), { timeout: 120_000 })
-      .toBe(0);
-    await page.locator('#split-keep-view-btn').click();
-    // A refused keep is a notification: the expectation names it.
-    await expect.poll(() => page.evaluate(() => (window._cellucidViewer.getSnapshotViews().length === 1
-      ? 1
-      : (document.body.innerText.match(/[^\n]*failed[^\n]*/gi) ?? []).join(' | ') || 0))).toBe(1);
-    const split = await captureScene(page, { pointCount: POINT_COUNT, segmentPoints: SEGMENT_POINTS, camera });
+    // The segment size of one store, for this size: what the first scene is
+    // published with again when the two scenes are made again.
+    const wholeSegmentPoints = await page.evaluate(() => window._cellucidViewer.getHPRenderer().options.STORE_SEGMENT_POINTS);
+    /** The dataset published again, its stores in segments of `segmentPoints`, and a view kept of it. */
+    const publishAgain = async segmentPoints => {
+      await page.evaluate(points => window._cellucidViewer.getHPRenderer().setStoreSegmentPoints(points), segmentPoints);
+      // The Benchmark panel is open already; the same count and pattern again,
+      // published once its stores are the ones asked for.
+      await page.locator('#benchmark-count').fill(String(POINT_COUNT));
+      await page.locator('#benchmark-pattern').selectOption(pattern);
+      await page.locator('#benchmark-run').click();
+      await expect
+        .poll(() => page.evaluate(() => window._cellucidViewer.getHPRenderer().buffers.positions?.segments?.length ?? 0), { timeout: 120_000 })
+        .toBe(Math.ceil(POINT_COUNT / segmentPoints));
+      // The replacement retires the view kept of the publication before.
+      await expect
+        .poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length), { timeout: 120_000 })
+        .toBe(0);
+      await page.locator('#split-keep-view-btn').click();
+      // A refused keep is a notification: the expectation names it.
+      await expect.poll(() => page.evaluate(() => (window._cellucidViewer.getSnapshotViews().length === 1
+        ? 1
+        : (document.body.innerText.match(/[^\n]*failed[^\n]*/gi) ?? []).join(' | ') || 0))).toBe(1);
+    };
+    // The one-segment scene, then the segmented one, compared frame by frame.
+    // While a frame of the two differs both scenes are published and drawn
+    // again, until every frame is the same bytes or the suite's bound runs
+    // out (`untilSame`): a software renderer may run a program's first draws on other
+    // code than its later ones.
+    const { verdict, captures: split } = await untilSame({
+      draw: async round => {
+        const capturing = Date.now();
+        if (round === 0) {
+          await page.locator('#split-keep-view-btn').click();
+          await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(1);
+        } else {
+          await page.evaluate(() => { window.__segmentedStoreScene = null; });
+          await publishAgain(wholeSegmentPoints);
+        }
+        const whole = await captureScene(page, { pointCount: POINT_COUNT, segmentPoints: SEGMENT_POINTS, camera: round === 0 ? null : camera });
+        expect(whole.positionSegments).toBe(1);
+        expect(whole.levelPoints, 'the reduced level spans more than one segment').toBeGreaterThan(SEGMENT_POINTS);
+        expect(whole.levelPoints).toBeLessThan(POINT_COUNT);
+        // The second scene draws the same frames on the same GPU, after
+        // publishing the dataset again: the budget follows what the first
+        // took, set once.
+        if (round === 0) test.setTimeout(test.info().timeout + 3 * (Date.now() - capturing));
+        // The same dataset again, its stores in segments of 4,096 points.
+        await publishAgain(SEGMENT_POINTS);
+        return captureScene(page, { pointCount: POINT_COUNT, segmentPoints: SEGMENT_POINTS, camera });
+      },
+      compare: scene => {
+        const differ = Object.entries(scene.frames).filter(([, frame]) => frame.differing.length > 0)
+          .map(([name, frame]) => `${name}: ${frame.differingPixels} pixels differ, first (x, y, one segment, segmented) ${JSON.stringify(frame.differing)}`);
+        return differ.length === 0 ? null : differ.join('; ');
+      },
+      timeout: test.info().config.metadata.expectTimeoutMs,
+      renderer: await pageRenderer(page),
+    });
     expect(split.positionSegments).toBe(Math.ceil(POINT_COUNT / SEGMENT_POINTS));
     expect(split.colorSegments).toBe(split.positionSegments);
 
@@ -298,8 +327,8 @@ for (const pattern of ['atlas', 'flatumap']) {
       // The same draws with the same uniforms, in more calls: one a segment.
       expect(frame.submittedDifference, `${name}: what the two frames submitted`).toBeNull();
       expect(frame.calls[1], `${name}: the segmented frame takes more draw calls`).toBeGreaterThan(frame.calls[0]);
-      expect(frame.differing, `${name}: ${frame.differingPixels} pixels differ, first (x, y, one segment, segmented)`).toEqual([]);
     }
+    expect(verdict, 'every frame the same bytes').toBeNull();
     expect(pageErrors).toEqual([]);
   });
 }

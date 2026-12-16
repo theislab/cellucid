@@ -8,11 +8,21 @@ import { runOutputDir, webkitEnvironment } from './tests/browser/helpers/run-res
 // a run agree on the address without the port appearing twice.
 const { host, origin, port } = resolveBrowserTestPorts();
 
+// How long an `expect` waits for what it asks, in milliseconds: a fence for a
+// page that stops changing, not a budget. A hosted macOS Firefox runner draws
+// a frame every one to two seconds, so a page that comes to rest a few frames
+// after a change takes that many seconds there.
+const EXPECT_TIMEOUT_MS = 60_000;
+
 const firefoxWebGLPreferences = Object.freeze({
   'webgl.disabled': false,
   'webgl.enable-webgl2': true,
   'webgl.forbid-software': false,
   'webgl.force-enabled': true,
+  // The renderer named as it is, not as a family ("Apple M1, or similar" for
+  // Apple's software renderer): a byte comparison tells a software renderer
+  // by its name (`tests/browser/helpers/settled-frame.mjs`).
+  'webgl.sanitize-unmasked-renderer': false,
 });
 
 // Firefox never opens its own file picker in a run: a picker it would open
@@ -126,8 +136,12 @@ export default defineConfig({
   // removed when the run ends (`run-results.mjs`).
   globalSetup: './tests/browser/helpers/run-results.mjs',
   expect: {
-    timeout: 60_000,
+    timeout: EXPECT_TIMEOUT_MS,
   },
+  // A test is given the run's configuration but not its `expect` (Playwright
+  // keeps it out of `testInfo.project` and `testInfo.config`): a helper whose
+  // wait no `expect` bounds (`waitForPageAtRest`) reads the bound here.
+  metadata: { expectTimeoutMs: EXPECT_TIMEOUT_MS },
   use: {
     baseURL: origin,
     headless: true,

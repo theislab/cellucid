@@ -18,7 +18,10 @@
  * A file is read through the `File` the folder gave, which reads as it was
  * when given: a file written since is read through the `File` its writer
  * gives (`update`: what a save into the folder wrote and removed,
- * `data/anndata/write/in-place.js`), never by listing the folder again.
+ * `data/anndata/write/in-place.js`), never by listing the folder again. A
+ * read the browser refuses (the file deleted, moved or changed by anything
+ * else since) fails naming the file by its path in the folder, and asks for
+ * the folder to be opened again (`byte-source.js` `unreadableFile`).
  *
  * @module formats/zarr/stores/directory
  */
@@ -27,7 +30,8 @@ import { ZarrFormatError } from '../errors.js';
 import { isMacOSMetadata } from '../../zip/names.js';
 import { LOCAL_MERGED_READ_BYTES, batchedRanges, createLimiter, normalizeKey, storeRootPrefix } from './common.js';
 import { LinkMeter } from '../../io/link.js';
-import { LOCAL_POLICY } from '../../io/byte-source.js';
+import { LOCAL_POLICY, unreadableFile } from '../../io/byte-source.js';
+import { isRefusedFileRead } from '../../io/refused-reads.js';
 
 /**
  * Local file reads in flight at once: enough that chunk files arrive faster
@@ -36,6 +40,9 @@ import { LOCAL_POLICY } from '../../io/byte-source.js';
  * scheduling choice (measured: 21_decisions_decoders_and_codecs.md).
  */
 const LOCAL_CONCURRENCY = 16;
+
+/** What the person does when the browser refuses to read a file of the folder (`byte-source.js` `unreadableFile`). */
+const OPEN_FOLDER_AGAIN = 'Open the folder again.';
 
 /**
  * Apply to `files` (keyed by path, each below `prefix`) what changed in the
@@ -110,7 +117,8 @@ export function directoryStore(files, {
         bytes = new Uint8Array(await readBlob(start === 0 && end === file.size ? file : file.slice(start, end)));
       } catch (error) {
         meter.end(begun, null);
-        throw error;
+        if (!isRefusedFileRead(error)) throw error;
+        throw unreadableFile(`${storeName}/${keyOfFile(file)}`, error, { again: OPEN_FOLDER_AGAIN });
       }
       meter.end(begun, bytes.length);
       if (bytes.length !== end - start) {
@@ -122,6 +130,12 @@ export function directoryStore(files, {
       return bytes;
     }, signal, activity);
   }
+
+  /** The key `file` is read under now (a refused read names it; found then, never kept). */
+  const keyOfFile = file => {
+    for (const [key, held] of map) if (held === file) return key;
+    return file.name ?? 'a file';
+  };
 
   // A key the store's documents name in another Unicode form than the
   // folder's file name (a decomposed `café` from macOS, a composed one in

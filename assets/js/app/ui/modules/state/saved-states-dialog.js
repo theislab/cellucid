@@ -25,6 +25,8 @@ import { setControlAvailability } from '../../../utils/control-availability.js';
 import { InlineEditor } from '../../components/inline-editor.js';
 import { formatBytes, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { upperFirst } from '../../../../utils/text-case.js';
+import { pressEnded } from '../../core/press-hold.js';
+import { focusField } from '../../core/focus-field.js';
 
 /**
  * @param {object} options
@@ -185,6 +187,8 @@ export function createSavedStatesDialog({
       reportHistoryFailure('Reading the saved states', error);
       return;
     }
+    // The list is drawn anew: never under a press in the dialog (`press-hold.js`).
+    await pressEnded(dialog);
     if (run !== generation) return;
     const ordered = [...listed].sort((a, b) => b.updatedAt - a.updatedAt);
     entries = new Map(ordered.map(entry => [entry.id, entry]));
@@ -258,8 +262,7 @@ export function createSavedStatesDialog({
           onCancel: () => button.focus(),
         });
         input?.setAttribute('aria-label', 'Saved state name');
-        input?.focus();
-        input?.select();
+        if (input) focusField(input, { select: true });
         break;
       }
       case 'delete': {

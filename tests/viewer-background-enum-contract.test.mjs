@@ -15,9 +15,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -36,14 +34,13 @@ import { BACKDROP_LOOKS, BACKDROP_LOOK_IDS } from '../assets/js/rendering/backdr
 /** The backgrounds that draw the reference grid box. */
 const GRID_VIEWER_BACKGROUNDS = ['grid', 'grid-dark'];
 import { assertViewerBackground } from '../assets/js/rendering/viewer/viewer-contracts.js';
+import { sourceFiles } from './helpers/source-files.mjs';
 import { runThemeBootstrap } from './helpers/theme-bootstrap.mjs';
 import {
   readActiveReferenceGridAppearance,
   readActiveViewerBackground,
   VIEWER_BACKGROUND_LABELS as EXPORT_LABELS,
 } from '../assets/js/app/exports/figure/viewer-background.js';
-
-const SOURCE_ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 
 test('the enum is twelve exact, distinct backgrounds in menu order', () => {
   assert.deepEqual(VIEWER_BACKGROUNDS, [
@@ -120,20 +117,13 @@ test('no module restates the enum: one home, and the classic bootstrap that cann
   // classic script before any module, so it alone restates it, and its cases
   // above hold it to the module's.
   const restating = [];
-  const walk = (directory) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name.endsWith('.js')) {
-        const text = readFileSync(path, 'utf8');
-        for (const [list] of text.matchAll(/\[(?:\s*'[a-z-]+',?)+\s*\]/g)) {
-          const named = [...list.matchAll(/'([a-z-]+)'/g)].filter(([, value]) => isViewerBackground(value));
-          if (named.length >= 3) restating.push(relative(SOURCE_ROOT, path));
-        }
-      }
+  for (const file of sourceFiles('assets/js')) {
+    const text = readFileSync(file.path, 'utf8');
+    for (const [list] of text.matchAll(/\[(?:\s*'[a-z-]+',?)+\s*\]/g)) {
+      const named = [...list.matchAll(/'([a-z-]+)'/g)].filter(([, value]) => isViewerBackground(value));
+      if (named.length >= 3) restating.push(file.relative);
     }
-  };
-  walk(SOURCE_ROOT);
+  }
   assert.deepEqual([...new Set(restating)].sort(), ['app/ui/core/theme-init.js', 'rendering/viewer-backgrounds.js']);
 });
 

@@ -289,8 +289,9 @@ test('empty-space skipping through the occupancy volume loses no smoke', async (
   page,
 }) => {
   await page.goto(HARNESS_URL);
-  const comparison = await page.evaluate(async ([probeUrl, densityUrl]) => {
+  const comparison = await page.evaluate(async ([probeUrl, densityUrl, timeout]) => {
     const { marchVolume } = await import(probeUrl);
+    const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const {
       buildDensityTextureGPU,
       buildDerivedVolumesGPU,
@@ -345,8 +346,22 @@ test('empty-space skipping through the occupancy volume loses no smoke', async (
     let maxDifference = 0;
     const first = [];
     for (const jitter of [false, true]) {
-      const full = marchVolume(gl, { ...options, jitter });
-      const skipped = marchVolume(gl, { ...options, jitter, occupancyTexture: derived.occupancyTexture });
+      // The full march, then the skipping one. While the two differ both are
+      // drawn again, until they are the same bytes or the suite's bound runs
+      // out (`untilSame`): a software renderer may run a program's first draws on
+      // other code than its later ones.
+      const { captures: [full, skipped] } = await untilSame({
+        draw: () => [
+          marchVolume(gl, { ...options, jitter }),
+          marchVolume(gl, { ...options, jitter, occupancyTexture: derived.occupancyTexture }),
+        ],
+        compare: ([left, right]) => {
+          const differ = left.pixels.filter((byte, index) => byte !== right.pixels[index]).length;
+          return differ === 0 ? null : `${differ} bytes differ`;
+        },
+        timeout,
+        renderer: rendererOf(gl),
+      });
       for (let y = 0; y < full.size; y++) {
         for (let x = 0; x < full.size; x++) {
           if (!jitter && full.alphaAt(x, y) > 0) paintedFull++;
@@ -375,7 +390,7 @@ test('empty-space skipping through the occupancy volume loses no smoke', async (
       lightGridSize: derived.lightGridSize,
       error: gl.getError(),
     };
-  }, [PROBE, DENSITY]);
+  }, [PROBE, DENSITY, test.info().config.metadata.expectTimeoutMs]);
 
   expect(comparison.error).toBe(0);
   expect(comparison.occupancyGridSize).toBe(16);

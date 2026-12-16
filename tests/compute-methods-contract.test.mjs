@@ -20,7 +20,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { catalogDocument, createActionCatalog, toolNameOf } from '../assets/js/app/actions/catalog.js';
 import { optionParamSchema } from '../assets/js/app/actions/definitions/analysis.js';
@@ -314,7 +314,7 @@ function unrecordedOptions(method) {
 /** The plot types the analyses and Compute draw: every module of `plots/types`, registered as it loads. */
 async function plotTypes() {
   const dir = path.join(ROOT, 'assets/js/app/analysis/plots/types');
-  for (const file of readdirSync(dir).filter(name => name.endsWith('.js')).sort()) await import(path.join(dir, file));
+  for (const file of readdirSync(dir).filter(name => name.endsWith('.js')).sort()) await import(pathToFileURL(path.join(dir, file)).href);
   return new Set(PlotRegistry.getAll().map(plot => plot.id));
 }
 
@@ -434,7 +434,7 @@ test('every program a method\'s kernel names is a program of the app', () => {
 /** Whether one of the program modules of `covered` (paths under the web root) exports `program`. */
 async function definedIn(covered, program) {
   for (const file of covered.filter(each => each.startsWith('assets/js/numerics/programs/'))) {
-    if (Object.values(await import(path.join(ROOT, file))).includes(program)) return true;
+    if (Object.values(await import(pathToFileURL(path.join(ROOT, file)).href)).includes(program)) return true;
   }
   return false;
 }

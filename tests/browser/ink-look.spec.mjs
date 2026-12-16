@@ -19,7 +19,6 @@ import { expect, test } from './helpers/test.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -35,14 +34,19 @@ function dispatch(page, type, params) {
 }
 
 /**
- * The canvas once every pane has drawn what it shows now, drawn twice (the
- * point size moved away and back between): both captures, kept in the page
- * under `name`.
+ * The canvas once every pane has drawn what it shows now, before and after a
+ * round trip of the point size (away and back), kept in the page under
+ * `name`, and how the two compare (`pixelParityVerdict`). While they differ
+ * both are drawn again as the scenes they stand for (`untilSamePixels`): the
+ * scene drawn again (`redrawnViewerPixels`), then the trip taken again. A
+ * software renderer may run a program on other code before the trip than
+ * after it, so a frame from before the trip is not a fixed picture there;
+ * each round compares a trip with the frame drawn just before it.
  */
 function captureTwice(page, name) {
-  return page.evaluate(async key => {
+  return page.evaluate(async ([key, timeout]) => {
+    const { untilSamePixels, readViewerPixels, redrawnViewerPixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const viewer = window._cellucidViewer;
-    const gl = viewer.getGLContext();
     const frames = count => new Promise(resolve => {
       const step = () => (count-- <= 0 ? resolve() : requestAnimationFrame(step));
       requestAnimationFrame(step);
@@ -50,22 +54,26 @@ function captureTwice(page, name) {
     const settled = async () => {
       while (!viewer.getFrameScheduleState().settled) await frames(1);
     };
-    const read = () => {
-      const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      return pixels;
-    };
     await settled();
-    const first = read();
-    viewer.setPointSize(5);
-    await settled();
-    viewer.setPointSize(4);
-    await settled();
-    const second = read();
+    const width = viewer.getGLContext().drawingBufferWidth;
+    const { verdict, captures } = await untilSamePixels({
+      draw: async round => {
+        const before = round === 0 ? readViewerPixels(viewer) : await redrawnViewerPixels(viewer);
+        viewer.setPointSize(5);
+        await settled();
+        viewer.setPointSize(4);
+        await settled();
+        return [before, readViewerPixels(viewer)];
+      },
+      width,
+      timeout,
+      renderer: rendererOf(viewer.getGLContext()),
+      label: `${key} drawn twice`,
+    });
     window.__inkCaptures ??= {};
-    window.__inkCaptures[key] = [first, second];
-  }, name);
+    window.__inkCaptures[key] = captures;
+    return verdict;
+  }, [name, test.info().config.metadata.expectTimeoutMs]);
 }
 
 /** How two captures kept in the page compare (`comparePixels`, run in the page). */
@@ -92,16 +100,15 @@ test('the density ink draws the same bytes each time, by colours, by values and 
   });
 
   await dispatch(page, 'color.by', { field: CELL_TYPE });
-  await captureTwice(page, 'full');
+  expect(await captureTwice(page, 'full')).toBeNull();
   await page.evaluate(() => window._cellucidViewer.setShaderQuality('ink'));
   expect(await page.evaluate(() => window._cellucidViewer.getInkColoring('live').field)).toBe('categorical');
-  await captureTwice(page, 'colours');
-  expect(pixelParityVerdict(await compareCaptures(page, ['colours', 0], ['colours', 1]), 'colours drawn twice')).toBeNull();
+  expect(await captureTwice(page, 'colours')).toBeNull();
   expect((await compareCaptures(page, ['full', 0], ['colours', 0])).mismatched, 'the ink is not the points').toBeGreaterThan(0);
   // The ink is drawn: a stronger ink is another picture.
   await page.evaluate(() => window._cellucidViewer.setInkStrength(4));
   expect(await page.evaluate(() => window._cellucidViewer.getInkStrength())).toBe(4);
-  await captureTwice(page, 'strong');
+  expect(await captureTwice(page, 'strong')).toBeNull();
   expect((await compareCaptures(page, ['colours', 0], ['strong', 0])).mismatched, 'the strength moves the ink').toBeGreaterThan(0);
   await page.evaluate(() => window._cellucidViewer.setInkStrength(1));
 
@@ -115,12 +122,10 @@ test('the density ink draws the same bytes each time, by colours, by values and 
   expect(coloring.field).toBe('continuous');
   expect(coloring.cells).toBe(coloring.pointCount);
   expect(await page.evaluate(() => window._cellucidViewer.getInkMix())).toBe('values');
-  await captureTwice(page, 'values');
-  expect(pixelParityVerdict(await compareCaptures(page, ['values', 0], ['values', 1]), 'values drawn twice')).toBeNull();
+  expect(await captureTwice(page, 'values')).toBeNull();
   // The same cells by colours: another picture, as repeatable.
   await page.evaluate(() => window._cellucidViewer.setInkMix('colors'));
-  await captureTwice(page, 'scoreColours');
-  expect(pixelParityVerdict(await compareCaptures(page, ['scoreColours', 0], ['scoreColours', 1]), 'colours of a continuous field drawn twice')).toBeNull();
+  expect(await captureTwice(page, 'scoreColours')).toBeNull();
   expect((await compareCaptures(page, ['values', 0], ['scoreColours', 0])).mismatched, 'values and colours mix differently').toBeGreaterThan(0);
   await page.evaluate(() => window._cellucidViewer.setInkMix('values'));
 
@@ -135,8 +140,7 @@ test('the density ink draws the same bytes each time, by colours, by values and 
     return viewer.getInkColoring(id) === viewer.getInkColoring('live');
   });
   expect(kept, 'a kept view inks by the coloring it was kept with').toBe(true);
-  await captureTwice(page, 'panes');
-  expect(pixelParityVerdict(await compareCaptures(page, ['panes', 0], ['panes', 1]), 'two panes drawn twice')).toBeNull();
+  expect(await captureTwice(page, 'panes')).toBeNull();
   expect(errors).toEqual([]);
 });
 
@@ -193,24 +197,24 @@ test('a person chooses density ink, sets its strength and mix, and a session and
   await expect(shown).toHaveText('1.00×');
   // A categorical field always mixes its colours: no mix to choose.
   await expect(mixRow).toBeHidden();
-  await captureTwice(page, 'walkTypical');
+  expect(await captureTwice(page, 'walkTypical')).toBeNull();
 
   // The strength, by the keyboard: a quarter of the track doubles it.
   await strength.focus();
   for (let step = 0; step < 25; step++) await page.keyboard.press('ArrowRight');
   await expect(shown).toHaveText('2.00×');
   expect(await inkSettings(page)).toEqual({ strength: 2, mix: 'values' });
-  await captureTwice(page, 'walkStrong');
+  expect(await captureTwice(page, 'walkStrong')).toBeNull();
   expect((await compareCaptures(page, ['walkTypical', 0], ['walkStrong', 0])).mismatched, 'the strength moves the ink').toBeGreaterThan(0);
 
   // A continuous field: the mix shows, on its values; colours are another picture.
   await dispatch(page, 'color.by', { field: SCORE });
   await expect(mixRow).toBeVisible();
   await expect(mix).toHaveValue('values');
-  await captureTwice(page, 'walkValues');
+  expect(await captureTwice(page, 'walkValues')).toBeNull();
   await mix.selectOption('colors');
   expect(await inkSettings(page)).toEqual({ strength: 2, mix: 'colors' });
-  await captureTwice(page, 'walkColours');
+  expect(await captureTwice(page, 'walkColours')).toBeNull();
   expect((await compareCaptures(page, ['walkValues', 0], ['walkColours', 0])).mismatched, 'the mix moves the ink').toBeGreaterThan(0);
 
   // A session carries the look, its strength and its mix out and back.

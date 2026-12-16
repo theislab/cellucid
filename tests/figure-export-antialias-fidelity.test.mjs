@@ -20,14 +20,16 @@ import {
 import {
   rasterizePointsWebgl,
 } from '../assets/js/app/ui/modules/figure-export/utils/webgl-point-rasterizer.js';
+import { createSceneMsaaTarget } from '../assets/js/rendering/scene-msaa-target.js';
+import { createFakeWebGl2, WEBGL2_CONSTANTS } from './helpers/fake-webgl2.mjs';
 import { parsePage } from './helpers/parsed-page.mjs';
 
 /**
  * Antialiasing is a viewer layer, not an export preference.
  *
- * `antialias` is a WebGL context-creation attribute, and since the viewer let
- * the user turn it off it is a published property of the drawing buffer the
- * user is looking at — `viewer.getAntialiasing()`. The app's own control
+ * The viewer multisamples or not by a live setting (its own multisampled
+ * target, `rendering/scene-msaa-target.js`), a published property of the
+ * frame the user is looking at — `viewer.getAntialiasing()`. The app's own control
  * measures the difference at 18% of pixels at the default point size and 32%
  * with ultra-light square points (`index.html`, the antialiasing tooltip), so a
  * figure rasterized with multisampling the screen does not have is a different
@@ -112,9 +114,9 @@ function recordingOffscreenCanvas(record) {
   };
 }
 
-function rasterizeWith(state, record) {
+function rasterizeWith(state, Canvas) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'OffscreenCanvas');
-  globalThis.OffscreenCanvas = recordingOffscreenCanvas(record);
+  globalThis.OffscreenCanvas = Canvas;
   try {
     rasterizePointsWebgl({
       positions: Float32Array.from([0, 0, 0]),
@@ -133,21 +135,75 @@ function rasterizeWith(state, record) {
   }
 }
 
-test('the export raster is created with the antialiasing the viewer granted', () => {
+test('a multisampled figure pass draws into the viewer\'s multisampled target, at its sample count, and resolves it as the viewer does', () => {
+  // The `antialias` context attribute is a request a browser may grant with
+  // other samples than the pane's (36_decisions_figure_export.md), and a
+  // sprite's edge pixels are its share of samples inside the sprite: the
+  // figure draws through the viewer's own target on a single-sampled context.
+  const C = WEBGL2_CONSTANTS;
+  const contexts = [];
+  class FakeOffscreenCanvas {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+    }
+
+    getContext(type, attributes) {
+      if (type !== 'webgl2') return null;
+      if (this.context === undefined) {
+        this.context = createFakeWebGl2(this, { maxSamples: 8 });
+        this.context.attributes = attributes;
+        contexts.push(this.context);
+      }
+      return this.context.gl;
+    }
+
+    transferToImageBitmap() {
+      return { width: this.width, height: this.height, close() {} };
+    }
+  }
   for (const antialias of [true, false]) {
-    const record = [];
-    assert.throws(
-      () => rasterizeWith(renderState({ antialias }), record),
-      /requires WebGL2 rasterization support/
-    );
-    assert.equal(record.length, 1, 'exactly one context request per raster');
-    assert.equal(record[0].type, 'webgl2');
-    assert.equal(
-      record[0].attributes.antialias,
-      antialias,
-      'a figure rasterised with multisampling the screen does not have is a '
-        + 'different picture: the app measures the difference at 18% of pixels',
-    );
+    const from = contexts.at(-1)?.calls.length ?? 0;
+    rasterizeWith(renderState({ antialias }), FakeOffscreenCanvas);
+    assert.equal(contexts.length, 1, 'one context draws every pass');
+    const [context] = contexts;
+    assert.equal(context.attributes.antialias, false, 'the context is single-sampled, as the viewer\'s');
+    const calls = context.calls.slice(from);
+    const storages = calls.filter(([name]) => name === 'renderbufferStorageMultisample');
+    // What each draw was drawn into, and which framebuffer holds the
+    // multisampled colour.
+    let drawFramebuffer = null;
+    let boundRenderbuffer = null;
+    let multisampledColour = null;
+    let multisampledFramebuffer = null;
+    const drawnInto = [];
+    let resolve = null;
+    for (const [name, ...args] of calls) {
+      if (name === 'bindFramebuffer' && (args[0] === C.FRAMEBUFFER || args[0] === C.DRAW_FRAMEBUFFER)) drawFramebuffer = args[1];
+      if (name === 'bindRenderbuffer') boundRenderbuffer = args[1];
+      if (name === 'renderbufferStorageMultisample' && args[2] === C.RGBA8) multisampledColour = boundRenderbuffer;
+      if (name === 'framebufferRenderbuffer' && args[3] === multisampledColour && multisampledColour !== null) multisampledFramebuffer = drawFramebuffer;
+      if (name.startsWith('draw') && name !== 'drawBuffers') drawnInto.push(drawFramebuffer);
+      if (name === 'blitFramebuffer') resolve = { args, drawnBefore: drawnInto.length };
+    }
+    assert.ok(drawnInto.length > 0, 'the pass draws');
+    if (antialias) {
+      const viewerSamples = createSceneMsaaTarget(createFakeWebGl2({ width: 1, height: 1 }, { maxSamples: 8 }).gl).getSampleCount();
+      assert.deepEqual(
+        storages.map(([, , samples, format, width, height]) => [samples, format, width, height]),
+        [[viewerSamples, C.RGBA8, 8, 8], [viewerSamples, C.DEPTH24_STENCIL8, 8, 8]],
+        'the viewer\'s samples and formats, at the raster\'s size',
+      );
+      assert.ok(multisampledFramebuffer !== null);
+      assert.ok(drawnInto.every(framebuffer => framebuffer === multisampledFramebuffer), 'every draw lands in the multisampled target');
+      assert.ok(resolve !== null && resolve.drawnBefore === drawnInto.length, 'resolved after the last draw');
+      assert.deepEqual(resolve.args, [0, 0, 8, 8, 0, 0, 8, 8, C.COLOR_BUFFER_BIT, C.NEAREST]);
+      assert.ok(!context.live.has(multisampledColour), 'the target is released after the pass');
+    } else {
+      assert.deepEqual(storages, [], 'a single-sampled pass allocates no samples');
+      assert.ok(drawnInto.every(framebuffer => framebuffer === null), 'every draw lands in the canvas\'s buffer');
+      assert.equal(resolve, null);
+    }
   }
 });
 
@@ -158,7 +214,7 @@ test('an export raster with no published antialiasing is a contract error', () =
     else state.antialias = antialias;
     const record = [];
     assert.throws(
-      () => rasterizeWith(state, record),
+      () => rasterizeWith(state, recordingOffscreenCanvas(record)),
       /renderState\.antialias must be an exact boolean/,
     );
     assert.equal(

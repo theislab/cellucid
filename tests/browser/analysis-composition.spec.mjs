@@ -10,6 +10,7 @@ import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 
 const DATASET = 'analysis-composition';
@@ -96,9 +97,7 @@ async function openComposition(page) {
 }
 
 async function run(panel) {
-  const button = panel.getByRole('button', { name: 'Run composition' });
-  await expect(button).toBeEnabled();
-  await button.click();
+  await runForItsResult(panel, 'Run composition');
   await expect(panel.locator('.composition-result-container .js-plotly-plot')).toBeVisible();
 }
 
@@ -120,7 +119,7 @@ test('composition: its fields, counts without a condition, a test across samples
     expect(plain.totalCells).toBe(480);
 
     await panel.locator('select[name="condition"]').selectOption('condition');
-    await expect(resultLine(panel)).toHaveText('Out of date');
+    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
     await run(panel);
     await expect(resultLine(panel)).toHaveText('4 cell types · 480 cells');
     const tested = await page.evaluate(() => {
@@ -150,7 +149,7 @@ test('composition: its fields, counts without a condition, a test across samples
     await panel.locator('.analysis-options-form .disclosure-header', { hasText: 'More options' }).click();
     await panel.locator('.disclosure-header', { hasText: 'Display' }).click();
     await panel.getByRole('button', { name: 'Cell counts' }).click();
-    await expect(resultLine(panel)).not.toHaveText('Out of date');
+    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
     // The display's redraw is a task of its own (`_redrawForDisplay`): its result once drawn.
     await expect.poll(() => page.evaluate(() => window._comparisonModule.getUI('composition')._lastResult.data.bars.proportions)).toBe(false);
 

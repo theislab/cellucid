@@ -142,3 +142,14 @@ export function matrixCells(jobId, job, eventName) {
   }
   return combinations.map((matrix, index) => ({ matrix, runner: { os: runnerOs(matrix.os) }, github, strategy: { 'job-index': index } }));
 }
+
+/**
+ * On each event of `workflow`, the runner systems (`runner.os`) of the cells of job `jobId` in which a step whose
+ * command is `command` runs while the job succeeds: `{event: [os, …]}`.
+ */
+export function cellsRunning(workflow, jobId, command) {
+  const job = workflow.jobs[jobId];
+  return Object.fromEntries(Object.keys(workflow.on).map(event => [event, matrixCells(jobId, job, event)
+    .filter(cell => job.steps.some(step => String(step.run ?? '').trim() === command && runsIn(step, { ...cell, status: 'success' })))
+    .map(cell => cell.runner.os)]));
+}

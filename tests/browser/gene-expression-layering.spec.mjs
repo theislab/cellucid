@@ -4,6 +4,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
 /**
  * A gene's cells that do not express it are the neutral no-value gray
@@ -114,6 +115,7 @@ for (const dimension of [2, 3]) {
     const camera = await page.evaluate(() => JSON.stringify(window._cellucidViewer.getViewCameraState('live')));
     const cameraNow = () => page.evaluate(() => JSON.stringify(window._cellucidViewer.getViewCameraState('live')));
     const levels = await page.evaluate(() => window._cellucidViewer.getLODLevelCount());
+    const renderer = await pageRenderer(page);
     const states = [
       { lod: false, culling: false, level: -1 },
       { lod: true, culling: true, level: 0 },
@@ -128,20 +130,30 @@ for (const dimension of [2, 3]) {
         if (lod) viewer.setForceLOD(level);
       }, state);
       await page.evaluate(camera => window._cellucidViewer.setViewCameraState('live', JSON.parse(camera)), camera);
-      await showOnlyExpressing(page, true);
-      await settled(page);
-      const referenceCamera = await cameraNow();
-      const reference = await redPixels(page);
-      await showOnlyExpressing(page, false);
-      await settled(page);
       const label = `${dimension}D, ${JSON.stringify(state)}`;
-      expect(await cameraNow(), `${label}: the camera moved between the captures`).toBe(referenceCamera);
-      const layered = new Set(await redPixels(page));
-      const covered = reference.filter(pixel => !layered.has(pixel)).length;
+      // The reference and the layered frame are the two sides of one change
+      // (the grey cells shown), both drawn again each round on a software
+      // renderer until they agree (`helpers/settled-frame.mjs`).
+      const { verdict, captures } = await untilSame({
+        draw: async () => {
+          await showOnlyExpressing(page, true);
+          await settled(page);
+          const referenceCamera = await cameraNow();
+          const reference = await redPixels(page);
+          await showOnlyExpressing(page, false);
+          await settled(page);
+          const layered = new Set(await redPixels(page));
+          return { reference, referenceCamera, layeredCamera: await cameraNow(), covered: reference.filter(pixel => !layered.has(pixel)).length };
+        },
+        compare: ({ reference, covered }) => (covered === 0 ? null : `${label}: ${covered} of ${reference.length} red pixels covered by grey`),
+        timeout: test.info().config.metadata.expectTimeoutMs,
+        renderer,
+      });
+      expect(captures.layeredCamera, `${label}: the camera moved between the captures`).toBe(captures.referenceCamera);
       // Not vacuous: full detail shows every expressing cell (about 10,000);
       // the coarsest level about 10 of its 1,000 cells, drawn larger.
-      expect(reference.length, label).toBeGreaterThan(state.level === -1 ? 500 : 20);
-      expect(covered, `${label}: ${covered} of ${reference.length} red pixels covered by grey`).toBe(0);
+      expect(captures.reference.length, label).toBeGreaterThan(state.level === -1 ? 500 : 20);
+      expect(verdict).toBeNull();
     }
   });
 }

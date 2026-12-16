@@ -22,7 +22,7 @@
  *   element leaves the dataset; the file's own element keeps its key.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, openAsBlob, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -37,6 +37,8 @@ import { diskOperations, folderFiles, folderHandle, scratchFolder } from './help
 import { opfsOnDisk } from './helpers/opfs-on-disk.mjs';
 import { folderChangesOf, fromWire } from '../assets/js/utils/error-wire.js';
 import { until } from './helpers/until.mjs';
+import { isExplainedFailure } from '../assets/js/data/data-source.js';
+import { isRefusedFileRead } from '../assets/js/formats/io/refused-reads.js';
 
 const N_OBS = 600;
 const N_VARS = 40;
@@ -176,8 +178,9 @@ test('the reader takes what a save into the folder wrote: the file\'s own from t
   assert.deepEqual(JSON.parse(metadata.cellucid.computed).map(entry => entry.id), [written.id], 'the file\'s record of results is read again');
   assert.deepEqual(reply.files instanceof Map ? [...reply.files.keys()].filter(key => key.startsWith('obs/leiden/')).length > 0 : false, true);
 
-  // Its values are the file's: nothing refers to the result's bytes, and they are let go; the other result stays.
-  await until(async () => (await call('computedRecord', written.id)) === null, 'the bytes of the result the file holds whole gone');
+  // Its values are the file's: nothing refers to the result's bytes, and they are gone once the save answers; the
+  // other result stays.
+  assert.equal(await call('computedRecord', written.id), null, 'the bytes of the result the file holds whole gone');
   assert.notEqual(await call('computedRecord', kept.id), null);
 
   // A second save, planned against the folder as the reader has it now, finds the folder as read.
@@ -440,3 +443,28 @@ for (const [opening, cellSubset] of [['every cell open', null], ['a subsample op
     assert.deepEqual(await rows(later), firstRows(leidenCodes(1)), 'a later opening reads what was saved');
   });
 }
+
+test('a file of the folder deleted under the reader fails its read on the page named by its path, with the worker\'s own stack, the request and the read it failed in', async t => {
+  const disk = opfsOnDisk();
+  t.after(disk.cleanup);
+  t.after(disk.installAsGlobal());
+  const directory = writeFolder(scratchFolder(t, 'cellucid-folder-deleted-'));
+  // Each file as a browser gives a picked folder's: a snapshot of the file on disk, which reads no more once it is gone.
+  const files = new Map();
+  for (const key of folderFiles(directory).keys()) files.set(`cells.zarr/${key}`, await openAsBlob(path.join(directory, ...key.split('/'))));
+  const call = readerWorker(t);
+  await call('open', { source: { files, rootName: 'cells.zarr' } });
+  const codes = 'obs/cell_type/codes/0';
+  rmSync(path.join(directory, ...codes.split('/')));
+  await assert.rejects(call('getObsField', 'cell_type', null, null, 'decide'), error => {
+    const named = [error, error.cause].find(each => each?.path !== undefined);
+    assert.equal(isExplainedFailure(error), true, 'said as what it is, with what to do next');
+    assert.equal(named?.path, `cells.zarr/${codes}`, 'the file named by its path in the folder');
+    assert.ok(isRefusedFileRead(named), 'the browser\'s refusal is its cause');
+    assert.equal(error.thread, 'the AnnData reader worker');
+    assert.equal(error.request, 'getObsField');
+    assert.equal(typeof (error.read ?? error.cause?.read), 'string', 'the read it failed in');
+    assert.match(error.stack, /formats\/zarr\/stores\/directory\.js/, 'the frames of the worker that raised it');
+    return true;
+  });
+});

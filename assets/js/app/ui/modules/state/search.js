@@ -19,6 +19,7 @@ import { openMenu } from '../../components/menu.js';
 import { formatCountOf } from '../../../../utils/format-units.js';
 import { searchWords, stepMatches } from '../../../history/search.js';
 import { debounce } from '../../../../utils/debounce.js';
+import { focusField } from '../../core/focus-field.js';
 
 /** The Filter menu's choices: each a key of the query and its value. */
 const SEARCH_FILTERS = Object.freeze([
@@ -203,8 +204,7 @@ export function createSearch({ box, toggle, input, filterButton, onChange, onClo
     box.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
     if (open) {
-      input.focus();
-      input.select();
+      focusField(input, { select: true });
     } else {
       const was = isSearching(query);
       Object.assign(query, EMPTY_QUERY);

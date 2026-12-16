@@ -54,6 +54,8 @@ import { getActionCatalog } from '../actions/index.js';
 import { PLACES, placePath } from '../../words/place-names.js';
 import { registerResidentHolder, residencyBudgetBytes, setWorkingSet } from '../../data/memory-budget.js';
 import { afterWelcome } from '../../utils/startup-sequence.js';
+import { lowerFirst } from '../../utils/text-case.js';
+import { sayFailure } from '../../utils/errors.js';
 import { NO_DATASET_OPEN, noDatasetOpenTo } from '../../words/no-dataset.js';
 
 /**
@@ -143,6 +145,14 @@ export function createDatasetHistories({
   const stopSettings = onHistorySettingsChange(settings => {
     if (settings.autosave) current?.autosave?.resume();
   });
+
+  /** Said once a page: the store stays held until the other tab closes or this one reloads. */
+  let heldSaid = false;
+  function storageHeld(error) {
+    if (heldSaid) return;
+    heldSaid = true;
+    notifications.warning(`The history is not kept in this browser for now: ${lowerFirst(sayFailure(error))}`, { category: 'session', duration: 0 });
+  }
 
   function quotaExceeded() {
     if (quotaSaid) return;
@@ -307,7 +317,7 @@ export function createDatasetHistories({
       setCurrentHistory(owned.history);
       owned.autosave = createAutosave({
         history: owned.history, dataset: owned.dataset, header, store, now,
-        enabled: () => historySettings().autosave, onQuotaExceeded: quotaExceeded, chrome: pageChrome, stamp,
+        enabled: () => historySettings().autosave, onQuotaExceeded: quotaExceeded, onStorageHeld: storageHeld, chrome: pageChrome, stamp,
         // Room was made (a removal anywhere): a later full storage is said again.
         onResume: () => { quotaSaid = false; },
       });

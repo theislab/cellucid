@@ -51,6 +51,9 @@ export function browserLaunchOptions(engine, { args = [], headless = true, softw
         'webgl.enable-webgl2': true,
         'webgl.forbid-software': false,
         'webgl.force-enabled': true,
+        // The renderer named as it is, not as a family: a software renderer
+        // is told by its name (`rendering/renderer-identity.js`).
+        'webgl.sanitize-unmasked-renderer': false,
       },
     };
   }

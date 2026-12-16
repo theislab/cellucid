@@ -15,6 +15,7 @@
  * Each read waiting alone, when cancelled, stops the work, and the next read
  * reads it anew rather than joining work that was stopped.
  */
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

@@ -16,11 +16,11 @@ import {
 } from '../assets/js/formats/io/byte-source.js';
 import { LinkMeter, ResponseClock } from '../assets/js/formats/io/link.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
-import { SURPLUS_IDLE_MS, createByteReader, planMergeGap } from '../assets/js/formats/io/byte-reader.js';
+import { SURPLUS_IDLE_MS, createByteReader, holdReaderIdle, planMergeGap } from '../assets/js/formats/io/byte-reader.js';
 import { InflateError, inflate } from '../assets/js/formats/io/inflate.js';
 import { equivalentS3Urls } from '../assets/js/formats/io/s3.js';
 
-import { onClock, settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onClock, onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 
 function pattern(size) {
   const bytes = new Uint8Array(size);
@@ -118,6 +118,28 @@ test('the gap a merged request fetched is kept while reads go on, and let go onc
   assert.equal(reader.heldBytes(), 150, 'kept: the last request ended a moment ago');
   t.mock.timers.tick(1);
   assert.equal(reader.heldBytes(), 0, 'let go once idle after them');
+});
+
+test('the idle hold of a reader given no timers runs on the realm\'s, and a reader\'s own timers come first', async t => {
+  const realm = { started: [], pending: [] };
+  const own = { started: [], pending: [] };
+  const recording = timers => (ms, callback) => {
+    timers.started.push(ms);
+    const entry = { callback, live: true };
+    timers.pending.push(entry);
+    return () => { entry.live = false; };
+  };
+  holdReaderIdle(recording(realm));
+  t.after(() => holdReaderIdle(null));
+  const bytes = pattern(100_000);
+  const plain = createByteReader(recordingSource(bytes, POLICY));
+  const given = createByteReader(recordingSource(bytes, POLICY), { after: recording(own) });
+  await Promise.all([plain.read(100, 50), plain.read(200, 50), given.read(100, 50), given.read(200, 50)]);
+  assert.deepEqual([realm.started, own.started], [[SURPLUS_IDLE_MS], [SURPLUS_IDLE_MS]], 'each hold started once, on its own timers');
+  assert.deepEqual([plain.heldBytes(), given.heldBytes()], [150, 150], 'held until those timers fire');
+  for (const entry of realm.pending) if (entry.live) entry.callback();
+  assert.deepEqual([plain.heldBytes(), given.heldBytes()], [0, 150], 'the realm\'s timers end only the hold of the reader given none');
+  assert.throws(() => holdReaderIdle(1000), TypeError);
 });
 
 test('reads from promise continuations of one task land in one plan', async () => {
@@ -1514,39 +1536,44 @@ test('a source read through the page range cache fetches only what the page does
   const key = rangeCacheKey({ url: 'https://example.org/a', size: 100_000, identity: { kind: 'remote', key: 'a', version: '"v1"' } });
   assert.equal(rangeCacheKey({ url: 'https://example.org/a', size: 100_000, identity: { kind: 'remote', key: 'a', version: 'size:100000' } }), null,
     'a file known by its size alone may change under it: nothing is kept');
-  const source = recordingSource(bytes, POLICY);
-  const cached = withRangeCache(source, key);
-  // A link measured at a 1 s round trip: the page is asked for up to that long.
-  const link = { latencyMs: 1000 };
-  assert.deepEqual(await cached.read(10_000, 5000, { link }), bytes.subarray(10_000, 15_000));
-  // Held in part: only the rest is fetched, and the read says it was held.
-  // (What the read handed the page reaches it before the next read's
-  // question, on the same port: nothing is waited for between them.)
-  let held = 0;
-  let fetchedAt = null;
-  assert.deepEqual(await cached.read(12_000, 6000, { link, onHeld: answered => { held = answered; }, onFetch: () => { fetchedAt = performance.now(); } }), bytes.subarray(12_000, 18_000));
-  assert.ok(fetchedAt !== null, 'the request was timed from when it went to the host');
-  assert.equal(held, 3000);
-  assert.deepEqual(source.calls, [[10_000, 5000], [15_000, 3000]]);
-  // Held whole: no request.
-  assert.deepEqual(await cached.read(11_000, 7000, { link }), bytes.subarray(11_000, 18_000));
-  assert.equal(source.calls.length, 2);
-  // A reader's read says which of its bytes were held and which a request fetched.
-  const reader = createByteReader(cached);
-  for (const [offset, length, fetched] of [[14_000, 5000, 1000], [10_000, 8000, 0]]) {
-    const activity = new ReadActivity({ label: 'a read', kind: 'field' });
-    assert.deepEqual(await reader.read(offset, length, { activity }), bytes.subarray(offset, offset + length));
-    assert.deepEqual([activity.bytesFetched, activity.bytesHeld, activity.bytesPlanned, activity.requests > 0], [fetched, length - fetched, fetched, fetched > 0]);
-  }
-  // Past its budget the page lets the least recently used ranges go.
-  for (let at = 40_000; at < 100_000; at += 10_000) await cached.read(at, 10_000, { link });
-  await pageHandled(port2);
-  assert.ok(cache.stats().bytes <= 30_000, `${cache.stats().bytes} bytes kept`);
-  // Another file's key never sees these bytes.
-  const otherKey = rangeCacheKey({ url: 'https://example.org/a', size: 100_000, identity: { kind: 'remote', key: 'a', version: '"v2"' } });
-  const other = recordingSource(bytes, POLICY);
-  await withRangeCache(other, otherKey).read(90_000, 1000, { link });
-  assert.deepEqual(other.calls, [[90_000, 1000]], 'another version is fetched, not taken from the first');
+  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
+  const clock = virtualTime();
+  await onTimers(clock, async () => {
+    const source = recordingSource(bytes, POLICY);
+    const cached = withRangeCache(source, key);
+    // A link measured at a 1 s round trip: the page is asked for up to that long.
+    const link = { latencyMs: 1000 };
+    assert.deepEqual(await cached.read(10_000, 5000, { link }), bytes.subarray(10_000, 15_000));
+    // Held in part: only the rest is fetched, and the read says it was held.
+    // (What the read handed the page reaches it before the next read's
+    // question, on the same port: nothing is waited for between them.)
+    let held = 0;
+    let fetchedAt = null;
+    assert.deepEqual(await cached.read(12_000, 6000, { link, onHeld: answered => { held = answered; }, onFetch: () => { fetchedAt = performance.now(); } }), bytes.subarray(12_000, 18_000));
+    assert.ok(fetchedAt !== null, 'the request was timed from when it went to the host');
+    assert.equal(held, 3000);
+    assert.deepEqual(source.calls, [[10_000, 5000], [15_000, 3000]]);
+    // Held whole: no request.
+    assert.deepEqual(await cached.read(11_000, 7000, { link }), bytes.subarray(11_000, 18_000));
+    assert.equal(source.calls.length, 2);
+    // A reader's read says which of its bytes were held and which a request fetched.
+    const reader = createByteReader(cached);
+    for (const [offset, length, fetched] of [[14_000, 5000, 1000], [10_000, 8000, 0]]) {
+      const activity = new ReadActivity({ label: 'a read', kind: 'field' });
+      assert.deepEqual(await reader.read(offset, length, { activity }), bytes.subarray(offset, offset + length));
+      assert.deepEqual([activity.bytesFetched, activity.bytesHeld, activity.bytesPlanned, activity.requests > 0], [fetched, length - fetched, fetched, fetched > 0]);
+    }
+    // Past its budget the page lets the least recently used ranges go.
+    for (let at = 40_000; at < 100_000; at += 10_000) await cached.read(at, 10_000, { link });
+    await pageHandled(port2);
+    assert.ok(cache.stats().bytes <= 30_000, `${cache.stats().bytes} bytes kept`);
+    // Another file's key never sees these bytes.
+    const otherKey = rangeCacheKey({ url: 'https://example.org/a', size: 100_000, identity: { kind: 'remote', key: 'a', version: '"v2"' } });
+    const other = recordingSource(bytes, POLICY);
+    await withRangeCache(other, otherKey).read(90_000, 1000, { link });
+    assert.deepEqual(other.calls, [[90_000, 1000]], 'another version is fetched, not taken from the first');
+  });
 });
 
 test('a read through the page range cache fetches small held pieces again with their neighbours instead of a request between each, as the link prices it', async t => {

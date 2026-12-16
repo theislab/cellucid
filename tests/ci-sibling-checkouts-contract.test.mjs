@@ -10,14 +10,15 @@
  * (`absentSibling()`), so a path left out here is a red job, not a skip.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 
 import { ACTION_REFERENCE_PAGE } from '../scripts/generate-action-reference.mjs';
 import { SHORTCUT_REFERENCE_PAGE } from '../scripts/generate-shortcut-reference.mjs';
-import { sharedPathsIn } from '../scripts/shared-files.mjs';
+import { sharedPathsIn, skipAbsentSibling } from '../scripts/shared-files.mjs';
 import { DATASET_FOLDERS } from './helpers/dataset-folder.mjs';
-import { SAMPLES } from './browser/helpers/datasets-host.mjs';
+import { DATASETS, SAMPLES } from './browser/helpers/datasets-host.mjs';
 import { checkoutOf, readWorkflow } from './helpers/workflow.mjs';
 
 const WORKFLOW = readWorkflow('test.yml');
@@ -106,12 +107,19 @@ test('the viewers job checks out cellucid-python for its package and the golden 
   assert.equal(rPackage['sparse-checkout'], undefined);
 });
 
-test('the viewers job checks out every sample the browser specs open, each with its preset, and requires them', () => {
-  // A folder (a `.zarr`) is checked out whole, a file by its name.
-  assert.deepEqual(sparseList('cellucid-datasets', 'viewers'), [
-    'anndata/datasets.json',
-    ...Object.entries(SAMPLES).flatMap(([id, sample]) => [`anndata/${id}.cellucid-session`, `anndata/${sample}${sample.endsWith('.zarr') ? '/' : ''}`]),
-  ]);
+test('the viewers job checks out every entry of the datasets\' catalog, every sample the browser specs open among them, and requires them', t => {
+  // The specs serve the catalog folder as a host does (`helpers/datasets-host.mjs`), and the dataset picker lists a
+  // catalog only once it has read every entry `datasets.json` names: an entry left out leaves the picker empty.
+  const patterns = sparseList('cellucid-datasets', 'viewers');
+  const leftOut = files => files.filter(file => !patterns.some(pattern => pattern.endsWith('/') ? file.startsWith(pattern) : file === pattern));
+  const held = Object.entries(SAMPLES).flatMap(([id, sample]) => [`anndata/${id}.cellucid-session`, `anndata/${sample}`]);
+  assert.deepEqual(leftOut(held), [], 'samples the checkout leaves out');
+  const catalogFile = path.join(DATASETS, 'datasets.json');
+  if (!skipAbsentSibling(t, existsSync(catalogFile), `the datasets checkout has no catalog at ${catalogFile}`)) {
+    const { datasets } = JSON.parse(readFileSync(catalogFile, 'utf8'));
+    const listed = ['anndata/datasets.json', ...datasets.flatMap(entry => [entry.path, entry.session?.path].filter(Boolean).map(file => `anndata/${file}`))];
+    assert.deepEqual(leftOut(listed), [], 'catalog entries the checkout leaves out');
+  }
   assert.equal(WORKFLOW.jobs.viewers.env.CELLUCID_DATASETS_ROOT, '${{ github.workspace }}/siblings/cellucid-datasets');
   assert.equal(WORKFLOW.jobs.viewers.env.CELLUCID_REQUIRE_SIBLINGS, '1', 'a sample missing there is a failure (`skipWithoutSample`)');
 });

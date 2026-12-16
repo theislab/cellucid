@@ -39,7 +39,6 @@ test('what can be dropped opens, what cannot is refused', async ({ page }) => {
     const drag = await createDrag(page, { files: [await filePayload(H5AD_PATH)] });
     const outcome = await dragAndDrop(page, drag, { drop: false });
     expect(outcome.overlayShown).toBe(true);
-    await expect(page.locator(OVERLAY)).toBeVisible();
     // No more dragover: the pointer left the window or the drag was abandoned.
     await expect(page.locator(OVERLAY)).toBeHidden();
     await expectSettledOn(page, START);

@@ -17,6 +17,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
 import { act, look } from './helpers/compute-rows.mjs';
 import { linesUnderRun, resultFacts, resultLine } from './helpers/result-line.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 
 const DATASET = 'analysis-markers';
@@ -139,12 +140,8 @@ function shown(page) {
 }
 
 async function run(panel) {
-  const button = panel.getByRole('button', { name: 'Run marker genes' });
-  await expect(button).toBeEnabled();
-  await button.click();
-  await expect(button).toHaveText('Run');
+  await runForItsResult(panel, 'Run marker genes');
   await expect(panel.locator('.analysis-result-header')).toBeVisible();
-  await expect(resultLine(panel)).not.toHaveText('Out of date');
 }
 
 // One opening, the runs in turn. A step starts from the options the panel opened with.
@@ -180,7 +177,7 @@ test('marker gene options: small groups said on one line with each group and why
 
     // A test option leaves the result out of date until Run: its line says so, and why behind its (i).
     await setOptions(page, { smallGroups: 'pool' });
-    await expect(line).toHaveText('Out of date');
+    await expect(line).toHaveAttribute('data-stale', 'true');
     ({ facts, close } = await resultFacts(page, panel));
     expect(Object.keys(facts)[0]).toBe('Out of date');
     await close();

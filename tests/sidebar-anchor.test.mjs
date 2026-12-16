@@ -247,6 +247,48 @@ test('firefox: an anchor that did not move scrolls nothing from a fractional off
   place.destroy();
 });
 
+test('the anchor follows the input the moment it changes: a control a key or the mouse reaches stays in place when a change lands before the next frame', () => {
+  // The stand-in window never runs a frame callback: every change below lands before the next frame.
+  const page = standInPage();
+  const { doc, docListeners } = page;
+  const scroller = doc.scroller;
+  const field = new StandInElement(doc, { contentTop: 20, height: 25, parent: scroller });
+  const rested = new StandInElement(doc, { contentTop: 600, height: 25, parent: scroller });
+  const reached = new StandInElement(doc, { contentTop: 1500, height: 25, parent: scroller });
+  doc.activeElement = field;
+  let under = rested;
+  doc.elementFromPoint = () => under;
+  const place = keepSidebarInPlace(scroller);
+  const mouse = (type, y) => scroller.listeners.get(type)({ type, pointerType: 'mouse', clientX: 50, clientY: y });
+  const at = element => element.getBoundingClientRect().top;
+
+  // The mouse rests over one control; a key moves the focus from a field scrolled out of view to a control
+  // out of view below, and the browser scrolls that control into view (the scroll reported once the frame comes).
+  mouse('pointermove', at(rested) + 5);
+  docListeners.get('keydown')({ key: 'Tab' });
+  doc.activeElement = reached;
+  docListeners.get('focusin')({ target: reached });
+  scroller.scrollTop = 1200;
+  scroller.listeners.get('scroll')();
+  const reachedAt = at(reached);
+  // A row lands between the two, in a frame callback asked for before the key.
+  rested.contentTop += 28;
+  page.changed();
+  assert.equal(at(reached), reachedAt, 'the control the key reached stays where it is');
+  assert.equal(scroller.scrollTop, 1200, 'nothing is scrolled for the element under the resting mouse');
+
+  // The mouse moves onto another control in view; a panel above it grows before the next frame.
+  const aimed = new StandInElement(doc, { contentTop: 1400, height: 25, parent: scroller });
+  under = aimed;
+  mouse('pointermove', at(aimed) + 5);
+  const aimedAt = at(aimed);
+  aimed.contentTop += 40;
+  reached.contentTop += 40;
+  page.changed();
+  assert.equal(at(aimed), aimedAt, 'the control under the mouse stays where it is');
+  place.destroy();
+});
+
 test('the History menu follows its button through the sidebar\'s own scroll and closes on a person\'s', t => {
   globalThis.HTMLElement = StandInElement;
   t.after(() => { delete globalThis.HTMLElement; });

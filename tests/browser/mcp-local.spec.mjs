@@ -4,7 +4,9 @@
  * and no deployed site, in a real browser running this checkout's app.
  *
  * A notebook-like Python process serves a small dataset and publishes its
- * viewer to agents on this computer; `python -m cellucid.cli mcp` (another
+ * viewer to agents on this computer (agent access is on: the spec's agents
+ * folder exists, as after `cellucid mcp` first ran, so a viewer opened before
+ * the server is published); `python -m cellucid.cli mcp` (another
  * process, as Claude Code would start it) finds it in the agents folder and
  * speaks MCP over stdio with this spec, which plays the app:
  *

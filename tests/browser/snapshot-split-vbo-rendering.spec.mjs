@@ -39,7 +39,8 @@ test('production split snapshot VBOs match live RGBA-stream pixels and indexed d
   test.setTimeout(120_000);
   await page.goto('/tests/browser/fixtures/webgl-harness.html');
 
-  const result = await page.evaluate(async ({ pointCount, samples }) => {
+  const result = await page.evaluate(async ({ pointCount, samples, timeout }) => {
+    const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const canvas = document.createElement('canvas');
     canvas.id = 'snapshot-split-benchmark';
     canvas.width = 512;
@@ -323,14 +324,27 @@ test('production split snapshot VBOs match live RGBA-stream pixels and indexed d
         rightHash: rightHash >>> 0,
       };
     };
-    const fullPixels = comparePixels(
-      render(configureLiveRgba, renderer.vao.vaos[0], false),
-      render(configureSplitRgbaR8, first.vao.vaos[0], false),
-    );
-    const indexedPixels = comparePixels(
-      render(configureLiveRgba, renderer.vao.vaos[0], true),
-      render(configureSplitRgbaR8, first.vao.vaos[0], true),
-    );
+    // The live stream, then the split one. While the two differ both are
+    // drawn again, until they are the same bytes or the suite's bound runs
+    // out (`untilSame`): a software renderer may run a program's first draws on other
+    // code than its later ones.
+    const parity = async indexed => {
+      const { captures } = await untilSame({
+        draw: () => [
+          render(configureLiveRgba, renderer.vao.vaos[0], indexed),
+          render(configureSplitRgbaR8, first.vao.vaos[0], indexed),
+        ],
+        compare: ([left, right]) => {
+          const { mismatches } = comparePixels(left, right);
+          return mismatches === 0 ? null : `${mismatches} bytes differ`;
+        },
+        timeout,
+        renderer: rendererOf(gl),
+      });
+      return comparePixels(...captures);
+    };
+    const fullPixels = await parity(false);
+    const indexedPixels = await parity(true);
 
     // Time a sample of 32 draws, keeping each
     // synchronous submission batch below browser/driver watchdog windows.
@@ -750,7 +764,7 @@ test('production split snapshot VBOs match live RGBA-stream pixels and indexed d
       },
       glError: gl.getError(),
     };
-  }, { pointCount: configuredPointCount, samples: configuredSamples });
+  }, { pointCount: configuredPointCount, samples: configuredSamples, timeout: testInfo.config.metadata.expectTimeoutMs });
 
   await testInfo.attach('snapshot-split-vbo-benchmark.json', {
     body: Buffer.from(`${JSON.stringify(result, null, 2)}\n`),

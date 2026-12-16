@@ -38,6 +38,7 @@ import {
   resolveGenes
 } from '../../shared/gene-sets.js';
 import { downloadBlob } from '../../../utils/download.js';
+import { focusField } from '../../../ui/core/focus-field.js';
 
 /**
  * @param {object} options
@@ -240,7 +241,7 @@ export function createGeneSetEditor({
         sets[setIndex].genes.pop();
         render();
         emit();
-        rowsEl.querySelectorAll('.gene-set-input input')[setIndex]?.focus();
+        focusGeneInput(setIndex);
         return;
       }
       list.handleKeydown(event, { isOpen, open: openList });
@@ -250,7 +251,7 @@ export function createGeneSetEditor({
       if (item === null) return;
       event.preventDefault();
       commitText(item.dataset.optionKey);
-      input.focus();
+      focusField(input);
     }, { signal });
     input.addEventListener('blur', () => requestAnimationFrame(closeList), { signal });
     return wrapper;
@@ -395,7 +396,7 @@ export function createGeneSetEditor({
       openRows.add(sets.length - 1);
       render();
       emit();
-      rowsEl.querySelectorAll('.gene-set-input input')[sets.length - 1]?.focus();
+      focusGeneInput(sets.length - 1);
     })]),
     linkButton('Import', () => fileInput.click(), single ? 'A gene list (.txt), a table (.csv, .tsv) or a GMT file: its first set' : 'A gene list (.txt), a table (.csv, .tsv) or a GMT file'),
     linkButton('Export', () => {
@@ -479,11 +480,17 @@ export function createGeneSetEditor({
     offeredSelect.hidden = groups.length === 0;
   };
 
+  /** @param {number} index */
+  function focusGeneInput(index) {
+    const input = /** @type {HTMLInputElement | undefined} */ (rowsEl.querySelectorAll('.gene-set-input input')[index]);
+    if (input !== undefined) focusField(input);
+  }
+
   function render() {
     const focusedIndex = [...rowsEl.querySelectorAll('.gene-set-input input')].indexOf(document.activeElement);
     rowsEl.replaceChildren(...sets.map(buildRow));
     showSetsActions();
-    if (focusedIndex >= 0) rowsEl.querySelectorAll('.gene-set-input input')[focusedIndex]?.focus();
+    if (focusedIndex >= 0) focusGeneInput(focusedIndex);
   }
 
   const sameSets = (a, b) => a.length === b.length && a.every((set, i) =>

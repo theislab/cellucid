@@ -193,7 +193,7 @@ Apps reads the tool's text and image content alone.
 
 ## Deploy (owner)
 
-From the `cellucid` repository root, with Node.js 22.15 or newer:
+From the `cellucid` repository root, with Node.js 26 or newer:
 
 ```text
 npm ci

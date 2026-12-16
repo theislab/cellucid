@@ -27,6 +27,7 @@
 
 import { crc32 } from '../zip/crc32.js';
 import { formatCountOf } from '../../utils/format-units.js';
+import { isRefusedFileRead } from './refused-reads.js';
 
 /**
  * The bytes one checksum covers. A read reads whole pages, so a page is the
@@ -39,10 +40,14 @@ export const CHECK_PAGE_BYTES = 16 * 1024;
 export class KeptCopyDamage extends Error {
   /**
    * @param {string} label - What the copy is ("The converted copy of a file")
-   * @param {number} page - The first page that does not match
+   * @param {number} page - The first page that does not match, or that could not be read
+   * @param {unknown} [cause] - The browser's refusal to read it, when that was the damage (`refused-reads.js`)
    */
-  constructor(label, page) {
-    super(`${label} kept in this browser is damaged (its bytes from ${page * CHECK_PAGE_BYTES} on do not match the checksum written with them); it was removed: opening the file again reads it again.`);
+  constructor(label, page, cause = undefined) {
+    const why = cause === undefined
+      ? `its bytes from ${page * CHECK_PAGE_BYTES} on do not match the checksum written with them`
+      : `the browser can no longer read its bytes from ${page * CHECK_PAGE_BYTES} on`;
+    super(`${label} kept in this browser is damaged (${why}); it was removed: opening the file again reads it again.`, cause === undefined ? undefined : { cause });
     this.name = 'KeptCopyDamage';
     this.page = page;
   }
@@ -150,7 +155,11 @@ export function checksumsFit(sums, size, pageBytes = CHECK_PAGE_BYTES) {
 }
 
 /**
- * A read of a kept copy checked against its page checksums.
+ * A read of a kept copy checked against its page checksums. A copy the
+ * browser can no longer read (its file removed or written under the read:
+ * `refused-reads.js`) no longer holds its bytes either: that read is
+ * damage of the page it began in, and the copy is forgotten and made again
+ * as a damaged one is (`onDamage`), the refusal its cause.
  *
  * @param {(offset: number, length: number, options?: Object) => Promise<Uint8Array>} read - Reads the copy's bytes
  * @param {{size: number, sums: Uint32Array, pageBytes?: number, label: string, onDamage?: (error: KeptCopyDamage) => void}} copy
@@ -163,12 +172,18 @@ export function checkedRead(read, { size, sums, pageBytes = CHECK_PAGE_BYTES, la
     const first = Math.floor(offset / pageBytes);
     const start = first * pageBytes;
     const end = Math.min(size, Math.ceil((offset + length) / pageBytes) * pageBytes);
-    const bytes = await read(start, end - start, options);
-    const damaged = page => {
-      const damage = new KeptCopyDamage(label, page);
+    const damaged = (page, cause = undefined) => {
+      const damage = new KeptCopyDamage(label, page, cause);
       onDamage?.(damage);
       return damage;
     };
+    let bytes;
+    try {
+      bytes = await read(start, end - start, options);
+    } catch (error) {
+      if (!isRefusedFileRead(error)) throw error;
+      throw damaged(first, error);
+    }
     // A copy that no longer holds every byte it was written with (a short
     // read, even one ending on a page boundary) is damaged: its first page
     // not read whole is the first that does not match.

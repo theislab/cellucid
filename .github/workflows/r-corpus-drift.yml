@@ -33,11 +33,26 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
           package-manager-cache: false
 
       - name: Install exact dependencies
         run: npm ci
+
+      # `apt-get update` fails when any source apt names fails, and the runner
+      # image names third-party sources (packages.microsoft.com, which can
+      # refuse a runner) that nothing here installs from: the engine libraries
+      # (`scripts/install-linux-engine-libraries.mjs`, which fails naming any
+      # other source) and R with its packages' system libraries (r-lib/actions'
+      # setup-r, then pak, whose own `sudo apt-get update` no setting of ours
+      # reaches) come from the distribution's archive. apt keeps the
+      # distribution's own sources: `/etc/apt/sources.list` and
+      # `sources.list.d/ubuntu.sources`.
+      - name: Keep apt to the distribution's own sources
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /etc/apt/sources.list.d.image
+          sudo find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 ! -name ubuntu.sources -print -exec mv -t /etc/apt/sources.list.d.image {} +
 
       - name: Install R
         uses: r-lib/actions/setup-r@v2
@@ -45,11 +60,19 @@ jobs:
           r-version: release
           use-public-rspm: true
 
+      # Through pak, as every other R job installs: it resolves the current
+      # CRAN and Bioconductor releases and retries a download that fails,
+      # which install.packages() does not. Uncached, so the check reads the
+      # releases of the day.
       - name: Install the current SeuratObject, Matrix and SingleCellExperiment
-        run: |
-          Rscript -e 'install.packages(c("Matrix", "jsonlite", "SeuratObject", "BiocManager"))'
-          Rscript -e 'BiocManager::install("SingleCellExperiment", update = FALSE, ask = FALSE)'
-          Rscript -e 'for (p in c("Matrix", "SeuratObject", "SingleCellExperiment")) cat(p, format(packageVersion(p)), "\n")'
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: any::Matrix, any::jsonlite, any::SeuratObject, bioc::SingleCellExperiment
+          dependencies: '"hard"'
+          cache: false
+
+      - name: Name the versions the corpus is written with
+        run: Rscript -e 'for (p in c("Matrix", "SeuratObject", "SingleCellExperiment")) cat(p, format(packageVersion(p)), "\n")'
 
       - name: Write the corpus again and read it
         run: sh scripts/rds-corpus/drift.sh Rscript "$RUNNER_TEMP/drift"

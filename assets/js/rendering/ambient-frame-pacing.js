@@ -103,6 +103,34 @@
  * one some change or input asked for count: that frame is the page's own
  * work.
  *
+ * **A browser that does not hold the page's frames back.** Firefox runs
+ * WebGL in its GPU process and starts the page's animation frames on time
+ * however far that process is behind (its software renderer:
+ * 28_decisions_rendering_layers.md), so no frame comes late and the rule
+ * above never sees the GPU. There the GPU's lateness is read from the GPU
+ * itself: how long ago the oldest drawn frame it still runs was drawn
+ * (`gpuBacklogFrom`). Once that is far enough behind while an animation
+ * frame came on time, ambient frames are held back until the GPU has caught
+ * up. How far is far enough depends on what the GPU has shown. Until it has
+ * finished a drawn frame within `BACKLOG_INTERVALS` display intervals of its
+ * drawing, which a GPU that keeps up does with its first frames, it is
+ * `BACKLOG_INTERVALS` display intervals, so a GPU that cannot keep up
+ * queues only a few frames before it is first held back. From then on it is
+ * `BACKLOG_MS`: a GPU that keeps up still stalls now and then (a shader
+ * compiled, the browser's own work), and then finishes the frames queued
+ * behind the stall together. A GPU that cannot keep up finishes them one at
+ * a time, each longer than a display interval apart, or keeps the oldest
+ * of several queued frames through every poll its fence may take, seconds
+ * (`gpuBacklogReplaced`: the fence is then replaced by one after every frame
+ * queued, which passes with all of them). Then ambient frames are held back again, once it has caught up, for
+ * as long as the oldest frame waited, in whole display frames, so they take
+ * about half the GPU, and from then on one frame on the GPU is a backlog, so
+ * a change waits behind one ambient frame at most, until the GPU shows once
+ * more that it keeps up. A GPU that keeps up never runs `BACKLOG_MS` behind,
+ * so nothing is held back there once it has shown it; where the browser
+ * holds frames back, no frame comes on time while the GPU is behind, and the
+ * rule above alone counts.
+ *
  * **The display interval is measured, never assumed**: 60 Hz, 120 Hz (Firefox
  * on a ProMotion display), 30 Hz under a browser's power saving. It is the
  * mean period of two animation frames the page ran once the GPU had finished
@@ -148,6 +176,27 @@ const INTERVAL_PERIODS = 8;
 const LATE_AT_INTERVALS = 1.5;
 
 /**
+ * How long ago the oldest drawn frame the GPU still runs may have been drawn
+ * before a browser that does not hold frames back is taken to be behind the
+ * GPU. A GPU that keeps up still passes a frame's fence some frames late now
+ * and then (a shader compiled, the browser's own work, its report of the
+ * fence: up to about 200 ms, measured in 28_decisions_rendering_layers.md),
+ * and holding ambient frames there would cost frames for nothing; a GPU that
+ * cannot keep up falls further behind with every frame, so it crosses this
+ * allowance within its first frames.
+ */
+const BACKLOG_MS = 250;
+
+/**
+ * The same allowance, in display intervals, until the GPU has shown whether
+ * it keeps up: a GPU's pipeline and the browser's report of a fence leave a
+ * frame's fence a frame or two behind, and four leave room for both while
+ * the frames a GPU that cannot keep up queues before it is first held back
+ * stay few.
+ */
+const BACKLOG_INTERVALS = 4;
+
+/**
  * @param {object} [options]
  * @param {() => number} [options.now] - Clock (ms), the clock of animation
  *   frame timestamps
@@ -156,6 +205,13 @@ const LATE_AT_INTERVALS = 1.5;
  * @param {() => boolean} [options.gpuBusy] - Whether the GPU still runs the
  *   commands of the viewer's last drawn frame (never, where nothing is drawn
  *   on a GPU)
+ * @param {() => (number|null)} [options.gpuBacklogFrom] - When the oldest
+ *   drawn frame the GPU still runs was drawn (the clock of `now`), or null
+ *   when the GPU runs none
+ * @param {() => boolean} [options.gpuBacklogReplaced] - Whether the fence of
+ *   that oldest frame, with frames queued behind it, went unsignalled
+ *   through every poll one fence may take and was replaced
+ *   (`fenceHasPassed`)
  * @param {(callback: () => void, ms: number) => unknown} [options.setTimer]
  * @param {(handle: unknown) => void} [options.clearTimer]
  */
@@ -163,6 +219,8 @@ export function createAmbientFramePacer({
   now = () => performance.now(),
   afterFrame = inNextTask,
   gpuBusy = () => false,
+  gpuBacklogFrom = () => null,
+  gpuBacklogReplaced = () => false,
   setTimer = (callback, ms) => setTimeout(callback, ms),
   clearTimer = handle => clearTimeout(handle),
 } = {}) {
@@ -170,10 +228,12 @@ export function createAmbientFramePacer({
     typeof now !== 'function'
     || typeof afterFrame !== 'function'
     || typeof gpuBusy !== 'function'
+    || typeof gpuBacklogFrom !== 'function'
+    || typeof gpuBacklogReplaced !== 'function'
     || typeof setTimer !== 'function'
     || typeof clearTimer !== 'function'
   ) {
-    throw new TypeError('Ambient frame pacer now, afterFrame, gpuBusy, setTimer and clearTimer must be functions');
+    throw new TypeError('Ambient frame pacer now, afterFrame, gpuBusy, gpuBacklogFrom, gpuBacklogReplaced, setTimer and clearTimer must be functions');
   }
 
   // --- The main-thread rule ---
@@ -224,13 +284,39 @@ export function createAmbientFramePacer({
   /** The first idle frame timed, and the periods timed since. */
   let intervalFirstAt = null;
   let intervalPeriods = 0;
+  /**
+   * The GPU read from the GPU (a browser that does not hold frames back):
+   * when the oldest frame it ran, as an animation frame first found it
+   * behind, was drawn, or null; the last frame that found it so; whether an
+   * animation frame came on time meanwhile (the browser does not hold frames
+   * back); the oldest frame it ran at the last read, and when a frame was
+   * last seen finished; whether it finished one of the frames queued behind
+   * the first more than a display interval after the one before (it cannot
+   * keep up), or several frames between two reads (it keeps up); and what
+   * the GPU has shown: null until it shows anything, true once it finished
+   * a frame soon after the frame was drawn or a backlog ended in a burst,
+   * false once a backlog's frames finished one at a time.
+   * `drawnStarts` holds when each drawn frame the GPU may still run was
+   * drawn, to count the frames a read finds finished.
+   */
+  let backlogSince = null;
+  let backlogSeenAt = null;
+  let backlogOnTime = false;
+  let backlogOldest = null;
+  let backlogPassedAt = null;
+  let backlogOneAtATime = false;
+  let backlogBurst = false;
+  /** @type {boolean|null} */
+  let gpuShownToKeepUp = null;
+  const drawnStarts = [];
 
   const dueAt = () => lastFrameEndedAt + lastFrameCostMs;
   const mainThreadDue = at => heldSince === null && at >= dueAt();
   // In whole display frames: the frame that comes nearest the end of the
   // wait ends it (a wait of a measured interval is not missed by a rounding
   // of the timestamps).
-  const gpuKeepsUp = at => intervalMs !== null && at >= lateUntil - intervalMs / 2;
+  const gpuKeepsUp = at => intervalMs !== null && at >= lateUntil - intervalMs / 2
+    && !backlogOnTime;
 
   function clearWakeTimer() {
     if (wakeTimer === null) return;
@@ -268,6 +354,71 @@ export function createAmbientFramePacer({
       lateTimer = null;
       if (!disposed && readGpu(now())) watchGpu();
     }, intervalMs / 2);
+  }
+
+  function clearBacklog() {
+    backlogSince = null;
+    backlogSeenAt = null;
+    backlogOnTime = false;
+    backlogOldest = null;
+    backlogPassedAt = null;
+    backlogOneAtATime = false;
+    backlogBurst = false;
+  }
+
+  /**
+   * Read, as an animation frame starts at `at`, how far behind the GPU runs.
+   * Once it has caught up after a backlog seen while a frame came on time,
+   * on a GPU that has shown it cannot keep up, ambient frames wait as long
+   * as the oldest frame waited, up to the last frame that saw the backlog (a
+   * page stopped meanwhile was not behind the GPU).
+   */
+  function readBacklog(at, onTime) {
+    const from = gpuBacklogFrom();
+    let finished = 0;
+    let lastFinishedFrom = null;
+    while (drawnStarts.length > 0 && (from === null || drawnStarts[0] < from)) {
+      lastFinishedFrom = drawnStarts.shift();
+      finished += 1;
+    }
+    if (intervalMs === null) return;
+    // It finished a frame soon after the frame was drawn.
+    const finishedSoon = lastFinishedFrom !== null
+      && at - lastFinishedFrom < BACKLOG_INTERVALS * intervalMs;
+    if (finishedSoon && backlogSince === null) gpuShownToKeepUp = true;
+    if (backlogSince !== null && from !== backlogOldest) {
+      // Frames the GPU ran have finished since the last read.
+      if (finished > 1) backlogBurst = true;
+      if (backlogPassedAt !== null && at - backlogPassedAt >= LATE_AT_INTERVALS * intervalMs) {
+        backlogOneAtATime = true;
+      }
+      backlogPassedAt = at;
+    }
+    backlogOldest = from;
+    // Once it has shown it cannot keep up, one frame on it is a backlog: a
+    // change then waits behind one ambient frame at most.
+    const allowanceMs = gpuShownToKeepUp === true ? BACKLOG_MS
+      : gpuShownToKeepUp === false ? 0
+        : BACKLOG_INTERVALS * intervalMs;
+    if (from !== null && (at - from >= allowanceMs || backlogSince !== null)) {
+      if (backlogSince === null) backlogSince = from;
+      backlogSeenAt = at;
+      if (onTime) backlogOnTime = true;
+      // Its frames will finish together, with the replacement fence.
+      if (gpuBacklogReplaced()) backlogOneAtATime = true;
+      return;
+    }
+    if (backlogSince === null) return;
+    // A backlog of one frame that took long tells nothing new.
+    if (backlogOneAtATime) gpuShownToKeepUp = false;
+    else if (backlogBurst || finishedSoon) gpuShownToKeepUp = true;
+    const ranUntil = at - backlogSeenAt <= LATE_AT_INTERVALS * intervalMs ? at : backlogSeenAt;
+    const lateMs = Math.floor((ranUntil - backlogSince) / intervalMs) * intervalMs;
+    if (backlogOnTime && gpuShownToKeepUp === false && lateMs > 0) {
+      lastLateMs = lateMs;
+      lateUntil = Math.max(lateUntil, ranUntil + lateMs);
+    }
+    clearBacklog();
   }
 
   /** Arm the wake for the time the main-thread rule lets a frame be drawn. */
@@ -338,6 +489,7 @@ export function createAmbientFramePacer({
       const period = consecutive && previousAt !== null ? timestamp - previousAt : null;
       // Two callbacks at one timestamp (Firefox can run one) are one frame.
       const timed = period !== null && period > 0;
+      readBacklog(now(), timed && intervalMs !== null && Math.round(period / intervalMs) <= 1);
       if (timed && intervalMs !== null && previousDrew !== DREW_OTHER && behind) {
         // The display frames to this one, but no more than to the first
         // after the GPU finished (and one for the timestamps' rounding): a
@@ -388,6 +540,7 @@ export function createAmbientFramePacer({
     frameDrawn(startedAt, ambient = false) {
       if (disposed) return;
       lastFrameDrew = ambient ? DREW_AMBIENT : DREW_OTHER;
+      drawnStarts.push(startedAt);
       // The GPU has work again: what the measurement waited for is not what
       // it would wait for now. The next ambient frame asks again while the
       // interval is unknown, a late frame once it is known.
@@ -452,6 +605,7 @@ export function createAmbientFramePacer({
       pendingWake = null;
       clearWakeTimer();
       clearLateTimer();
+      clearBacklog();
       stopMeasuringInterval();
     },
 
@@ -475,6 +629,8 @@ export function createAmbientFramePacer({
       pendingWake = null;
       clearWakeTimer();
       clearLateTimer();
+      clearBacklog();
+      drawnStarts.length = 0;
       stopMeasuringInterval();
     },
   });

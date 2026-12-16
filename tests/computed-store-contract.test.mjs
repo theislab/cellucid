@@ -85,10 +85,12 @@ function storage(t, options) {
     stores.push(store);
     return store;
   };
-  /** Every file under the computed folder, by its path from it. */
+  /** Every file under the computed folder, by its path from it, '/'-separated as the browser's storage names it. */
   const files = () => {
     const root = path.join(disk.root, COMPUTED_DIRECTORY);
-    return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter(name => statSync(path.join(root, name)).isFile()).sort() : [];
+    return existsSync(root)
+      ? readdirSync(root, { recursive: true }).map(String).filter(name => statSync(path.join(root, name)).isFile()).map(name => name.split(path.sep).join('/')).sort()
+      : [];
   };
   return { disk, environment: disk.environment, catalog: keptCatalog(disk.environment), open, files };
 }

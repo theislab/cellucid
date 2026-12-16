@@ -95,6 +95,7 @@ import { idle } from './helpers/compute-workflow.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { lookAt } from './helpers/walk.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 import { shownPlot } from './helpers/shown-plot.mjs';
 import { WITH_VALUES, shared } from './helpers/history-share.mjs';
@@ -758,8 +759,23 @@ test('a run under way, one waiting behind it, a cancellation and a failure are e
   await expect(queue.getByRole('button', { name: 'Cancel UMAP' })).toBeVisible();
   await look(page, testInfo, 'computed-queue', 'computed');
 
-  // The waiting one is cancelled from the list: the other goes on, and nothing of the cancelled one is kept.
-  await queue.getByRole('button', { name: 'Cancel Leiden' }).click();
+  // The waiting one is cancelled from the list, pressed while a third run joins the queue (an agent's) and the
+  // list is drawn again: the press cancels it. The other goes on, and nothing of the cancelled one is kept.
+  const queuedIds = () => page.evaluate(() => window._cellucidCompute.queue.state().runs.map(each => each.id));
+  const [umapId, leidenId] = await queuedIds();
+  await pressAcross(page, queue.getByRole('button', { name: 'Cancel Leiden' }), async () => {
+    await page.evaluate(() => {
+      window.__third = window._cellucidActions.dispatch('compute.leiden', { resolution: 0.5, key_added: 'joined_meanwhile' }).catch(error => error);
+    });
+    await expect.poll(() => page.evaluate(() => window._cellucidCompute.queue.state().runs.length)).toBe(3);
+  });
+  await expect.poll(async () => (await queuedIds()).filter(id => id === umapId || id === leidenId)).toEqual([umapId]);
+  expect(await queuedIds()).toHaveLength(2);
+  await page.evaluate(async () => {
+    const { queue } = window._cellucidCompute;
+    queue.cancelRun(queue.state().runs[1].id);
+    await window.__third;
+  });
   await expect(queue.getByRole('listitem')).toHaveCount(1);
   expect(await page.evaluate(() => window._cellucidCompute.queue.state().runs.map(each => each.method))).toEqual(['umap']);
   await header('clustering').click();

@@ -424,8 +424,9 @@ test(
     await expect(page.locator('#dataset-name')).toHaveText(
       VECTOR_DATASET.name,
     );
-    // The overlay's own allocation fails, and only it: any other framebuffer
-    // asked for meanwhile is made. The frame's other owners allocate at times
+    // The overlay's own allocations fail, and only they: any other framebuffer
+    // asked for meanwhile is made. Every one of the overlay's fails, since a
+    // single refusal is met by the next quality tier's targets. The frame's other owners allocate at times
     // the engine and the GPU's speed decide: the scene multisample target on
     // the first frame at a drawing-buffer size (opening the overlay panel
     // resizes the canvas in one engine only), and the spatial tree's GPU
@@ -438,10 +439,7 @@ test(
       const gl = canvas.getContext('webgl2');
       const original = gl.createFramebuffer.bind(gl);
       gl.createFramebuffer = () => {
-        if (/\/overlays\/velocity\/velocity-overlay\.js/.test(new Error().stack ?? '')) {
-          gl.createFramebuffer = original;
-          return null;
-        }
+        if (/\/overlays\/velocity\/velocity-overlay\.js/.test(new Error().stack ?? '')) return null;
         return original();
       };
     });

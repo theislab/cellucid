@@ -2,6 +2,7 @@ import { PLACES } from '../../assets/js/words/place-names.js';
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=filter-legend-sync-ci`;
@@ -120,6 +121,32 @@ test('filters, the Active filters list and the legend agree', async ({ page }) =
     await page.keyboard.press('Enter');
     await expect(page.locator('#active-filters')).toHaveText('No filters active.');
     expect(await page.evaluate(() => document.activeElement?.id)).toBe('active-filters');
+    expect(productErrors).toEqual([]);
+  });
+
+  await test.step('a press on an Active filters row acts though another filter changes under it', async () => {
+    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await page.locator('.legend-item', {
+      has: page.locator('.legend-label-main', { hasText: /^alpha$/ }),
+    }).locator('.legend-checkbox').uncheck();
+    await page.locator('#continuous-field').selectOption({ label: 'score' });
+    await page.locator('#legend .slider-row input[type="range"]').nth(1).fill('500');
+    const rows = page.locator('#active-filters .list-item');
+    await expect(rows).toHaveCount(2);
+    const scoreRow = rows.nth(1);
+    const before = await scoreRow.textContent();
+    // The range changes (an agent, an undo) while the first row's switch is held.
+    await pressAcross(page, rows.nth(0).locator('input[type="checkbox"]'), () => page.evaluate(async () => {
+      const { min, max } = window._cellucidState.getActiveField()._continuousStats;
+      await window._cellucidActions.dispatch('filter.continuous.range', {
+        field: { source: 'obs', key: 'score' }, min, max: min + (max - min) * 0.25,
+      });
+    }));
+    await expect(scoreRow).not.toHaveText(before);
+    await expect(rows.nth(0).locator('input[type="checkbox"]')).not.toBeChecked();
+    await rows.nth(1).locator('.list-item-remove').click();
+    await rows.nth(0).locator('.list-item-remove').click();
+    await expect(page.locator('#active-filters')).toHaveText('No filters active.');
     expect(productErrors).toEqual([]);
   });
 

@@ -38,13 +38,15 @@
  *   the frame's commands gives the GPU's time exactly, whenever the page
  *   reads it. A sample the GPU reports as disjoint (its clock reset, the
  *   GPU switched) says nothing and another frame is asked for.
- * - **A fence** (`fenceSync`) polled in tasks after the frame, everywhere
+ * - **A fence** (`placeFence`) polled in tasks after the frame, everywhere
  *   else: the GPU finished between the last poll that found the fence
  *   unsignaled (or the fence itself, when the first poll found it
  *   signaled) and the poll that found it signaled. The polls are as far
  *   apart as the browser runs tasks (nested timeouts are clamped, a busy
  *   page runs them late): a few milliseconds on an idle machine, and up to
- *   150 ms on a loaded hosted runner (28_decisions_rendering_layers.md). So
+ *   150 ms on a loaded hosted runner (28_decisions_rendering_layers.md);
+ *   once an eighth of the frame's age is longer than that, an eighth of its
+ *   age apart (`FENCE_POLL_SPACING_DIVISOR`). So
  *   from its start, the frame was done after `t.lo` and by `t.hi`; the GPU's
  *   share is at most `t.hi` and, the page's share having taken `cpu` of it,
  *   at least `t.lo - cpu`. The bounds are measured, not guessed: no constant
@@ -100,7 +102,7 @@
  * @module rendering/full-detail-frame-cost
  */
 
-import { fenceHasPassed } from './gl-utils.js';
+import { deleteFence, FENCE_POLL_SPACING_DIVISOR, fenceHasPassed, placeFence } from './gl-utils.js';
 
 /**
  * The longest a frame may take for direct manipulation (orbiting, panning,
@@ -225,8 +227,8 @@ export function isTooSlow(answer) {
  *   Called once per `verify` with its verdict (`verdictOf`).
  * @param {() => void} options.requestFrame - Asks the viewer for one frame.
  * @param {() => number} [options.now]
- * @param {(callback: () => void) => unknown} [options.schedule] - Runs the
- *   callback in a later task.
+ * @param {(callback: () => void, delayMs: number) => unknown} [options.schedule] - Runs the
+ *   callback in a later task, at least `delayMs` later.
  */
 export function createFullDetailFrameCost({
   gl,
@@ -234,7 +236,7 @@ export function createFullDetailFrameCost({
   onVerified,
   requestFrame,
   now = () => performance.now(),
-  schedule = callback => setTimeout(callback, 0),
+  schedule = (callback, delayMs) => setTimeout(callback, delayMs),
 }) {
   if (typeof onTooSlow !== 'function' || typeof onVerified !== 'function' || typeof requestFrame !== 'function') {
     throw new TypeError('The full-detail frame cost needs onTooSlow, onVerified and requestFrame callbacks.');
@@ -278,7 +280,7 @@ export function createFullDetailFrameCost({
       return;
     }
     if (!gl.getQueryParameter(record.query, gl.QUERY_RESULT_AVAILABLE)) {
-      schedule(() => pollTimer(record));
+      schedule(() => pollTimer(record), 0);
       return;
     }
     const disjoint = gl.getParameter(record.timer.GPU_DISJOINT_EXT);
@@ -302,14 +304,23 @@ export function createFullDetailFrameCost({
       return;
     }
     // Taken before the fence is asked: unsignaled, the GPU finished after it.
+    // Only the frame's own fence says so: one put in its place
+    // (`fenceHasPassed`) also waits for what came after the frame, so its
+    // polls move the upper bound alone.
     const polledAt = now();
+    const askingFramesFence = record.fence.replacements === 0;
     if (!fenceHasPassed(gl, record.fence)) {
-      record.unsignaledAt = polledAt;
-      schedule(() => pollFence(record));
+      if (askingFramesFence) record.unsignaledAt = polledAt;
+      // A task apart while the frame is young, then an eighth of the time
+      // since the frame was issued (`FENCE_POLL_SPACING_DIVISOR`): from a 4 ms
+      // task (the clamp of nested timeouts), a frame of up to about 4 s takes
+      // fewer polls than `FENCE_POLLS_BEFORE_REPLACEMENT`, so its own fence is
+      // never replaced, and the bounds keep a resolution of an eighth of it.
+      schedule(() => pollFence(record), (polledAt - record.issuedAt) / FENCE_POLL_SPACING_DIVISOR);
       return;
     }
     const signaledAt = now();
-    gl.deleteSync(record.fence);
+    deleteFence(gl, record.fence);
     pending = null;
     if (phase !== null) settle(fenceSampleOf({ ...record, signaledAt }));
   }
@@ -328,7 +339,7 @@ export function createFullDetailFrameCost({
   function drop() {
     closeOpen();
     if (pending !== null && !gl.isContextLost()) {
-      if (pending.fence !== undefined) gl.deleteSync(pending.fence);
+      if (pending.fence !== undefined) deleteFence(gl, pending.fence);
       else deleteQuery(pending.query);
     }
     pending = null;
@@ -408,8 +419,13 @@ export function createFullDetailFrameCost({
      * is not.
      *
      * @param {boolean} eligible
+     * @param {object} [options]
+     * @param {boolean} [options.presented] - Whether the frame changed the
+     *   page's canvas, which the browser then presents (and so flushes) as
+     *   the animation frame ends; a frame that kept what the canvas showed
+     *   (a retained settle frame) is not presented
      */
-    frameEnded(eligible) {
+    frameEnded(eligible, { presented = true } = {}) {
       if (open === null) return;
       if (!eligible || phase === null || gl.isContextLost()) {
         closeOpen();
@@ -422,16 +438,17 @@ export function createFullDetailFrameCost({
         gl.endQuery(timer.TIME_ELAPSED_EXT);
         const record = { query, timer, cpu: issuedAt - startedAt };
         pending = record;
-        schedule(() => pollTimer(record));
+        schedule(() => pollTimer(record), 0);
         return;
       }
-      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (!fence) return;
-      gl.flush();
+      // A frame drawn into the page's canvas is presented, and so flushed,
+      // as the animation frame ends; one that kept the canvas is flushed here.
+      const fence = placeFence(gl, { presented });
+      if (fence === null) return;
       // Until a poll finds it unsignaled, the GPU may have finished at once.
       const record = { fence, startedAt, issuedAt, unsignaledAt: issuedAt };
       pending = record;
-      schedule(() => pollFence(record));
+      schedule(() => pollFence(record), 0);
     },
     /** The context is gone: its fence or query with it (nothing to delete). */
     handleContextLost() {

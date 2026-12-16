@@ -41,6 +41,8 @@ function fakeContext() {
     BLEND_DST_RGB: 0x80c8,
     BLEND_SRC_ALPHA: 0x80cb,
     BLEND_DST_ALPHA: 0x80ca,
+    MAX_TEXTURE_SIZE: 0x0d33,
+    MAX_VIEWPORT_DIMS: 0x0d3a,
     ONE: 1,
     ZERO: 0,
     isEnabled(capability) {
@@ -53,6 +55,8 @@ function fakeContext() {
       if (name === this.VIEWPORT || name === this.SCISSOR_BOX) return Int32Array.of(0, 0, 300, 150);
       if (name === this.COLOR_WRITEMASK) return [true, true, true, true];
       if (name === this.COLOR_CLEAR_VALUE) return Float32Array.of(0, 0, 0, 0);
+      if (name === this.MAX_TEXTURE_SIZE) return 8192;
+      if (name === this.MAX_VIEWPORT_DIMS) return Int32Array.of(8192, 8192);
       return this.ONE;
     },
     enable(capability) { state.set(capability, true); },
@@ -100,6 +104,24 @@ test('a value is asked of the context at most once (all at once where the contex
   assert.equal(shadow.viewport[0], 1);
   // One shadow per context.
   assert.equal(glStateOf(gl), shadow);
+});
+
+test('a limit is asked of the context once, where it is made, and again once it is restored', () => {
+  const { gl, queries } = fakeContext();
+  primeGlState(gl);
+  const shadow = glStateOf(gl);
+  assert.ok(queries.includes(`getParameter:${gl.MAX_TEXTURE_SIZE}`), 'read where the context is made');
+  const installed = [...queries];
+  assert.equal(shadow.limit(gl.MAX_TEXTURE_SIZE), 8192);
+  assert.deepEqual([...shadow.limit(gl.MAX_VIEWPORT_DIMS)], [8192, 8192]);
+  assert.deepEqual(queries, installed, 'nothing is asked after');
+  // A copy: the caller cannot change the shadow.
+  shadow.limit(gl.MAX_VIEWPORT_DIMS)[0] = 1;
+  assert.equal(shadow.limit(gl.MAX_VIEWPORT_DIMS)[0], 8192);
+  // A restored context (possibly another GPU's) answers again.
+  queries.length = 0;
+  primeGlState(gl);
+  assert.ok(queries.includes(`getParameter:${gl.MAX_TEXTURE_SIZE}`));
 });
 
 test('a setter keeps its value in place: it makes no array, and a value read before it keeps what it read', () => {

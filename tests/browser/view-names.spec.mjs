@@ -13,6 +13,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { historyFacts, waitForHistory } from './helpers/state-history.mjs';
 import { clickLoadSession, clickSaveSession } from './helpers/session-buttons.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=view-names`;
@@ -180,6 +181,13 @@ test('a view is named in its row and by view.rename; the name shows on the pane,
     { number: '3', name: 'Late' },
   ]);
   await page.screenshot({ path: testInfo.outputPath('view-names-after-session-load.png') });
+
+  // An agent renames a view while a row is pressed: the rows are built again, and the press still selects its view.
+  const third = page.locator('#split-view-badges-list .split-badge').nth(2);
+  await expect(third).not.toHaveClass(/\bactive\b/);
+  await pressAcross(page, third.locator('.split-badge-select'), () => dispatch(page, 'view.rename', { view: 'View 2', name: 'Middle' }));
+  await expect(third).toHaveClass(/\bactive\b/);
+  await expect.poll(() => viewNames(page)).toEqual(['Base', 'Middle', 'Late']);
 
   expect(errors).toEqual([]);
 });

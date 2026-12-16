@@ -294,8 +294,8 @@
   /* Use flex column for proper content sizing */
   display: flex;
   flex-direction: column;
-  /* Overflow hidden on container; scroll on content. */
-  overflow: hidden;
+  /* Clipped on the container, never scrolled (as the notification stack); the content scrolls. */
+  overflow: clip;
   border: var(--border-default);
   background: var(--color-surface-elevated);
   box-shadow: var(--shadow-floating);

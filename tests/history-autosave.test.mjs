@@ -28,18 +28,21 @@ import {
 } from '../assets/js/app/history/autosave.js';
 import { HEADER, recordsHistory, user } from './helpers/history-records.mjs';
 import { manualSchedule, memoryDatabase, recorder, sharedLocks } from './helpers/memory-history-database.mjs';
+import { FakeKeyRange, createFakeIndexedDB } from './helpers/fake-indexeddb.mjs';
+import { indexedDbDatabase } from '../assets/js/utils/indexed-db-database.js';
+import { STORAGE_BLOCKED } from '../assets/js/utils/indexed-db-open.js';
 
 function clock() {
   let t = 1_700_000_000_000;
   return () => (t += 1000);
 }
 
-async function tab({ database, locks = sharedLocks(), history = null, enabled = () => true, onQuotaExceeded = () => {} } = {}) {
+async function tab({ database, locks = sharedLocks(), history = null, enabled = () => true, onQuotaExceeded = () => {}, onStorageHeld = () => {} } = {}) {
   const store = createHistoryStore(database);
   const writes = manualSchedule();
   const live = history ?? await recordsHistory();
   const autosave = createAutosave({
-    history: live, dataset: { id: 'demo', name: 'Demo' }, store, enabled, onQuotaExceeded,
+    history: live, dataset: { id: 'demo', name: 'Demo' }, store, enabled, onQuotaExceeded, onStorageHeld,
     header: async () => HEADER, schedule: writes.schedule, now: clock(), locks,
   });
   await writes.run();
@@ -299,6 +302,28 @@ test('any removal of saved states resumes an autosave paused for room', async ()
   // Removed through the one removal path (as the Stored dialog and My datasets do).
   assert.equal(await removeSavedStates([other.autosave.entryId], page.store), 1);
   assert.equal(page.autosave.paused, false);
+  await page.writes.run();
+  assert.deepEqual((await readBack(page.store, page.autosave.entryId)).history, page.history.snapshot());
+});
+
+test('a history store another tab holds is said to the person, and the history is kept once that tab lets it go', async () => {
+  const factory = createFakeIndexedDB({ acrossMicrotasks: true });
+  // A tab of an older build holds the database open and never closes it for a newer version.
+  const blocker = await new Promise(resolve => {
+    const request = factory.open('history', 2);
+    request.onsuccess = () => resolve(request.result);
+  });
+  const database = indexedDbDatabase('history', { version: 3, stores: ['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held'] }, factory, FakeKeyRange);
+  const held = [];
+  const page = await tab({ database, onStorageHeld: error => held.push(error.code) });
+  await page.history.step({ colors: { by: 'leiden' } });
+  await page.writes.run();
+  assert.deepEqual(held, [STORAGE_BLOCKED], 'told at once, not left waiting');
+
+  blocker.close();
+  await new Promise(resolve => setImmediate(resolve));
+  await page.history.step({ colors: { by: 'louvain' } });
+  await page.writes.run();
   await page.writes.run();
   assert.deepEqual((await readBack(page.store, page.autosave.entryId)).history, page.history.snapshot());
 });

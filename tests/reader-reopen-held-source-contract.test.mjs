@@ -12,6 +12,7 @@ import test from 'node:test';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
+import { isExplainedFailure } from '../assets/js/data/data-source.js';
 
 const FIXTURE = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
 const bytes = new Uint8Array(readFileSync(FIXTURE));
@@ -66,7 +67,7 @@ test('a picked file of no bytes is empty; one the browser cannot read is said to
   Object.defineProperty(lost, 'arrayBuffer', { value: () => Promise.reject(new DOMException('The file could not be read.', 'NotReadableError')) });
   await assert.rejects(
     openDatasetStore({ source: { file: lost } }, options),
-    error => /lost\.h5ad can no longer be read by this browser/.test(error.message) && error.cause?.name === 'NotReadableError'
+    error => isExplainedFailure(error) && error.path === 'lost.h5ad' && error.cause?.name === 'NotReadableError'
   );
 });
 

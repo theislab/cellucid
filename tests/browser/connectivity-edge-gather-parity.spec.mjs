@@ -1,7 +1,5 @@
 import { expect, test } from './helpers/test.mjs';
 
-import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
-
 /**
  * The edge layer gathers each shown edge's endpoint positions on the GPU
  * (rendering/connectivity-edge-layer.js), copying bits from a position
@@ -14,8 +12,10 @@ import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
  */
 test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async ({ page }) => {
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async timeout => {
     // An edge payload as the reader worker builds it (`viewer-payloads.mjs`).
+    const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
+    const { pixelParityVerdict } = await import('/tests/browser/helpers/pixel-parity.mjs');
     const { edgePayloadOf } = await import('/tests/browser/helpers/viewer-payloads.mjs');
     const { createConnectivityEdgeLayer, CONNECTIVITY_INSTANCE_FLOATS } = await import(
       '/assets/js/rendering/connectivity-edge-layer.js'
@@ -125,7 +125,7 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
     layer.setVisibleTarget(target);
     layer.publishVisibility('live', { transparency, lodMembership: null });
     const shown = layer.refresh('live').shownCount;
-    const layerPixels = capture(() => layer.draw('live', frame));
+    const drawLayer = () => capture(() => layer.draw('live', frame));
 
     // The reference: the same first K visible edges, gathered on the CPU into
     // 28-byte records, drawn with the same shader sources and uniforms.
@@ -159,7 +159,7 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
       gl.vertexAttribDivisor(location, 1);
     }
     gl.bindVertexArray(null);
-    const referencePixels = capture(() => {
+    const drawReference = () => capture(() => {
       gl.useProgram(program);
       configureStraightAlphaBlending(gl);
       const at = name => gl.getUniformLocation(program, name);
@@ -175,29 +175,44 @@ test('GPU-gathered edges draw exactly the pixels of CPU-gathered records', async
       gl.bindVertexArray(null);
     });
 
-    let lit = 0;
-    let mismatched = 0;
-    let maxDelta = 0;
-    const first = [];
-    for (let index = 0; index < layerPixels.length; index += 4) {
-      if (referencePixels[index] !== 255 || referencePixels[index + 1] !== 255 || referencePixels[index + 2] !== 255) lit++;
-      let delta = 0;
-      for (let channel = 0; channel < 4; channel++) {
-        delta = Math.max(delta, Math.abs(layerPixels[index + channel] - referencePixels[index + channel]));
+    // The layer's edges, then the reference. While the two differ both are
+    // drawn again, until they are the same bytes or the suite's bound runs
+    // out (`untilSame`): a software renderer may run a program's first draws on other
+    // code than its later ones.
+    // A pixel is lit where the reference is not the white it was cleared to.
+    const measure = (layerPixels, referencePixels) => {
+      let lit = 0;
+      let mismatched = 0;
+      let maxDelta = 0;
+      const first = [];
+      for (let index = 0; index < layerPixels.length; index += 4) {
+        if (referencePixels[index] !== 255 || referencePixels[index + 1] !== 255 || referencePixels[index + 2] !== 255) lit++;
+        let delta = 0;
+        for (let channel = 0; channel < 4; channel++) {
+          delta = Math.max(delta, Math.abs(layerPixels[index + channel] - referencePixels[index + channel]));
+        }
+        if (delta === 0) continue;
+        mismatched++;
+        maxDelta = Math.max(maxDelta, delta);
+        if (first.length < 8) first.push([(index / 4) % width, Math.floor(index / 4 / width)]);
       }
-      if (delta === 0) continue;
-      mismatched++;
-      maxDelta = Math.max(maxDelta, delta);
-      if (first.length < 8) first.push([(index / 4) % width, Math.floor(index / 4 / width)]);
-    }
+      return { lit, mismatched, maxDelta, first };
+    };
+    let report = null;
+    const { verdict } = await untilSame({
+      draw: () => [drawLayer(), drawReference()],
+      compare: ([layerPixels, referencePixels]) => pixelParityVerdict(report = measure(layerPixels, referencePixels), 'GPU gather vs CPU gather'),
+      timeout,
+      renderer: rendererOf(gl),
+    });
     layer.dispose();
-    return { shown, written, lit, mismatched, maxDelta, first, error: gl.getError() };
-  });
+    return { shown, written, lit: report.lit, verdict, error: gl.getError() };
+  }, test.info().config.metadata.expectTimeoutMs);
   expect(result.error).toBe(0);
   expect(result.shown).toBe(20_000);
   expect(result.written).toBe(result.shown);
   expect(result.lit).toBeGreaterThan(10_000);
-  expect(pixelParityVerdict(result, 'GPU gather vs CPU gather')).toBeNull();
+  expect(result.verdict).toBeNull();
 });
 
 /**
@@ -277,7 +292,9 @@ test('the gathered instance records are the CPU\'s copy of the positions and str
  * The edge draw reads each edge from its instance record alone (attributes,
  * no texture: on Metal the same vertex arithmetic on fetched positions can
  * rasterize a line differently), and draws its strength as its opacity:
- * the line's alpha times the edge's strength, unfogged.
+ * the line's alpha times the edge's strength, unfogged. Its four corners make
+ * one rectangle, every pixel of it covered once: added up, each pixel of the
+ * edge holds one edge's opacity, and none outside it any.
  */
 test('an edge is drawn from its instance record, its strength as its opacity', async ({ page }) => {
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -313,11 +330,17 @@ test('an edge is drawn from its instance record, its strength as its opacity', a
       gl.vertexAttribDivisor(attributes[name], 1);
     }
     const identity = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-    const alphaAtCenter = strength => {
-      // One horizontal edge across the middle of the view, 3 px wide.
+    // One horizontal edge across the middle of the view, 3 px wide: pixel
+    // columns 7 to 25 (x from 6.6 to 26.4), rows 15 to 17 (y from 15 to 18).
+    const drawEdge = (strength, added) => {
       gl.bufferData(gl.ARRAY_BUFFER, Float32Array.of(-0.6, 0, 0, 0.6, 0, 0, strength), gl.STATIC_DRAW);
       gl.viewport(0, 0, size, size);
-      gl.disable(gl.BLEND);
+      if (added) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+      } else {
+        gl.disable(gl.BLEND);
+      }
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.useProgram(program);
@@ -331,18 +354,32 @@ test('an edge is drawn from its instance record, its strength as its opacity', a
       gl.uniform1f(at('u_fogNear'), 0);
       gl.uniform1f(at('u_fogScale'), 0);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
-      const pixel = new Uint8Array(4);
-      gl.readPixels((size - 1) / 2, (size - 1) / 2, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-      return pixel[3];
+      const pixels = new Uint8Array(size * size * 4);
+      gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      return pixels;
     };
-    const alphas = [1, 0.6, 0.25].map(alphaAtCenter);
+    const center = ((size - 1) / 2) * (size + 1) * 4 + 3;
+    const alphas = [1, 0.6, 0.25].map(strength => drawEdge(strength, false)[center]);
+    // Added up, a pixel two of the edge's triangles cover holds twice its
+    // opacity, and one none covers holds none.
+    const added = drawEdge(0.25, true);
+    const covered = {};
+    for (let row = 0; row < size; row++) {
+      for (let column = 0; column < size; column++) {
+        const alpha = added[(row * size + column) * 4 + 3];
+        const inside = column >= 7 && column <= 25 && row >= 15 && row <= 17;
+        covered[alpha] = (covered[alpha] ?? 0) + 1;
+        if (inside !== (alpha === 64)) covered.misplaced = (covered.misplaced ?? 0) + 1;
+      }
+    }
     const error = gl.getError();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return { samplers, attributes, alphas, error };
+    return { samplers, attributes, alphas, covered, error };
   });
   expect(result.error).toBe(0);
   expect(result.samplers).toEqual([]);
   // The record's layout as the edge layer writes it (`CONNECTIVITY_INSTANCE_FLOATS`): the quad corner on its own.
   expect(result.attributes).toEqual({ a_quadPos: 0, a_source: 1, a_destination: 2, a_strength: 3 });
   expect(result.alphas).toEqual([255, 153, 64]);
+  expect(result.covered).toEqual({ 0: 33 * 33 - 19 * 3, 64: 19 * 3 });
 });

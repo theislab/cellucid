@@ -19,9 +19,8 @@ import {
   requireSafeInteger,
 } from './exact-contract.js';
 import {
-  captureListItemFocus,
-  createListItem,
-  restoreListItemFocus
+  restoreListItemFocus,
+  syncListItems
 } from '../../components/controls.js';
 import { formatCount, formatCountOf } from '../../../../utils/format-units.js';
 import { requireExactKeys } from '../../../../utils/exact-record.js';
@@ -230,19 +229,15 @@ export function initHighlightSummaryUI(options) {
     if (groupsKey === renderedGroupsKey) return;
     renderedGroupsKey = groupsKey;
 
-    const focused = captureListItemFocus(highlightedGroupsEl, 'highlightId');
-    const rows = groups.map((group) => {
-      const { root } = createListItem({
-        text: group.label,
-        count: formatCount(group.cellCount),
-        enabled: group.enabled,
-        noun: 'highlight'
-      });
-      root.dataset.highlightId = group.id;
-      return root;
-    });
-    highlightedGroupsEl.replaceChildren(...rows);
-    restoreListItemFocus(highlightedGroupsEl, focused, 'highlightId');
+    // A group added, renamed or switched elsewhere (an undo, an agent) is
+    // written into the rows in place (`syncListItems`).
+    syncListItems(highlightedGroupsEl, groups.map(group => ({
+      id: group.id,
+      text: group.label,
+      count: formatCount(group.cellCount),
+      enabled: group.enabled,
+      noun: 'highlight'
+    })), { idKey: 'highlightId', empty: null });
   }
 
   for (const clearButton of clearButtons) {

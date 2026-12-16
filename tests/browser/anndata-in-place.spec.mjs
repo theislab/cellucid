@@ -46,6 +46,11 @@ import { answerFolderPicker, removeFolder, writeFolder } from './helpers/private
 
 skipWithoutSample(test, 'pancreas');
 
+// Chromium opens the folder from the private file system of a window that keeps it on the disk, as a folder of this
+// computer lasts (`helpers/test.mjs` `persistentStorage`): a Chromium test context's own loses its files after ten
+// minutes in which nothing uses it.
+test.use({ persistentStorage: async ({ browserName }, use) => use(browserName === 'chromium') });
+
 const FOLDER = SAMPLES.pancreas;
 const NAME = 'Pancreatic endocrinogenesis (scVelo)';
 const CELLS = 3696;

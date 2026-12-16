@@ -17,7 +17,7 @@
 import { idNumber } from '../../../history/model.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
-import { createShape, shapedText } from '../../components/shape.js';
+import { createShape, shapedText, writeShapedText } from '../../components/shape.js';
 
 /** Branches past which the picker offers a search. */
 const SEARCH_FROM = 8;
@@ -82,7 +82,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       ? { branch: doc.activeElement.closest('[data-branch]')?.dataset.branch, more: doc.activeElement.classList.contains('history-branch-more') }
       : null;
     const active = trackers.filter(each => each.removed === null || each.removed === undefined);
-    tracker.replaceChildren(...shapedText('caret-down', view.name, { at: 'end', doc }));
+    writeShapedText(tracker, 'caret-down', view.name, { at: 'end', doc });
     tracker.setAttribute('aria-label', `Tracker ${view.name}: ${formatCountOf(active.length, 'tracker')} on this dataset`);
     const all = view.branches();
     const hidden = all.filter(branch => branch.archived);
@@ -134,7 +134,7 @@ export function createBranchPicker({ box, button, ops, now = () => Date.now() })
       (item?.querySelector(focused.more ? '.history-branch-more' : '.history-branch-pick') ?? list.querySelector('button') ?? search)?.focus({ preventScroll: true });
     }
     archived.hidden = hidden.length === 0;
-    archived.replaceChildren(...shapedText(showArchived ? 'caret-down' : 'caret-right', formatCountOf(hidden.length, 'archived', 'archived'), { doc }));
+    writeShapedText(archived, showArchived ? 'caret-down' : 'caret-right', formatCountOf(hidden.length, 'archived', 'archived'), { doc });
     archived.setAttribute('aria-expanded', String(showArchived));
   }
 

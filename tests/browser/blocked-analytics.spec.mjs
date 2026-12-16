@@ -9,6 +9,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -34,6 +35,8 @@ test('the app starts and works when a blocker refuses the analytics modules', as
   await expect(page.locator('html')).not.toHaveAttribute('data-code-load-failed', 'true');
   await expect(page.locator('#categorical-field')).toBeEnabled();
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The select shows the choice at once: its action is waited for, so an error it raises is counted.
+  await whenActionsDone(page);
   await expect(page.locator('#categorical-field')).toHaveValue(/./);
   expect(pageErrors).toEqual([]);
 });

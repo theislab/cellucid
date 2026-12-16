@@ -1449,7 +1449,6 @@ export function initCommunityAnnotationControls({
     annotatableSettingsDraft,
     annotatableSettingsDirty,
     isContextDestroyed: () => contextDestroyed,
-    isSyncBusy: () => syncBusy,
     getSyncError: () => syncError,
     getSyncErrorLink: () => (syncErrorLink !== null && syncErrorLink.syncError === syncError
       ? { label: syncErrorLink.label, url: syncErrorLink.url }
@@ -1470,7 +1469,8 @@ export function initCommunityAnnotationControls({
     getAnnotationPause: () => annotationPauseOf({ dataSourceManager }),
     useAnnotationHere,
     pendingChanges,
-    publishNow: () => startBackgroundTask(() => pushToGitHub(), { label: 'Unable to publish community annotations' }),
+    whenSyncIdle,
+    publishNow: () => startBackgroundTask(() => publishInTurn(), { label: 'Unable to publish community annotations' }),
   });
 
   /**
@@ -3252,17 +3252,25 @@ export function initCommunityAnnotationControls({
   }
 
   /**
-   * Publish some changes alone (`only`), waiting for any Pull or Publish under
-   * way (an automatic Pull) rather than being skipped; a file changed on
-   * GitHub since the last Pull is pulled, then the changes are published on
-   * it (`pushToGitHub`).
+   * Publish, waiting for any Pull or Publish under way (an automatic Pull)
+   * rather than being skipped; a file changed on GitHub since the last Pull
+   * is pulled, then the changes are published on it (`pushToGitHub`). The
+   * panel's Publish and an agent's vote (`only`, not interactive) both take
+   * this turn.
+   *
+   * @param {{signal?: AbortSignal|null, only?: {what: string, compose: Function}|null, interactive?: boolean}} [options]
    */
-  async function publishOne(only, signal) {
+  async function publishInTurn({ signal = null, only = null, interactive = true } = {}) {
     for (;;) {
       await whenSyncIdle(signal);
-      const outcome = await pushToGitHub({ signal, only, interactive: false });
+      const outcome = await pushToGitHub({ signal, only, interactive });
       if (outcome.status !== 'skipped') return outcome;
     }
+  }
+
+  /** Publish some changes alone (`only`), as an agent's call: no dialog. */
+  function publishOne(only, signal) {
+    return publishInTurn({ signal, only, interactive: false });
   }
 
   const unprovideActions = actions === null ? [] : [

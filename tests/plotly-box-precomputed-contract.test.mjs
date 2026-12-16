@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { plotlyBoxCalc, plotlyBoxPointRecords } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
+import { plotlyBoxCalc } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
 import { PRECOMPUTED_BOX } from '../scripts/plotly-patches/precomputed-box.mjs';
 
 /** The calc with recorders for what it calls of Plotly: `o` its Lib, `i` its Axes, `l` its localizer. */
@@ -45,7 +45,7 @@ function precomputedBox() {
 function fullTrace(values, { points = 'outliers', layer = false, ...rest } = {}) {
   const boxCalc = plotlyBoxCalc(values);
   const input = {
-    _precomputedBox: { sorted: boxCalc.sorted, box: boxCalc.box, pts: plotlyBoxPointRecords(boxCalc, points) },
+    _precomputedBox: { sorted: boxCalc.sorted, box: boxCalc.box },
     ...(layer ? { _cellucidPointLayer: {} } : {}),
   };
   return {
@@ -84,9 +84,9 @@ test('the entry is the given statistics at the trace\'s position, with the point
   // calc does; a violin's bandwidth takes the sample deviation.
   assert.equal(entry.sd, box.sd * 2);
   assert.equal(entry._sampleSd, box.sampleSd);
-  // The outliers the app handed are the points drawn.
+  // The points drawn are the outliers the entry places, a record each, made by this calc.
   assert.ok(entry.pts.length > 0);
-  assert.equal(entry.pts, trace._input._precomputedBox.pts);
+  assert.deepEqual(entry.pts, Array.from(box.outliers, i => ({ v: sorted[i], i })));
   assert.deepEqual(entry.pts2, entry.pts.filter(point => point.v < box.lf || point.v > box.uf));
   assert.equal(entry.pts2.length, entry.pts.length);
   // The raw calc's autorange: the values the extremes reduce to.
@@ -130,6 +130,20 @@ test('the mean\'s label names the deviation and its multiple when the box shows 
   assert.equal(entry.t.labels.mean, 'en:mean ± 3σ:');
   const plain = fullTrace(VALUES, { boxmean: 'sd' }).trace;
   assert.equal(calc(graph, plain, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k')[0].t.labels.mean, 'en:mean ± σ:');
+});
+
+test('each calc makes the records of its own outliers, and none for every value or no points', () => {
+  const { calc } = precomputedBox();
+  const { trace } = fullTrace(VALUES);
+  const run = () => calc(graph, trace, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k')[0].pts;
+  // Plotly writes each drawing's state onto its records: a copy of the plot (an image) draws records of its own.
+  const [first, second] = [run(), run()];
+  assert.deepEqual(first, second);
+  assert.notEqual(first[0], second[0]);
+  for (const points of ['all', false]) {
+    const { trace: other } = fullTrace(VALUES, { points });
+    assert.deepEqual(calc(graph, other, valueAxis, 'y', positionAxis, 'x', { k: 0 }, 'k')[0].pts, []);
+  }
 });
 
 test('every value drawn by the point layer rides as the ascending values, and only then', () => {

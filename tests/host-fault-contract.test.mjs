@@ -18,7 +18,7 @@
 
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import {
   BYTE_SOURCE_FAILURES,
@@ -44,7 +44,13 @@ import { LinkDataSource } from '../assets/js/data/link-source.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
 import geo from '../assets/js/data/sources/providers/geo.js';
-import { virtualTime } from './helpers/virtual-time.mjs';
+import { onVirtualTimeEach, virtualTime } from './helpers/virtual-time.mjs';
+
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
 
 const NOT_OURS = 'not with the link or with Cellucid. It usually passes; try again later.';
 const esc = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

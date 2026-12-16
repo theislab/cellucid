@@ -11,7 +11,7 @@
 
 import { glStateOf } from '../gl-state-shadow.js';
 import { contextLostError, requireCleanWebGLState } from '../gl-errors.js';
-import { deleteGlObject, deleteProgramReleasingUse, fenceHasPassed, restorableTexture } from '../gl-utils.js';
+import { deleteFence, deleteGlObject, deleteProgramReleasingUse, fenceHasPassed, placeFence, restorableTexture } from '../gl-utils.js';
 import {
   MAX_SMOKE_NOISE_RESOLUTION,
   MIN_SMOKE_NOISE_RESOLUTION,
@@ -1073,7 +1073,7 @@ class GPUCloudNoiseGenerationTransaction {
       this._adaptiveSliceCap = Math.min(this.maxSlicesPerBatch, this._adaptiveSliceCap * 2);
     }
     this._gpuFence = null;
-    gl.deleteSync(fence);
+    deleteFence(gl, fence);
     return true;
   }
 
@@ -1348,10 +1348,10 @@ class GPUCloudNoiseGenerationTransaction {
       false
     );
     this._uncheckedSliceBatches = true;
-    this._gpuFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    // Flushed with it (`placeFence`): the batch starts now, so the fence can
+    // signal by the next turn.
+    this._gpuFence = placeFence(gl);
     this._gpuFencePolls = 0;
-    // Start the batch now, so the fence can signal by the next turn.
-    gl.flush();
   }
 
   _finalize3DTexture(kind) {
@@ -1539,7 +1539,7 @@ class GPUCloudNoiseGenerationTransaction {
 
     if (this._gpuFence !== null) {
       try {
-        this.gl.deleteSync(this._gpuFence);
+        deleteFence(this.gl, this._gpuFence);
         this._gpuFence = null;
       } catch (error) {
         failures.push(asError(

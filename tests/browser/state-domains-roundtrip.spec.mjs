@@ -31,7 +31,7 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
-import { waitForDatasetReady, waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
+import { chooseNavigationMode, waitForDatasetReady, waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { act, installComputed } from './helpers/computed.mjs';
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -355,7 +355,8 @@ test('every domain changed through the interface comes back exactly', async ({ p
     domain: 'camera',
     first: async p => dragCanvas(p, 60, 20),
     second: async p => {
-      await p.locator('#navigation-mode').selectOption('free');
+      // A drag is no action, so the dispatcher does not hold it behind the mode's.
+      await chooseNavigationMode(p, 'free');
       await dragCanvas(p, -40, 30);
     },
   });

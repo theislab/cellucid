@@ -15,6 +15,7 @@
 import { notices } from '../../utils/notices.js';
 import { setControlAvailability } from '../utils/control-availability.js';
 import { bindDropZone } from './components/drop-zone.js';
+import { createPressHold } from './core/press-hold.js';
 import { StyleManager } from '../../utils/style-manager.js';
 import { rgbToCss } from '../../data/palettes.js';
 import { pageFieldPalette } from '../registries/user-defined-fields.js';
@@ -267,11 +268,13 @@ export class CategoryBuilder {
       this._renderDroppedItems();
 
       // Keep colors, names, counts, and the preview synchronized with both the
-      // page inventory and the cells those pages hold.
+      // page inventory and the cells those pages hold. The redraw waits for a
+      // press inside the builder to end, so the press is not lost to a rebuilt row.
+      const holdForPress = createPressHold(this._container, this._lifecycle.signal);
       for (const eventName of PREVIEW_INVALIDATING_EVENTS) {
         const unsubscribe = this._state.on(
           eventName,
-          () => this._resyncFromState()
+          () => holdForPress(() => this._resyncFromState())
         );
         if (typeof unsubscribe !== 'function') {
           throw new TypeError(

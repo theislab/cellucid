@@ -9,6 +9,7 @@
  * as `File`/`Blob` slices.
  */
 
+import './readers-at-rest.mjs';
 import { setAnnDataReaderWorkerFactory } from '../../assets/js/data/anndata-reader-client.js';
 import { createAnnDataReaderHandler } from '../../assets/js/data/anndata-reader-worker.js';
 
@@ -45,6 +46,9 @@ export function createInProcessAnnDataReaderWorker() {
     worker.terminated = true;
     handle({ id: -1, method: 'close', args: [] });
   };
+  // A browser's reader says it started once its code has run, before any
+  // request it was sent is handled.
+  queueMicrotask(() => deliver({ event: 'started' }));
   return worker;
 }
 

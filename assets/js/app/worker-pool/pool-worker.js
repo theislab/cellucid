@@ -42,6 +42,9 @@ let workerId = null;
 let tasks = null;
 const tasksOf = () => (tasks ??= import('../analysis/operations/worker-tasks.js').then(({ createWorkerTasks }) => createWorkerTasks()));
 
+/** This thread, as a failure it raises names it on the page (`utils/error-wire.js`). */
+const threadName = () => `pool worker ${workerId ?? '(not started)'}`;
+
 /**
  * The buffers of a result's typed arrays. Every result array is created for
  * the one request it answers and kept by nothing here, so it is moved to the
@@ -68,13 +71,13 @@ function resultBuffers(result) {
   return buffers;
 }
 
-/** Post the outcome of `run` as the answer to request `requestId`. */
-function answer(requestId, run) {
+/** Post the outcome of `run` as the answer to request `requestId`, the task `type`. */
+function answer(requestId, type, run) {
   let result;
   try {
     result = run();
   } catch (error) {
-    self.postMessage({ requestId, success: false, error: toWire(error) });
+    self.postMessage({ requestId, success: false, error: toWire(error, { thread: threadName(), request: type }) });
     return;
   }
   self.postMessage({ requestId, success: true, result }, resultBuffers(result));
@@ -105,24 +108,24 @@ self.onmessage = function(e) {
   if (type === KERNEL_RUN) {
     runMember(payload, { load: loadProgram, post: (event, transfer = []) => self.postMessage({ requestId, event }, transfer) }).then(
       result => self.postMessage({ requestId, success: true, result }),
-      error => self.postMessage({ requestId, success: false, error: toWire(error) })
+      error => self.postMessage({ requestId, success: false, error: toWire(error, { thread: threadName(), request: 'a kernel run' }) })
     );
     return;
   }
 
-  const failed = error => self.postMessage({ requestId, success: false, error: toWire(error) });
+  const failed = error => self.postMessage({ requestId, success: false, error: toWire(error, { thread: threadName(), request: type }) });
   tasksOf().then(({ runTask, takeDelivery }) => {
     if (payload !== null && typeof payload === 'object' && payload.delivery !== undefined) {
       // The task's genes come over its run's route: it runs once they are
       // here, or answers `lost` when they went to the worker this one replaced.
       const { delivery, ...rest } = payload;
       takeDelivery(delivery).then(
-        delivered => answer(requestId, () => (delivered === null ? { lost: true } : runTask(type, { ...rest, ...delivered }))),
+        delivered => answer(requestId, type, () => (delivered === null ? { lost: true } : runTask(type, { ...rest, ...delivered }))),
         failed
       );
       return;
     }
-    answer(requestId, () => runTask(type, payload));
+    answer(requestId, type, () => runTask(type, payload));
   }, failed);
 };
 

@@ -43,7 +43,7 @@ import { makeStream } from '../assets/js/numerics/rng.js';
 import { twin } from './helpers/numerics-twin.mjs';
 import { numericsWasm, numericsWasm64 } from '../assets/workers/scripts.js';
 import { WORKER_ASSETS } from '../scripts/build-worker-bundles.mjs';
-import { MODULES, memory64Compiles, sectionsOf, shippedModule } from '../scripts/build-wasm-numerics.mjs';
+import { MODULES, sectionsOf, shippedModule } from '../scripts/build-wasm-numerics.mjs';
 import { zigIsCached } from '../scripts/lib/wasm-toolchain.mjs';
 import { runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import { runChild } from './helpers/sync-child.mjs';
@@ -357,8 +357,7 @@ test('the page finds each module at the version of its bytes', () => {
 
 test('each module imports one shared memory and exports the kernels the twin has', () => {
   const twinNames = Object.keys(twin(new ArrayBuffer(65536))).sort();
-  for (const [bytes, { path: file, memory64 }] of [[bytes32, MODULES[0]], [bytes64, MODULES[1]]]) {
-    if (memory64 && !memory64Compiles()) continue;
+  for (const [bytes, { path: file }] of [[bytes32, MODULES[0]], [bytes64, MODULES[1]]]) {
     const module = new WebAssembly.Module(bytes);
     assert.deepEqual(WebAssembly.Module.imports(module), [{ module: 'env', name: 'memory', kind: 'memory' }], file);
     assert.deepEqual(WebAssembly.Module.exports(module).map(({ name }) => name).sort(), twinNames, file);
@@ -411,8 +410,8 @@ test('the build ships a module without the linker\'s stack pointer and table, an
 });
 
 test('the modules are what the pinned zig builds from the sources (where the build cache holds zig)', t => {
-  if (!zigIsCached() || !memory64Compiles()) {
-    t.skip('zig 0.13.0 is not in node_modules/.cache/wasm-codecs (node scripts/build-wasm-numerics.mjs fetches it), or this Node compiles no 64-bit memory');
+  if (!zigIsCached()) {
+    t.skip('zig 0.13.0 is not in node_modules/.cache/wasm-codecs (node scripts/build-wasm-numerics.mjs fetches it)');
     return;
   }
   const run = runChild(process.execPath, [path.join(ROOT, 'scripts', 'build-wasm-numerics.mjs'), '--check', '--offline'], { encoding: 'utf8' });

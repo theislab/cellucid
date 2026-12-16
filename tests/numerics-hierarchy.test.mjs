@@ -169,8 +169,32 @@ test('the Genes panel\'s engine answers the module\'s linkage as dendrogram node
   }
   assert.deepEqual(merges, Array.from(expected.left, (left, s) => [left, expected.right[s], expected.height[s]]));
   assert.deepEqual(result.rowOrder, Array.from(dendrogramLeafOrder(expected.left, expected.right, nRows)));
-  assert.equal(result.colOrder.length, nCols);
-  assert.equal(new Set(result.colOrder).size, nCols);
+  // The columns, read by column in the workers: the order of the transposed matrix's rows.
+  const columnsAsRows = Float64Array.from({ length: nRows * nCols }, (_, at) => values[(at % nRows) * nCols + Math.floor(at / nRows)]);
+  const byColumn = linkage([pairwiseDistanceRows(columnsAsRows, nCols, nRows, 'correlation', 0, nCols - 1)], [[0, nCols - 1]], nCols, 'average', false);
+  assert.deepEqual(result.colOrder, Array.from(dendrogramLeafOrder(byColumn.left, byColumn.right, nCols)));
+
+  // Sums with their counts are clustered by their means, 0 where a count is 0 (the dot plot's groups).
+  const counts = Uint32Array.from({ length: nRows * nCols }, (_, at) => (at === 7 ? 0 : 1 + (at % 5)));
+  const sums = Float64Array.from(values, (value, at) => (at === 7 ? Number.NaN : value * counts[at]));
+  const means = Float64Array.from({ length: nRows * nCols }, (_, at) => {
+    const given = (at % nRows) * nCols + Math.floor(at / nRows);
+    return counts[given] === 0 ? 0 : sums[given] / counts[given];
+  });
+  const ofMeans = linkage([pairwiseDistanceRows(means, nCols, nRows, 'correlation', 0, nCols - 1)], [[0, nCols - 1]], nCols, 'average', false);
+  const clusteredMeans = await new ClusteringEngine().clusterMatrix({
+    matrix: { values: sums, counts, nRows, nCols }, clusterRows: false, clusterCols: true, distance: 'correlation', linkage: 'average', memoryBudgetBytes: 2 ** 20
+  });
+  assert.deepEqual(clusteredMeans.colOrder, Array.from(dendrogramLeafOrder(ofMeans.left, ofMeans.right, nCols)));
+
+  // A value that is not finite is refused, named by its row and column, by either axis.
+  const holed = Float32Array.from(values);
+  holed[2 * nCols + 3] = Number.POSITIVE_INFINITY;
+  for (const [clusterRows, clusterCols] of [[true, false], [false, true]]) {
+    await assert.rejects(new ClusteringEngine().clusterMatrix({
+      matrix: { values: holed, nRows, nCols }, clusterRows, clusterCols, distance: 'correlation', linkage: 'average', memoryBudgetBytes: 2 ** 20
+    }), { name: 'TypeError', message: /value 15 \(row 2, column 3\) must be finite/ });
+  }
 });
 
 test('the heatmap draws a dendrogram of any depth, its first child first', async () => {

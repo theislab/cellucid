@@ -784,11 +784,13 @@ export class AnnDataReaderMountedMethods {
       });
     }
     for (const [ref, entry] of before) if (!wanted.has(ref)) (entry.over === true ? replaced : removed).push(refOf(entry));
-    // Results that left are let go; a result opened anew replaces what stood in for it.
+    // Results that left are let go; a result opened anew replaces what stood in for it. The mount answers once
+    // their holds are gone, so a removal asked after it (a holder that no longer refers to one) finds them unheld.
+    const letGo = [];
     for (const [id, result] of this._mountedResults) {
       if (results.get(id) === result) continue;
       result.root?.close?.();
-      if (!results.has(id)) void this.computed?.release(id);
+      if (!results.has(id)) letGo.push(this.computed?.release(id));
     }
     this._mountedResults = results;
     this._mounted = table;
@@ -803,6 +805,7 @@ export class AnnDataReaderMountedMethods {
     this._mountGeneration++;
     this._buildRoots();
     this._noteMapsHeld();
+    await Promise.all(letGo);
     return this._mountSnapshot({ added: added.map(presentedRef), removed: removed.map(presentedRef), replaced: replaced.map(presentedRef) });
   }
 
@@ -810,7 +813,8 @@ export class AnnDataReaderMountedMethods {
    * The mount after a save into the folder (`AnnDataReader.adoptFolderChanges`,
    * its bases the folder as it is now): the elements `written` are the
    * file's own and leave the mount, and a result none of whose elements is
-   * left is let go, as a mount lets it go; every other element is made again
+   * left is let go, as a mount lets it go (answered once its hold is gone);
+   * every other element is made again
    * over the new bases when first reached; what was read of an element
    * `removed` goes. Answers the mount as it is now, `removed` naming those
    * that left the dataset.
@@ -820,7 +824,7 @@ export class AnnDataReaderMountedMethods {
    *   removed: ReadonlyArray<{slot: string, key: string, modality?: string|null}>}} saved
    * @returns {Promise<Object>} A `MountSnapshot`
    */
-  _mountAfterSave({ written, removed }) {
+  async _mountAfterSave({ written, removed }) {
     const writtenRefs = new Set(written.map(element => refKey(element)));
     const table = new Map();
     for (const [ref, entry] of this._mounted) {
@@ -829,10 +833,11 @@ export class AnnDataReaderMountedMethods {
       table.set(ref, { ...entry, over: entry.over === true && this._baseFullRoot.has(elementPath(entry)), nodes: {}, presented: {} });
     }
     const kept = new Set([...table.values()].map(entry => entry.id));
+    const letGo = [];
     for (const [id, result] of this._mountedResults) {
       if (kept.has(id)) continue;
       result.root?.close?.();
-      if (result.made) void this.computed?.release(id);
+      if (result.made) letGo.push(this.computed?.release(id));
     }
     this._mountedResults = new Map([...this._mountedResults].filter(([id]) => kept.has(id)));
     this._mounted = table;
@@ -844,6 +849,7 @@ export class AnnDataReaderMountedMethods {
     this._mountGeneration++;
     this._buildRoots();
     this._noteMapsHeld();
+    await Promise.all(letGo);
     return this._mountSnapshot({ removed: removed.map(element => presentedRef(refOf(element))) });
   }
 

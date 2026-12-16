@@ -267,17 +267,22 @@ export function planMergeGap(spans, link, maxRequestBytes) {
  * @param {{policy?: Partial<import('./byte-source.js').ReadPolicy>,
  *          onTransfer?: (progress: {bytes: number, requests: number, ms: number}) => void,
  *          head?: {bytes: Uint8Array, ms: number|null}|null,
- *          clock?: () => number}} [options]
+ *          clock?: () => number,
+ *          after?: ((ms: number, callback: () => void) => () => void)|null}} [options]
  *   `head`: the file's first bytes, read already (beside the probe of its
  *   size, `probeHttpResource`) in `ms`: they fill the cache as a read of its
  *   own would, are counted as one request, and measure the link (and how
  *   long its requests may stay silent, `ResponseClock`); `ms` null: read
  *   for an earlier opening, its bytes only (they measure nothing). `clock`:
  *   the time in milliseconds that the link is measured with
- *   (`performance.now`; tests give a virtual one).
+ *   (`performance.now`; tests give a virtual one). `after`: the timers on
+ *   that clock, which the link's waits and the reader's idle hold
+ *   (`SURPLUS_IDLE_MS`) run on (when null, the link's on `setTimeout` and
+ *   the hold on the realm's idle timers, `holdReaderIdle`; tests give the
+ *   virtual clock's, so a hold ends by the clock the reads are timed on).
  * @returns {ByteReader}
  */
-export function createByteReader(source, { policy: overrides = null, onTransfer = null, head = null, clock = performanceNow } = {}) {
+export function createByteReader(source, { policy: overrides = null, onTransfer = null, head = null, clock = performanceNow, after = null } = {}) {
   if (!isByteSource(source)) {
     throw new TypeError('createByteReader needs a byte source.');
   }
@@ -285,7 +290,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
   const { blockBytes, cacheBytes } = policy;
   const size = source.size;
   // A host's request budget prices each request too, once it binds (`hosts.js` `requestCostMs`).
-  const link = new LinkMeter(policy, { clock, requestCost: typeof source.requestCostMs === 'function' ? () => source.requestCostMs() : null });
+  const link = new LinkMeter(policy, { clock, ...(after === null ? {} : { after }), requestCost: typeof source.requestCostMs === 'function' ? () => source.requestCostMs() : null });
 
   // Metadata blocks: index -> Uint8Array, in least-recently-used order.
   const blocks = new Map();
@@ -388,8 +393,10 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
   let surplusBytes = 0;
   /** Whether a kept request is held for a read still running (past `cacheBytes`). */
   const pinned = entry => entry.pins.some(activity => activity.status === 'running');
-  /** The timer that lets the surplus go once the reader is idle (`SURPLUS_IDLE_MS`), or null. */
+  /** What cancels the timer that lets the surplus go once the reader is idle (`SURPLUS_IDLE_MS`), or null. */
   let surplusIdle = null;
+  /** The idle hold's timer: on the clock given (`after`), else on the realm's idle timers (`holdReaderIdle`), read when the hold starts. */
+  const idleAfter = (ms, callback) => (after ?? realmIdleAfter ?? afterIdleRealTime)(ms, callback);
 
   /**
    * Nothing fetched: the surplus goes after `SURPLUS_IDLE_MS` unless a
@@ -400,16 +407,14 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
    */
   function settleSurplus() {
     if (running > 0 || surplusBytes === 0 || surplusIdle !== null) return;
-    surplusIdle = setTimeout(() => {
+    surplusIdle = idleAfter(SURPLUS_IDLE_MS, () => {
       surplusIdle = null;
       for (const [start, entry] of [...surplus]) {
         if (pinned(entry)) continue;
         surplus.delete(start);
         surplusBytes -= entry.bytes.length;
       }
-    }, SURPLUS_IDLE_MS);
-    // Node keeps a pending timer's process alive; a browser never does.
-    surplusIdle.unref?.();
+    });
   }
 
   /** The surplus held for no running read, kept within `cacheBytes`: least recently used out first. */
@@ -558,7 +563,7 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
     }
     const background = members.every(member => member.background);
     if (surplusIdle !== null) {
-      clearTimeout(surplusIdle);
+      surplusIdle();
       surplusIdle = null;
     }
     running++;
@@ -1173,6 +1178,35 @@ export function createByteReader(source, { policy: overrides = null, onTransfer 
   });
   LIVE_READERS.add(new WeakRef(api));
   return api;
+}
+
+/** `setTimeout`, which never keeps Node's process alive by itself (a browser's never does): the idle hold's timers unless the reader or the realm is given others. */
+function afterIdleRealTime(ms, callback) {
+  const timer = setTimeout(callback, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+}
+
+/** The timers the idle hold of a reader given none of its own runs on in this realm (`holdReaderIdle`); null: `setTimeout`. */
+let realmIdleAfter = null;
+
+/**
+ * Run the idle hold (`SURPLUS_IDLE_MS`) of every byte reader of this realm
+ * given no timers of its own (`after`) on `after`; null puts `setTimeout`
+ * back. The hold is the one choice of a reader timed on the machine's own
+ * clock when the reader's caller is busy: work done between two reads (a
+ * decode, a comparison) that outlasts it lets the surplus go, and the next
+ * read fetches it again. Nothing in the app calls it; the contract tests
+ * hold it (`tests/helpers/readers-at-rest.mjs`), so that what a reader
+ * opened where a test cannot hand it timers (a fixture file opened through
+ * the reader worker, `data/anndata/open.js`) fetches and holds never
+ * follows how busy the machine is.
+ *
+ * @param {((ms: number, callback: () => void) => () => void)|null} [after]
+ */
+export function holdReaderIdle(after = null) {
+  if (after !== null && typeof after !== 'function') throw new TypeError('after is a function or null.');
+  realmIdleAfter = after;
 }
 
 /** Every byte reader of this realm, held weakly: what they hold is counted (`heldReaderBytes`). */

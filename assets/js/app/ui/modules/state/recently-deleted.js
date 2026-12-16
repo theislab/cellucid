@@ -15,6 +15,7 @@ import { authorOf } from './model.js';
 import { wireAppDialog } from '../../components/app-dialog.js';
 import { ICONS, createButton, createIconButton } from '../../components/controls.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
+import { createPressHold } from '../../core/press-hold.js';
 
 /**
  * The entries Recently deleted lists: every unpurged journal entry of every
@@ -45,6 +46,8 @@ export function createRecentlyDeleted({ dom, act, history, ask, notify, now = ()
   const app = wireAppDialog(dom.deletedDialog);
   const controller = new AbortController();
   const { signal } = controller;
+  // The history changing lists the edits again: never under a press in the dialog (`press-hold.js`).
+  const holdForPress = createPressHold(dom.deletedDialog, signal);
 
   function trackersOf() {
     return history()?.trackers?.() ?? [];
@@ -111,7 +114,7 @@ export function createRecentlyDeleted({ dom, act, history, ask, notify, now = ()
       app.open(opener);
       draw();
     },
-    refresh: draw,
+    refresh: () => holdForPress(draw),
     close: () => app.close(),
     destroy() {
       controller.abort();

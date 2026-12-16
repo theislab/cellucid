@@ -309,6 +309,8 @@ function createFakeGl() {
   const gl = {
     NO_ERROR: 0,
     INVALID_VALUE: 0x0501,
+    OUT_OF_MEMORY: 0x0505,
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
     TEXTURE_2D: 0x0DE1,
     TEXTURE_3D: 0x806F,
     TEXTURE_BINDING_2D: 0x8069,
@@ -328,6 +330,7 @@ function createFakeGl() {
     FRAMEBUFFER_UNSUPPORTED: 0x8CDD,
     COLOR_ATTACHMENT0: 0x8CE0,
     UNPACK_ALIGNMENT: 0x0CF5,
+    MAX_TEXTURE_SIZE: 0x0D33,
     RGBA: 0x1908,
     RED: 0x1903,
     R8: 0x8229,
@@ -421,6 +424,11 @@ function createFakeGl() {
     },
     texParameteri() {},
     generateMipmap() {},
+    // No fences: a target's deferred check is read at once
+    // (`deferWebGLErrorCheck`).
+    fenceSync() {
+      return null;
+    },
     pixelStorei(parameter, value) {
       assert.equal(parameter, gl.UNPACK_ALIGNMENT);
       unpackAlignment = value;
@@ -441,6 +449,7 @@ function createFakeGl() {
         return pixelUnpackBufferBinding;
       }
       if (parameter === gl.UNPACK_ALIGNMENT) return unpackAlignment;
+      if (parameter === gl.MAX_TEXTURE_SIZE) return 16384;
       throw new TypeError(`unexpected parameter ${parameter}`);
     },
     getError() {
@@ -503,6 +512,7 @@ function createRendererState(gl) {
   renderer.colorTex = null;
   renderer.targetWidth = 0;
   renderer.targetHeight = 0;
+  renderer._refusedTarget = null;
   return renderer;
 }
 
@@ -646,7 +656,7 @@ test('a device without float blending is refused in plain words before any alloc
   ]);
 });
 
-test('smoke render-target replacement is atomic on incomplete or failed GPU state', () => {
+test('a smoke target the GPU refuses is let go when its check is read, and its size is refused from then on', () => {
   const gl = createFakeGl();
   const renderer = createRendererState(gl);
   const existingTexture = gl.createTexture();
@@ -661,55 +671,41 @@ test('smoke render-target replacement is atomic on incomplete or failed GPU stat
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, callerReadFramebuffer);
   gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, callerPixelUnpackBuffer);
 
+  // Making the target asks the context nothing; its check, read here at
+  // once (no fences), finds the refusal and lets the new target go.
+  gl.texture2dUploadError = gl.OUT_OF_MEMORY;
   gl.framebufferStatus = gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
   assert.throws(
     () => renderer.ensureRenderTarget(400, 200),
-    /INCOMPLETE_ATTACHMENT/,
+    /The smoke's 200×100 target could not be allocated on the GPU .*is incomplete/,
   );
-  assert.equal(renderer.colorTex, existingTexture);
-  assert.equal(renderer.framebuffer, existingFramebuffer);
-  assert.equal(renderer.targetWidth, 100);
-  assert.equal(renderer.targetHeight, 50);
-  assert.equal(gl._state.drawFramebufferBinding, existingFramebuffer);
-  assert.equal(gl._state.readFramebufferBinding, callerReadFramebuffer);
-  assert.equal(
-    gl._state.pixelUnpackBufferBinding,
-    callerPixelUnpackBuffer,
-  );
-
-  gl.framebufferStatus = gl.FRAMEBUFFER_COMPLETE;
-  gl.texture2dUploadError = gl.INVALID_VALUE;
-  assert.throws(
-    () => renderer.ensureRenderTarget(400, 200),
-    /0x501/,
-  );
-  assert.equal(renderer.colorTex, existingTexture);
-  assert.equal(renderer.framebuffer, existingFramebuffer);
-  assert.equal(renderer.targetWidth, 100);
-  assert.equal(renderer.targetHeight, 50);
-  assert.equal(gl._state.drawFramebufferBinding, existingFramebuffer);
-  assert.equal(gl._state.readFramebufferBinding, callerReadFramebuffer);
-  assert.equal(
-    gl._state.pixelUnpackBufferBinding,
-    callerPixelUnpackBuffer,
-  );
-  assert.equal(gl.getError(), gl.NO_ERROR);
-
-  gl.texture2dUploadError = gl.NO_ERROR;
-  gl.framebufferStatus = gl.FRAMEBUFFER_COMPLETE;
-  renderer.ensureRenderTarget(400, 200);
-  assert.notEqual(renderer.colorTex, existingTexture);
-  assert.notEqual(renderer.framebuffer, existingFramebuffer);
-  assert.equal(renderer.targetWidth, 200);
-  assert.equal(renderer.targetHeight, 100);
+  assert.equal(renderer.colorTex, null);
+  assert.equal(renderer.framebuffer, null);
+  assert.equal(renderer.targetWidth, 0);
   assert.equal(gl._state.textures.has(existingTexture), false);
   assert.equal(gl._state.framebuffers.has(existingFramebuffer), false);
-  assert.equal(gl._state.drawFramebufferBinding, renderer.framebuffer);
+  assert.equal(gl._state.framebuffers.size, 1, 'only the caller\'s own framebuffer is left');
   assert.equal(gl._state.readFramebufferBinding, callerReadFramebuffer);
-  assert.equal(
-    gl._state.pixelUnpackBufferBinding,
-    callerPixelUnpackBuffer,
+  assert.equal(gl._state.pixelUnpackBufferBinding, callerPixelUnpackBuffer);
+  assert.equal(gl.getError(), gl.NO_ERROR);
+
+  // A frame at that size fails in the words of the refusal, and makes nothing.
+  gl.texture2dUploadError = gl.NO_ERROR;
+  gl.framebufferStatus = gl.FRAMEBUFFER_COMPLETE;
+  const textures = gl._state.textures.size;
+  assert.throws(
+    () => renderer.ensureRenderTarget(400, 200),
+    /The smoke's 200×100 target could not be allocated on the GPU .*is incomplete/,
   );
+  assert.equal(gl._state.textures.size, textures);
+
+  // Another size is made.
+  renderer.ensureRenderTarget(420, 200);
+  assert.notEqual(renderer.framebuffer, null);
+  assert.equal(renderer.targetWidth, 210);
+  assert.equal(renderer.targetHeight, 100);
+  assert.equal(gl._state.readFramebufferBinding, callerReadFramebuffer);
+  assert.equal(gl._state.pixelUnpackBufferBinding, callerPixelUnpackBuffer);
 });
 
 test('first smoke render-target publication preserves default caller bindings', () => {

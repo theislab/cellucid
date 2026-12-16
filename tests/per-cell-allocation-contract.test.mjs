@@ -138,8 +138,8 @@ const ALLOWED = [
   },
   {
     file: 'formats/io/byte-source.js',
-    allocations: ['new Uint8Array(buffer)', 'new Uint8Array(total)'],
-    reason: 'A view of one file read, and one HTTP response: a request of at most the link\'s `maxRequestBytes` ' +
+    allocations: ['new Uint8Array(total)'],
+    reason: 'One HTTP response: a request of at most the link\'s `maxRequestBytes` ' +
       '(byte-reader.js splits every read). In the closure `allocateTypedArray` imports.',
   },
   {

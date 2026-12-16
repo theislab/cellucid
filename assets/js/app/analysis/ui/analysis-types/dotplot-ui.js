@@ -122,12 +122,11 @@ export async function dotplotGroupOrder(summary, { groupOrder }, dendrogram, sig
   if (groupOrder === 'size') return identity.sort((a, b) => sizes[b] - sizes[a] || a - b);
   if (groupOrder !== 'dendrogram') throw new RangeError(`Unknown group order "${groupOrder}"`);
   if (dendrogram !== null && dendrogram.problem === null) return Array.from(dendrogram.order);
-  // The means of `groupSummaryValues`, gene-major (a row a gene, a column a group), in one pass: a group none of whose
-  // cells has a value of a gene counts as 0 there.
-  const values = new Float64Array(sum.length);
-  for (let at = 0; at < values.length; at++) values[at] = measured[at] > 0 ? sum[at] / measured[at] : 0;
+  // The means of `groupSummaryValues`, gene-major (a row a gene, a column a group): the sums over the measured cells,
+  // which the workers divide (a group none of whose cells has a value of a gene counts as 0 there) and read by
+  // column, so the page's thread makes no pass over the groups × genes.
   const { colOrder } = await new ClusteringEngine().clusterMatrix({
-    matrix: { values, nRows: genes.length, nCols: groupCount },
+    matrix: { values: sum, counts: measured, nRows: genes.length, nCols: groupCount },
     clusterRows: false,
     clusterCols: true,
     distance: 'correlation',
@@ -746,9 +745,11 @@ export class DotplotUI extends FormBasedAnalysisUI {
 
   _renderPreviewExpandAction(result) {
     const expand = super._renderPreviewExpandAction(result);
+    // Beside Expand once: a result landing keeps the row's buttons.
+    if (expand.parentElement.querySelector('.dotplot-score-signature') !== null) return expand;
     const score = document.createElement('button');
     score.type = 'button';
-    score.className = buttonClassName('quiet');
+    score.className = `${buttonClassName('quiet')} dotplot-score-signature`;
     score.textContent = 'Score as signature';
     score.addEventListener('click', () => this._trackInteractiveTask(this.scoreAsSignature(), 'Score as signature'));
     expand.parentElement.appendChild(score);

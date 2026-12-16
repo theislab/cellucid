@@ -65,7 +65,7 @@ import { realmHosts } from '../formats/io/hosts.js';
 import { deepFreeze } from '../formats/zarr/json.js';
 import { PieceReceiver, copyTypedArray } from '../utils/large-arrays.js';
 import { columnFormOf, noteColumnForm } from './column-forms.js';
-import { folderChangesOf, fromWire } from '../utils/error-wire.js';
+import { folderChangesOf, fromWire, toWire } from '../utils/error-wire.js';
 import { onNextMacrotask } from '../utils/yield-macrotask.js';
 import { createListenerSet } from '../utils/listener-set.js';
 import { senderOf } from '../numerics/engine/handoff.js';
@@ -134,16 +134,35 @@ function specTransfer(spec, give) {
 }
 
 /** Error details as a record that crosses to the worker. */
-function plainDetails(details) {
-  try {
-    return structuredClone(details);
-  } catch {
-    return String(details);
-  }
-}
+/** This thread, as a failure it hands the reader worker names it there (`utils/error-wire.js`). */
+const PAGE_THREAD = 'the page';
 
 function createDefaultWorker() {
   return noteWorkerScript(startWorker(annDataReaderWorkerScript(), { type: 'module' }), annDataReaderWorkerScript());
+}
+
+/** The opening's step while its reader worker has not spoken (`AnnDataReaderClient._awaitStart`). */
+export const READER_STARTING_STEP = 'Starting Cellucid\'s file reader';
+
+/**
+ * The page's openings whose reader worker has not spoken yet, one token
+ * each (`AnnDataReaderClient._awaitStart`).
+ * @type {Set<object>}
+ */
+const startingReaders = new Set();
+
+/**
+ * What the page's openings wait on while their reader worker has not
+ * started: the code of Cellucid's file reader, by its address; empty when
+ * none waits. A startup step that stalls names it (`app/dataset/publication.js`
+ * `openDatasetReads`): no event of the browser says that a worker's script
+ * never arrived.
+ *
+ * @returns {string[]}
+ */
+export function readersStarting() {
+  if (startingReaders.size === 0) return [];
+  return [`the code of Cellucid's file reader (${new URL(annDataReaderWorkerScript()).pathname})`];
 }
 
 let workerFactory = createDefaultWorker;
@@ -160,33 +179,44 @@ let spareWorker = null;
 let sparePageHide = null;
 /** Whether the spare's script failed before anything adopted it (it heard `error` and never spoke). */
 let spareFailed = false;
-/** Hears the spare's first message and its failure, until it is adopted. */
+/** Whether the spare spoke before anything adopted it (`{event: 'started'}`: its code runs). */
+let spareStarted = false;
+/** Hears the spare's failure, until it is adopted. */
 let spareListener = null;
+/** Hears the spare's first message, until it is adopted: a worker's message with no listener is lost. */
+let spareStartListener = null;
 
 /**
- * The spare worker, now owned by the caller, or null. A spare whose script
- * failed to load (a page that outlived its deploy) is ended, not adopted:
- * the caller starts a worker of its own, so its first request is never
- * posted to a worker that will not answer.
+ * The spare worker, now owned by the caller, and whether it has spoken, or
+ * null. A spare whose script failed to load (a page that outlived its
+ * deploy) is ended, not adopted: the caller starts a worker of its own, so
+ * its first request is never posted to a worker that will not answer.
+ *
+ * @returns {{worker: Worker, started: boolean}|null}
  */
 function takeSpareWorker() {
   const worker = spareWorker;
   const failed = spareFailed;
+  const started = spareStarted;
   spareWorker = null;
   spareFailed = false;
+  spareStarted = false;
   if (sparePageHide !== null) {
     window.removeEventListener('pagehide', sparePageHide);
     sparePageHide = null;
   }
   if (worker !== null && spareListener !== null) {
     worker.removeEventListener?.('error', spareListener);
+    worker.removeEventListener?.('message', spareStartListener);
     spareListener = null;
+    spareStartListener = null;
   }
+  if (worker === null) return null;
   if (failed) {
-    worker?.terminate?.();
+    worker.terminate?.();
     return null;
   }
-  return worker;
+  return { worker, started };
 }
 
 /**
@@ -203,13 +233,20 @@ export function prewarmAnnDataReaderWorker() {
   if (spareWorker !== null) return;
   spareWorker = workerFactory();
   spareFailed = false;
+  spareStarted = false;
   // Heard from its start: a script that fails to load fires `error` before
-  // anything adopts the spare, and is then not adopted (`takeSpareWorker`).
+  // anything adopts the spare, and is then not adopted (`takeSpareWorker`);
+  // one whose code ran says so (`{event: 'started'}`) before anything
+  // adopts it, and its adopter is told.
   spareListener = event => {
     event?.preventDefault?.();
     spareFailed = true;
   };
+  spareStartListener = () => {
+    spareStarted = true;
+  };
   spareWorker.addEventListener?.('error', spareListener);
+  spareWorker.addEventListener?.('message', spareStartListener);
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     // Into the back/forward cache, the page (and its spare) is frozen as it
     // is and may come back: only a page really left lets the spare go.
@@ -236,7 +273,9 @@ let readersRetired = false;
  * files, `data/kept/kept-parts.js`, and ends itself), so not even the piece
  * it was writing is lost with it, as it may be when a worker is ended from
  * outside; one that cannot be asked, or asked once the
- * application is torn down, is ended at once.
+ * application is torn down, is ended at once. So is one that never spoke
+ * (`started` false): its code has not run, so it read and keeps nothing,
+ * and a script that never arrives would hold its request for the page's life.
  *
  * Its channel to the page's byte range cache (`closeRange`) stays open while
  * it leaves: the ranges it fetched last reach the page as messages (`keep`)
@@ -246,14 +285,15 @@ let readersRetired = false;
  *
  * @param {Worker} worker
  * @param {(() => void)|null} [closeRange]
+ * @param {boolean} [started] - Whether the worker ever spoke
  */
-function endWorker(worker, closeRange = null) {
+function endWorker(worker, closeRange = null, started = true) {
   const endNow = () => {
     leavingWorkers.delete(worker);
     worker.terminate?.();
     closeRange?.();
   };
-  if (readersRetired) {
+  if (readersRetired || !started) {
     endNow();
     return;
   }
@@ -290,7 +330,7 @@ export function retireAnnDataReaderWorkers() {
 
 /** End the spare reader worker, if one waits. */
 export function releaseSpareAnnDataReaderWorker() {
-  takeSpareWorker()?.terminate?.();
+  takeSpareWorker()?.worker.terminate?.();
 }
 
 /**
@@ -461,6 +501,10 @@ export class AnnDataReaderClient {
     this._requestConcurrency = null;
     /** A reference opening's whole-read notices (`notices`): said by whoever holds it, never on the page. */
     this._notices = [];
+    /** Ends the opening's wait for its worker to speak (`_awaitStart`), while it waits. */
+    this._endStartWait = null;
+    /** Whether the worker running now ever spoke: one that never did is ended at once (`endWorker`). */
+    this._workerSpoke = false;
   }
 
   /**
@@ -520,16 +564,29 @@ export class AnnDataReaderClient {
     if (this._closed) throw new Error('No AnnData file is open. Call open() first.');
     if (this._worker !== null) return this._worker;
     // The spare was started for the page's next opening: a reference never takes it.
-    const worker = (this._reference ? null : takeSpareWorker()) ?? workerFactory();
+    const spare = this._reference ? null : takeSpareWorker();
+    const worker = spare?.worker ?? workerFactory();
     // The page's memory state goes first, so the worker's budgets are the
     // page's from its first request; its reports come back (`memory-budget.js`),
     // a reference's under its own name.
     this._memory = connectMemoryWorker(worker, this._reference ? { label: 'reference' } : undefined);
-    // Whether the worker ever spoke: one that never did and reports an
-    // error is a script that did not load, not a stray error of a live one.
-    let heard = false;
-    worker.onmessage = event => {
+    // Whether the worker ever spoke (`{event: 'started'}` once its code has
+    // run, or anything after): one that never did and reports an error is a
+    // script that did not load, not a stray error of a live one.
+    let heard = spare?.started === true;
+    // Until it speaks, the opening it was started for says it waits for it
+    // (`_awaitStart`): a script that never arrives fires no event.
+    const spoke = heard ? () => {} : this._awaitStart();
+    this._workerSpoke = heard;
+    const hear = () => {
+      if (heard) return;
       heard = true;
+      if (this._worker === worker) this._workerSpoke = true;
+      spoke();
+    };
+    worker.onmessage = event => {
+      hear();
+      if (event.data?.event === 'started') return;
       this._receive(event.data);
     };
     // A sign-out drops the targets the worker holds (`sources/access.js`).
@@ -540,6 +597,7 @@ export class AnnDataReaderClient {
       event?.preventDefault?.();
       if (this._worker !== worker) return;
       if (!heard) {
+        spoke();
         // Its script failed to load (this browser offline, a page that
         // outlived its deploy, a module this browser cannot run): nothing
         // posted to it will be answered. It is retired now, every call
@@ -567,6 +625,8 @@ export class AnnDataReaderClient {
     // call cannot be told: every call waiting fails rather than waits forever.
     worker.onmessageerror = () => {
       if (this._worker !== worker) return;
+      // It spoke: its code runs.
+      hear();
       this._failAll(new Error('A reply of the AnnData reader could not be read; ask again.'));
     };
     this._worker = worker;
@@ -609,6 +669,33 @@ export class AnnDataReaderClient {
       document.addEventListener('visibilitychange', this._onHidden);
     }
     return worker;
+  }
+
+  /**
+   * While the worker of one of the page's openings has not spoken: the
+   * opening's step says it waits for Cellucid's file reader to start, and a
+   * startup step that stalls names the reader's code (`readersStarting`).
+   * A worker's script that never arrives fires no event, so this is what
+   * can be said of it; nothing is failed for the time it takes. A
+   * reference's reader, and the shown dataset's reader started again, say
+   * nothing here. Returns what ends the wait, once: the worker spoke,
+   * failed, or was ended.
+   *
+   * @returns {() => void}
+   * @private
+   */
+  _awaitStart() {
+    if (this._reference || this._snapshot !== null) return () => {};
+    const token = {};
+    startingReaders.add(token);
+    const restoreStep = getOpeningProgress().step(READER_STARTING_STEP);
+    const end = () => {
+      if (!startingReaders.delete(token)) return;
+      restoreStep();
+      if (this._endStartWait === end) this._endStartWait = null;
+    };
+    this._endStartWait = end;
+    return end;
   }
 
   _receive(message) {
@@ -665,7 +752,7 @@ export class AnnDataReaderClient {
         options: message.options,
       })).then(
         index => worker?.postMessage({ choice: message.request, index }),
-        error => worker?.postMessage({ choice: message.request, error: { name: error?.name ?? 'Error', message: error?.message ?? String(error) } })
+        error => worker?.postMessage({ choice: message.request, error: toWire(error, { thread: PAGE_THREAD, request: 'which object to open' }) })
       );
       return;
     }
@@ -682,16 +769,7 @@ export class AnnDataReaderClient {
         : [...this._personWaits.list(), ...datasetReadClaims()];
       resolveSourceAccess(message.ref, { refresh: message.refresh === true, claims }).then(
         target => worker?.postMessage({ sourceAccess: message.request, target }),
-        error => worker?.postMessage({
-          sourceAccess: message.request,
-          error: {
-            name: error?.name ?? 'Error',
-            message: error?.message ?? String(error),
-            ...(error?.code === undefined ? {} : { code: error.code }),
-            ...(typeof error?.source === 'string' ? { sourceType: error.source } : {}),
-            ...(error?.details === undefined ? {} : { details: plainDetails(error.details) }),
-          },
-        })
+        error => worker?.postMessage({ sourceAccess: message.request, error: toWire(error, { thread: PAGE_THREAD, request: 'access to the source' }) })
       );
       return;
     }
@@ -836,6 +914,7 @@ export class AnnDataReaderClient {
   _retireWorker(failure) {
     const worker = this._worker;
     if (worker === null) return;
+    this._endStartWait?.();
     this._worker = null;
     this._reopening = null;
     this._forgetComputedHeld();
@@ -853,11 +932,12 @@ export class AnnDataReaderClient {
   _endWorker(reason) {
     const worker = this._worker;
     if (worker === null) return;
+    this._endStartWait?.();
     this._worker = null;
     this._reopening = null;
     this._forgetComputedHeld();
     this._failAll(reason);
-    endWorker(worker, this._takeRangeCacheClose());
+    endWorker(worker, this._takeRangeCacheClose(), this._workerSpoke);
     this._releaseMemoryChannel();
   }
 
@@ -1823,7 +1903,7 @@ export class AnnDataReaderClient {
           const worker = this._worker;
           const answer = error => worker?.postMessage(error === null
             ? { copyWritten: message.copy }
-            : { copyWritten: message.copy, error: { name: error?.name ?? 'Error', message: error?.message ?? String(error) } });
+            : { copyWritten: message.copy, error: toWire(error, { thread: PAGE_THREAD, request: 'writing a batch of the copy' }) });
           // Batches are written in order, each one Blob of its parts, each answered once written.
           writing = writing.then(async () => {
             if (failed === null) {
@@ -2898,6 +2978,7 @@ export class AnnDataReaderClient {
     this._clearMirrors();
     this._snapshot = null;
     const worker = this._worker;
+    this._endStartWait?.();
     this._worker = null;
     this._source = null;
     this._reopening = null;
@@ -2917,7 +2998,7 @@ export class AnnDataReaderClient {
     this._failAll(cancelled('closed', 'The AnnData file was closed.'));
     this._stopAccessRevokes?.();
     this._stopAccessRevokes = null;
-    if (worker !== null) endWorker(worker, closeRange);
+    if (worker !== null) endWorker(worker, closeRange, this._workerSpoke);
     else closeRange?.();
     // A pass the worker did not finish leaves its directory: removed once
     // the stopped worker has let it go.

@@ -1,4 +1,4 @@
-import { requireCleanWebGLState, requireLiveContext } from './gl-errors.js';
+import { deferWebGLErrorCheck, requireCleanWebGLState, requireLiveContext } from './gl-errors.js';
 import { notices } from '../utils/notices.js';
 import { CellSet } from '../data/cell-set.js';
 import {
@@ -55,7 +55,7 @@ import {
   resolveSelectionGestureCombine,
   SELECT_MODE_OFF,
 } from './select-mode.js';
-import { formatCountOf } from '../utils/format-units.js';
+import { formatCount, formatCountOf } from '../utils/format-units.js';
 import { isCancellation } from '../utils/abort.js';
 import { InternalError, failureDetails, joinFailure, sayFailure } from '../utils/errors.js';
 
@@ -553,6 +553,10 @@ export class HighlightRenderer {
   constructor(gl, hpRenderer, startTime) {
     this.gl = gl;
     this.hpRenderer = hpRenderer;
+    // Where a publication failure found in a later frame is reported, as a
+    // publication's own throw is reported by its caller:
+    // `(error, viewId) => void` (`HighlightTools`, the viewer's report).
+    this.onPublicationFailure = null;
     this.startTime = startTime != null ? startTime : performance.now();
 
     // Shader program and locations
@@ -1354,16 +1358,15 @@ export class HighlightRenderer {
 
     const isInitialPublication = !hasBuffer;
     // `gl.getError()` is a synchronous round trip to the GPU process that
-    // waits for every queued command, including the previous frame's point
-    // draws: three checks here cost over half of a highlight of every cell at
-    // 10,000,000 points (measured: 28_decisions_rendering_layers.md). One is
-    // taken, after the store is sized, where the
-    // failure it detects can appear -- a first allocation, or one larger than
-    // any this buffer has already been verified to hold, which is where
-    // OUT_OF_MEMORY lives -- and none when the same store is re-sized at or
-    // below a size WebGL has already accepted for it. The writes around it
-    // allocate nothing, so only a lost context can refuse them. Any failed
-    // publication resets the watermark, so the next one verifies again.
+    // waits for every queued command, including the frames still on the GPU
+    // (28_decisions_rendering_layers.md), and this runs in a frame. Nothing
+    // here reads it: a first allocation, or one larger than any this buffer
+    // has already been verified to hold (where OUT_OF_MEMORY lives), is
+    // checked once the GPU has run it (`_checkHighlightStoreLater`); a store
+    // re-sized at or below a size WebGL has already accepted for it is not.
+    // The writes around it allocate nothing, so only a lost context can
+    // refuse them. Any failed publication resets the watermark, so the next
+    // one verifies again.
     const verifyPublication =
       isInitialPublication || byteLength > viewBuffer.verifiedByteLength;
     // A store drawn from keeps its size when it is large enough: the pass
@@ -1407,12 +1410,6 @@ export class HighlightRenderer {
       if (fromStore) {
         if (resize) {
           gl.bufferData(gl.ARRAY_BUFFER, byteLength, gl.DYNAMIC_DRAW);
-          if (verifyPublication) {
-            requireCleanWebGLState(
-              gl,
-              `Highlight buffer allocation for view "${vid}"`
-            );
-          }
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
         gl.bindVertexArray(null);
@@ -1441,12 +1438,6 @@ export class HighlightRenderer {
         // written into it, so replacement OOM remains retryable without
         // retaining a second GPU buffer.
         gl.bufferData(gl.ARRAY_BUFFER, byteLength, gl.DYNAMIC_DRAW);
-        if (verifyPublication) {
-          requireCleanWebGLState(
-            gl,
-            `Highlight buffer allocation for view "${vid}"`
-          );
-        }
         this._uploadHighlightChunks(
           candidateIndices,
           candidateCount,
@@ -1572,6 +1563,57 @@ export class HighlightRenderer {
     // A republication at the same size is the common case during camera motion
     // and leaves the reported total unchanged, so it is not worth an inventory.
     if (gpuByteLengthChanged) this._publishGpuAllocationChange();
+    // Deferred after the whole commit: a context without fences reads the
+    // check at once, and its failure must land on the published record.
+    if (verifyPublication && resize) {
+      this._checkHighlightStoreLater(viewBuffer, vid, viewBuffer.buffer, byteLength);
+    }
+  }
+
+  /**
+   * Check a highlight store sized larger than any before it once the GPU has
+   * run it and every frame (`deferWebGLErrorCheck`). Asked then (the failure
+   * path only), a store the driver refused holds fewer bytes than it was
+   * sized to: the view draws no highlights, its publication is fenced until
+   * a generation changes (as `recordPublicationFailure` fences one), and the
+   * failure is reported where a publication's own throw is
+   * (`onPublicationFailure`).
+   * @private
+   */
+  _checkHighlightStoreLater(viewBuffer, vid, buffer, byteLength) {
+    const gl = this.gl;
+    const held = () => viewBuffer.buffer === buffer && viewBuffer.verifiedByteLength === byteLength;
+    deferWebGLErrorCheck(gl, {
+      label: `Highlight store for view "${vid}"`,
+      owner: this,
+      diagnose: () => {
+        if (!held() || gl.isContextLost()) return;
+        const bound = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        const size = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE);
+        gl.bindBuffer(gl.ARRAY_BUFFER, bound);
+        if (size < byteLength) {
+          throw new RangeError(`The highlight store of a view was refused by the graphics card (${formatCount(size)} of ${formatCountOf(byteLength, 'byte')} held)`);
+        }
+      },
+      onError: error => {
+        if (!held()) return;
+        viewBuffer.verifiedByteLength = 0;
+        viewBuffer.gpuByteLength = 0;
+        viewBuffer.failedPublication = {
+          dimensionLevel: viewBuffer.dimensionLevel,
+          geometryGeneration: viewBuffer.geometryGeneration,
+          highlightGeneration: viewBuffer.highlightGeneration,
+          lodMembership: viewBuffer.lodMembership,
+          transparencyGeneration: viewBuffer.transparencyGeneration,
+        };
+        viewBuffer.pointCount = 0;
+        viewBuffer.drawCount = 0;
+        viewBuffer.drawSerial = ++this._drawSerials;
+        this._recomputeTotalHighlightedCount();
+        this.onPublicationFailure?.(error, vid);
+      },
+    });
   }
 
   /**
@@ -2774,6 +2816,7 @@ export class HighlightTools {
     getNavigationState,
     getViewTransparency,
     getSpatialQueryOwner,
+    reportPublicationFailure = null,
     startTime = performance.now(),
     shaderQuality = 'full'
   }) {
@@ -2806,7 +2849,10 @@ export class HighlightTools {
     this.getSpatialQueryOwner = getSpatialQueryOwner;
 
     this._startTime = startTime;
+    // A publication failure found once the GPU ran it (`_checkHighlightStoreLater`).
+    this._reportPublicationFailure = reportPublicationFailure;
     this.highlightRenderer = new HighlightRenderer(gl, hpRenderer, startTime);
+    this.highlightRenderer.onPublicationFailure = reportPublicationFailure;
     let lassoOverlay;
     try {
       this.highlightRenderer.setQuality(shaderQuality);
@@ -5046,6 +5092,7 @@ export class HighlightTools {
   resumeRendering(hpRenderer) {
     if (this._disposed || this._suspendedPublication === undefined) return;
     const renderer = new HighlightRenderer(this.gl, hpRenderer, this._startTime);
+    renderer.onPublicationFailure = this._reportPublicationFailure;
     renderer.adoptPublication(this._suspendedPublication);
     this._suspendedPublication = undefined;
     this.hpRenderer = hpRenderer;

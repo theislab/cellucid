@@ -11,10 +11,18 @@
  * inside a hidden `#sidebar`. A panel undocked into a floating window keeps
  * its `<details>`, so the same gate follows it.
  *
+ * A render asked for while a press that began in the element is under way
+ * waits for its click (`press-hold.js`): these lists redraw on frames and on
+ * results that land at any moment, and a list rebuilt between a press and
+ * its release loses the click. A render that keeps every element it draws in
+ * (a canvas drawn again) says so, and runs under a press: a drag through it
+ * then shows each move.
+ *
  * @module ui/core/visibility-gate
  */
 
 import { createListenerSet } from '../../../utils/listener-set.js';
+import { createPressHold } from './press-hold.js';
 
 const SIDEBAR_ID = 'sidebar';
 
@@ -63,9 +71,15 @@ export function isPanelShown(element) {
  * @template {unknown[]} A
  * @param {Element} element - The element the render draws into.
  * @param {(...args: A) => void} render
+ * @param {object} [options]
+ * @param {Element} [options.pressScope] - Where a press holds the render
+ *   (the element by default): the whole of what the render draws, when it
+ *   draws beyond the element.
+ * @param {boolean} [options.keepsElements] - The render replaces no element
+ *   (it draws a canvas, or writes values in place): it runs under a press.
  * @returns {{ request: (...args: A) => void, destroy: () => void }}
  */
-export function createVisibilityGatedRender(element, render) {
+export function createVisibilityGatedRender(element, render, { pressScope = element, keepsElements = false } = {}) {
   if (element === null || typeof element !== 'object' || typeof element.closest !== 'function') {
     throw new TypeError('A gated render requires its target element');
   }
@@ -75,6 +89,7 @@ export function createVisibilityGatedRender(element, render) {
   const ownerDocument = element.ownerDocument;
   const controller = new AbortController();
   let pending = null;
+  const holdForPress = keepsElements ? (redraw) => redraw() : createPressHold(pressScope, controller.signal);
 
   const runIfShown = () => {
     if (pending === null || !isPanelShown(element)) return;
@@ -94,8 +109,10 @@ export function createVisibilityGatedRender(element, render) {
 
   return {
     request(...args) {
-      pending = args;
-      runIfShown();
+      holdForPress(() => {
+        pending = args;
+        runIfShown();
+      });
     },
     destroy() {
       controller.abort();

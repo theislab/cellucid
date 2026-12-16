@@ -18,6 +18,7 @@ import { startWorker } from '../../../../workers/worker-script.js';
 import { explainWorkerFailure, noteWorkerScript } from '../../../../workers/worker-failure.js';
 import { PieceReceiver } from '../../../../utils/large-arrays.js';
 import { cancelled, onAbort } from '../../../../utils/abort.js';
+import { fromWire } from '../../../../utils/error-wire.js';
 
 /**
  * Generate a synthetic dataset without blocking the main thread.
@@ -113,13 +114,7 @@ export function generateSyntheticDataOffThread(options = {}) {
         }
       }
       if (payload?.ok !== true) {
-        finish(
-          reject,
-          new Error(
-            `Synthetic generation failed in the worker: ` +
-            `${payload?.name ?? 'Error'}: ${payload?.message ?? 'unknown'}`
-          )
-        );
+        finish(reject, fromWire(payload?.error ?? { name: 'Error', message: 'Synthetic generation failed in the worker, which said nothing of why.' }));
         return;
       }
       try {

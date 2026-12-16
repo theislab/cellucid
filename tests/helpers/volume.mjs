@@ -20,8 +20,12 @@
 import * as disk from 'node:fs';
 import path from 'node:path';
 
-/** The memory volume's root: no folder of this disk is there. */
-export const MEMORY_ROOT = '/cellucid-memory-volume';
+/**
+ * The memory volume's root: no folder of this disk is there. A path of this
+ * system (on Windows, at the root of the current drive), so the folder
+ * tests make their paths below it with `path.join()` as they do on a disk.
+ */
+export const MEMORY_ROOT = path.resolve(path.sep, 'cellucid-memory-volume');
 
 /** @typedef {{kind: 'dir', children: Map<string, Entry>, mtimeMs: number} | {kind: 'file', bytes: Uint8Array, mtimeMs: number}} Entry */
 
@@ -29,7 +33,12 @@ export const MEMORY_ROOT = '/cellucid-memory-volume';
 const root = { kind: 'dir', children: new Map(), mtimeMs: Date.now() };
 let made = 0;
 
-const inMemory = target => typeof target === 'string' && (target === MEMORY_ROOT || target.startsWith(`${MEMORY_ROOT}/`));
+/** Whether `target` lies in the memory volume, however its separators are written. */
+const inMemory = target => {
+  if (typeof target !== 'string') return false;
+  const at = path.resolve(target);
+  return at === MEMORY_ROOT || at.startsWith(`${MEMORY_ROOT}${path.sep}`);
+};
 
 function failure(code, syscall, target) {
   const error = new Error(`${code}: ${syscall} '${target}'`);
@@ -38,7 +47,7 @@ function failure(code, syscall, target) {
 
 /** The names of `target` below the memory root. */
 function namesOf(target) {
-  return path.normalize(target).slice(MEMORY_ROOT.length).split('/').filter(Boolean);
+  return path.relative(MEMORY_ROOT, path.resolve(target)).split(path.sep).filter(Boolean);
 }
 
 /** The entry at `target`, or null. */

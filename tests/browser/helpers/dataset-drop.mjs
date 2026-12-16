@@ -100,7 +100,14 @@ export async function createDrag(page, { files = [], folder = null }) {
   }, { files, folder });
 }
 
-/** Drag over the viewer, then drop; returns whether the page canceled it. */
+/**
+ * Drag over the viewer, then drop; returns whether the page canceled it and
+ * whether the overlay was on screen right after the drag's `dragover`. The
+ * overlay is read there, in the drag's own task: it retires a moment after
+ * the last `dragover` (`DRAG_IDLE_MS`, `ui/modules/dataset-drop.js`), as a
+ * drag that leaves the window does, so a read from the test after this
+ * returns may come after it has gone.
+ */
 export async function dragAndDrop(page, dataTransfer, { drop = true } = {}) {
   return page.evaluate(({ dataTransfer, drop }) => {
     const target = document.getElementById('glcanvas');
@@ -114,7 +121,7 @@ export async function dragAndDrop(page, dataTransfer, { drop = true } = {}) {
       return { defaultPrevented: event.defaultPrevented };
     };
     const over = [fire('dragenter'), fire('dragover')];
-    const overlayShown = !document.getElementById('dataset-drop-overlay').hidden;
+    const overlayShown = document.getElementById('dataset-drop-overlay').checkVisibility();
     // Whether the drop target offers a copy (the guard offers "none" until it
     // is ready). A synthetic DataTransfer does not keep `dropEffect`, so the
     // readiness the guard reads is reported instead.

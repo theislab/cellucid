@@ -360,11 +360,11 @@ export const viewContextViewerSyncMethods = {
     this.activeVarFieldIndex = -1;
     this.activeFieldSource = null;
     this._activeCategoryCounts = null;
-    this._datasetGeneration = (this._datasetGeneration ?? 0) + 1;
-    // The replaced dataset's outlier jobs stop reading its latent space, and
-    // what was kept from its cells goes: the visibility count's arrays (its
-    // transparency and outlier quantiles) and the page-count scratch.
-    this.retireOutlierJobs();
+    // The replaced dataset's reads stop (its fields and genes still loading,
+    // its outlier jobs), and what was kept from its cells goes: the visibility
+    // count's arrays (its transparency and outlier quantiles) and the
+    // page-count scratch.
+    this.beginDatasetGeneration();
     this._filteredCountMemo = null;
     this._highlightMembershipScratch = null;
     // A new dataset starts with the gene list it was published with.
@@ -555,8 +555,7 @@ export const viewContextViewerSyncMethods = {
     }
     publishInkColoring(viewer, 'live', exact.colors);
 
-    this._datasetGeneration = (this._datasetGeneration ?? 0) + 1;
-    this.retireOutlierJobs();
+    this.beginDatasetGeneration();
     this._filteredCountMemo = null;
     this._highlightMembershipScratch = null;
     viewer.clearSnapshotViews();

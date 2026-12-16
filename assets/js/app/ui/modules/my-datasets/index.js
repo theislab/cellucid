@@ -250,7 +250,7 @@ export function initMyDatasets(dom, {
     if (destroyed || drawn === null || drawn.menu.currentId === id) return;
     drawn = { menu: { ...drawn.menu, currentId: id }, dialog: drawn.dialog === null ? null : { ...drawn.dialog, currentId: id } };
     menu.render(drawn.menu);
-    if (drawn.dialog !== null && dialog.isOpen) dialog.render(drawn.dialog);
+    if (drawn.dialog !== null && dialog.isOpen) dialog.render(drawn.dialog, { read: false });
   }
 
   function openAll(opener = null) {

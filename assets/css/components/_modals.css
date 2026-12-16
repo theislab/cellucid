@@ -274,7 +274,7 @@
   flex-direction: row;
   flex: 1;
   min-height: 200px;
-  overflow: hidden;
+  overflow: clip;
   background: var(--color-surface-elevated);
   position: relative;
 }
@@ -295,7 +295,7 @@
   flex: 1;
   min-height: 200px;
   background: var(--color-surface-elevated);
-  overflow: hidden;
+  overflow: clip;
 }
 
 /* =========================================================================
@@ -434,7 +434,7 @@
   flex-shrink: 0;
   border-top: var(--border-width-1) solid var(--color-border-light);
   background: var(--color-surface-secondary);
-  overflow: hidden;
+  overflow: clip;
   position: relative;
 }
 
@@ -856,7 +856,7 @@
   border: 0;
   background: transparent;
   color: inherit;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .dialog-layer[open] {

@@ -551,6 +551,31 @@ test('presented-state observers hear one change and one settling per camera moti
   assert.deepEqual(generations, [...generations].sort((a, b) => a - b));
   assert.equal(new Set(generations).size, generations.length);
 
+  // A publication takes the camera as it is then as its baseline: a camera
+  // moved after it and before the next frame (a key typed right after H) is
+  // a motion of its own, never the start the next frame takes for granted.
+  heard.length = 0;
+  viewer.setNavigationMode(viewer.getNavigationMode());
+  const turned = viewer.getCameraState();
+  turned.orbit.theta += 0.3;
+  viewer.setCameraState(turned);
+  for (let frame = 0; frame < 40 && harness.frame(16) > 0; frame++);
+  assert.deepEqual(heard.map(event => event.reason).filter(reason => reason !== 'lod'), ['navigation', 'camera-changing', 'camera-settled']);
+
+  // A listener that joins while the camera moves leaves the motion to settle
+  // for everyone.
+  heard.length = 0;
+  const moving = viewer.getCameraState();
+  moving.orbit.theta += 0.3;
+  viewer.setCameraState(moving);
+  harness.frame(16);
+  const unsubscribeLate = viewer.onPresentedViewStateChanged(() => {});
+  moving.orbit.theta += 0.3;
+  viewer.setCameraState(moving);
+  for (let frame = 0; frame < 40 && harness.frame(16) > 0; frame++);
+  unsubscribeLate();
+  assert.deepEqual(heard.map(event => event.reason).filter(reason => reason.startsWith('camera')), ['camera-changing', 'camera-settled']);
+
   // Only what changed is published: the same flags, the same quality again, nothing.
   heard.length = 0;
   viewer.setShowCentroidPoints(true, 'live');

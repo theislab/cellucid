@@ -14,7 +14,6 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
 
 const FIXTURE_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -38,7 +37,9 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
     ))
     .toBe(1);
 
-  const result = await page.evaluate(async ({ pointCount, level }) => {
+  const result = await page.evaluate(async ({ pointCount, level, timeout }) => {
+    const { untilSame, readViewerPixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
+    const { comparePixels, pixelParityVerdict } = await import('/tests/browser/helpers/pixel-parity.mjs');
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     const snapshotId = viewer.getSnapshotViews()[0].id;
@@ -111,10 +112,8 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
       await frames(1);
       const counted = { ...draws };
       const width = gl.drawingBufferWidth;
-      const height = gl.drawingBufferHeight;
-      const pixels = new Uint8Array(width * height * 4);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      await settled();
+      const pixels = readViewerPixels(viewer);
       const stats = viewer.getRendererStats(viewId);
       return {
         camera: cameraOf(viewId),
@@ -125,37 +124,29 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
         width,
       };
     };
-    // Every mismatch, with where it is and by how much, so a failure says
-    // whether whole points moved (a camera or order difference) or only
-    // edges of points changed.
-    const compare = (left, right, width) => {
-      let mismatched = 0;
-      let lit = 0;
-      let maxDelta = 0;
-      const first = [];
-      for (let index = 0; index < left.length; index += 4) {
-        if (left[index + 3] !== 0) lit += 1;
-        let delta = 0;
-        for (let channel = 0; channel < 4; channel++) {
-          delta = Math.max(delta, Math.abs(left[index + channel] - right[index + channel]));
-        }
-        if (delta === 0) continue;
-        mismatched += 1;
-        maxDelta = Math.max(maxDelta, delta);
-        if (first.length < 8) {
-          const pixel = index / 4;
-          first.push([pixel % width, Math.floor(pixel / width), [...left.subarray(index, index + 4)], [...right.subarray(index, index + 4)]]);
-        }
-      }
-      return { lit, mismatched, maxDelta, first };
-    };
-
+    // The live view, then the kept view. While the two differ both are drawn
+    // again, until they are the same bytes or the suite's bound runs out
+    // (`untilSame`): a software renderer may run a program's first draws on other code
+    // than its later ones. A failure says how many pixels differ, by how
+    // much, and where the first few are: whether whole points moved (a
+    // camera or order difference) or only edges of points changed.
     const out = {};
     for (const culling of [false, true]) {
-      const live = await capture('live', culling);
-      const snapshot = await capture(snapshotId, culling);
-      out[culling ? 'culled' : 'direct'] = {
-        ...compare(live.pixels, snapshot.pixels, live.width),
+      const mode = culling ? 'culled' : 'direct';
+      let report = null;
+      const { verdict, captures } = await untilSame({
+        draw: async () => {
+          const live = await capture('live', culling);
+          return { live, snapshot: await capture(snapshotId, culling) };
+        },
+        compare: ({ live, snapshot }) => pixelParityVerdict(report = comparePixels(live.pixels, snapshot.pixels, live.width), mode),
+        timeout,
+        renderer: rendererOf(gl),
+      });
+      const { live, snapshot } = captures;
+      out[mode] = {
+        verdict,
+        lit: report.lit,
         camerasMatch: live.camera === snapshot.camera,
         cameras: live.camera === snapshot.camera ? null : { live: live.camera, snapshot: snapshot.camera },
         liveLod: live.lodLevel,
@@ -168,7 +159,7 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
     gl.drawArrays = drawArrays;
     gl.drawElements = drawElements;
     return out;
-  }, { pointCount: POINT_COUNT, level: REDUCED_LEVEL });
+  }, { pointCount: POINT_COUNT, level: REDUCED_LEVEL, timeout: test.info().config.metadata.expectTimeoutMs });
 
   for (const mode of ['direct', 'culled']) {
     const outcome = result[mode];
@@ -180,7 +171,7 @@ test('a snapshot draws a reduced LOD level with the live view pixels and no elem
     // The two views were drawn with the same camera, to the digit.
     expect(outcome.camerasMatch, `${mode}: ${JSON.stringify(outcome.cameras)}`).toBe(true);
     // Same data, same camera, same order: the same pixels.
-    expect(pixelParityVerdict(outcome, mode)).toBeNull();
+    expect(outcome.verdict).toBeNull();
   }
   // Without culling a reduced level is one sequential draw of the stored
   // prefix: the snapshot issues no indexed point draw at all.

@@ -100,6 +100,8 @@ function createFramebufferGl(extensionSupport) {
     deleteTexture(texture) {
       deletedTextures.push(texture);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },
@@ -159,6 +161,7 @@ function createColormapGl({
   initialBinding,
   initialPixelUnpackBuffer,
   uploadError = 0,
+  uploadThrows = false,
 }) {
   const candidate = { kind: 'candidate-colormap' };
   const deleteAttempts = [];
@@ -211,6 +214,8 @@ function createColormapGl({
       liveTextures.delete(texture);
       deletedTextures.push(texture);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       const value = nextError;
       nextError = this.NO_ERROR;
@@ -256,6 +261,7 @@ function createColormapGl({
         unpackAlignment,
         width,
       });
+      if (uploadThrows) throw new Error('Injected colormap upload failure.');
       nextError = uploadError;
     },
     texParameteri() {},
@@ -375,14 +381,50 @@ test('velocity colormap retirement converges when a wrapper deletes then throws'
   assert.equal(fixture.readState().textureBinding, fixture.candidate);
 });
 
-test('failed velocity colormap upload preserves the published texture, caller state, and config', () => {
+test('a colormap the GPU refused is found once the GPU has run it, and the overlay is turned off with words', () => {
   const existing = { kind: 'existing-colormap' };
   const callerTexture = { kind: 'caller-texture' };
   const callerPbo = { kind: 'caller-pbo' };
   const fixture = createColormapGl({
     initialBinding: callerTexture,
     initialPixelUnpackBuffer: callerPbo,
-    uploadError: 0x0502,
+    uploadError: 0x0505,
+  });
+  const failures = [];
+  const overlay = Object.assign(Object.create(VelocityOverlay.prototype), {
+    config: {
+      colormapId: 'viridis',
+      particleCapacity: 500_000,
+    },
+    gl: fixture.gl,
+    _colormapTexture: existing,
+    _disposed: false,
+    _failureHandler: error => failures.push(error),
+    _fboByView: new Map(),
+    _initialized: true,
+  });
+
+  // The upload reads nothing back; its check, read at once here (no fences),
+  // finds the refusal.
+  overlay.setConfig('colormapId', 'plasma');
+
+  assert.equal(failures.length, 1);
+  assert.match(failures[0].message, /The colormap could not be held on the graphics card .*0x505/);
+  assert.deepEqual(fixture.readState(), {
+    pixelUnpackBuffer: callerPbo,
+    textureBinding: callerTexture,
+    unpackAlignment: 4,
+  });
+});
+
+test('a colormap upload that throws preserves the published texture, caller state, and config', () => {
+  const existing = { kind: 'existing-colormap' };
+  const callerTexture = { kind: 'caller-texture' };
+  const callerPbo = { kind: 'caller-pbo' };
+  const fixture = createColormapGl({
+    initialBinding: callerTexture,
+    initialPixelUnpackBuffer: callerPbo,
+    uploadThrows: true,
   });
   const overlay = Object.assign(Object.create(VelocityOverlay.prototype), {
     config: {
@@ -398,7 +440,7 @@ test('failed velocity colormap upload preserves the published texture, caller st
 
   assert.throws(
     () => overlay.setConfig('colormapId', 'plasma'),
-    /colormap upload failed with WebGL error 0x502/,
+    /Injected colormap upload failure/,
   );
 
   assert.equal(overlay.config.colormapId, 'viridis');
@@ -419,7 +461,7 @@ test('failed velocity colormap upload retains a candidate whose cleanup fails', 
     deleteFailures: 1,
     initialBinding: callerTexture,
     initialPixelUnpackBuffer: callerPbo,
-    uploadError: 0x0502,
+    uploadThrows: true,
   });
   const overlay = Object.assign(Object.create(VelocityOverlay.prototype), {
     config: {
@@ -438,7 +480,7 @@ test('failed velocity colormap upload retains a candidate whose cleanup fails', 
     error => (
       error instanceof AggregateError &&
       error.errors.some(
-        nested => /colormap upload failed/.test(nested.message),
+        nested => /Injected colormap upload failure/.test(nested.message),
       ) &&
       error.errors.some(
         nested => /deletion failure/.test(nested.message),
@@ -469,7 +511,7 @@ test('failed velocity colormap upload retains a candidate whose cleanup fails', 
   assert.equal(overlay._pendingColormapTextureDeletes.size, 0);
 });
 
-test('velocity HDR targets explicitly enable every float capability before selection', () => {
+test('velocity chooses its target format from the extensions, enabling each, and makes nothing to try it', () => {
   const fixture = createFramebufferGl({
     EXT_color_buffer_float: true,
     OES_texture_float_linear: true,
@@ -488,25 +530,10 @@ test('velocity HDR targets explicitly enable every float capability before selec
     'OES_texture_float_linear',
     'EXT_float_blend',
   ]);
-  assert.equal(
-    fixture.textureParameters.filter(
-      ([parameter, value]) =>
-        parameter === fixture.gl.TEXTURE_MIN_FILTER &&
-        value === fixture.gl.LINEAR
-    ).length,
-    1
-  );
-  assert.equal(
-    fixture.textureParameters.filter(
-      ([parameter, value]) =>
-        parameter === fixture.gl.TEXTURE_MAG_FILTER &&
-        value === fixture.gl.LINEAR
-    ).length,
-    1
-  );
+  assert.deepEqual(fixture.textureFormats, [], 'no probe target is made');
 });
 
-test('velocity selects the exact filterable blendable target contract', () => {
+test('velocity draws into RGBA8 where float targets cannot be filtered', () => {
   const fixture = createFramebufferGl({
     EXT_color_buffer_float: true,
     OES_texture_float_linear: false,
@@ -520,51 +547,7 @@ test('velocity selects the exact filterable blendable target contract', () => {
   const format = overlay._detectTextureFormat();
 
   assert.equal(format.internal, fixture.gl.RGBA8);
-  assert.deepEqual(fixture.textureFormats, [fixture.gl.RGBA8]);
-});
-
-test('velocity format probing retains exact failed cleanup ownership for retry', () => {
-  const fixture = createFramebufferGl({
-    EXT_color_buffer_float: true,
-    OES_texture_float_linear: true,
-    EXT_float_blend: true,
-  });
-  const deleteTexture = fixture.gl.deleteTexture.bind(fixture.gl);
-  let failedTexture = null;
-  let failOnce = true;
-  fixture.gl.deleteTexture = texture => {
-    if (failOnce) {
-      failOnce = false;
-      failedTexture = texture;
-      throw new Error('Injected format-probe cleanup failure.');
-    }
-    deleteTexture(texture);
-  };
-  const overlay = Object.assign(Object.create(VelocityOverlay.prototype), {
-    gl: fixture.gl,
-    _pendingFBORetirements: new Set(),
-    _residentFBOBytes: 0n,
-    _textureFormat: null,
-  });
-
-  assert.throws(
-    () => overlay._detectTextureFormat(),
-    /format-probe cleanup was incomplete/,
-  );
-
-  assert.equal(overlay._textureFormat, null);
-  assert.equal(overlay._pendingFBORetirements.size, 1);
-  assert.equal(overlay._residentFBOBytes, 16n * 8n);
-  const pending = Array.from(overlay._pendingFBORetirements)[0];
-  assert.equal(pending.trail[0], failedTexture);
-  assert.equal(pending.trailFramebuffers[0], null);
-  assert.equal(pending.trailTextureBytes[0], 16n * 8n);
-
-  overlay._flushPendingFBORetirements();
-
-  assert.equal(overlay._pendingFBORetirements.size, 0);
-  assert.equal(overlay._residentFBOBytes, 0n);
-  assert.deepEqual(fixture.deletedTextures, [failedTexture]);
+  assert.deepEqual(fixture.textureFormats, []);
 });
 
 test('fullscreen velocity passes own an enabled attribute-zero array', () => {

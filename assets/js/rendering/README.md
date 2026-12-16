@@ -33,8 +33,9 @@ person must hear of is published to `utils/notices.js`.
 | `gl-errors.js`, `gl-state-shadow.js`, `gl-utils.js`, `linear-texture.js`, `scene-msaa-target.js` | WebGL plumbing: the one error boundary, state shadow, textures past engine limits, MSAA. |
 | `renderer-identity.js` | The rasterizer a WebGL context draws with (`readRendererIdentity`: the unmasked renderer, the canvas backing size) and whether it is real hardware (`classifyRasterizer`): a benchmark baseline refuses a software one, and the analytics record names it. |
 | `full-detail-frame-cost.js`, `frame-phases.js`, `ambient-frame-pacing.js`, `pulse-*.js` | Frame cost and pacing. |
+| `frame-clock.js` | How far a drawn frame moves things: camera motion by the time since the frame before, capped against a stall; a fade by the wall time it has run, uncapped, from when its first frame was asked for. |
 | `navigation-keys.js` | The camera keys by movement (`NAVIGATION_KEYS`, the modes each answers) and the held-key ledger (`createHeldKeys`): a key moves the camera for the share of each frame it was held. The shortcut table lists these keys. |
-| `presented-camera-settlement.js` | The boundary between a camera that is changing and one that has settled, by frames and time without change. |
+| `presented-camera-settlement.js` | The boundary between a camera that is changing and one that has settled, by frames and time without change once the gesture moving it is let go. |
 | `camera-state-contract.js`, `point-size-scale.js`, `shader-quality.js`, `viewer-backgrounds.js`, `unplaced-positions.js` (an unplaced cell on the GPU), `viewport-center.js`, `neutral-gray.js` (the gray of a cell no field colors) | Small shared contracts. |
 
 ## Invariants

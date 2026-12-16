@@ -11,6 +11,7 @@
  */
 import { buildSpatialTreeJob, encodeSpatialTreeJobResult } from './spatial-tree-job.js';
 import { ArrayAssembly } from '../../utils/large-arrays.js';
+import { toWire } from '../../utils/error-wire.js';
 
 const pendingPositions = new Map();
 
@@ -40,6 +41,6 @@ self.onmessage = ({ data }) => {
     self.postMessage({ id, ...reply }, transfer);
   } catch (error) {
     pendingPositions.delete(id);
-    self.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+    self.postMessage({ id, error: toWire(error, { thread: 'the spatial tree worker', request: 'building a spatial index' }) });
   }
 };

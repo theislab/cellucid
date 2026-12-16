@@ -60,6 +60,7 @@ import { onAbort } from '../../../../utils/abort.js';
 import { sayFailure } from '../../../../utils/errors.js';
 import { NO_DATASET_OPEN } from '../../../../words/no-dataset.js';
 import { createShape, shapedText } from '../../components/shape.js';
+import { createPressHold } from '../../core/press-hold.js';
 
 /** Where a person installs Cellucid's GitHub App on their account, or changes which repositories it reaches. */
 export const GITHUB_APP_INSTALL_URL = 'https://github.com/apps/cellucid-community-annotations/installations/new';
@@ -472,6 +473,16 @@ export function createGitHubConnectionFlow(controller) {
           autoPullRow.appendChild(autoPullSelect);
           syncTopRow.appendChild(autoPullRow);
           syncBlock.appendChild(syncTopRow);
+          // A Pull or Publish this dialog did not start (an automatic Pull,
+          // the panel's Publish) is said while it runs: the dialog opens
+          // during one, and its Pull and Publish wait for it to end.
+          const syncRunning = el('p', {
+            className: 'status-line community-annotation-sync-running',
+            'aria-live': 'polite',
+            text: 'Syncing with GitHub…',
+          });
+          syncRunning.hidden = true;
+          syncBlock.appendChild(syncRunning);
           content.appendChild(syncBlock);
 
           const status = el('div', {
@@ -492,6 +503,8 @@ export function createGitHubConnectionFlow(controller) {
           content.appendChild(wizardNav);
 
             let isSigningIn = false;
+            /** A Pull or Publish of this dialog's own is under way: its status line says so. */
+            let ownSyncAction = false;
             let isConnectingRepo = false;
             let autoPullEnabled = false;
             let autoPullIntervalMs = DEFAULT_AUTO_PULL_INTERVAL_MS;
@@ -968,7 +981,11 @@ export function createGitHubConnectionFlow(controller) {
             changeRepoPage(3, 1, repoPagerStep3.next);
           });
 
-          const updateUi = () => {
+          // A background check, a Pull of its own or the window coming back
+          // redraws the dialog: never under a press in it (`press-hold.js`).
+          const holdForPress = createPressHold(content, modalAbort.signal);
+          const updateUi = () => holdForPress(drawUi);
+          const drawUi = () => {
             const authed = Boolean(githubAuth.isAuthenticated?.());
             const user = githubAuth.getUser?.() || null;
             const who = String(user?.login || '').trim();
@@ -1039,6 +1056,7 @@ export function createGitHubConnectionFlow(controller) {
             reloadReposBtn.textContent = isReloadingRepos ? 'Reloading…' : 'Reload';
 
               const canSync = Boolean(authed && connectedName && !controller.isSyncBusy());
+              syncRunning.hidden = !controller.isSyncBusy() || ownSyncAction;
               const currentRepoInfo = controller.getLastRepoInfo();
               const publishCapability =
                 currentRepoInfo === null
@@ -1499,6 +1517,7 @@ export function createGitHubConnectionFlow(controller) {
           const runSyncAction = async (pendingText, run, doneText) => {
             status.textContent = pendingText;
             let outcome;
+            ownSyncAction = true;
             try {
               outcome = await run({ signal: modalAbort.signal });
             } catch (error) {
@@ -1506,6 +1525,8 @@ export function createGitHubConnectionFlow(controller) {
                 status.textContent = `GitHub sync failed: ${sayFailure(error)}`;
               }
               throw error;
+            } finally {
+              ownSyncAction = false;
             }
             if (!isModalOwnerCurrent()) return;
             showSyncOutcome(status, outcome, doneText);

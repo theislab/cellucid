@@ -233,7 +233,10 @@ test(
     await expect(page.locator('#categorical-field option:checked')).toHaveText('stage');
     const field = page.locator('#continuous-field');
     await field.selectOption({ label: 'pseudotime' });
-    await expect.poll(() => codesRequests).toBe(1);
+    // Held past the link's stall timeout, the read is asked again, each ask
+    // held too (`formats/io/byte-source.js` `fetchOnce`): a read asked at
+    // least once is under way.
+    await expect.poll(() => codesRequests).toBeGreaterThan(0);
     await expect(field.locator('option:checked')).toHaveText('pseudotime');
 
     let downloadObserved = false;
@@ -273,7 +276,12 @@ test(
     page.on('pageerror', error => {
       browserErrors.push(`page: ${error.stack || error.message}`);
     });
-    /** Every request for `url` waits until `release()`. */
+    /**
+     * Every request for `url` waits until `release()`. One held past the
+     * link's stall timeout is asked again (`formats/io/byte-source.js`
+     * `fetchOnce`), and each ask is held: `requests` counts asks, and a read
+     * under way is one asked at least once.
+     */
     const holdRequests = async url => {
       let release;
       const gate = new Promise(resolve => {
@@ -316,7 +324,7 @@ test(
 
     const categorical = page.locator('#categorical-field');
     const continuous = page.locator('#continuous-field');
-    await expect.poll(() => codes.requests).toBe(1);
+    await expect.poll(() => codes.requests).toBeGreaterThan(0);
     await expect(categorical.locator('option:checked')).toHaveText('stage');
     await expect(categorical).toBeDisabled();
 

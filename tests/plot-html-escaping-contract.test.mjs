@@ -16,13 +16,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
-import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { getActions } from '../assets/js/app/actions/index.js';
 import { cameraStateForOrbitPose } from '../assets/js/rendering/camera-state-contract.js';
 import { destroyMounted, installModuleEnvironment, mountCinematicCamera } from './helpers/cinematic-camera-harness.mjs';
+import { sourceFiles } from './helpers/source-files.mjs';
 
 // Minimal Plotly stub: `loadPlotly()` short-circuits when `window.Plotly`
 // exists, which lets `scatterplot.render()` run headlessly and hand us the
@@ -419,15 +419,11 @@ test('the camera path\'s keyframe list draws a person\'s keyframe labels as text
 test('the markup escapes have one home: no module of the app defines its own', async () => {
   // A second escape drifts from the first (one that did not escape quotes broke an attribute): every module that
   // escapes markup calls `utils/dom-utils.js`, which the cases above hold to its output.
-  const root = new URL('../assets/js/', import.meta.url);
-  const home = new URL('app/utils/dom-utils.js', root).pathname;
   const defined = [];
-  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
-    const file = path.join(entry.parentPath, entry.name);
-    const text = await readFile(file, 'utf8');
+  for (const file of sourceFiles('assets/js')) {
+    const text = await readFile(file.path, 'utf8');
     for (const match of text.matchAll(/\b(?:function|const|let|var)\s+(escape(?:Html|Xml|HTML|XML|Attribute|Attr))\b/g)) {
-      if (file !== home) defined.push(`${path.relative(root.pathname, file)}: ${match[1]}`);
+      if (file.relative !== 'app/utils/dom-utils.js') defined.push(`${file.relative}: ${match[1]}`);
     }
   }
   assert.deepEqual(defined, []);

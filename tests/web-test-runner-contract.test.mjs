@@ -174,17 +174,21 @@ test('an interrupted run removes its files\' scratch space; one killed outright 
   const runFolderOf = made => path.dirname(path.dirname(made));
   try {
     // Interrupted (SIGTERM, as a stopped job or Ctrl-C ends it): the runner stops its files and removes the run's folder.
-    const interrupted = path.join(dir, 'interrupted.scratch');
-    const first = runWaiting(interrupted);
-    try {
-      await until(() => existsSync(interrupted) && readFileSync(interrupted, 'utf8') !== '', 'the file\'s folder made');
-      const made = readFileSync(interrupted, 'utf8');
-      assert.equal(existsSync(made), true);
-      first.runner.kill('SIGTERM');
-      assert.notEqual((await first.ended).code, 0);
-      assert.equal(existsSync(runFolderOf(made)), false, `${runFolderOf(made)} is gone with the run`);
-    } finally {
-      first.runner.kill('SIGKILL');
+    // Windows has no signal one process can send another: there `kill()` ends the runner outright whatever it names (as
+    // SIGKILL does), which is the case below, so an interruption is sent only where signals exist.
+    if (process.platform !== 'win32') {
+      const interrupted = path.join(dir, 'interrupted.scratch');
+      const first = runWaiting(interrupted);
+      try {
+        await until(() => existsSync(interrupted) && readFileSync(interrupted, 'utf8') !== '', 'the file\'s folder made');
+        const made = readFileSync(interrupted, 'utf8');
+        assert.equal(existsSync(made), true);
+        first.runner.kill('SIGTERM');
+        assert.notEqual((await first.ended).code, 0);
+        assert.equal(existsSync(runFolderOf(made)), false, `${runFolderOf(made)} is gone with the run`);
+      } finally {
+        first.runner.kill('SIGKILL');
+      }
     }
     // Killed outright: nothing of it can clean up, so its folder stays until the next run starts.
     const killed = path.join(dir, 'killed.scratch');

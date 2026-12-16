@@ -80,6 +80,7 @@ import { diagnosticFileName, tableCsv } from '../diagnostics.js';
 import { STRUCTURES } from '../structures.js';
 import { dispatchShowAction } from '../landing.js';
 import { queueLine } from './family-row.js';
+import { createPressHold } from '../../ui/core/press-hold.js';
 
 /**
  * A diagnostic's preview height. Its width is the panel's at every sidebar width, as an analysis's preview is,
@@ -792,6 +793,11 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       empty.hidden = rows.length > 0 || runs.length > 0;
     }
 
+    // The queue moves several times a second and a result lands at any
+    // moment: a row or a queue entry drawn anew never lands under a press in
+    // the list (`press-hold.js`).
+    const holdForPress = createPressHold(root, abort.signal);
+    const drawSoon = () => holdForPress(draw);
     // What is out of date changes with the history (a step, a move, an edit): the list follows the history of the
     // dataset shown, which exists from the dataset's first step on and is another one after another dataset.
     let followed = null;
@@ -801,9 +807,9 @@ export function createComputedList({ compute, actions, computed, getHistory, vie
       if (history === followed) return;
       unfollow();
       followed = history;
-      unfollow = history === null ? () => {} : history.subscribe(() => draw());
+      unfollow = history === null ? () => {} : history.subscribe(drawSoon);
     };
-    const stops = [computed.subscribe(draw), compute.queue.subscribe(draw)];
+    const stops = [computed.subscribe(drawSoon), compute.queue.subscribe(drawSoon)];
     const show = () => {
       follow();
       draw();

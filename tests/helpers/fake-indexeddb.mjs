@@ -8,6 +8,11 @@
  * Keys are ordered as IndexedDB orders them for numbers, strings and arrays.
  * `stats.requests` counts the requests made, by kind (`get`, `getAll`,
  * `put`, ...): what a test of how much storage a walk asks for reads.
+ * Opens follow IndexedDB's versions: an open of a newer version asks each
+ * open connection to close (`versionchange`), is `blocked` while one stays
+ * open and goes on once none is; an open of an older version fails
+ * (`VersionError`); `closeAbnormally` closes connections as a browser does on
+ * its own (`close`).
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -214,18 +219,44 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
     return tx;
   }
 
+  /** The open connections of each database, by name: what an open of a newer version waits for. */
+  const connections = new Map();
+  /** The opens of a newer version waiting for connections to close, by database name. */
+  const waitingOpens = new Map();
+  const openOf = (name) => connections.get(name) ?? connections.set(name, new Set()).get(name);
+  /** An open whose newer version waits for no connection any more proceeds. */
+  const proceed = (name) => {
+    const waiting = waitingOpens.get(name) ?? [];
+    if (openOf(name).size > 0 || waiting.length === 0) return;
+    waitingOpens.set(name, []);
+    for (const go of waiting) go();
+  };
+
   const factory = {
     stats,
     databases,
-    open(name, version) {
+    /** The connections of `name` still open. */
+    openConnections: (name) => openOf(name).size,
+    /** Close every connection of `name` as a browser does on its own (its site's data cleared): each hears `close`. */
+    closeAbnormally(name) {
+      for (const connection of [...openOf(name)]) {
+        openOf(name).delete(connection);
+        connection.onclose?.();
+      }
+      proceed(name);
+    },
+    open(name, asked) {
+      let version = asked;
       const req = { result: null, error: null, transaction: null, onsuccess: null, onerror: null, onblocked: null, onupgradeneeded: null };
-      queueMicrotask(() => {
+      const grant = () => {
         let db = databases.get(name);
         if (!db) {
           db = { version: 0, stores: new Map() };
           databases.set(name, db);
         }
         const connection = {
+          onversionchange: null,
+          onclose: null,
           get objectStoreNames() {
             const names = [...db.stores.keys()];
             return Object.assign(names, { contains: (name) => names.includes(name) });
@@ -237,10 +268,14 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
             db.stores.delete(storeName);
           },
           transaction(names, mode = 'readonly') {
+            if (!openOf(name).has(connection)) throw Object.assign(new Error('The database connection is closing.'), { name: 'InvalidStateError' });
             return makeTransaction(db, Array.isArray(names) ? names : [names], mode);
           },
-          close() {},
+          close() {
+            if (openOf(name).delete(connection)) queueMicrotask(() => proceed(name));
+          },
         };
+        openOf(name).add(connection);
         req.result = connection;
         if (db.version < version) {
           req.transaction = { abort() {} };
@@ -248,6 +283,27 @@ export function createFakeIndexedDB({ acrossMicrotasks = false, file = null } = 
           db.version = version;
         }
         req.onsuccess?.();
+      };
+      queueMicrotask(() => {
+        const stored = databases.get(name)?.version ?? 0;
+        version ??= Math.max(stored, 1);
+        if (version < stored) {
+          req.error = Object.assign(new Error(`The requested version (${version}) is less than the existing version (${stored}).`), { name: 'VersionError' });
+          req.onerror?.();
+          return;
+        }
+        const others = [...openOf(name)];
+        if (version <= stored || others.length === 0) {
+          grant();
+          return;
+        }
+        // A newer version: every open connection is asked to close; one that stays open blocks the open until it does.
+        for (const other of others) other.onversionchange?.({ oldVersion: stored, newVersion: version });
+        waitingOpens.set(name, [...(waitingOpens.get(name) ?? []), grant]);
+        queueMicrotask(() => {
+          if (openOf(name).size > 0) req.onblocked?.();
+          proceed(name);
+        });
       });
       return req;
     },

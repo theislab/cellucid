@@ -56,7 +56,10 @@ export async function waitForDatasetReady(page, cells, { timeout } = {}) {
  * nothing invalidated or resized, no measurement armed) is at rest too.
  *
  * @param {import('@playwright/test').Page} page
- * @param {{timeout?: number}} [options]
+ * @param {{timeout?: number}} [options] - The bound of the wait: by default
+ *   the suite's expect timeout, which Playwright keeps out of the test's
+ *   project and config, read from the run's metadata (`expectTimeoutMs`,
+ *   `playwright.config.mjs`).
  */
 export async function waitForPageAtRest(page, { timeout } = {}) {
   // One question, which the page answers by itself (`page.waitForFunction`
@@ -66,7 +69,7 @@ export async function waitForPageAtRest(page, { timeout } = {}) {
   // page's thread a frame's share (Firefox evaluates each through its
   // debugger, parsing it again: 6 to 9 ms), so asking again and again from
   // here would put the measurement's own time into the frames it measures.
-  const wait = { id: Math.random(), timeout: timeout ?? test.info().project.expect?.timeout ?? 5_000 };
+  const wait = { id: Math.random(), timeout: timeout ?? test.info().config.metadata.expectTimeoutMs };
   try {
     await page.waitForFunction(pageAtRest, wait.id, { polling: AT_REST_EVERY_MS, timeout: wait.timeout });
   } catch (error) {
@@ -121,7 +124,19 @@ function pageAtRest(id) {
     const schedule = viewer.getFrameScheduleState();
     const onlyThePulse = schedule.animationCause === 'highlight' && !schedule.invalidated
       && !schedule.canvasResized && schedule.frameCostPhase === null;
-    if (!schedule.settled && !onlyThePulse) return `drawing: ${JSON.stringify({ lastCause: schedule.lastCause, frameCostPhase: schedule.frameCostPhase, animationCause: schedule.animationCause })}`;
+    // The frames drawn since the last cause, how long ago it came and the
+    // display interval the page measured tell a page that keeps changing
+    // from one whose frames come slowly (a browser ticking once a second).
+    if (!schedule.settled && !onlyThePulse) {
+      return `drawing: ${JSON.stringify({
+        lastCause: schedule.lastCause,
+        frameCostPhase: schedule.frameCostPhase,
+        animationCause: schedule.animationCause,
+        framesDrawnSinceCause: schedule.framesDrawnSinceCause,
+        msSinceCause: Math.round(schedule.msSinceCause),
+        displayIntervalMs: schedule.ambientPacing.displayIntervalMs,
+      })}`;
+    }
     if (!viewer.isPresentedGeometrySettled()) return 'a view awaits its final geometry';
     // The sidebar's slide counts as shown: the area beside it, and so each
     // pane's center, is published once it has stopped
@@ -206,6 +221,22 @@ export async function chooseCategoricalField(page, datasetName, label) {
   await waitForHistory(page, { dataset: datasetName });
   await page.locator('#categorical-field').selectOption({ label });
   await whenActionsDone(page);
+}
+
+/**
+ * Choose the focused view's navigation mode through its select, and wait
+ * until the viewer navigates by it. The select shows the choice at once; the
+ * mode is applied by the `camera.navigation.set` it dispatches, in its turn
+ * (`camera-controls.js`), so the select's value is no sign the viewer moved
+ * by it yet.
+ *
+ * @param {import('@playwright/test').Page} page
+ * @param {'orbit'|'planar'|'free'} mode
+ */
+export async function chooseNavigationMode(page, mode) {
+  await page.locator('#navigation-mode').selectOption(mode);
+  await whenActionsDone(page);
+  await expect.poll(() => page.evaluate(() => window._cellucidViewer.getNavigationMode())).toBe(mode);
 }
 
 /**

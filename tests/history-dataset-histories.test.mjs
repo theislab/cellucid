@@ -19,6 +19,8 @@ import { resetMemoryModel, workingSetBytes } from '../assets/js/data/memory-budg
 import { HEADER } from './helpers/history-records.mjs';
 import { setup } from './helpers/history-fixtures.mjs';
 import { memoryDatabase, recorder } from './helpers/memory-history-database.mjs';
+import { FakeKeyRange, createFakeIndexedDB } from './helpers/fake-indexeddb.mjs';
+import { indexedDbDatabase } from '../assets/js/utils/indexed-db-database.js';
 import { until } from './helpers/until.mjs';
 import { settle } from './helpers/virtual-time.mjs';
 
@@ -95,6 +97,46 @@ test('named saves of each content are kept beside the autosave, with the page ch
   assert.deepEqual((await openSavedState(autosave.id, store)).chrome, CHROME);
   await api.destroy();
   assert.equal(workingSetBytes(), 0);
+  resetMemoryModel();
+});
+
+test('a history store another tab holds is said once, and the history is kept once that tab lets it go', async () => {
+  resetMemoryModel();
+  const factory = createFakeIndexedDB({ acrossMicrotasks: true });
+  // A tab of an older build holds the saved states' database and never closes it for a newer version.
+  const blocker = await new Promise(resolve => {
+    const request = factory.open('cellucid-history', 2);
+    request.onsuccess = () => resolve(request.result);
+  });
+  const stores = ['entries', 'trackers', 'steps', 'turns', 'journal', 'chats', 'messages', 'values', 'parts', 'arrays', 'held'];
+  const store = createHistoryStore(indexedDbDatabase('cellucid-history', { version: 3, stores }, factory, FakeKeyRange));
+  const base = setup();
+  const notifications = recorder();
+  const api = createDatasetHistories({
+    dispatcher: base.dispatcher, domains: base.domains, notifications, header: async () => HEADER,
+    loadSavedHistory: async () => {}, openSavedState: async () => ({ opened: true, problem: null, code: null }), store,
+    chrome: { capture: () => CHROME }, version: () => '0.9.7',
+  });
+  const warnings = () => notifications.shown.filter(notice => notice.type === 'warning' && notice.category === 'session');
+  const history = api.open({ id: 'demo', name: 'Demo' });
+  await api.begin(history);
+  await base.dispatcher.dispatch('color.by', { field: 'leiden' });
+  await api.flush();
+  await until(() => warnings().length > 0, 'the person told the history is not kept');
+  await base.dispatcher.dispatch('color.by', { field: 'louvain' });
+  await api.flush();
+  await settle();
+  assert.equal(warnings().length, 1, 'said once, not at every change');
+  assert.equal(warnings()[0].duration, 0, 'it stays until dismissed');
+
+  blocker.close();
+  await new Promise(resolve => setImmediate(resolve));
+  await base.dispatcher.dispatch('color.by', { field: 'cell_type' });
+  await api.flush();
+  await api.flush();
+  const kept = (await listSavedStates(store)).find(entry => entry.kind === 'autosave');
+  assert.ok(kept !== undefined && kept.steps > 0, 'kept once the other tab let go');
+  await api.destroy();
   resetMemoryModel();
 });
 

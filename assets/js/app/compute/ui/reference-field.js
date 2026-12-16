@@ -22,6 +22,7 @@
  */
 
 import { buttonClassName, createDetailedStatusLine, createField } from '../../ui/components/controls.js';
+import { focusField } from '../../ui/core/focus-field.js';
 
 /**
  * @typedef {Object} ReferenceStatus - What the status line says of the name
@@ -117,7 +118,7 @@ export function createReferenceField({ entry, value, onChange }) {
         input.title = reason;
       }
     },
-    focus: () => input.focus(),
+    focus: () => focusField(input),
     destroy: () => abort.abort(),
   };
 }

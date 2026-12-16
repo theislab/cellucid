@@ -125,14 +125,18 @@ export function analysisPoolSize({ memoryBytes, cells, environment = globalThis 
 export const ABANDONED_TASK_GRACE_MS = 250;
 
 /**
- * Payload bytes this thread copies into workers within one task. A payload
- * that is not transferred is structured-cloned by `postMessage` (measured
- * rate: 37_decisions_analysis.md): the density plot of a ten-million-cell page
- * hands each of eight workers its support and weights, about 1 GB in one task
- * when every slice is dispatched at once. Past this budget the next dispatch
- * waits for a task of its own, so no task copies much more than this.
+ * Time this thread spends copying payloads into workers within one task. A
+ * payload that is not transferred is structured-cloned by `postMessage`,
+ * synchronously, at the machine's rate, which differs many times between
+ * machines (measured: 37_decisions_analysis.md), so a budget in bytes holds a
+ * slow machine's page that many times longer. The pool times each copy as it
+ * posts it and learns the rate; a dispatch that would take this task past the
+ * budget (by the time it has copied, and by what the next copy takes at the
+ * learnt rate) waits for a task of its own. Every dispatch goes, whole and in
+ * order; a single copy is never cut, so a task holds one copy at most beyond
+ * the budget.
  */
-export const DISPATCH_CLONE_BYTES_PER_TASK = 96 * 1024 * 1024;
+export const DISPATCH_CLONE_BUDGET_MS = 10;
 
 /**
  * Bytes `postMessage` copies for a payload sent without transfer: the typed
@@ -272,10 +276,14 @@ export class WorkerPool {
     this._startingSince = null;
     this._initializationAcks = new Map();
     this._nextWorkerIndex = 0;
-    // Dispatch pacing (DISPATCH_CLONE_BYTES_PER_TASK): bytes cloned in the
-    // current task, dispatches waiting for a task of their own, and the
-    // channel whose messages start those tasks.
+    // Dispatch pacing (DISPATCH_CLONE_BUDGET_MS): bytes cloned in the current
+    // task and the time they took, the bytes and time of every copy so far
+    // (the rate), dispatches waiting for a task of their own, and the channel
+    // whose messages start those tasks.
     this._clonedThisTask = 0;
+    this._cloneMsThisTask = 0;
+    this._clonedBytes = 0;
+    this._cloneMs = 0;
     this._pacedDispatches = [];
     this._pacingChannel = null;
     this._pacingScheduled = false;
@@ -761,16 +769,26 @@ export class WorkerPool {
   }
 
   /**
-   * Dispatch a task to an idle worker, in a later task when this one has
-   * already cloned its budget of payload bytes.
+   * Whether a copy of `bytes` waits for a task of its own: this task has
+   * copied already, and that time with this copy's at the learnt rate passes
+   * the budget (`DISPATCH_CLONE_BUDGET_MS`).
+   * @param {number} bytes
+   * @returns {boolean}
+   * @private
+   */
+  _clonePaced(bytes) {
+    if (bytes === 0 || this._clonedThisTask === 0) return false;
+    const msPerByte = this._clonedBytes > 0 ? this._cloneMs / this._clonedBytes : 0;
+    return this._cloneMsThisTask + bytes * msPerByte > DISPATCH_CLONE_BUDGET_MS;
+  }
+
+  /**
+   * Dispatch a task to an idle worker, in a later task when copying its
+   * payload would take this one past its budget.
    */
   _dispatchToWorker(workerIndex, task) {
     const bytes = task.transfer ? 0 : clonedPayloadBytes(task.payload);
-    if (
-      bytes > 0 &&
-      this._clonedThisTask > 0 &&
-      this._clonedThisTask + bytes > DISPATCH_CLONE_BYTES_PER_TASK
-    ) {
+    if (this._clonePaced(bytes)) {
       // The worker is reserved for this task until its turn comes.
       this.workerStates[workerIndex] = 'busy';
       task.state = 'paced';
@@ -778,11 +796,8 @@ export class WorkerPool {
       this._schedulePacing();
       return;
     }
-    if (bytes > 0) {
-      this._clonedThisTask += bytes;
-      this._schedulePacing();
-    }
-    this._postToWorker(workerIndex, task);
+    if (bytes > 0) this._schedulePacing();
+    this._postToWorker(workerIndex, task, bytes);
   }
 
   /** Start a new task that resets the clone budget and posts paced dispatches. */
@@ -802,15 +817,10 @@ export class WorkerPool {
   _runPacedDispatches() {
     this._pacingScheduled = false;
     this._clonedThisTask = 0;
+    this._cloneMsThisTask = 0;
     while (this._pacedDispatches.length > 0) {
-      const { bytes } = this._pacedDispatches[0];
-      if (
-        this._clonedThisTask > 0 &&
-        this._clonedThisTask + bytes > DISPATCH_CLONE_BYTES_PER_TASK
-      ) {
-        break;
-      }
-      const { workerIndex, task } = this._pacedDispatches.shift();
+      if (this._clonePaced(this._pacedDispatches[0].bytes)) break;
+      const { workerIndex, task, bytes } = this._pacedDispatches.shift();
       if (this._lifecycle !== 'ready') {
         task.reject(this._terminalError ?? cancelled('closed', 'The analysis workers were closed before the task ran.'));
         continue;
@@ -821,8 +831,7 @@ export class WorkerPool {
         queueMicrotask(() => this._processQueue(workerIndex));
         continue;
       }
-      this._clonedThisTask += bytes;
-      this._postToWorker(workerIndex, task);
+      this._postToWorker(workerIndex, task, bytes);
     }
     if (this._pacedDispatches.length > 0 || this._clonedThisTask > 0) {
       this._schedulePacing();
@@ -831,7 +840,12 @@ export class WorkerPool {
     }
   }
 
-  _postToWorker(workerIndex, task) {
+  /**
+   * Post a task to its worker; `bytes`, what `postMessage` copies of its
+   * payload, is timed and counted for the pacing.
+   * @private
+   */
+  _postToWorker(workerIndex, task, bytes = 0) {
     const {
       type,
       payload,
@@ -861,10 +875,18 @@ export class WorkerPool {
 
     try {
       const transferables = transfer ? this._collectTransferables(payload) : [];
+      const copying = performance.now();
       this.workers[workerIndex].postMessage(
         { type, payload, requestId },
         transferables
       );
+      if (bytes > 0) {
+        const ms = performance.now() - copying;
+        this._clonedThisTask += bytes;
+        this._cloneMsThisTask += ms;
+        this._clonedBytes += bytes;
+        this._cloneMs += ms;
+      }
       this._noteLent(workerIndex);
     } catch (error) {
       const detail = error instanceof Error

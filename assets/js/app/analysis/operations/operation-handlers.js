@@ -36,6 +36,7 @@ import { histogramSamples } from '../plots/plotly-histogram-bins.js';
 import { scatterDensity } from '../plots/plotly-density-bins.js';
 import { densityCurveOrPlan } from '../plots/density-curve.js';
 import {
+  clusteringItems,
   dendrogramLeafOrder,
   linkage,
   pairwiseDistanceRows
@@ -541,14 +542,17 @@ function computeDensityPlan(payload) {
 
 /**
  * One block of rows of a clustering's condensed distance matrix
- * (numerics/hierarchy.js).
+ * (numerics/hierarchy.js): the items are the matrix's rows or its columns,
+ * its values or, with `counts`, their means (`clusteringItems`).
  *
- * @param {{values: ArrayLike<number>, nItems: number, nFeatures: number, metric: string, rowFrom: number, rowTo: number}} payload
+ * @param {{values: Float32Array|Float64Array, counts: ArrayLike<number>|null, nRows: number, nCols: number, itemsAre: 'rows'|'columns', metric: string, rowFrom: number, rowTo: number}} payload
  * @returns {{distances: Float64Array}}
  */
 function computePairwiseDistances(payload) {
-  const { values, nItems, nFeatures, metric, rowFrom, rowTo } = payload;
-  return { distances: pairwiseDistanceRows(values, nItems, nFeatures, metric, rowFrom, rowTo) };
+  const { values, counts, nRows, nCols, itemsAre, metric, rowFrom, rowTo } = payload;
+  const [nItems, nFeatures] = itemsAre === 'rows' ? [nRows, nCols] : [nCols, nRows];
+  const items = clusteringItems(values, counts, nRows, nCols, itemsAre);
+  return { distances: pairwiseDistanceRows(items, nItems, nFeatures, metric, rowFrom, rowTo) };
 }
 
 /**

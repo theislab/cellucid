@@ -5,6 +5,13 @@
  * writable streams (a page), and shared/exclusive locks with `ifAvailable`. Enough for the transcode space
  * (`assets/js/data/anndata/transcode/space.js`) to run as it does in a
  * browser.
+ *
+ * A file's open handles lock it as a browser's do: a synchronous access
+ * handle exclusively, a writable stream shared (the File System standard's
+ * locks), and an entry is not removed while it, or anything under it, is
+ * locked: `removeEntry` rejects with `NoModificationAllowedError`, as
+ * Chromium and Firefox do (the standard's `removeEntry` names no error for
+ * it).
  */
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openAsBlob, openSync, readdirSync, readSync, rmSync, rmdirSync, statSync, writeSync, ftruncateSync, fsyncSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,6 +24,57 @@ const INDEXED_DB_FILE = '.indexeddb';
 
 function notFound(name) {
   return new DOMException(`'${name}' was not found.`, 'NotFoundError');
+}
+
+function locked(name) {
+  return new DOMException(`'${name}' is locked by an open handle.`, 'NoModificationAllowedError');
+}
+
+/** Lock `file` (exclusive: a synchronous access handle; shared: a writable stream), as a browser does; what unlocks it. */
+function lockFile(context, file, mode) {
+  const current = context.locked.get(file);
+  if (current !== undefined && (mode === 'exclusive' || current.mode === 'exclusive')) throw locked(path.basename(file));
+  if (current === undefined) context.locked.set(file, { mode, count: 1 });
+  else current.count++;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    const lock = context.locked.get(file);
+    if (--lock.count === 0) context.locked.delete(file);
+  };
+}
+
+/**
+ * Open `file` for a handle and lock it (`lockFile`); what closes and unlocks
+ * it. A file removed after its `FileSystemFileHandle` was taken opens nothing
+ * and fails as a browser's does (`NotFoundError`), with nothing left locked:
+ * a file made again at its path, and its folder, stay free.
+ */
+function openLocked(context, file, mode) {
+  const unlock = lockFile(context, file, mode);
+  let fd;
+  try {
+    fd = openSync(file, 'r+');
+  } catch (error) {
+    unlock();
+    throw error?.code === 'ENOENT' ? notFound(path.basename(file)) : error;
+  }
+  let closed = false;
+  return {
+    fd,
+    close() {
+      if (!closed) closeSync(fd);
+      closed = true;
+      unlock();
+    },
+  };
+}
+
+/** Whether `target`, or a file under it, is locked by an open handle. */
+function lockedUnder(context, target) {
+  for (const file of context.locked.keys()) if (file === target || file.startsWith(target + path.sep)) return true;
+  return false;
 }
 
 /** The bytes of every file under `folder` (the storage's IndexedDB aside): what a browser counts as used. */
@@ -46,10 +104,10 @@ function chargeQuota(context, bytes) {
  */
 function writableStream(file, context) {
   const { wholeBuffer } = context;
-  const fd = openSync(file, 'r+');
+  const opened = openLocked(context, file, 'shared');
+  const { fd } = opened;
   ftruncateSync(fd, 0);
   let at = 0;
-  let closed = false;
   return {
     async write(data) {
       let view;
@@ -61,12 +119,10 @@ function writableStream(file, context) {
       at += writeSync(fd, view, 0, view.length, at);
     },
     async close() {
-      if (!closed) closeSync(fd);
-      closed = true;
+      opened.close();
     },
     async abort() {
-      if (!closed) closeSync(fd);
-      closed = true;
+      opened.close();
     },
   };
 }
@@ -77,8 +133,8 @@ function fileHandle(file, name, context) {
     kind: 'file',
     name,
     async createSyncAccessHandle() {
-      const fd = openSync(file, 'r+');
-      let closed = false;
+      const opened = openLocked(context, file, 'exclusive');
+      const { fd } = opened;
       return {
         write(view, { at = 0 } = {}) {
           // What a write adds past the file's end counts against the quota.
@@ -98,8 +154,7 @@ function fileHandle(file, name, context) {
           fsyncSync(fd);
         },
         close() {
-          if (!closed) closeSync(fd);
-          closed = true;
+          opened.close();
         },
       };
     },
@@ -146,6 +201,7 @@ function directoryHandle(folder, name, context) {
     async removeEntry(child, { recursive = false } = {}) {
       const target = path.join(folder, child);
       if (!existsSync(target)) throw notFound(child);
+      if (lockedUnder(context, target)) throw locked(child);
       if (recursive || !statSync(target).isDirectory()) {
         rmSync(target, { recursive, force: false });
         return;
@@ -246,7 +302,9 @@ export function opfsOnDisk({ handles = 'worker', root: given = null, wholeBuffer
   if (!databases.has(root)) databases.set(root, createFakeIndexedDB({ acrossMicrotasks: true, file: given === null ? null : path.join(root, INDEXED_DB_FILE) }));
   const indexedDB = databases.get(root);
   const quota = { bytes: null };
-  const contextOf = how => ({ handles: how, wholeBuffer: wholeBufferWrites, root, quota });
+  // The files open handles lock, by path: one storage's, whichever context opened them.
+  const lockedFiles = new Map();
+  const contextOf = how => ({ handles: how, wholeBuffer: wholeBufferWrites, root, quota, locked: lockedFiles });
   const environment = {
     indexedDB,
     IDBKeyRange: FakeKeyRange,

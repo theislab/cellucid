@@ -4055,7 +4055,13 @@ async function computedFoldedRow() {
   };
 }
 
-/** What a session file holds: its manifest and each chunk's payload, inflated. */
+/**
+ * What a session file holds: its manifest and each chunk's payload, inflated.
+ * How a chunk is stored is left out with gzip's bytes: the writer keeps a
+ * chunk gzip'd where that saves a sixteenth (`history-file.js` `storeChunk`),
+ * and what gzip saves differs between one zlib and another, so the same
+ * content is stored as it is on one machine and gzip'd on the next.
+ */
 export function historyGoldenContent(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const signature = 'CELLUCID_SESSION/4\n'.length;
@@ -4069,7 +4075,7 @@ export function historyGoldenContent(bytes) {
     payloads.push(Buffer.from(meta.codec === 'gzip' ? gunzipSync(stored) : stored).toString('base64'));
     at += 4 + length;
   }
-  const normal = manifest.chunks.map(({ storedBytes: _stored, ...meta }) => meta);
+  const normal = manifest.chunks.map(({ storedBytes: _stored, codec: _codec, ...meta }) => meta);
   return JSON.stringify({ manifest: { ...manifest, chunks: normal }, payloads });
 }
 

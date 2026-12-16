@@ -93,6 +93,8 @@ function createDataGl() {
       vertexArrays.delete(handle);
       deleted.vertexArrays.push(handle);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return gl.NO_ERROR;
     },

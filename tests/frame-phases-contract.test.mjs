@@ -262,9 +262,14 @@ test('a frame an ambient animation alone asks for waits for the pacer; one a zoo
   harness.highlightEvery(5);
   viewer.start();
   let held = 0;
+  let polled = 0;
   for (let frame = 0; frame < 20; frame++) {
     const drawsBefore = context.draws.length;
-    assert.equal(harness.frame(), 1);
+    // The viewer's frame, every time; beside it once, after the pulse's
+    // layers were made, the poll of their deferred check (`deferFramebufferCheck`).
+    const ran = harness.frame();
+    assert.ok(ran === 1 || ran === 2, `${ran} callbacks ran`);
+    if (ran === 2) polled += 1;
     await harness.tasks();
     const state = viewer.getFrameScheduleState();
     if (context.draws.length === drawsBefore) {
@@ -281,6 +286,7 @@ test('a frame an ambient animation alone asks for waits for the pacer; one a zoo
     }
   }
   assert.ok(held >= 2, 'the pacer held frames the pulse alone asked for');
+  assert.equal(polled, 1, 'the layers\' check is read once');
 });
 
 test('a gesture in another pane moves the camera focus at once and the sidebar when it ends', async t => {

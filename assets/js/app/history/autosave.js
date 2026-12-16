@@ -88,6 +88,7 @@ import { historySettings } from './history-settings.js';
 import { NO_PAGE_CHROME, assertPageChrome, decodeArray, encodeArray, valuesAtStep } from '../session/history-file.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { createListenerSet } from '../../utils/listener-set.js';
+import { STORAGE_BLOCKED, STORAGE_NEWER } from '../../utils/indexed-db-open.js';
 
 const listeners = createListenerSet('the saved states');
 /** The autosaves of this page, so any removal of saved states resumes one paused for room. */
@@ -748,6 +749,7 @@ async function namedStateWrite({
  *   store?: ReturnType<typeof import('./autosave-store.js').createHistoryStore>|null,
  *   enabled?: () => boolean,
  *   onQuotaExceeded?: () => void,
+ *   onStorageHeld?: (error: Error) => void,
  *   onResume?: () => void,
  *   now?: () => number,
  *   schedule?: (write: () => void) => void,
@@ -756,12 +758,14 @@ async function namedStateWrite({
  *   stamp?: () => Promise<{version: string, catalog: string}|null>,
  * }} options - `header`: the session header of the dataset open now
  *   (`SessionSerializer.captureSessionHeader`), how the saved state reopens;
- *   `onResume`: writing resumed after it was paused for room; `locks`: the
+ *   `onResume`: writing resumed after it was paused for room; `onStorageHeld`: a write found the store held
+ *   by another tab (`utils/indexed-db-open.js`: one of an older build blocks it, one of a newer build has
+ *   upgraded it), told with the failure that says what to do; the next change writes again; `locks`: the
  *   page's Web Locks (`navigator.locks`)
  */
 export function createAutosave({
   history, dataset, header, store = defaultHistoryStore(), enabled = () => historySettings().autosave,
-  onQuotaExceeded = () => {}, onResume = () => {}, now = Date.now, schedule = write => setTimeout(write, 0),
+  onQuotaExceeded = () => {}, onStorageHeld = () => {}, onResume = () => {}, now = Date.now, schedule = write => setTimeout(write, 0),
   locks = globalThis.navigator?.locks ?? null, chrome = () => NO_PAGE_CHROME, stamp = async () => null,
 }) {
   /** This page's name as the writer of its saved state. */
@@ -1040,6 +1044,11 @@ export function createAutosave({
   async function flush() {
     while (running !== null) await running.catch(() => {});
     running = writeOnce().catch(error => {
+      // Another tab holds the store: the person is told what to do, and the next change writes again.
+      if (error?.code === STORAGE_BLOCKED || error?.code === STORAGE_NEWER) {
+        onStorageHeld(error);
+        return;
+      }
       console.warn('[autosave] The history could not be kept in this browser:', error);
     });
     try {

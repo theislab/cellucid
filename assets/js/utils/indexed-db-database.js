@@ -27,6 +27,8 @@
  * @module utils/indexed-db-database
  */
 
+import { openIndexedDb } from './indexed-db-open.js';
+
 /**
  * @typedef {{prefix: unknown[], from?: IDBValidKey}} KeyPrefix - every array key that
  *   starts with `prefix`; with `from`, those whose next part is `from` or above
@@ -86,21 +88,17 @@ function requestResult(request) {
 export function indexedDbDatabase(databaseName, { version, stores }, factory = globalThis.indexedDB, KeyRange = globalThis.IDBKeyRange) {
   if (factory === undefined || factory === null || typeof factory.open !== 'function') return null;
   let opening = null;
+  // Opened once and again after its connection closes (`indexed-db-open.js`); a failed open is tried again on next use.
   const database = () => {
-    opening ??= new Promise((resolve, reject) => {
-      const request = factory.open(databaseName, version);
-      request.onupgradeneeded = () => {
+    if (opening === null) {
+      const made = openIndexedDb(factory, databaseName, version, db => {
         for (const name of stores) {
-          if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
+          if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
         }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-      request.onblocked = () => reject(new Error(`Another tab holds an older version of the ${databaseName} storage; close it and try again.`));
-    }).catch(error => {
-      opening = null;
-      throw error;
-    });
+      }, { onClose: () => { if (opening === made) opening = null; } });
+      opening = made;
+      made.catch(() => { if (opening === made) opening = null; });
+    }
     return opening;
   };
   return {

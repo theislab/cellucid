@@ -26,15 +26,26 @@
  *
  * The context is created single-sampled, and the scene is drawn into a
  * multisampled renderbuffer of the app's own, which is blitted onto the default
- * framebuffer at the end of each frame. That is exactly what the browser does
- * for a multisampled default buffer — same sample count, same coverage
- * arithmetic, same resolve — so the image is the one the attribute produced,
- * and the app owns the switch.
+ * framebuffer at the end of each frame. That is what the browser does for a
+ * multisampled default buffer where it grants one, and the app owns the
+ * switch. The attribute is only a request: a browser may grant it with fewer
+ * samples or none (36_decisions_figure_export.md), while an explicit
+ * `renderbufferStorageMultisample` either has its samples or fails. The
+ * figure export's point pass therefore draws through this module too
+ * (`webgl-point-rasterizer.js`), so a figure has the pane's samples.
  *
  * With antialiasing off, `beginFrame` binds framebuffer zero and `resolveFrame`
  * does nothing: the frame is drawn exactly as it was before this module existed,
  * at exactly the same cost. Nothing is allocated until it is switched on, and
  * everything is released when it is switched off.
+ *
+ * The target is made again whenever the drawing buffer changes size, inside
+ * the frame drawn at the new size, so making it asks the context nothing
+ * synchronously: its completeness is checked once the GPU has run that frame
+ * (`deferFramebufferCheck`). A synchronous check there waited for everything
+ * queued before it; on a software renderer that held the frame after a turn
+ * of a phone for seconds (28_decisions_rendering_layers.md). A size past the
+ * context's renderbuffer limit is refused at once, without asking it.
  *
  * ## What callers must respect
  *
@@ -45,12 +56,13 @@
  * `resolveFrame`, from the default framebuffer, or read the resolved copy.
  */
 
+import { cancelDeferredWebGLErrorChecks, deferFramebufferCheck } from './gl-errors.js';
+
 /**
  * Samples to ask for.
  *
- * Four is what browsers grant for a multisampled default drawing buffer, so
- * asking for four gives the image the `antialias: true` attribute gives. A
- * device whose maximum is lower gets its maximum, as the attribute would.
+ * Four is what browsers usually grant for a multisampled default drawing
+ * buffer. A device whose maximum is lower gets its maximum.
  */
 const SCENE_MSAA_TARGET_SAMPLES = 4;
 
@@ -103,6 +115,15 @@ export function createSceneMsaaTarget(gl) {
     ? 0
     : Math.min(SCENE_MSAA_TARGET_SAMPLES, maximumSamples);
   const available = sampleCount >= 2;
+  // The largest renderbuffer side the context makes, read with the samples
+  // (a context that does not say sets no bound here: its allocation's
+  // deferred check answers instead).
+  const maximumSide = (() => {
+    const reported = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+    return Number.isInteger(reported) && reported > 0 ? reported : Infinity;
+  })();
+  // Names this target's deferred checks, so disposal drops them.
+  const checkOwner = Object.freeze({ owner: 'scene multisample target' });
 
   let enabled = false;
   let contextLost = false;
@@ -134,10 +155,18 @@ export function createSceneMsaaTarget(gl) {
    *
    * Publication is transactional: a failure releases the partial attempt and
    * leaves nothing allocated, so the frame draws unantialiased instead of into
-   * an incomplete framebuffer.
+   * an incomplete framebuffer. What only the GPU can answer (memory, a pair of
+   * formats it cannot draw into) is checked in a later frame
+   * (`deferFramebufferCheck`), and a failure found then turns antialiasing
+   * off; the frame is drawn again without it.
    */
   function allocate(width, height) {
     releaseResources();
+    if (width > maximumSide || height > maximumSide) {
+      throw new RangeError(
+        `A ${width}×${height} multisample target is past this context's largest renderbuffer side, ${maximumSide}.`
+      );
+    }
     let candidateFramebuffer = null;
     let candidateColor = null;
     let candidateDepth = null;
@@ -188,13 +217,7 @@ export function createSceneMsaaTarget(gl) {
         gl.RENDERBUFFER,
         candidateDepth
       );
-      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      if (status !== gl.FRAMEBUFFER_COMPLETE) {
-        throw new Error(
-          `Scene multisample framebuffer is incomplete (0x${status.toString(16)}).`
-        );
-      }
     } catch (error) {
       gl.bindRenderbuffer(gl.RENDERBUFFER, null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -210,6 +233,20 @@ export function createSceneMsaaTarget(gl) {
     depthBuffer = candidateDepth;
     allocatedWidth = width;
     allocatedHeight = height;
+    deferFramebufferCheck(gl, {
+      label: `The scene's ${width}×${height} multisample target`,
+      owner: checkOwner,
+      framebuffers: () => (!contextLost && !disposed && framebuffer === candidateFramebuffer ? [framebuffer] : []),
+      onError: drawUnantialiased,
+    });
+  }
+
+  /** A target checked in a later frame is incomplete: draw unantialiased. */
+  function drawUnantialiased(error) {
+    if (contextLost || disposed) return;
+    enabled = false;
+    releaseResources();
+    console.error('[SceneMsaaTarget] Antialiasing was switched off:', error);
   }
 
   function usable() {
@@ -310,6 +347,9 @@ export function createSceneMsaaTarget(gl) {
           );
           return;
         }
+        // A context with no fences reads the target's check at once
+        // (`deferWebGLErrorCheck`), and one refused there is gone already.
+        if (!usable()) return;
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       boundThisFrame = true;
@@ -369,6 +409,7 @@ export function createSceneMsaaTarget(gl) {
       if (disposed) return;
       disposed = true;
       boundThisFrame = false;
+      if (!contextLost) cancelDeferredWebGLErrorChecks(gl, checkOwner);
       releaseResources();
     },
   });

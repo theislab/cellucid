@@ -25,6 +25,7 @@ import {
 } from '../../components/controls.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { openADatasetTo } from '../../../../words/no-dataset.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 const AXES = Object.freeze(['x', 'y', 'z']);
 
@@ -112,18 +113,6 @@ function createOption(ownerDocument, { value, label, disabled = false, title }) 
   option.disabled = disabled;
   if (title !== undefined) option.title = title;
   return option;
-}
-
-/**
- * Write a node's text only when it changes: writing the same text still
- * replaces the node's text child, which a browser may take as a change of
- * the content the sidebar's scroll position is anchored on.
- *
- * @param {Node} node
- * @param {string} text
- */
-export function setText(node, text) {
-  if (node.textContent !== text) node.textContent = text;
 }
 
 function fillColumnOptions(ownerDocument, select, width) {
@@ -266,16 +255,16 @@ export function createRepresentationRow(ownerDocument, { usable, configurable })
       checkbox.title = row.enabled ? `Stop offering ${row.name} to views` : `Offer ${row.name} to views`;
     }
     label.htmlFor = checkbox.id;
-    setText(label, row.name);
+    writeText(label, row.name);
     label.title = row.title;
 
     if (!row.usable) {
-      setText(reason, row.reason);
+      writeText(reason, row.reason);
       reason.title = row.reason;
       meta.hidden = false;
       return;
     }
-    setText(dimension, `${row.dimension}D`);
+    writeText(dimension, `${row.dimension}D`);
     if (editor !== null) {
       editor.id = `${prefix}-editor`;
       editor.setAttribute('aria-label', `Columns of ${row.name}`);
@@ -312,7 +301,7 @@ export function createRepresentationRow(ownerDocument, { usable, configurable })
         : `Show ${row.name} when a view switches to ${row.dimension}D.`;
     guessed.hidden = !row.guessed;
     widthNote.hidden = row.widthNote === null;
-    setText(widthNote, row.widthNote ?? '');
+    writeText(widthNote, row.widthNote ?? '');
     meta.hidden = isDefault.hidden && guessed.hidden && widthNote.hidden;
 
     if (editor === null) return;

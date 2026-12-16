@@ -11,7 +11,7 @@ import './helpers/machine-at-rest.mjs';
 
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
 import { until } from './helpers/until.mjs';
-import { settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onVirtualTime, settle, virtualTime } from './helpers/virtual-time.mjs';
 
 const CACHE_BYTES = 8 * 1024 * 1024;
 const text = rows => new TextEncoder().encode(rows.map(row => row.join('\t')).join('\n') + '\n');
@@ -449,7 +449,7 @@ test('a store folder whose host stops answering is asked for the folder, not twi
   const ended = (await Promise.all(reads)).filter(error => error !== null);
   assert.equal(ended.length, 40);
   // Another folder of the same host, which never delivered an object, fails as before; a provider's own request is never held.
-  const other = httpStore('https://refusing.test/other.zarr/', { fetch: fetchImpl, hosts, concurrency: 6 });
+  const other = httpStore('https://refusing.test/other.zarr/', { fetch: fetchImpl, hosts, concurrency: new LinkMeter({ ...REMOTE_POLICY, concurrency: 6, streams: 6 }, { clock: () => clock, after: jump }) });
   await assert.rejects(other.get('zarr.json'), /stopped answering this site/);
   // A provider's own request is never held for the losses: only spaced at the host's pace.
   assert.equal(typeof await hosts.admit('https://refusing.test/api/record'), 'function');
@@ -467,13 +467,14 @@ test('a provider whose host gives no readable answer is said not to answer this 
   };
   t.after(() => { globalThis.fetch = realFetch; });
   const source = new LinkDataSource({ registry: new ProviderRegistry(DEFAULT_PROVIDERS) });
-  await assert.rejects(source.connect('zenodo:7/atlas.h5ad'), error => {
+  // The record is asked again after the link's back-off: on virtual time, that wait takes no real time.
+  await onVirtualTime(() => assert.rejects(source.connect('zenodo:7/atlas.h5ad'), error => {
     assert.equal(error.message, 'Zenodo (zenodo.org) is not answering this site: no answer arrived. Zenodo lets other ' +
       'websites read it, so this is a problem on Zenodo\'s side (an outage, or a block of this network for a while after ' +
       'many requests from it) or this computer\'s connection, not the link or Cellucid. Try again later.');
     assert.equal(error.details.explained, true);
     return true;
-  });
+  }));
   source.disconnect();
   // The record (asked again once) and the head read beside it.
   assert.ok(asked <= 4, `${asked} requests`);

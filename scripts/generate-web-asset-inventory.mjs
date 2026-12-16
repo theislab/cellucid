@@ -425,7 +425,8 @@ const CODE_CACHE_PATH = 'service-worker.js';
  *
  * A deployed page also registers the code cache (`service-worker.js`), at an
  * address naming that file's bytes (`codeCache`), and starts its code only
- * once no service worker of other code answers for the site.
+ * once no service worker of other code answers for the site. A page that
+ * found one, or that one controls, leaves the registration to a later visit.
  *
  * @param {{ entry: string, preload: string[], codeCache: string }} page the
  *   page bundle's entry and startup chunks, and the content version of
@@ -444,8 +445,9 @@ export function renderPageBoot({ entry, preload, codeCache }) {
       const bundle = [${list([entry, ...preload])}
       ];
       const entry = new URL(thisMachine ? ${JSON.stringify(PAGE_ENTRY)} : bundle[0], document.baseURI).href;
-      // Settled once this page's code may start.
-      let codeCacheChecked = Promise.resolve();
+      // Settled once this page's code may start: true when this page
+      // registers the code cache.
+      let codeCacheChecked = Promise.resolve(false);
       if (!thisMachine) {
         // Each startup file's preload, settled once the file is in or failed.
         const preloaded = bundle.map(path => {
@@ -463,22 +465,38 @@ export function renderPageBoot({ entry, preload, codeCache }) {
           // The code cache (${CODE_CACHE_PATH}) is registered at an address
           // that names its own bytes (v) and this page's build.
           const codeCache = ${JSON.stringify(codeCache)};
+          const ours = worker => new URL(worker.scriptURL).searchParams.get('v') === codeCache;
           // A service worker of other code than this build ships answers as
           // its code says, not as this page needs: one written before the
           // host sent an embedder policy answers a worker's script without
           // it, and a page under the policy then starts no worker. A
-          // worker's script reaches the registered service worker whether
-          // or not that worker controls the page, and goes to the network
-          // as soon as it is unregistered, also from a page it still
-          // controls. So it is looked for in the registration, not in this
-          // page's controller, and unregistered before this page's code
-          // starts.
+          // worker's script reaches the registration whose scope holds the
+          // script's address, whether or not its worker controls the page,
+          // and goes to the network as soon as it is unregistered, also from
+          // a page it still controls. So every registration of this site, or
+          // over it, holding a worker of other code is unregistered before
+          // this page's code starts.
+          //
+          // The code cache is then registered by a later visit, not by this
+          // page (settled false). A registration unregistered while it
+          // controls a page is kept until that page is gone, and registering
+          // at its scope meanwhile takes it back (Chromium) with the worker
+          // of other code active again until the code cache is activated: a
+          // worker's script asked for in between reaches that worker, or
+          // waits for the activation, which Chromium holds until that worker
+          // has finished answering the page. A page another worker controls
+          // is in that state whoever unregistered it, so it registers none
+          // either.
           codeCacheChecked = (async () => {
-            const registration = await navigator.serviceWorker.getRegistration();
-            const others = [registration?.installing, registration?.waiting, registration?.active]
-              .filter(worker => worker && new URL(worker.scriptURL).searchParams.get('v') !== codeCache);
-            if (others.length > 0) await registration.unregister();
-          })().catch(() => {});
+            const site = new URL('./', document.baseURI).href;
+            const others = (await navigator.serviceWorker.getRegistrations())
+              .filter(registration => registration.scope.startsWith(site) || site.startsWith(registration.scope))
+              .filter(registration => [registration.installing, registration.waiting, registration.active]
+                .some(worker => worker && !ours(worker)));
+            await Promise.all(others.map(registration => registration.unregister()));
+            const controller = navigator.serviceWorker.controller;
+            return others.length === 0 && (controller === null || ours(controller));
+          })().catch(() => false);
           // Registered once the page has loaded: a later visit takes every
           // file whose address names its bytes from this browser. It is told
           // the startup files once they are in (the page's load does not
@@ -492,10 +510,11 @@ export function renderPageBoot({ entry, preload, codeCache }) {
           window.addEventListener('load', () => {
             const build = document.querySelector('meta[name="cellucid-web-build-id"]')?.content ?? '';
             codeCacheChecked
-              .then(() => navigator.serviceWorker.register(\`${CODE_CACHE_PATH}?build=\${encodeURIComponent(build)}&v=\${codeCache}\`))
-              .then(() => Promise.all([navigator.serviceWorker.ready, ...preloaded]))
-              .then(([registration]) => {
-                const worker = registration.active;
+              .then(registers => registers && navigator.serviceWorker
+                .register(\`${CODE_CACHE_PATH}?build=\${encodeURIComponent(build)}&v=\${codeCache}\`)
+                .then(() => Promise.all([navigator.serviceWorker.ready, ...preloaded])))
+              .then(registered => {
+                const worker = registered ? registered[0].active : null;
                 if (!worker) return;
                 const assets = new URL('assets/', document.baseURI).href;
                 const named = new Set();

@@ -30,10 +30,15 @@
  *
  * ANTIALIASING:
  * The viewer draws antialiased or not according to a live setting that also
- * follows the dataset's cell count. The export requests whatever is in force at
- * the moment of the export rather than a fixed `true` or a value read once at
- * startup: the difference between the two is a sizeable share of an image's
- * pixels (measured: 36_decisions_figure_export.md).
+ * follows the dataset's cell count. The export draws with whatever is in force
+ * at the moment of the export rather than a fixed `true` or a value read once
+ * at startup: the difference between the two is a sizeable share of an image's
+ * pixels (measured: 36_decisions_figure_export.md). It multisamples as the
+ * viewer does, into the same multisampled target (`rendering/scene-msaa-target.js`)
+ * resolved by the same blit, never through the `antialias` context attribute:
+ * that attribute is a request a browser may grant with fewer samples or none,
+ * and a sprite's edge pixels are its share of samples inside the sprite, so
+ * any other sample count draws other edge pixels than the pane's.
  *
  * WHERE IT RUNS:
  * In the figure-export worker's handler (`figure-export-worker.js`), on
@@ -58,7 +63,6 @@
 import {
   configureStraightAlphaBlending,
   createProgram,
-  deleteProgramReleasingUse,
   deleteTextureTracked,
   drawPointsInSegments,
 } from '../../../../../rendering/gl-utils.js';
@@ -99,6 +103,7 @@ import { enterOpaquePointBlending } from '../../../../../rendering/high-perf/gl-
 import { PointStore, SegmentedVertexArray } from '../../../../../rendering/high-perf/point-store-segments.js';
 import { assertNormalizedRect01 } from '../../../../exports/figure/crop.js';
 import { POINT_SPRITE_MAX_PX, gpuPointSizeMax } from '../../../../../rendering/point-sprite.js';
+import { createSceneMsaaTarget } from '../../../../../rendering/scene-msaa-target.js';
 import {
   describeShaderQualities,
   SHADER_QUALITY_TRAITS,
@@ -255,17 +260,24 @@ function buildHighlightOverlayBuffers({
  */
 
 /**
- * The export's WebGL2 contexts, one per antialiasing setting, kept for the
- * worker's lifetime and reused by every raster pass. A pass is synchronous, so
- * no two passes ever share a context at once; after each one the canvas
- * shrinks to one pixel, so an export-sized buffer is not kept. Creating and
- * losing a context for every pass made WebKitGTK/WPE abort on a GL call with
- * no current context during the teardown, and costs a context creation and a
- * shader compile per pass everywhere.
+ * The export's WebGL2 context and its multisampled target, kept for the
+ * thread's lifetime and reused by every raster pass. A pass is synchronous, so
+ * no two passes ever share the context at once; after each one the canvas
+ * shrinks to one pixel and the multisampled target is released, so no
+ * export-sized buffer is kept. Creating and losing a context for every pass
+ * made WebKitGTK/WPE abort on a GL call with no current context during the
+ * teardown, and costs a context creation and a shader compile per pass
+ * everywhere.
  *
- * @type {Map<boolean, {canvas: OffscreenCanvas, gl: WebGL2RenderingContext}>}
+ * Its programs are kept with it, each compiled once and drawn again by every
+ * later pass, as the viewer keeps its own: a renderer may run a program's
+ * first draw on other code than its later ones (Apple's software OpenGL
+ * renderer differs by one level in a few pixels), so a figure drawn only ever
+ * with fresh programs would never draw what the pane draws (record 36).
+ *
+ * @type {{canvas: OffscreenCanvas, gl: WebGL2RenderingContext, multisample: ReturnType<typeof createSceneMsaaTarget>, programs: Map<string, WebGLProgram>}|null}
  */
-const rasterContexts = new Map();
+let rasterContext = null;
 
 /**
  * One pass's points on the GPU as the viewer holds them: segmented position
@@ -363,16 +375,15 @@ function resetRasterState(gl) {
 }
 
 /**
- * The raster canvas and context for one pass.
- * @param {boolean} antialias
- * @returns {{canvas: OffscreenCanvas, gl: WebGL2RenderingContext}}
+ * The raster canvas, context and multisampled target for one pass.
+ * @returns {{canvas: OffscreenCanvas, gl: WebGL2RenderingContext, multisample: ReturnType<typeof createSceneMsaaTarget>, programs: Map<string, WebGLProgram>}}
  */
-function acquireRasterContext(antialias) {
-  const existing = rasterContexts.get(antialias);
-  if (existing !== undefined && !existing.gl.isContextLost()) {
-    resetRasterState(existing.gl);
-    return existing;
+function acquireRasterContext() {
+  if (rasterContext !== null && !rasterContext.gl.isContextLost()) {
+    resetRasterState(rasterContext.gl);
+    return rasterContext;
   }
+  if (rasterContext !== null) rasterContext.multisample.handleContextLost();
   if (typeof OffscreenCanvas !== 'function') {
     throw new Error(
       'Figure-export WebGL2 rasterization requires OffscreenCanvas.'
@@ -381,33 +392,50 @@ function acquireRasterContext(antialias) {
   // A minimal drawing buffer first, so hardware limits can be checked before
   // the requested export allocation is attempted.
   const canvas = new OffscreenCanvas(1, 1);
-  const gl = getWebgl2Context(canvas, antialias);
-  const entry = { canvas, gl };
-  rasterContexts.set(antialias, entry);
-  return entry;
+  const gl = getWebgl2Context(canvas);
+  rasterContext = { canvas, gl, multisample: createSceneMsaaTarget(gl), programs: new Map() };
+  return rasterContext;
+}
+
+/**
+ * The raster context's program for these sources, compiled on first use and
+ * kept for every later pass (`rasterContext`).
+ *
+ * @param {{gl: WebGL2RenderingContext, programs: Map<string, WebGLProgram>}} context
+ * @param {string} vs
+ * @param {string} fs
+ * @returns {WebGLProgram}
+ */
+function rasterProgram(context, vs, fs) {
+  const key = `${vs}\u0000${fs}`;
+  let program = context.programs.get(key);
+  if (program === undefined) {
+    program = createProgram(context.gl, vs, fs);
+    context.programs.set(key, program);
+  }
+  return program;
 }
 
 /**
  * @param {OffscreenCanvas} canvas
- * @param {boolean} antialias - the multisampling the viewer's buffer has
  * @returns {WebGL2RenderingContext}
  */
-function getWebgl2Context(canvas, antialias) {
+function getWebgl2Context(canvas) {
   let gl;
   try {
     gl = canvas.getContext('webgl2', {
       alpha: true,
-      // Multisampling is a property of the drawing buffer the user is looking
-      // at, not an export preference. Requesting a fixed `true` here would
-      // publish a smoother cloud than the screen ever drew (the difference is
-      // a sizeable share of the pixels; measured: 36_decisions_figure_export.md).
-      antialias,
+      // Single-sampled, as the viewer's canvas: a pass that multisamples
+      // draws into the viewer's own multisampled target
+      // (`beginMultisampledPass`), whose sample count the attribute would
+      // not promise.
+      antialias: false,
       // Source-over blending stores premultiplied RGB in transparent pixels.
       // Publish that exact ownership to canvas compositing and PNG encoding;
       // declaring the buffer unpremultiplied would apply alpha a second time.
       premultipliedAlpha: true,
-      // The frame leaves by `transferToImageBitmap`, which resolves and hands
-      // over the drawing buffer; nothing reads it afterwards.
+      // The frame leaves by `transferToImageBitmap`, which hands over the
+      // drawing buffer; nothing reads it afterwards.
       preserveDrawingBuffer: false,
       powerPreference: 'high-performance'
     });
@@ -424,9 +452,9 @@ function getWebgl2Context(canvas, antialias) {
 }
 
 /**
- * What this thread's raster context for `antialias` is (made if it is not
- * yet): the renderer and vendor it draws with, the attributes the browser
- * granted (not those asked for), and its drawing buffer's samples. The
+ * What this thread's raster context is (made if it is not yet): the renderer
+ * and vendor it draws with, the attributes the browser granted (not those
+ * asked for), and the samples a pass drawn with `antialias` draws with. The
  * point pass is the same code on the worker and on the page; two contexts
  * draw the same pixels only where these agree, so a comparison of the two
  * placements records them first (`figure-export.spec.mjs`).
@@ -438,16 +466,44 @@ export function describeRasterContext(antialias) {
   if (typeof antialias !== 'boolean') {
     throw new TypeError('A figure-export raster context is described for an exact antialiasing boolean.');
   }
-  const { gl } = acquireRasterContext(antialias);
+  const { gl, multisample } = acquireRasterContext();
   const debug = gl.getExtension('WEBGL_debug_renderer_info');
   return {
     renderer: String(gl.getParameter(debug === null ? gl.RENDERER : debug.UNMASKED_RENDERER_WEBGL)),
     vendor: String(gl.getParameter(debug === null ? gl.VENDOR : debug.UNMASKED_VENDOR_WEBGL)),
     version: String(gl.getParameter(gl.VERSION)),
     attributes: gl.getContextAttributes(),
-    samples: gl.getParameter(gl.SAMPLES),
+    samples: antialias ? multisample.getSampleCount() : 0,
     maxSamples: gl.getParameter(gl.MAX_SAMPLES),
   };
+}
+
+/**
+ * Bind what a pass draws into: with `antialias`, the multisampled target the
+ * viewer draws its scene into (`rendering/scene-msaa-target.js`: the same
+ * sample count, formats and resolve), at the raster's size; without, the
+ * canvas's own single-sampled buffer. A multisampled pass that cannot have
+ * its target fails by name rather than drawing other edges than the screen.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {ReturnType<typeof createSceneMsaaTarget>} multisample
+ * @param {boolean} antialias
+ * @param {number} width
+ * @param {number} height
+ */
+function beginMultisampledPass(gl, multisample, antialias, width, height) {
+  if (antialias && !multisample.isAvailable()) {
+    throw new Error('The viewer draws multisampled, and this context cannot multisample the figure.');
+  }
+  multisample.setEnabled(antialias);
+  multisample.beginFrame(width, height);
+  const code = gl.getError();
+  if (antialias && (!multisample.isMultisampledThisFrame() || code !== gl.NO_ERROR)) {
+    throw new RangeError(
+      `The multisampled ${width}×${height} figure raster could not be allocated on the GPU` +
+      (code === gl.NO_ERROR ? '.' : ` (WebGL error 0x${code.toString(16)}).`)
+    );
+  }
 }
 
 /**
@@ -459,7 +515,7 @@ export function describeRasterContext(antialias) {
  */
 export function webgl2RasterAvailable() {
   try {
-    acquireRasterContext(false);
+    acquireRasterContext();
     return true;
   } catch {
     return false;
@@ -488,7 +544,7 @@ let spriteZoomLimit = null;
  */
 export function exportSpriteZoomLimit() {
   if (spriteZoomLimit !== null) return spriteZoomLimit;
-  const { gl } = acquireRasterContext(false);
+  const { gl } = acquireRasterContext();
   const driverMax = gpuPointSizeMax(gl);
   spriteZoomLimit = driverMax === null ? 1 : Math.max(1, driverMax / POINT_SPRITE_MAX_PX);
   return spriteZoomLimit;
@@ -1198,7 +1254,8 @@ export function rasterizePointsWebgl({
   });
   const outW = outputWidthPx;
   const outH = outputHeightPx;
-  const { canvas, gl } = acquireRasterContext(renderState.antialias);
+  const context = acquireRasterContext();
+  const { canvas, gl, multisample } = context;
   try {
     configureExactDrawingBuffer(gl, canvas, outW, outH);
   } catch (error) {
@@ -1232,7 +1289,8 @@ export function rasterizePointsWebgl({
   let rasterizationError = null;
 
   try {
-    program = createProgram(gl, vs, fs);
+    beginMultisampledPass(gl, multisample, renderState.antialias, outW, outH);
+    program = rasterProgram(context, vs, fs);
     gl.useProgram(program);
 
     // GL state matches HighPerfRenderer: depth for a 3-D pass, none for a
@@ -1407,16 +1465,19 @@ export function rasterizePointsWebgl({
     }
 
     // An opaque program's depth pass draws without blending and, where the
-    // export context multisamples, turns its edge coverage into a sample mask,
-    // exactly as HighPerfRenderer does (`enterOpaquePointBlending`).
+    // pass multisamples, turns its edge coverage into a sample mask, exactly
+    // as HighPerfRenderer does (`enterOpaquePointBlending`).
     const opaquePass = quality === 'sculpted' && depth;
     if (opaquePass) {
-      const multisampled = gl.getParameter(gl.SAMPLES) > 0;
+      const multisampled = multisample.isMultisampledThisFrame();
       enterOpaquePointBlending(gl, multisampled);
       setF1(u('u_coverageFloor'), multisampled ? 0 : 0.5);
     }
 
     setI1(u('u_drawPass'), 0);
+    // A kept program holds what the last pass left; a failed pass may have
+    // left its cells yielding.
+    setI1(u('u_yieldDepth'), 0);
     // The cells read are drawn at their own size while some are not read
     // (`readScale`); the cells not read flat, without depth writes, beneath.
     const readPointSize = pointSize * (pointLayers === null ? 1 : pointLayers.readScale);
@@ -1496,7 +1557,7 @@ export function rasterizePointsWebgl({
           // drawn as the screen draws every centroid (`centroid-shaders.js`,
           // `drawCentroids` in rendering/viewer.js), over the resolved ink,
           // depth-tested among the centroids.
-          centroidProgram = createProgram(gl, CENTROID_VS, CENTROID_FS);
+          centroidProgram = rasterProgram(context, CENTROID_VS, CENTROID_FS);
           gl.useProgram(centroidProgram);
           const cu = (name) => gl.getUniformLocation(centroidProgram, name);
           setMat4(cu('u_mvpMatrix'), mvpMatrix);
@@ -1531,7 +1592,7 @@ export function rasterizePointsWebgl({
       alphaThreshold
     });
     if (highlightOverlay?.count) {
-      highlightProgram = createProgram(gl, HP_VS_HIGHLIGHT, HP_FS_HIGHLIGHT);
+      highlightProgram = rasterProgram(context, HP_VS_HIGHLIGHT, HP_FS_HIGHLIGHT);
       gl.useProgram(highlightProgram);
 
       const highlightPass = uploadPointPass(
@@ -1581,6 +1642,8 @@ export function rasterizePointsWebgl({
       }
     }
 
+    // The samples onto the canvas's buffer, as the viewer resolves its frame.
+    multisample.resolveFrame(outW, outH);
     gl.flush();
   } catch (error) {
     rasterizationError = new Error(
@@ -1614,9 +1677,14 @@ export function rasterizePointsWebgl({
   if (dummyLodIndexTex) cleanup('LOD-index-texture deletion', () => deleteTextureTracked(gl, dummyLodIndexTex));
   if (inkValuesTex) cleanup('ink colour-map positions deletion', () => deleteTextureTracked(gl, inkValuesTex));
   if (inkPass) cleanup('ink pass deletion', () => inkPass.delete());
-  if (centroidProgram) cleanup('centroid-program deletion', () => deleteProgramReleasingUse(gl, centroidProgram));
-  if (highlightProgram) cleanup('highlight-program deletion', () => deleteProgramReleasingUse(gl, highlightProgram));
-  if (program) cleanup('point-program deletion', () => deleteProgramReleasingUse(gl, program));
+  // The programs stay with the context for the next pass (`rasterContext`).
+  cleanup('program release', () => gl.useProgram(null));
+  // The multisampled target is released after every pass, as the canvas
+  // shrinks: no export-sized buffer outlives its pass.
+  cleanup('multisampled target release', () => {
+    multisample.setEnabled(false);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  });
 
   const failures = [
     ...(rasterizationError ? [rasterizationError] : []),
@@ -1625,8 +1693,9 @@ export function rasterizePointsWebgl({
   let frame = null;
   if (failures.length === 0) {
     try {
-      // Resolves multisampling and hands the drawing buffer over: the frame
-      // is not copied, and the canvas starts its next pass empty.
+      // Hands the drawing buffer over (the pass resolved its samples into
+      // it): the frame is not copied, and the canvas starts its next pass
+      // empty.
       frame = canvas.transferToImageBitmap();
     } catch (error) {
       failures.push(new Error(

@@ -641,11 +641,10 @@ for (const transport of ['shared', 'handed']) {
   });
 }
 
-// Palantir and the gene trends along it are tests of their own, in a window that keeps its files on the disk, as a
-// person's does: handed over, every worker would hold the distances of Palantir's waypoints, so the run keeps their
-// 2.5 GB aside in the browser's storage, and a test's own Chromium window keeps its files in memory, at most 2 GB of one.
+// Palantir and the gene trends along it are tests of their own: handed over, every worker would hold the distances of
+// Palantir's waypoints, so the run keeps their 2.5 GB aside in the browser's storage, on the disk as a person's window
+// keeps it (`persistentStorage`, above).
 test.describe('Palantir at Suo', () => {
-  test.use({ persistentStorage: 'disk' });
 
   for (const transport of ['shared', 'handed']) {
     test(`Suo, ${transport}: Palantir on neighbors made first, with its maps, then gene trends along its fates, within this machine's budgets`, { tag: [BROWSER_ALONE_TAG, SUO_TAG] }, async ({ page, context, browserName }, testInfo) => {

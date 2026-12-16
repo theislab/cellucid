@@ -355,8 +355,9 @@ test('a camera gesture and a click on a pane are each recorded once by observati
     });
   });
 
-  // Drag the selected (kept) view's pane: one camera.set of that view, with
-  // the camera it settled at.
+  // Drag the selected (kept) view's pane, stopping half-way with the button
+  // down until the page draws nothing more: one camera.set of that view, with
+  // the camera it settled at after the release.
   // The centre of each pane as the page sees it.
   const centres = await page.evaluate(() => {
     const rect = document.getElementById('glcanvas').getBoundingClientRect();
@@ -369,7 +370,14 @@ test('a camera gesture and a click on a pane are each recorded once by observati
   const centre = centres[kept];
   await page.mouse.move(centre.x, centre.y);
   await page.mouse.down();
-  await page.mouse.move(centre.x + 60, centre.y + 25, { steps: 6 });
+  await page.mouse.move(centre.x + 30, centre.y + 12, { steps: 3 });
+  await expect.poll(() => page.evaluate(() => window._cellucidViewer.getFrameScheduleState().settled)).toBe(true);
+  expect(await page.evaluate(async () => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    await getActions().idle();
+    return window.__observed.filter(item => item.type === 'camera.set').length;
+  })).toBe(0);
+  await page.mouse.move(centre.x + 60, centre.y + 25, { steps: 3 });
   await page.mouse.up();
   await expect.poll(() => page.evaluate(() => window.__observed.filter(item => item.type === 'camera.set').length)).toBe(1);
   await waitForPageAtRest(page);

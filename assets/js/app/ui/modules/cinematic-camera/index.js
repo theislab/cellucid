@@ -58,6 +58,8 @@ import { prefersReducedMotion } from '../../../../utils/reduced-motion.js';
 import { defineControlReadout } from '../../../utils/control-readout.js';
 import { positionsRefusal, positionsUnavailableReason } from '../../../dataset/positions-availability.js';
 import { shapeMarkup } from '../../components/shape.js';
+import { createPressHold } from '../../core/press-hold.js';
+import { focusField } from '../../core/focus-field.js';
 
 // Keyframe action glyphs. They are drawn at the shared icon-button size
 // (`.icon-btn svg`); delete uses the one shared delete glyph.
@@ -881,8 +883,7 @@ export function initCinematicCamera({
 
     labelEl.hidden = true;
     labelEl.parentElement.insertBefore(input, labelEl.nextSibling);
-    input.focus();
-    input.select();
+    focusField(input, { select: true });
 
     const finish = ({ focusLabel }) => {
       labelEl.hidden = false;
@@ -1296,11 +1297,16 @@ export function initCinematicCamera({
   // React to keyframe store changes
   // =========================================================================
 
+  // A keyframe saved, moved or removed elsewhere (an agent, an undo) builds
+  // the list again: never under a press in it (`press-hold.js`).
+  const holdListForPress = dom.keyframeList
+    ? createPressHold(dom.keyframeList, lifecycleController.signal)
+    : (redraw) => redraw();
   function handleKeyframeStoreChange() {
     if (destroyed) return;
     if (!syncLoopBackState()) return;
     const pathIsReady = isCameraPathReady(keyframeStore.getAll());
-    renderKeyframeList();
+    holdListForPress(renderKeyframeList);
     transportBar.updateVisibility({ reveal: !suppressTransportReveal });
     if (
       !suppressTransportReveal &&

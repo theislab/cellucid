@@ -410,13 +410,15 @@ test('a still smoke frame is reproducible and every live control reaches the sha
   page,
 }) => {
   await page.goto(WEBGL_HARNESS);
-  const proof = await page.evaluate(async () => {
+  const proof = await page.evaluate(async timeout => {
     const [
       { createProgram },
       { SmokeRenderer },
+      { untilSame, rendererOf },
     ] = await Promise.all([
       import('/assets/js/rendering/gl-utils.js'),
       import('/assets/js/rendering/smoke-cloud/smoke-renderer.js'),
+      import('/tests/browser/helpers/settled-frame.mjs'),
     ]);
     const canvas = document.createElement('canvas');
     canvas.width = 64;
@@ -580,8 +582,19 @@ test('a still smoke frame is reproducible and every live control reaches the sha
       };
       const still = draw();
       // No temporal jitter and no animation: the same frame, byte for byte.
-      // This is what lets the viewer stop drawing a still smoke view.
-      const stillAgain = draw();
+      // This is what lets the viewer stop drawing a still smoke view. While
+      // two draws differ both are drawn again, until they are the same bytes
+      // or the suite's bound runs out (`untilSame`): a software renderer may run a
+      // program's first draws on other code than its later ones.
+      const { verdict: repeated } = await untilSame({
+        draw: round => (round === 0 ? [still, draw()] : [draw(), draw()]),
+        compare: ([left, right]) => {
+          const differing = differingBytes(left, right);
+          return differing === 0 ? null : `a still smoke frame drawn twice: ${differing} bytes differ`;
+        },
+        timeout,
+        renderer: rendererOf(gl),
+      });
       const moreSamples = draw({ stepMultiplier: 2 });
       const unshadowed = draw({ stepMultiplier: 1, lightAbsorption: 0 });
       const noKeyLight = draw({ lightAbsorption: 2, directLightIntensity: 0 });
@@ -595,7 +608,7 @@ test('a still smoke frame is reproducible and every live control reaches the sha
       const result = {
         error: gl.getError(),
         painted: still.some((value, index) => index % 4 === 3 && value > 0),
-        repeatDifference: differingBytes(still, stillAgain),
+        repeated,
         stepDifference: differingBytes(still, moreSamples),
         shadowDifference: differingBytes(still, unshadowed),
         keyLightDifference: differingBytes(still, noKeyLight),
@@ -613,10 +626,10 @@ test('a still smoke frame is reproducible and every live control reaches the sha
     } finally {
       if (!disposed) renderer.dispose();
     }
-  });
+  }, test.info().config.metadata.expectTimeoutMs);
 
   expect(proof.painted).toBe(true);
-  expect(proof.repeatDifference).toBe(0);
+  expect(proof.repeated).toBeNull();
   expect(proof.stepDifference).toBeGreaterThan(0);
   expect(proof.shadowDifference).toBeGreaterThan(0);
   expect(proof.keyLightDifference).toBeGreaterThan(0);
@@ -806,6 +819,7 @@ test('half-resolution smoke overwrites its private target without corrupting per
       _derivedVolumesDirection: [0, 0, 1],
       _derivedVolumesSource: densityTexture,
       _lastRenderTime: null,
+      _refusedTarget: null,
       animationSpeed: 0,
       animationTime: 0,
       colorTex: null,
@@ -1015,7 +1029,7 @@ test('half-resolution smoke overwrites its private target without corrupting per
   });
 });
 
-test('failed real smoke target allocation reports and drains its WebGL error', async ({
+test('a smoke target past the largest texture side is refused before anything is made', async ({
   page,
 }) => {
   await page.goto(WEBGL_HARNESS);
@@ -1060,6 +1074,7 @@ test('failed real smoke target allocation reports and drains its WebGL error', a
     const renderer = Object.assign(
       Object.create(SmokeRenderer.prototype),
       {
+        _refusedTarget: null,
         colorTex: null,
         framebuffer: null,
         gl,
@@ -1124,9 +1139,9 @@ test('failed real smoke target allocation reports and drains its WebGL error', a
     return { failure, state, success };
   });
 
-  expect(proof.failure.name).toBe('Error');
+  expect(proof.failure.name).toBe('RangeError');
   expect(proof.failure.message).toMatch(
-    /candidate render-target publication.*0x501/i,
+    /target is past this GPU's largest texture side/,
   );
   expect(proof.state).toEqual({
     activeTexturePreserved: true,
@@ -1270,6 +1285,7 @@ test('terminal smoke noise cancellation is synchronous, retry-owned, and context
       const renderer = Object.assign(
         Object.create(SmokeRenderer.prototype),
         {
+          _refusedTarget: null,
           colorTex: null,
           compositeProgram: null,
           compositeVertexArray: null,

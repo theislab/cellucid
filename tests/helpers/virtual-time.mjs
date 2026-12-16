@@ -142,11 +142,14 @@ export function settle() {
  * the clock reaches `ms` from now and returns what cancels it. A cancelled
  * timer is forgotten: the clock never moves to its time.
  *
+ * `from` is the clock's first reading (0 by default).
+ *
+ * @param {{from?: number}} [options]
  * @returns {{now: () => number, sleep: (ms: number) => Promise<void>,
  *   after: (ms: number, callback: () => void) => () => void, settle: () => Promise<void>}}
  */
-export function virtualTime() {
-  let current = 0;
+export function virtualTime({ from = 0 } = {}) {
+  let current = from;
   let order = 0;
   /** @type {Array<{at: number, order: number, wake: () => void, cancelled: boolean}>} */
   const sleepers = [];
@@ -234,4 +237,73 @@ export async function onTimers(clock, body) {
   } finally {
     Object.assign(globalThis, real);
   }
+}
+
+/** Where the last `onVirtualTime` of this thread left its clock: the next one starts no earlier. */
+let virtualTimeReached = 0;
+
+/**
+ * Run `body` on virtual time: the global timers (`onTimers`) and
+ * `performance.now` (`onClock`) on one `virtualTime()`, for code under test
+ * that builds its timers and clocks from the platform's rather than taking
+ * them as arguments (a link's probe and its retries, a provider's requests,
+ * the realm's book of hosts, `realmHosts`). Its waits take no real time and
+ * end in the order their lengths say, however busy the machine is, and a
+ * span it measures is the length of the waits inside it, exactly.
+ *
+ * The clock starts at the real clock's reading, or where the previous
+ * `onVirtualTime` of this thread left it if that is later, so what a
+ * realm-wide record (the book of hosts) kept in one test is never in the
+ * future of the next. Nothing in `body` may wait on real input or output
+ * while a timer is pending (a server, a file read with promises, a worker
+ * thread): the clock moves whenever the thread is idle. A timer still
+ * pending when `body` ends never fires: what the test left running stops
+ * there, as a closed page's would, instead of going on afterwards on the real
+ * clock (where a request's stall timer would keep the file running for its
+ * whole length).
+ *
+ * @template T
+ * @param {() => T|Promise<T>} body
+ * @returns {Promise<T>}
+ */
+export async function onVirtualTime(body) {
+  const time = virtualTime({ from: Math.max(Math.ceil(performance.now()), virtualTimeReached) });
+  /** What cancels each timer set in `body` that has not fired. */
+  const pending = new Set();
+  const scoped = {
+    ...time,
+    after(ms, callback) {
+      const cancel = time.after(ms, () => {
+        pending.delete(cancel);
+        callback();
+      });
+      pending.add(cancel);
+      return () => {
+        pending.delete(cancel);
+        cancel();
+      };
+    },
+  };
+  try {
+    return await onTimers(scoped, () => onClock(time.now, body));
+  } finally {
+    for (const cancel of pending) cancel();
+    virtualTimeReached = time.now();
+  }
+}
+
+/**
+ * `test` (node:test's) with each test's body run on virtual time
+ * (`onVirtualTime`): for a file whose every test reads through code that
+ * builds its timers and clock from the platform's, and waits on no real input
+ * or output while a timer is pending.
+ *
+ * @param {typeof import('node:test').test} test
+ * @returns {typeof import('node:test').test}
+ */
+export function onVirtualTimeEach(test) {
+  return (name, ...rest) => {
+    const body = rest.pop();
+    return test(name, ...rest, t => onVirtualTime(() => body(t)));
+  };
 }

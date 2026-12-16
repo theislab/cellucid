@@ -22,6 +22,8 @@ import { countNoun, formatCompactCount } from '../../../../utils/format-units.js
 import { dispatchFromControl } from '../../../actions/control-dispatch.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
 import { createShape } from '../../components/shape.js';
+import { createPressHold } from '../../core/press-hold.js';
+import { focusField } from '../../core/focus-field.js';
 
 /**
  * @param {object} options
@@ -121,6 +123,9 @@ export function initHighlightPagesUI(options) {
   let draggedPageId = null;
   let lastPageIds = [];
   let closeActiveCombineMenu = null;
+  // A highlight or a page changed elsewhere (a selection landing, an undo,
+  // an agent) redraws the tabs: never under a press on them (`press-hold.js`).
+  const holdForPress = createPressHold(highlightPagesTabsEl, lifecycleController.signal);
 
   function listen(target, eventName, listener) {
     target.addEventListener(eventName, (...args) => {
@@ -266,7 +271,7 @@ export function initHighlightPagesUI(options) {
       if (commit && newName.length === 0) {
         input.setCustomValidity('Page name must not be empty.');
         input.reportValidity();
-        input.focus();
+        focusField(input);
         return;
       }
       finished = true;
@@ -295,14 +300,11 @@ export function initHighlightPagesUI(options) {
       }
     });
 
-    input.focus();
-    input.select();
+    focusField(input, { select: true });
   }
 
   function renderHighlightPages() {
     if (destroyed) return;
-    if (closeActiveCombineMenu !== null) closeActiveCombineMenu();
-    closeActiveCombineMenu = null;
     const focusedElement = documentOwner.activeElement;
     const focusedTab =
       focusedElement && typeof focusedElement.closest === 'function'
@@ -448,6 +450,9 @@ export function initHighlightPagesUI(options) {
       return;
     }
 
+    // Another set of pages: an open combine menu names pages of the last.
+    if (closeActiveCombineMenu !== null) closeActiveCombineMenu();
+    closeActiveCombineMenu = null;
     lastPageIds = currentPageIds.slice();
     highlightPagesTabsEl.innerHTML = '';
 
@@ -704,7 +709,7 @@ export function initHighlightPagesUI(options) {
   });
 
   return {
-    renderHighlightPages,
+    renderHighlightPages: () => holdForPress(renderHighlightPages),
     destroy() {
       if (destroyed) return;
       destroyed = true;

@@ -236,9 +236,12 @@ export class InkPass {
   /**
    * Size the targets for a frame of `width` × `height` pixels (the
    * framebuffer the points are drawn for); nothing is made again at the size
-   * they have. Called inside the caller's GPU accounting: it allocates, and
-   * the caller reads the context's error. Leaves the texture and framebuffer
-   * bindings as they were.
+   * they have. It asks the context nothing: the caller reads its answer, at
+   * once (a figure, the look entered) or once the GPU has run the frame that
+   * made them (`framebuffers`, `deferFramebufferCheck`). Their formats are
+   * ones the context draws into (`missingFloatAccumulation`), so only memory
+   * can refuse them. Leaves the texture and framebuffer bindings as they
+   * were.
    *
    * @param {number} width
    * @param {number} height
@@ -276,7 +279,7 @@ export class InkPass {
   }
 
   /**
-   * A complete framebuffer drawing into `textures`, one colour attachment each.
+   * A framebuffer drawing into `textures`, one colour attachment each.
    *
    * @param {WebGLTexture[]} textures
    * @returns {WebGLFramebuffer}
@@ -291,11 +294,20 @@ export class InkPass {
       return gl.COLOR_ATTACHMENT0 + index;
     });
     gl.drawBuffers(attachments);
-    if (gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-      gl.deleteFramebuffer(framebuffer);
-      throw new Error('The ink targets cannot be drawn into.');
-    }
     return framebuffer;
+  }
+
+  /** The framebuffers of its targets (none before `resize`). */
+  framebuffers() {
+    const targets = this._targets;
+    if (targets === null) return [];
+    return [targets.accumulation, targets.blockFramebuffer, ...targets.levels.framebuffers()];
+  }
+
+  /** Delete its targets: `resize` makes them again. */
+  releaseTargets() {
+    if (this._outside !== null) throw new Error('The ink cannot let its targets go between begin() and end().');
+    this._deleteTargets();
   }
 
   /**

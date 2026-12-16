@@ -27,8 +27,19 @@
  * control: the person is using it, and its menu is shown under it, so it
  * stays where it is while the panels above it fill in.
  * The anchor is chosen at once on a key press, before the key acts on the
- * focused control. A move of the mouse that does not change where it is
- * (the browser makes one up after a scroll or a layout) is not a move.
+ * focused control, and chosen again at once whenever what decides it
+ * changes: the mouse moves, presses or leaves, the focus moves, the sidebar
+ * scrolls. Never later, at the next frame: a change of the sidebar that
+ * lands before that choice (a frame callback asked for earlier draws first,
+ * as the History list draws its rows) would be taken back on the anchor
+ * before, which is no longer where the person is: a key that moves the
+ * focus to a control out of view, which the browser then scrolls into view,
+ * would leave the anchor on the element under a mouse resting elsewhere, and
+ * a row landing between the two would move the control just reached. A
+ * scroll is reported once a frame, so choosing on it costs no more than
+ * choosing at the frame. A move of the mouse that does
+ * not change where it is (the browser makes one up after a scroll or a
+ * layout) is not a move.
  * The anchor is never inside a scroll box of its own or a sticky or fixed
  * element (its place there moves with that box's scroll, not with the
  * sidebar's content): that box itself, or what holds it, stands for it.
@@ -137,7 +148,6 @@ export function keepSidebarInPlace(scroller) {
   let anchor = null;
   /** The part of the anchor's last move not taken back, under half a pixel; 0 once another anchor is chosen or the person scrolls. */
   let carried = 0;
-  let frame = 0;
 
   /** An element's top in the sidebar's content: its place whatever the scroll. */
   const contentTop = element => element.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
@@ -227,14 +237,6 @@ export function keepSidebarInPlace(scroller) {
     choose();
   }
 
-  /**
-   * Choose the anchor again at the next frame: the mouse moved, the focus moved, or the sidebar scrolled. Its
-   * place in the content holds meanwhile, the hit test waits for the frame, and a change meanwhile is still taken
-   * back from it.
-   */
-  const chooseSoon = () => {
-    if (frame === 0) frame = win.requestAnimationFrame(() => { frame = 0; choose(); });
-  };
   // A scroll the browser has reported is the sidebar's place from now on; one it has not reported yet (the page
   // scrolled in the same moment as it changed) wins over the anchor's move.
   const onScroll = () => {
@@ -245,7 +247,7 @@ export function keepSidebarInPlace(scroller) {
       carried = 0;
     }
     if (anchor !== null) anchor.scroll = scroller.scrollTop;
-    chooseSoon();
+    choose();
   };
 
   const onPointer = event => {
@@ -257,7 +259,7 @@ export function keepSidebarInPlace(scroller) {
       choose();
     } else if (!still) {
       keyed = false;
-      chooseSoon();
+      choose();
     }
   };
   const onKey = event => {
@@ -267,7 +269,7 @@ export function keepSidebarInPlace(scroller) {
   };
   const onLeave = () => {
     pointer = null;
-    chooseSoon();
+    choose();
   };
 
   const mutations = new win.MutationObserver(() => settle());
@@ -292,7 +294,7 @@ export function keepSidebarInPlace(scroller) {
   scroller.addEventListener('pointerleave', onLeave, { passive: true });
   scroller.addEventListener('scroll', onScroll, { passive: true });
   doc.addEventListener('keydown', onKey, { capture: true, passive: true });
-  doc.addEventListener('focusin', chooseSoon);
+  doc.addEventListener('focusin', choose);
   choose();
 
   return {
@@ -301,13 +303,12 @@ export function keepSidebarInPlace(scroller) {
       rootChanges.disconnect();
       win.removeEventListener('resize', settle);
       doc.fonts?.removeEventListener('loadingdone', settle);
-      if (frame !== 0) win.cancelAnimationFrame(frame);
       scroller.removeEventListener('pointermove', onPointer);
       scroller.removeEventListener('pointerdown', onPointer, { capture: true });
       scroller.removeEventListener('pointerleave', onLeave);
       scroller.removeEventListener('scroll', onScroll);
       doc.removeEventListener('keydown', onKey, { capture: true });
-      doc.removeEventListener('focusin', chooseSoon);
+      doc.removeEventListener('focusin', choose);
     },
   };
 }

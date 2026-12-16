@@ -16,7 +16,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels, openPhoneSheet } from './helpers/panels.mjs';
 import { armSelection } from './helpers/selection-gesture.mjs';
-import { whenActionsShown } from './helpers/dataset-ready.mjs';
+import { chooseNavigationMode, whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -50,9 +50,11 @@ async function openDataset(page) {
 
 async function colorByCellType(page) {
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The fixture opens colored by cell_type, so its legend and the state's
+  // field are there before the choice: the choice's action is waited for as
+  // itself, and an Alt press after it reads the field it applied.
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
-  // An annotation press reads the pressed pane's field from the state, so
-  // the field is live for Alt+click once the state holds it.
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getActiveField()?.kind),
   ).toBe('category');
@@ -171,12 +173,6 @@ function cameraMotion(before, after) {
   };
 }
 
-async function useNavigationMode(page, mode) {
-  await page.locator('#navigation-mode').selectOption(mode);
-  await expect.poll(
-    () => page.evaluate(() => window._cellucidViewer.getNavigationMode()),
-  ).toBe(mode);
-}
 const unifiedState = page => page.evaluate(
   () => {
     // The candidates are a cell list (Uint32Array); hand them over as numbers.
@@ -308,7 +304,7 @@ test.describe('on a phone', () => {
       await page.locator('.highlight-mode-btn[data-mode="lasso"]').tap();
 
       for (const mode of ['orbit', 'planar']) {
-        await useNavigationMode(page, mode);
+        await chooseNavigationMode(page, mode);
         await closeSidebar(page);
         const before = await cameraOf(page);
         await touchGesture(page, [line({ x: 120, y: 300 }, { x: 260, y: 420 })]);
@@ -365,7 +361,7 @@ test.describe('on a phone', () => {
       await expect(page.locator('#annotation-step-controls')).toHaveCount(0);
       expect((await selectModeOf(page)).enabled).toBe(true);
       await page.locator('.highlight-mode-btn[data-mode="lasso"]').tap();
-      await useNavigationMode(page, 'orbit');
+      await chooseNavigationMode(page, 'orbit');
       await closeSidebar(page);
     });
 
@@ -590,7 +586,7 @@ test.describe('with a mouse', () => {
     await expect(page.locator('#select-bar')).toBeHidden();
 
     // With Select mode off again, a plain drag orbits and selects nothing.
-    await useNavigationMode(page, 'orbit');
+    await chooseNavigationMode(page, 'orbit');
     const before = await cameraOf(page);
     await page.mouse.move(700, 500);
     await page.mouse.down();

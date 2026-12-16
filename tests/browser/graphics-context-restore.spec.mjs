@@ -4,9 +4,10 @@ import { expectDownloadNamed } from './helpers/downloads.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import { expectPerformance, recordFrameCost } from './helpers/frame-cost-log.mjs';
 import { labelProgramsBySource, recordSubmissions } from './helpers/gl-submissions.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=graphics-context-restore-ci`;
@@ -45,6 +46,10 @@ async function openWithKeptViewAndHighlights(page) {
     // A pinned pulse phase: the rings draw the same at every capture.
     window._cellucidViewer.setHighlightAnimationTime(0.25);
   });
+  // The layout's change is an action, applied once the view kept before it is
+  // done: a spec that loses the context next would otherwise lose it under the
+  // change, which then fails against the lost context with a notice of its own.
+  await whenActionsDone(page);
 }
 
 /**
@@ -201,6 +206,7 @@ test(`a lost context is restored in place: the same pixels, kept views, highligh
   expect(before.views).toHaveLength(1);
   expect(before.highlighted).toBe(40);
 
+  const tripStarted = Date.now();
   await loseContext(page);
   expect(await page.evaluate(() => window._cellucidViewer.isContextLost())).toBe(true);
   // Restoring: the captured session is offered, Reload is not.
@@ -222,10 +228,47 @@ test(`a lost context is restored in place: the same pixels, kept views, highligh
   expect(await notice(page)).toBe(null);
   await settle(page);
   const after = await capture(page, 'after');
+  const tripMs = Date.now() - tripStarted;
   expect(after).toEqual(before);
   // The same draws with the same programs, ranges, viewports and uniforms.
   expect(await submittedDifference(page, 'before', 'after'), 'what the two frames submitted').toBeNull();
-  expect(await differences(page, 'before', 'after')).toEqual([]);
+  // The same pixels. Every program and store of the restored context is new,
+  // and a software renderer may draw a context's first frames otherwise than
+  // its later ones, so neither side is a fixed picture there. While the two
+  // differ, each round draws the scene again whole on the context restored
+  // last (`redrawScene`; a pulse frame draws again only under the rings,
+  // `pulse-sample-mask.js`) and reads a steady pulse frame, takes the loss and
+  // the restore again, and draws the scene on the new context as many times
+  // as on the one before it, until the two are the same bytes or the suite's
+  // bound runs out (`untilSame`). The test's budget grows by the bound and a
+  // round, three trips as long as the first.
+  const timeout = test.info().config.metadata.expectTimeoutMs;
+  test.setTimeout(test.info().timeout + timeout + 3 * tripMs);
+  const drawWhole = async name => {
+    await page.evaluate(() => window._cellucidViewer.redrawScene());
+    await capture(page, name);
+  };
+  // How many times the scene was drawn whole on the context restored last.
+  let drawnOnContext = 1;
+  const { verdict } = await untilSame({
+    draw: async round => {
+      if (round > 0) {
+        await drawWhole('before');
+        const draws = drawnOnContext + 1;
+        await loseContext(page);
+        await restoreContext(page);
+        await settle(page);
+        await capture(page, 'after');
+        for (let drawn = 1; drawn < draws; drawn++) await drawWhole('after');
+        drawnOnContext = draws;
+      }
+      return differences(page, 'before', 'after');
+    },
+    compare: found => (found.length === 0 ? null : `before and after the loss: ${JSON.stringify(found)}`),
+    timeout,
+    renderer: await pageRenderer(page),
+  });
+  expect(verdict).toBeNull();
 
   // The restored renderer works on: a click picks a cell, a new kept view is drawn.
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());

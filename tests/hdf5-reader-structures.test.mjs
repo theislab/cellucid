@@ -19,6 +19,7 @@
  * hdf5-reader-conformance.test.mjs.
  */
 
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';

@@ -19,6 +19,7 @@ import { wireAppDialog } from '../../components/app-dialog.js';
 import { formatCountOf, formatAgo } from '../../../../utils/format-units.js';
 import { ICONS, createIconButton } from '../../components/controls.js';
 import { createShape } from '../../components/shape.js';
+import { createPressHold } from '../../core/press-hold.js';
 
 /**
  * @param {object} options
@@ -34,6 +35,8 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
   const app = wireAppDialog(dialog);
   const controller = new AbortController();
   const { signal } = controller;
+  // The history changing redraws the map and its rows: never under a press in the dialog (`press-hold.js`).
+  const holdForPress = createPressHold(dialog, signal);
   const part = id => doc.getElementById(id);
   const filter = part('history-map-filter');
   const archived = part('history-map-archived');
@@ -164,7 +167,7 @@ export function createBranchMap({ dialog, view, ops, graphHandlers, layoutOption
       app.open(opener);
       draw();
     },
-    refresh: draw,
+    refresh: () => holdForPress(draw),
     get isOpen() { return dialog.open; },
     close: () => app.close(),
     destroy() {

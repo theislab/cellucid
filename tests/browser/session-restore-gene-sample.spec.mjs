@@ -21,6 +21,7 @@ import { anndataZarrZip } from './helpers/anndata-zarr-zip.mjs';
 import { openCollapsedPanels, openSessionSectionsOnLoad } from './helpers/panels.mjs';
 import { clickSaveSession, clickLoadSession } from './helpers/session-buttons.mjs';
 import { notificationsShown } from './helpers/what-pages-said.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 
 // Cells to open, Genes read for and the data mapping are in the Session
 // panel's sections, collapsed by default: open, as a viewer who opened them.
@@ -111,31 +112,66 @@ async function chooseGene(page, name) {
 async function applyShare(page, percent, cells) {
   await page.locator('#subsample-percent').fill(String(percent));
   await page.locator('#subsample-percent').press('Tab');
-  // Apply stays where the pointer found it, every frame it is shown from the
-  // click until the dataset is read again and its read line settles (every
-  // cell open again, it goes): the Dataset box above keeps its room
+  // Apply stays where the pointer pressed it, every frame it is shown from
+  // that press until the dataset is read again and its read line settles
+  // (every cell open again, it goes): the Dataset box above keeps its room
   // (`dataset-card.js`): a button that moves under the pointer between its
   // press and its release takes no click.
+  // The watch starts at the press Apply hears, never earlier: before it, the
+  // click brings Apply into view, and a press that lands elsewhere makes
+  // Playwright try again with the sidebar scrolled to another alignment,
+  // moves that are the test's own.
+  // Each frame Apply's top is read, with the sidebar's scroll and the height
+  // of every element before it in the sidebar (the earlier siblings of Apply
+  // and of each box that holds it): a move is reported with what changed.
   await page.evaluate(() => {
     const apply = document.getElementById('subsample-apply');
-    const tops = [];
-    window.__applyTops = tops;
-    const watch = () => {
-      if (apply.getClientRects().length > 0) tops.push(apply.getBoundingClientRect().top);
-      if (window.__applyTops === tops) requestAnimationFrame(watch);
+    const scroller = apply.closest('.sidebar-scroll');
+    const before = [];
+    for (let node = apply; node !== scroller && node !== null; node = node.parentElement) {
+      for (let sibling = node.previousElementSibling; sibling !== null; sibling = sibling.previousElementSibling) before.push(sibling);
+    }
+    const name = element => `${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}${element.classList.length > 0 ? `.${[...element.classList].join('.')}` : ''}`;
+    const watch = { pressed: false, tops: [], changes: [], last: null };
+    window.__applyWatch = watch;
+    let frame = 0;
+    let unshown = null;
+    const read = () => {
+      frame += 1;
+      if (apply.getClientRects().length > 0) {
+        if (unshown !== null) watch.changes.push(`Apply not shown from frame ${unshown} to ${frame - 1}, sidebar scroll ${scroller.scrollTop} after`);
+        unshown = null;
+        const now = { top: apply.getBoundingClientRect().top, scroll: scroller.scrollTop, heights: before.map(element => element.getBoundingClientRect().height) };
+        if (watch.last !== null && now.top !== watch.last.top) {
+          const changed = before.map((element, index) => (now.heights[index] === watch.last.heights[index] ? null : `${name(element)} ${watch.last.heights[index]} -> ${now.heights[index]}`)).filter(Boolean);
+          watch.changes.push(`frame ${frame}: top ${watch.last.top} -> ${now.top}, sidebar scroll ${watch.last.scroll} -> ${now.scroll}; ${changed.join('; ') || 'no height above it changed'}`);
+        }
+        watch.tops.push(now.top);
+        watch.last = now;
+      } else if (unshown === null) {
+        unshown = frame;
+      }
+      if (window.__applyWatch === watch) requestAnimationFrame(read);
     };
-    watch();
+    const onPress = event => {
+      if (!(event.target instanceof Node) || !apply.contains(event.target)) return;
+      window.removeEventListener('pointerdown', onPress, { capture: true });
+      watch.pressed = true;
+      read();
+    };
+    window.addEventListener('pointerdown', onPress, { capture: true });
   });
   await page.locator('#subsample-apply').click();
   await expect.poll(() => page.evaluate(() => window._cellucidState?.pointCount ?? 0), { timeout: 120_000 }).toBe(cells);
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.startupPhase), { timeout: 120_000 }).toBe('ready');
   await expect(page.locator('#dataset-read')).not.toHaveText(/^Reading…/);
-  const tops = await page.evaluate(() => {
-    const seen = [...new Set(window.__applyTops)];
-    window.__applyTops = null;
-    return seen;
+  const { pressed, tops, changes } = await page.evaluate(() => {
+    const watch = window.__applyWatch;
+    window.__applyWatch = null;
+    return { pressed: watch.pressed, tops: [...new Set(watch.tops)], changes: watch.changes };
   });
-  expect(tops, 'Apply did not move').toHaveLength(1);
+  expect(pressed, 'the press reached Apply').toBe(true);
+  expect(tops, `Apply did not move: ${changes.join(' | ')}`).toHaveLength(1);
 }
 
 /** Open an analysis in the docked panel with `preset`, press Run, and wait for its result. */
@@ -144,14 +180,7 @@ async function runAnalysis(page, modeId, preset, runLabel) {
   await page.evaluate(({ modeId, preset }) => window._comparisonModule.openAnalysis(modeId, preset), { modeId, preset });
   const panel = page.locator(`#analysis-panel-${modeId}`);
   await expect(panel).toBeVisible();
-  const button = panel.getByRole('button', { name: runLabel });
-  await expect(button).toBeEnabled();
-  await page.evaluate(id => { window.__previousResult = window._comparisonModule.getUI(id)._lastResult ?? null; }, modeId);
-  await button.click();
-  await expect.poll(() => page.evaluate(id => {
-    const result = window._comparisonModule.getUI(id)._lastResult;
-    return result != null && result !== window.__previousResult;
-  }, modeId), { timeout: 120_000 }).toBe(true);
+  await runForItsResult(panel, runLabel, { timeout: 120_000 });
 }
 
 test('a session saved on a gene sample after a share round trip restores to the end and leaves the controls usable', async ({ page }, testInfo) => {

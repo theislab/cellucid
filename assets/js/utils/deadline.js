@@ -3,7 +3,8 @@
  *
  * `AbortSignal.timeout()` cannot be canceled, so its timer outlives the work
  * it bounds, and some runtimes do not keep a process alive for it. This owns an
- * ordinary timer, aborts its signal with a `TimeoutError` when it fires, and
+ * ordinary timer, aborts its signal with a `TimeoutError` a turn after it
+ * fires (once what reached the realm meanwhile was taken in), and
  * clears the timer on `release()`. `extend()` starts the full interval again,
  * so work that reports its progress is bounded by how long it goes without
  * any, not by how long it takes. `pause()` stops the clock (the work waits
@@ -25,9 +26,14 @@ export function createDeadline(milliseconds, { after = afterTimeout } = {}) {
     throw new TypeError('A deadline timer must be a function.');
   }
   const controller = new AbortController();
-  const expire = () => controller.abort(
-    new DOMException('The operation timed out.', 'TimeoutError')
-  );
+  // It is judged a turn after its timer: what reached this realm while it
+  // could not run (progress that extends it, the answer that ends the work)
+  // waits behind the timer's tick, and is taken in first.
+  const expire = () => {
+    cancel = after(0, () => controller.abort(
+      new DOMException('The operation timed out.', 'TimeoutError')
+    ));
+  };
   let cancel = after(milliseconds, expire);
   let paused = false;
   return Object.freeze({

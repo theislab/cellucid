@@ -5,6 +5,7 @@ import test from 'node:test';
 const { createNavigationModeOwnership } = await import('../assets/js/rendering/viewer.js');
 const { assertNavigationMode } = await import('../assets/js/rendering/camera-state-contract.js');
 const { getDefaultNavigationMode } = await import('../assets/js/rendering/viewer/viewer-contracts.js');
+const { createFrameClock } = await import('../assets/js/rendering/frame-clock.js');
 
 const navigationSettingsSource = await readFile(
   new URL('../assets/js/app/ui/modules/navigation-settings.js', import.meta.url),
@@ -166,3 +167,26 @@ test('a kept view inherits the choices of its source view, and a removed view lo
   assert.throws(() => owner.copyView('live', ''), /view id/i);
   assert.throws(() => owner.deleteView(''), /view id/i);
 });
+
+test('a camera gesture after a still page moves the camera by the time since the gesture, a running loop by the time since its last frame, and a stall by at most the cap', () => {
+  // The viewer's frame loop (`viewer.js` `render`, `ensureFrameScheduled`) driving the clock it steps the camera by.
+  const clock = createFrameClock({ maxMotionSeconds: 0.25, now: () => 0 });
+  const frame = (askedAt, at) => {
+    if (askedAt !== null) clock.asked(askedAt);
+    clock.callbackStarted();
+    return clock.drawn(at).motionSeconds;
+  };
+  // A drag's frames, then the loop's last animation frame finds nothing to draw: it stops.
+  assert.equal(frame(0, 16), 0.016);
+  clock.callbackStarted();
+  clock.stopped(32);
+  // A wheel turn two seconds later: its frame eases the zoom by the 16 ms since the turn, not by a quarter second.
+  assert.equal(frame(2_032, 2_048), 0.016);
+  // A running loop the ambient pacer held for 600 ms, then woke: the next frame steps by the time since the frame
+  // before, capped, as a slow frame does.
+  clock.callbackStarted();
+  assert.equal(frame(2_600, 2_648), 0.25);
+  // A loop armed and not run for ten seconds (a background tab): the camera never leaps.
+  assert.equal(frame(2_648, 12_648), 0.25);
+});
+

@@ -50,7 +50,8 @@ import { RESULT_DATA_TAGS } from '../bridge/relay-protocol.js';
 import { SUMMARIES_ONLY_PICTURED, SUMMARIES_ONLY_PICTURES_OUT } from '../data-scope.js';
 import { selectionLabel, selectionTitle } from './selection.js';
 import { bindDisclosure, buttonClassName } from '../../ui/components/controls.js';
-import { shapedText } from '../../ui/components/shape.js';
+import { writeShapedText } from '../../ui/components/shape.js';
+import { writeText } from '../../utils/dom-utils.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { formatCount, formatCountOf, formatRemaining } from '../../../utils/format-units.js';
 import { namedCall, toolRowText, turnFoldOf, workSummaryText } from './work.js';
@@ -555,7 +556,9 @@ export function createTranscriptView({ log, onUndoTurn, onSuggestion, onRevealSt
     const opens = !deleted && facts.inTree > 0;
     if (parts.steps.dataset.shown !== `${opens}\n${words}`) {
       parts.steps.dataset.shown = `${opens}\n${words}`;
-      parts.steps.replaceChildren(...(opens ? shapedText('arrow-up-right', words, { at: 'end' }) : [words]));
+      // In place: a press on the button as the history changes keeps its click (`ui/core/press-hold.js`).
+      if (opens) writeShapedText(parts.steps, 'arrow-up-right', words, { at: 'end' });
+      else writeText(parts.steps, words);
     }
     parts.steps.title = deleted
       ? `This turn's ${formatCountOf(facts.deleted, 'step')} went to Recently deleted (State panel), where they can be restored`

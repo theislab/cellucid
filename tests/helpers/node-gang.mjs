@@ -31,7 +31,8 @@ import { abortReason, cancelled, isCancellation, onAbort } from '../../assets/js
 import { fromWire } from '../../assets/js/utils/error-wire.js';
 import { installPoolWorkers } from './node-pool-workers.mjs';
 
-const MEMBER = new URL('./node-gang-worker.mjs', import.meta.url);
+/** A member (`node-gang-worker.mjs`); with `?stall=<ms>`, a thread late to say it took each piece of an input. */
+export const MEMBER = new URL('./node-gang-worker.mjs', import.meta.url);
 /** A member that also answers what it made of buffers in each run. */
 export const WATCHED_MEMBER = new URL('./node-gang-watched-worker.mjs', import.meta.url);
 const TOY_POOL_WORKER = new URL('./toy-pool-worker.mjs', import.meta.url);
@@ -100,7 +101,8 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
   /**
    * The pieces of inputs on their way between members: an input member 0 sends down the gang (`feed`: in flight until
    * the last member has copied it) and a window of entries held by rows (`held`: until the member it is for has). A
-   * member's thread says so of each piece it has taken (`landed`), in the order it was passed them.
+   * member's thread says so of each piece it has taken (`landed`), in the order it was passed them, and before what its
+   * member posted as it took it (`node-gang-passes.mjs`).
    */
   const fedInFlight = { now: 0, most: 0 };
   /** By slot: the bytes each piece of an input passed to it lands, in the order passed (0 where it passes it on). */
@@ -124,7 +126,8 @@ export function startNodeGang(size, { member = MEMBER } = {}) {
   /** What each member a watching member module runs (`node-gang-watched-worker.mjs`) answered of the buffers it made. */
   const arrays = [];
   const spawn = slot => {
-    const worker = new Worker(member);
+    // Imported, not started from: a thread started from a file URL runs the file without its query (`?stall`, `?clock`).
+    const worker = new Worker(`import(${JSON.stringify(member.href)});`, { eval: true });
     landing[slot] = [];
     worker.on('message', ({ id, event, result, error, landed }) => {
       if (landed === true) {

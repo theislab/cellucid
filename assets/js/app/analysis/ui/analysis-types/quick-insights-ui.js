@@ -617,6 +617,12 @@ export class QuickInsights extends BaseAnalysisUI {
    */
   async updateForSelectedPages() {
     const requestId = this._beginUpdateIntent();
+    // What it draws next replaces the panel's insights and their buttons.
+    const press = this._afterPress();
+    if (press !== null) {
+      await press;
+      if (requestId !== this._currentRequestId) return;
+    }
 
     // No dataset open: said as every analysis says it
     // (`validateDataRequirements`), with no page choice to make.
@@ -683,6 +689,8 @@ export class QuickInsights extends BaseAnalysisUI {
         progress,
         pass: sample => this._computeInsights(filteredPageIds, signal, sample),
         onFirstPass: async (first, sample) => {
+          await this._afterPress();
+          if (!isCurrent()) return false;
           if (!this._showInsights(first, filteredPageIds)) return false;
           this._showCellsUsed(sample, openCells, 'refining');
           return true;
@@ -695,6 +703,8 @@ export class QuickInsights extends BaseAnalysisUI {
         if (progress.shown !== null && requestId === this._currentRequestId) this._showCellsUsed(progress.shown, openCells, 'stopped');
         return;
       }
+      await this._afterPress();
+      if (!isCurrent()) return;
       job.succeed();
       if (this._job === job) this._job = null;
       if (this._showInsights(insights, filteredPageIds) && progress.shown !== null) {

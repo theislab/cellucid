@@ -4,7 +4,9 @@
  * reader: one that never answers (its thread stuck) is ended from outside
  * when the application is torn down (`retireAnnDataReaderWorkers`), and every
  * worker ended after that is ended at once. One that left on its own is not
- * touched. Its own file: the teardown is once per page.
+ * touched, and one whose code never ran (it never spoke) is ended at once:
+ * it keeps nothing, and could not hear the request. Its own file: the
+ * teardown is once per page.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -50,9 +52,11 @@ test('a closed reader is asked to leave; the teardown ends one that never left, 
     return worker;
   });
 
-  // A reader that never answers: closed, it is asked to leave and left alone.
+  // A reader that never answers (its code ran, then its thread is stuck):
+  // closed, it is asked to leave and left alone.
   const stuck = new AnnDataReaderClient();
   void stuck._call('getDatasetMetadata').catch(() => {});
+  made[0].onmessage({ data: { event: 'started' } });
   stuck.close();
   assert.equal(made.length, 1);
   assert.ok(made[0].messages.some(message => message?.leave === true), 'asked to leave');
@@ -62,8 +66,17 @@ test('a closed reader is asked to leave; the teardown ends one that never left, 
   leaves = true;
   const polite = new AnnDataReaderClient();
   void polite._call('getDatasetMetadata').catch(() => {});
+  made[1].onmessage({ data: { event: 'started' } });
   polite.close();
   assert.equal(made.length, 2);
+
+  // One whose code never ran (its script still arriving, or never): ended at once.
+  leaves = false;
+  const unstarted = new AnnDataReaderClient();
+  void unstarted._call('getDatasetMetadata').catch(() => {});
+  unstarted.close();
+  assert.equal(made[2].terminated, true);
+  assert.ok(!made[2].messages.some(message => message?.leave === true), 'not asked to leave: it could not hear it');
 
   // The application is torn down: the one still leaving is ended now.
   retireAnnDataReaderWorkers();
@@ -71,10 +84,10 @@ test('a closed reader is asked to leave; the teardown ends one that never left, 
   assert.equal(made[1].terminated, false, 'a reader that left on its own is not touched');
 
   // Any reader ended after the teardown is ended at once.
-  leaves = false;
   const late = new AnnDataReaderClient();
   void late._call('getDatasetMetadata').catch(() => {});
+  made[3].onmessage({ data: { event: 'started' } });
   late.close();
-  assert.equal(made[2].terminated, true);
-  assert.ok(!made[2].messages.some(message => message?.leave === true), 'not asked to leave: nothing waits for it');
+  assert.equal(made[3].terminated, true);
+  assert.ok(!made[3].messages.some(message => message?.leave === true), 'not asked to leave: nothing waits for it');
 });

@@ -16,6 +16,7 @@
 // LINEAR are RGBA8 and RG16F, both filterable in core WebGL2.
 
 import { missingFloatAccumulation } from '../density/float-accumulation.js';
+import { glStateOf } from '../gl-state-shadow.js';
 import { MAX_SMOKE_GRID_SIZE } from './smoke-density-contract.js';
 
 const NOT_AVAILABLE = "Volumetric smoke isn't available on this device:";
@@ -62,7 +63,8 @@ export function detectSmokeSupport(gl) {
       `WebGL2 extension ${missing.extension} is unavailable.`
     );
   }
-  const max3D = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+  // Limits are read once a context (`glStateOf(gl).limit`): each build asks.
+  const max3D = glStateOf(gl).limit(gl.MAX_3D_TEXTURE_SIZE);
   if (!(max3D >= MAX_SMOKE_GRID_SIZE)) {
     return unsupported(
       'texture-3d-size',
@@ -71,7 +73,7 @@ export function detectSmokeSupport(gl) {
       `MAX_3D_TEXTURE_SIZE is ${max3D}; smoke needs ${MAX_SMOKE_GRID_SIZE}.`
     );
   }
-  const max2D = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const max2D = glStateOf(gl).limit(gl.MAX_TEXTURE_SIZE);
   if (!(max2D >= largestAtlasEdge())) {
     return unsupported(
       'texture-size',

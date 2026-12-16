@@ -28,10 +28,14 @@ import { describeHostFault, explainedFailure, isExplainedFailure, DataSourceErro
 import { isSettledDataSourceFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
 import {
   AnnDataReaderClient,
+  READER_STARTING_STEP,
   prewarmAnnDataReaderWorker,
+  readersStarting,
   retireAnnDataReaderWorkers,
   setAnnDataReaderWorkerFactory,
 } from '../assets/js/data/anndata-reader-client.js';
+import { createAnnDataFileSource } from '../assets/js/data/anndata-file-source.js';
+import { getOpeningProgress } from '../assets/js/data/opening-progress.js';
 import {
   BROWSER_TOO_OLD_CODE,
   describeStartupFailure,
@@ -100,7 +104,7 @@ test('waiting on one signal from many places keeps one listener on it', async ()
 
 // --- one wire format --------------------------------------------------
 
-test('an error crosses a thread with its class, kind, code, details, mark and cause', () => {
+test('an error crosses a thread with its class, kind, code, details, mark, cause, stack and where it was raised', () => {
   const cancellation = fromWire(structuredClone(toWire(cancelled('released', 'Memory was given back.'))));
   assert.equal(cancellationKind(cancellation), 'released');
   const refused = fromWire(structuredClone(toWire(new RangeError('Array buffer allocation failed'))));
@@ -114,6 +118,19 @@ test('an error crosses a thread with its class, kind, code, details, mark and ca
   assert.equal(isReported(back.cause), true);
   // A DOMException's numeric code (the platform's, by name) is not a code of ours.
   assert.equal(Object.hasOwn(toWire(cancelled('user', 'x')), 'code'), false);
+  // Where it was raised: the raising thread's frames follow the receiver's, and the thread, request, read and file
+  // it names cross with it, the cause's own frames with the cause.
+  const raisedIn = () => Object.assign(new Error('the chunk could not be read', { cause: new RangeError('short') }), { read: 'obs[\'x\']', path: 'a.zarr/obs/x/0' });
+  const raised = raisedIn();
+  const rebuilt = fromWire(structuredClone(toWire(raised, { thread: 'a reader', request: 'getObsField' })));
+  assert.equal(rebuilt.thread, 'a reader');
+  assert.equal(rebuilt.request, 'getObsField');
+  assert.equal(rebuilt.read, raised.read);
+  assert.equal(rebuilt.path, raised.path);
+  const framesOf = stack => stack.split('\n').filter(line => line.trim().startsWith('at '));
+  for (const frame of framesOf(raised.stack)) assert.ok(rebuilt.stack.includes(frame), `the raising frame ${frame.trim()} crosses`);
+  assert.ok(rebuilt.stack.includes(framesOf(new Error('here').stack)[0].replace(/:\d+:\d+\)?$/, '')), 'the receiving frames come first');
+  for (const frame of framesOf(raised.cause.stack)) assert.ok(rebuilt.cause.stack.includes(frame), 'the cause keeps its own frames');
 });
 
 // --- the reader worker's lifecycle ------------------------------
@@ -147,6 +164,11 @@ class FakeWorker extends EventTarget {
 
   answer(id, result) {
     this.onmessage({ data: { id, result } });
+  }
+
+  /** Its code has run, as a browser's reader says once it has (`{event: 'started'}`). */
+  start() {
+    this.onmessage({ data: { event: 'started' } });
   }
 }
 
@@ -206,6 +228,75 @@ test('a stray error of a live reader worker fails none of the reads waiting on i
   assert.equal(made[0].terminated, false);
   made[0].answer(made[0].requestOf('getObsKeys'), 2);
   assert.equal(await waiting, 2, 'the read goes on');
+
+  // A worker that said it started is live from then on, before it answered anything.
+  const started = new AnnDataReaderClient();
+  const asked = started._call('getObsKeys');
+  made[1].start();
+  made[1].onerror({ message: 'Uncaught TypeError in a port handler', preventDefault() {} });
+  await turn();
+  assert.equal(logged.mock.callCount(), 2, 'reported');
+  assert.equal(made[1].terminated, false);
+  made[1].answer(made[1].requestOf('getObsKeys'), 3);
+  assert.equal(await asked, 3, 'the read goes on');
+});
+
+test('an opening whose reader has not started says it waits for it; a reader that could not start ends it saying so, and the next opening starts another', async t => {
+  const made = workers(t);
+  const progress = getOpeningProgress();
+  const remote = { url: 'https://example.org/a.h5ad', size: 1024, name: 'a.h5ad' };
+  const source = createAnnDataFileSource();
+  const failed = source.loadFile(remote).then(() => assert.fail('opened'), error => error);
+  await turn();
+  // No event says that a worker's script is still arriving, or never will:
+  // the opening says what it waits on, and a startup step that stalls names it.
+  assert.equal(progress.snapshot().step, READER_STARTING_STEP);
+  assert.match(readersStarting().join(), /^the code of Cellucid's file reader \(.*anndata-reader-worker/);
+  made[0].onerror({ message: 'Failed to load module script', preventDefault() {} });
+  const error = await failed;
+  assert.match(error.message, /^The AnnData reader could not start \(Failed to load module script\)\. Reload the page/);
+  assert.equal(progress.snapshot().state, 'failed');
+  assert.equal(progress.snapshot().message, error.message);
+  assert.deepEqual(readersStarting(), []);
+  assert.equal(made[0].terminated, true);
+
+  // The page goes on: the next opening starts a worker of its own, and its
+  // step is the opening's own once the worker says it started.
+  const next = source.loadFile(remote).then(() => assert.fail('opened'), cancelledOpening => cancelledOpening);
+  await turn();
+  assert.equal(made.length, 2);
+  assert.equal(progress.snapshot().step, READER_STARTING_STEP);
+  made[1].start();
+  assert.equal(progress.snapshot().step, 'Connecting to example.org');
+  assert.deepEqual(readersStarting(), []);
+  assert.notEqual(made[1].requestOf('open'), undefined, 'asked to open the file');
+  progress.cancel();
+  assert.equal(isCancellation(await next), true);
+  assert.equal(progress.snapshot().state, 'cancelled');
+
+  // Cancelled while its reader has not started: the wait ends with it.
+  const unstarted = source.loadFile(remote).then(() => assert.fail('opened'), cancelledOpening => cancelledOpening);
+  await turn();
+  assert.equal(progress.snapshot().step, READER_STARTING_STEP);
+  progress.cancel();
+  assert.equal(isCancellation(await unstarted), true);
+  assert.equal(made[2].terminated, true);
+  assert.deepEqual(readersStarting(), []);
+});
+
+test('a reply of a reader that cannot be read fails every call waiting on it, and shows the reader started', async t => {
+  const made = workers(t);
+  const progress = getOpeningProgress();
+  const opening = progress.begin({ title: 'a.h5ad', step: 'Connecting to example.org' });
+  const client = new AnnDataReaderClient();
+  const first = client._call('getDatasetMetadata');
+  assert.equal(progress.snapshot().step, READER_STARTING_STEP);
+  made[0].onmessageerror(new Event('messageerror'));
+  await assert.rejects(first, /A reply of the AnnData reader could not be read/);
+  assert.equal(progress.snapshot().step, 'Connecting to example.org');
+  assert.deepEqual(readersStarting(), []);
+  client.close();
+  opening.dismiss();
 });
 
 test('a spare reader worker that failed to load is not adopted', async t => {
@@ -218,6 +309,21 @@ test('a spare reader worker that failed to load is not adopted', async t => {
   assert.equal(made.length, 2, 'a worker of its own');
   made[1].answer(made[1].requestOf('getDatasetMetadata'), 3);
   assert.equal(await call, 3);
+
+  // A spare whose code ran before it was adopted: its adopter's opening
+  // does not wait for it to start.
+  prewarmAnnDataReaderWorker();
+  made[2].dispatchEvent(Object.assign(new Event('message'), { data: { event: 'started' } }));
+  const progress = getOpeningProgress();
+  const opening = progress.begin({ title: 'a.h5ad', step: 'Connecting to example.org' });
+  const adopter = new AnnDataReaderClient();
+  const adopted = adopter._call('getDatasetMetadata');
+  assert.equal(made.length, 3, 'the spare was adopted');
+  assert.equal(progress.snapshot().step, 'Connecting to example.org');
+  assert.deepEqual(readersStarting(), []);
+  made[2].answer(made[2].requestOf('getDatasetMetadata'), 4);
+  assert.equal(await adopted, 4);
+  opening.end();
 });
 
 test('a reopen that failed is not kept: the next call reopens again', async t => {

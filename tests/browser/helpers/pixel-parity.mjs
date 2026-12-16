@@ -3,9 +3,11 @@
  * pixel is equal.
  *
  * Two draws of identical inputs (data, camera, viewport, draw order, GPU
- * stores) through the same drawing path give identical pixels, so a parity
- * spec asserts exactly that and allows no tolerance. A pixel that differs is
- * a defect, reported with how many differ, by how much, and where.
+ * stores) through the same drawing path give identical pixels: at once on a
+ * hardware renderer, and on a software one once it has settled the code it
+ * runs its programs on, where a parity spec draws both sides again while they
+ * differ (`settled-frame.mjs`). No tolerance either way. A pixel that still differs is a defect, reported with how
+ * many differ, by how much, and where.
  */
 
 /**
@@ -42,12 +44,43 @@ export function comparePixels(left, right, width) {
   return { lit, mismatched, maxDelta, first };
 }
 
+/** How many settled comparisons (`untilSame`, `settled-frame.mjs`) are giving their verdict now, in this realm. */
+let settledComparisons = 0;
+
+/**
+ * Run `compare` as a settled comparison's verdict: `untilSame` gives every
+ * verdict through it, and only there may `pixelParityVerdict` be asked.
+ *
+ * @template T
+ * @param {() => T} compare
+ * @returns {T}
+ */
+export function settledVerdict(compare) {
+  settledComparisons += 1;
+  try {
+    return compare();
+  } finally {
+    settledComparisons -= 1;
+  }
+}
+
 /**
  * Null when `report` ({lit, mismatched, maxDelta, first}) shows no pixel that
  * differs, otherwise one line saying how many differ, by how much at most and
  * the first few with both values.
+ *
+ * Asked only inside a settled comparison (`untilSame`, which draws both
+ * sides again while a software renderer has not settled): outside one it
+ * throws, since a verdict of "the same bytes" taken from one pair of draws
+ * fails on a software renderer that has not settled the code it runs its
+ * programs on. That two pictures differ is read from `comparePixels`'s
+ * `mismatched` alone.
  */
 export function pixelParityVerdict(report, label = 'capture') {
+  if (settledComparisons === 0) {
+    throw new Error(`${label}: a verdict that two pictures are the same bytes is given only inside untilSame ` +
+      '(tests/browser/helpers/settled-frame.mjs), which draws both sides again until a software renderer has settled.');
+  }
   const { lit, mismatched, maxDelta } = report;
   if (mismatched === 0) return null;
   return (

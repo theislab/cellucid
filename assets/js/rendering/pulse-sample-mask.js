@@ -93,6 +93,22 @@ function startProgram(gl) {
   return { program, vs, fs };
 }
 
+/** The reset triangle: a vertex array over a buffer of its three corners. */
+function createTriangle(gl) {
+  const vertexArray = gl.createVertexArray();
+  const corners = gl.createBuffer();
+  const arrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+  const boundVertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+  gl.bindVertexArray(vertexArray);
+  gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+  gl.bufferData(gl.ARRAY_BUFFER, CORNERS, gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+  gl.bindVertexArray(boundVertexArray);
+  gl.bindBuffer(gl.ARRAY_BUFFER, arrayBuffer);
+  return { vertexArray, corners };
+}
+
 /**
  * @param {WebGL2RenderingContext} gl
  */
@@ -100,8 +116,10 @@ export function createPulseSampleMask(gl) {
   const glState = glStateOf(gl);
   let program = null;
   let colorLocation = null;
-  let vertexArray = null;
-  let corners = null;
+  // The triangle is made with the mask, not at its first use: whether a pane
+  // is ever drawn over its kept samples depends on frame timing (two pulse
+  // frames over an unchanged base), so what the mask holds must not.
+  let { vertexArray, corners } = createTriangle(gl);
   let lost = false;
   // Between beginMaskedPane and endPane: the pane's draws are bounded by the
   // mark.
@@ -124,17 +142,6 @@ export function createPulseSampleMask(gl) {
     }
     program = candidate;
     colorLocation = gl.getUniformLocation(program, 'u_color');
-    vertexArray = gl.createVertexArray();
-    corners = gl.createBuffer();
-    const arrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
-    const boundVertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
-    gl.bindVertexArray(vertexArray);
-    gl.bindBuffer(gl.ARRAY_BUFFER, corners);
-    gl.bufferData(gl.ARRAY_BUFFER, CORNERS, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
-    gl.bindVertexArray(boundVertexArray);
-    gl.bindBuffer(gl.ARRAY_BUFFER, arrayBuffer);
   }
 
   function stopBounding() {

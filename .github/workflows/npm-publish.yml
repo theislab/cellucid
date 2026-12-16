@@ -34,14 +34,13 @@ jobs:
       - name: Install Node with the npm registry
         uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
-      # Trusted publishing needs npm 11.5.1 or later (and Node 22.14 or later).
+      # Trusted publishing needs npm 11.5.1 or later.
       - name: Require npm 11.5.1 or later
         run: |
-          node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22 || (a === 22 && b < 14)) { console.error("Node " + process.versions.node + " is older than 22.14"); process.exit(1); }'
           older() { [[ "$(printf '%s\n%s\n' "$1" "11.5.1" | sort -V | head -n1)" != "11.5.1" ]]; }
           if older "$(npm --version)"; then
             # Without setup-node's registry config, whose placeholder token is for publishing.

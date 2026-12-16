@@ -458,6 +458,10 @@ test('CAP voting exposes every bounded item and applies current results atomical
     .last();
   await label.fill('Slow cell');
   await primary.getByRole('button', { name: 'Search CAP' }).click();
+  // The slow search is under way at the lookup before the quick one replaces
+  // it: a search replaced sooner is canceled before it is sent (its CORS
+  // preflight still out), and no late answer of it is left to ignore.
+  await expect.poll(() => lookupBodies.some(body => body.term === 'Slow cell')).toBe(true);
   await label.fill('Quick cell');
   await primary.getByRole('button', { name: 'Search CAP' }).click();
   const quickResult = primary.getByRole('button', {

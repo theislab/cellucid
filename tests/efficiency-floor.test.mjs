@@ -49,6 +49,7 @@ import {
   annData, array, categorical, countingShardedStore, countingStore, dataFrame, dense, group, mapping, sparse, strings, zarrEntries,
 } from './helpers/anndata-store.mjs';
 import { until } from './helpers/until.mjs';
+import { onTimers, virtualTime } from './helpers/virtual-time.mjs';
 import { matrixRows } from './helpers/matrix-rows.mjs';
 
 const N = 6000;
@@ -1100,23 +1101,28 @@ test('a Zarr folder on a web host: a raised share in a new reader, and a field r
   // A first share, then the same field again (a page that let it go). What
   // a reader hands the page crosses to it before its next question on the
   // same port: nothing is waited for between them.
-  const first = await open({ mode: 'subsample', method: 'blocks', fraction: 0.01, seed: 4 });
-  await first.getObsField('cluster');
-  await first.readEmbedding('X_umap', [0, 1], false);
-  await first.getMatrixColumn('X', 3);
-  const before = fetched.length;
-  await first.readEmbedding('X_umap', [0, 1], false);
-  assert.equal(fetched.length, before, 'an embedding read again fetches nothing');
-  // Every cell (Apply of a larger share): a new reader of the same store version.
-  const every = await open({ mode: 'all' });
-  await every.getObsField('cluster');
-  await every.readEmbedding('X_umap', [0, 1], false);
-  await every.getMatrixColumn('X', 3);
-  first.close();
-  every.close();
-  const twice = fetched.filter((key, i) => fetched.indexOf(key) !== i);
-  assert.deepEqual(twice, [], 'no chunk fetched twice in the tab');
-  assert.ok(fetched.length > before, 'the larger share fetched what the first did not hold');
+  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
+  const clock = virtualTime();
+  await onTimers(clock, async () => {
+    const first = await open({ mode: 'subsample', method: 'blocks', fraction: 0.01, seed: 4 });
+    await first.getObsField('cluster');
+    await first.readEmbedding('X_umap', [0, 1], false);
+    await first.getMatrixColumn('X', 3);
+    const before = fetched.length;
+    await first.readEmbedding('X_umap', [0, 1], false);
+    assert.equal(fetched.length, before, 'an embedding read again fetches nothing');
+    // Every cell (Apply of a larger share): a new reader of the same store version.
+    const every = await open({ mode: 'all' });
+    await every.getObsField('cluster');
+    await every.readEmbedding('X_umap', [0, 1], false);
+    await every.getMatrixColumn('X', 3);
+    first.close();
+    every.close();
+    const twice = fetched.filter((key, i) => fetched.indexOf(key) !== i);
+    assert.deepEqual(twice, [], 'no chunk fetched twice in the tab');
+    assert.ok(fetched.length > before, 'the larger share fetched what the first did not hold');
+  });
 });
 
 test('a Zarr folder named by its content on a host that shows no validator (GitHub\'s raw host): a new reader in the tab fetches no chunk fetched before', async t => {
@@ -1154,17 +1160,22 @@ test('a Zarr folder named by its content on a host that shows no validator (GitH
     await reader.open(root, { format: ZARR_FORMAT, name: 'floor.zarr', decodedChunkBytes: 0, cellSubset });
     return reader;
   };
-  const first = await open({ mode: 'subsample', method: 'blocks', fraction: 0.01, seed: 4 });
-  await first.getObsField('cluster');
-  await first.readEmbedding('X_umap', [0, 1], false);
-  // Handed to the page before the next reader's questions, on the same port.
-  const every = await open({ mode: 'all' });
-  await every.getObsField('cluster');
-  await every.readEmbedding('X_umap', [0, 1], false);
-  first.close();
-  every.close();
-  const twice = fetched.filter((key, i) => fetched.indexOf(key) !== i);
-  assert.deepEqual(twice, [], 'no chunk fetched twice in the tab');
+  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
+  const clock = virtualTime();
+  await onTimers(clock, async () => {
+    const first = await open({ mode: 'subsample', method: 'blocks', fraction: 0.01, seed: 4 });
+    await first.getObsField('cluster');
+    await first.readEmbedding('X_umap', [0, 1], false);
+    // Handed to the page before the next reader's questions, on the same port.
+    const every = await open({ mode: 'all' });
+    await every.getObsField('cluster');
+    await every.readEmbedding('X_umap', [0, 1], false);
+    first.close();
+    every.close();
+    const twice = fetched.filter((key, i) => fetched.indexOf(key) !== i);
+    assert.deepEqual(twice, [], 'no chunk fetched twice in the tab');
+  });
 });
 
 test('the share grid judges each downstream against every cell of the same store: above 1.0 a break, far above s/n flagged, noise not', async () => {

@@ -52,7 +52,7 @@ import {
 } from './history-source.js';
 import { initOpenDataMenu } from '../open-data-menu.js';
 import { createInfoTip } from '../../components/controls.js';
-import { shapedText } from '../../components/shape.js';
+import { writeShapedText } from '../../components/shape.js';
 import { watchEdits } from '../../components/edits.js';
 import { createVisibilityGatedRender } from '../../core/visibility-gate.js';
 import { getCurrentHistory, getSavedHistories, subscribeCurrentHistory } from '../../../history/current.js';
@@ -1357,7 +1357,7 @@ export function initStateSection({
     const words = memoryWords(overBudgetSaid ? { total: historyBytes, parts: [] } : history.memoryParts(), {
       domainName, shownTracker: history.active.id, trackerName: id => history.allTrackers().find(tracker => tracker.id === id)?.name ?? null,
     });
-    dom.memoryButton.replaceChildren(...shapedText('warning', words.chip));
+    writeShapedText(dom.memoryButton, 'warning', words.chip);
     dom.memoryButton.setAttribute('aria-label', `${words.chip} of memory, more than this device has room for: see where it goes`);
     dom.memoryButton.title = 'The history holds more than this device has room for now: see where it goes';
     if (!overBudgetSaid) {
@@ -1398,7 +1398,7 @@ export function initStateSection({
     dom.status.dataset.tone = view.recording ? 'muted' : 'warning';
     dom.staleButton.hidden = words.stale === null;
     if (words.stale !== null) {
-      dom.staleButton.replaceChildren(...shapedText('warning', words.stale));
+      writeShapedText(dom.staleButton, 'warning', words.stale);
       dom.staleButton.setAttribute('aria-label', `${words.stale}: show them`);
     }
   }
@@ -1418,10 +1418,11 @@ export function initStateSection({
 
   /**
    * Draw the panel: its header at once (what a press acts on), the rest at
-   * most once a frame, and only while it can be seen.
+   * most once a frame, only while it can be seen, and never under a press
+   * in the panel (its branch list and status buttons are drawn anew).
    */
   let frame = null;
-  const gate = createVisibilityGatedRender(dom.graph, () => renderNow());
+  const gate = createVisibilityGatedRender(dom.graph, () => renderNow(), { pressScope: dom.section });
   function render() {
     if (destroyed) return;
     renderHeader();

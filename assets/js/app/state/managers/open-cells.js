@@ -296,8 +296,7 @@ export class DataStateOpenCellsMethods {
     const outcome = { from, to: n, released: [], extended: [], droppedGroups: [], resetRanges: [], resetFilters: [], resumeActive: null };
 
     // Loads under way read the earlier cells: they are superseded.
-    this._datasetGeneration = (this._datasetGeneration ?? 0) + 1;
-    this.retireOutlierJobs();
+    this.beginDatasetGeneration();
     this._filteredCountMemo = null;
     this._highlightMembershipScratch = null;
 
@@ -409,8 +408,7 @@ export class DataStateOpenCellsMethods {
     for (let j = 0; j < n; j++) positionOf[order[j]] = j;
     const outcome = { from: n, to: n, released: [], extended: [], droppedGroups: [], resetRanges: [], resetFilters: [], resumeActive: null };
 
-    this._datasetGeneration = (this._datasetGeneration ?? 0) + 1;
-    this.retireOutlierJobs();
+    this.beginDatasetGeneration();
     this._filteredCountMemo = null;
     this._highlightMembershipScratch = null;
     this.cellIdentity = identity;

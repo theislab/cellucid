@@ -22,7 +22,7 @@
     "stress:history": "node scripts/history-stress.mjs"
   },
   "engines": {
-    "node": ">=22.15"
+    "node": ">=26"
   },
   "devDependencies": {
     "@playwright/test": "1.65.0",

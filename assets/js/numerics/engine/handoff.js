@@ -27,11 +27,11 @@
  * transferred) loses that message in some engines.
  *
  * **A sender that stops before the end** (`sendArray` stopped by its signal
- * or failing, `openSender`'s `fail`) says so, `{ gone, kind }`: why, in
- * words, and the cancellation's kind where it was one (else null). Its
- * receiver answers `{ done: true }` and fails at once with those words (a
- * cancellation of that kind, else an `Error`): a read whose array will
- * never be whole does not wait for it. That is how a read of an output the
+ * or failing, `openSender`'s `fail`) says so, `{ gone }`: why, on the one
+ * wire (`utils/error-wire.js`: its words, a cancellation's kind, its stack).
+ * Its receiver answers `{ done: true }` and fails at once with it rebuilt (a
+ * cancellation of that kind, else the sender's failure): a read whose array
+ * will never be whole does not wait for it. That is how a read of an output the
  * engine no longer holds fails (`member.js`).
  *
  * **A sender whose worker is ended** says nothing: no engine tells a port
@@ -69,7 +69,8 @@
  * @module numerics/engine/handoff
  */
 
-import { abortReason, cancellationKind, cancelled, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { abortReason, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { fromWire, toWire } from '../../utils/error-wire.js';
 import { formatCountOf } from '../../utils/format-units.js';
 import { promiseWithResolvers } from '../../utils/promise-resolvers.js';
 import { ELEMENTS, STREAM_HEAD_LENGTH, filledBlocksOf, rowsCut, rowsHead, streamFormOf, streamHeadOf } from '../program.js';
@@ -147,24 +148,24 @@ export function pieceLength(Type, row, bytes = HANDOFF_PIECE_BYTES) {
 
 /**
  * What a receiver is told of a sender that stops before the end (module
- * overview): why, and the cancellation's kind where it was one.
+ * overview): why, on the one wire (`utils/error-wire.js`: its words, its
+ * cancellation's kind where it was one, its stack).
  *
  * @param {unknown} reason
- * @returns {{gone: string, kind: string|null}}
+ * @returns {{gone: Object}}
  */
 function goneOf(reason) {
-  const words = /** @type {{message?: unknown}} */ (reason)?.message;
-  return { gone: typeof words === 'string' && words.length > 0 ? words : String(reason), kind: cancellationKind(reason) };
+  return { gone: toWire(reason, { request: 'an array handed between threads' }) };
 }
 
 /**
  * What a receiver fails with when its sender stopped before the end: a
- * cancellation of the kind it was, else an `Error` in its words.
+ * cancellation of the kind it was, else the sender's failure.
  *
- * @param {{gone: string, kind: string|null}} said
+ * @param {{gone: Object}} said
  */
-function goneError({ gone, kind }) {
-  return kind === null ? new Error(gone) : cancelled(/** @type {any} */ (kind), gone);
+function goneError({ gone }) {
+  return fromWire(gone);
 }
 
 /**
@@ -358,7 +359,7 @@ export function receiveArray(port, onPiece, signal = null) {
   port.onmessage = event => {
     const piece = event.data;
     handled = handled.then(async () => {
-      if (piece.end === true || typeof piece.gone === 'string') {
+      if (piece.end === true || piece.gone !== undefined) {
         port.postMessage({ done: true });
         close();
         if (piece.end === true) resolve(piece.length);

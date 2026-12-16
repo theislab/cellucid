@@ -20,6 +20,10 @@ import {
 import { settleSessionsOnFields } from '../assets/js/app/ui/core/session-field-settlement.js';
 import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/abort.js';
 import { ContractError } from '../assets/js/utils/errors.js';
+import { DataState } from '../assets/js/app/state/core/data-state.js';
+import { createInMemoryDimensionManager } from '../assets/js/data/dimension-manager.js';
+import { recordNotices } from './helpers/recorded-notices.mjs';
+import { sceneOf } from './helpers/scene.mjs';
 
 function deferred() {
   let reject;
@@ -84,6 +88,7 @@ test('inline field editors expose exact synchronous cancellation ownership', t =
       listeners.set(type, listener);
     },
     focus() {},
+    scrollIntoView() {},
     remove() {
       removed = true;
     },
@@ -159,6 +164,7 @@ test('inline field editors replace one exact target owner and clean up callback 
           listeners.set(type, listener);
         },
         focus() {},
+        scrollIntoView() {},
         remove() {
           input.removed = true;
         },
@@ -607,6 +613,57 @@ test(
     assert.strictEqual(field._loadingPromise, replacementOwner);
   },
 );
+
+test('a dataset replaced under a field or gene read whose source never answers stops the read, ends its notice and leaves no waiter', async () => {
+  // The cards hold each card published and not yet ended, as the page's do.
+  const ended = new Set();
+  const said = recordNotices({
+    hasNotification: id => !ended.has(id),
+    dismiss: id => ended.add(id),
+    complete: id => { ended.add(id); },
+  });
+  const N = 4;
+  const state = new DataState(null, null);
+  state.viewer = new Proxy({}, { get: () => () => {} });
+  state.pointCount = N;
+  state.dimensionManager = createInMemoryDimensionManager({ positions: new Float32Array(N * 2), dimension: 2 });
+  state.activeDimensionLevel = 2;
+  const obsDescriptor = Object.freeze({ key: 'stage', kind: 'continuous' });
+  const varDescriptor = Object.freeze({ key: 'GAPDH', kind: 'continuous' });
+  state._obsFieldDescriptors = Object.freeze([obsDescriptor]);
+  state._varFieldDescriptors = Object.freeze([varDescriptor]);
+  const obsField = { ...obsDescriptor, loaded: false };
+  const gene = { ...varDescriptor, loaded: false };
+  state.obsData = { fields: [obsField] };
+  state.varData = { fields: [gene] };
+  // A source that never answers and does not hear its signal: only the
+  // state can end these reads.
+  const readSignals = [];
+  const neverAnswers = (_descriptor, { signal }) => {
+    readSignals.push(signal);
+    return new Promise(() => {});
+  };
+  state.fieldLoader = neverAnswers;
+  state.varFieldLoader = neverAnswers;
+  // Each waiter is a reader that stays (an action still running): nothing
+  // of theirs leaves.
+  const waiter = new AbortController();
+  const outcomes = [state.ensureFieldLoaded(0, { signal: waiter.signal }), state.ensureVarFieldLoaded(0, { signal: waiter.signal })]
+    .map(load => load.then(() => 'loaded', error => (isCancellation(error) ? 'canceled' : error)));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(readSignals.length, 2, 'both reads are under way');
+  const loadingIds = said.filter(([method]) => method === 'loading').map((_, index) => `notice-${index + 1}`);
+  assert.equal(loadingIds.length, 2);
+
+  state.initScene(sceneOf(state, new Float32Array(N * 2)), { fields: [] });
+
+  assert.deepEqual(readSignals.map(signal => signal.aborted), [true, true], 'the replaced dataset\'s reads are stopped');
+  assert.deepEqual(await Promise.all(outcomes), ['canceled', 'canceled'], 'no waiter is left on them');
+  assert.deepEqual(loadingIds.filter(id => !ended.has(id)), [], 'each read\'s notice ends');
+  assert.equal(said.some(([method]) => method === 'error'), false, 'a superseded read is not a failure');
+  assert.equal(obsField._loadingPromise, null);
+  assert.equal(gene._loadingPromise, null);
+});
 
 test('unloading a gene aborts its shared backend generation immediately', async () => {
   const field = { key: 'GAPDH', kind: 'continuous', loaded: false };

@@ -9,10 +9,12 @@
  * so they are only correct if that zero is indistinguishable from the discard
  * it stands for: the same pixels, single-sampled and multisampled, whatever
  * the overlap, size, sub-pixel position or alpha of the points — hidden ones
- * included. Each is compared with itself rewritten to discard exactly where it
- * writes zero, byte for byte: both programs compute the antialiased rim's
- * coverage from the same source, and the zero they differ in leaves the
- * destination as it was.
+ * included. Each is drawn twice by one program, the shader with a discard
+ * where it writes zero that a uniform turns on: once writing zero, once
+ * discarding, compared byte for byte. One program computes every covered
+ * pixel by the same instructions in both draws, so the draws differ only in
+ * the zero and the discard; two programs compiled from two sources need not
+ * round the rim alike (28_decisions_rendering_layers.md).
  */
 import { expect, test } from './helpers/test.mjs';
 
@@ -23,8 +25,9 @@ test('the no-depth point shaders draw what discarding draws where they write zer
 }) => {
   await page.goto(WEBGL_HARNESS);
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async timeout => {
     const shaders = await import('/assets/js/rendering/shaders/high-perf-shaders.js');
+    const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const { configureStraightAlphaBlending } = await import('/assets/js/rendering/gl-utils.js');
     const canvas = document.createElement('canvas');
     canvas.width = 192;
@@ -59,21 +62,24 @@ test('the no-depth point shaders draw what discarding draws where they write zer
       }
       return program;
     };
-    const discarding = source => {
-      const rewritten = source.replace(
-        /fragColor = covered \? (vec4\([^;]*\)) : vec4\(0\.0\);/,
-        'if (!covered) discard;\n  fragColor = $1;'
-      );
-      if (rewritten === source) throw new Error('no zero-alpha output to rewrite');
+    // The shader, with a discard where it writes zero that `u_discardUncovered`
+    // turns on, so one program draws both ways.
+    const switchable = source => {
+      const rewritten = source
+        .replace(/\nvoid main\(\) \{/, '\nuniform bool u_discardUncovered;\nvoid main() {')
+        .replace(
+          /(fragColor = covered \? vec4\([^;]*\) : vec4\(0\.0\);)/,
+          'if (u_discardUncovered && !covered) discard;\n  $1'
+        );
+      if (!rewritten.includes('uniform bool u_discardUncovered;') || !rewritten.includes('u_discardUncovered && !covered')) {
+        throw new Error('no zero-alpha output to rewrite');
+      }
       return rewritten;
     };
     const programs = {
-      light: compile(shaders.HP_VS_LIGHT, discarding(shaders.HP_FS_LIGHT_NO_DEPTH)),
-      lightNoDepth: compile(shaders.HP_VS_LIGHT, shaders.HP_FS_LIGHT_NO_DEPTH),
-      full: compile(shaders.HP_VS_FULL, discarding(shaders.HP_FS_FULL_NO_DEPTH)),
-      fullNoDepth: compile(shaders.HP_VS_FULL, shaders.HP_FS_FULL_NO_DEPTH),
-      sculpted: compile(shaders.HP_VS_FULL, discarding(shaders.HP_FS_SCULPTED_NO_DEPTH)),
-      sculptedNoDepth: compile(shaders.HP_VS_FULL, shaders.HP_FS_SCULPTED_NO_DEPTH),
+      light: compile(shaders.HP_VS_LIGHT, switchable(shaders.HP_FS_LIGHT_NO_DEPTH)),
+      full: compile(shaders.HP_VS_FULL, switchable(shaders.HP_FS_FULL_NO_DEPTH)),
+      sculpted: compile(shaders.HP_VS_FULL, switchable(shaders.HP_FS_SCULPTED_NO_DEPTH)),
     };
 
     // Deterministic, heavily overlapping points: fractional positions, sizes
@@ -141,7 +147,7 @@ test('the no-depth point shaders draw what discarding draws where they write zer
     const maxSamples = gl.getParameter(gl.MAX_SAMPLES);
     const multisampleTarget = maxSamples >= 4 ? makeTarget(4) : null;
 
-    const draw = (programName, framebuffer, pointSize) => {
+    const draw = (programName, framebuffer, pointSize, discardUncovered) => {
       const program = programs[programName];
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.viewport(0, 0, width, height);
@@ -171,6 +177,7 @@ test('the no-depth point shaders draw what discarding draws where they write zer
       gl.uniform1i(uniform('u_useAlphaTex'), 0);
       gl.uniform1i(uniform('u_orderedSlots'), 0);
       gl.uniform1i(uniform('u_lodIndexTex'), 1);
+      gl.uniform1i(uniform('u_discardUncovered'), discardUncovered ? 1 : 0);
       gl.bindVertexArray(vao);
       gl.drawArrays(gl.POINTS, 0, count);
       gl.bindVertexArray(null);
@@ -194,36 +201,50 @@ test('the no-depth point shaders draw what discarding draws where they write zer
       for (const [quality, pointSize] of [0.7, 1, 1.5, 2.5, 7.3, 24].flatMap(
         size => [['light', size], ['full', size], ['sculpted', size]]
       )) {
-        const discarded = draw(quality, framebuffer, pointSize);
-        const zeroAlpha = draw(`${quality}NoDepth`, framebuffer, pointSize);
+        // Discarding, then writing zero. While the two differ both are drawn
+        // again, until they are the same bytes or the suite's bound runs out
+        // (`untilSame`): a software renderer may run a program's first draws on other
+        // code than its later ones.
         let differing = 0;
         let largestDelta = 0;
         let painted = 0;
-        for (let index = 0; index < discarded.length; index += 4) {
-          let delta = 0;
-          for (let channel = 0; channel < 4; channel++) {
-            delta = Math.max(
-              delta,
-              Math.abs(discarded[index + channel] - zeroAlpha[index + channel])
-            );
-          }
-          if (delta > 0) differing++;
-          largestDelta = Math.max(largestDelta, delta);
-          if (discarded[index] !== 51 || discarded[index + 1] !== 102 || discarded[index + 2] !== 153) {
-            painted++;
-          }
-        }
+        const { verdict } = await untilSame({
+          draw: () => [draw(quality, framebuffer, pointSize, true), draw(quality, framebuffer, pointSize, false)],
+          compare: ([discarded, zeroAlpha]) => {
+            differing = 0;
+            largestDelta = 0;
+            painted = 0;
+            for (let index = 0; index < discarded.length; index += 4) {
+              let delta = 0;
+              for (let channel = 0; channel < 4; channel++) {
+                delta = Math.max(
+                  delta,
+                  Math.abs(discarded[index + channel] - zeroAlpha[index + channel])
+                );
+              }
+              if (delta > 0) differing++;
+              largestDelta = Math.max(largestDelta, delta);
+              if (discarded[index] !== 51 || discarded[index + 1] !== 102 || discarded[index + 2] !== 153) {
+                painted++;
+              }
+            }
+            return differing === 0 ? null : `${differing} pixels differ, largest channel difference ${largestDelta}`;
+          },
+          timeout,
+          renderer: rendererOf(gl),
+        });
         cases.push({
           label: `${quality} ${label}`,
           pointSize,
           differing,
           largestDelta,
           painted,
+          verdict,
         });
       }
     }
     return { supported: true, cases, error: gl.getError() };
-  });
+  }, test.info().config.metadata.expectTimeoutMs);
 
   expect(result.supported).toBe(true);
   expect(result.error).toBe(0);
@@ -231,9 +252,6 @@ test('the no-depth point shaders draw what discarding draws where they write zer
   for (const entry of result.cases) {
     // The scene must actually be drawn, or equality would prove nothing.
     expect(entry.painted, `${entry.label} at ${entry.pointSize} px`).toBeGreaterThan(500);
-    expect(
-      entry.differing,
-      `${entry.label} at ${entry.pointSize} px (largest channel difference ${entry.largestDelta})`,
-    ).toBe(0);
+    expect(entry.verdict, `${entry.label} at ${entry.pointSize} px`).toBeNull();
   }
 });

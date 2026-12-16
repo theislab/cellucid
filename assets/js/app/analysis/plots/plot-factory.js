@@ -22,7 +22,6 @@ import { selectSorted } from '../operations/math-utils.js';
 import { applyLegendPosition } from '../shared/legend-utils.js';
 import { getPlotTheme } from '../shared/plot-theme.js';
 import { escapeHtml } from '../../utils/dom-utils.js';
-import { plotlyBoxPointRecords } from './plotly-box-statistics.js';
 import { POINT_LAYER, plottedWithPoints } from './point-layer.js';
 import { fitToSize } from './size-fit.js';
 import { textHeight, textWidth } from './text-measure.js';
@@ -661,8 +660,7 @@ export class PlotFactory {
       [valueAxis]: boxCalc.sorted,
       _precomputedBox: {
         sorted: boxCalc.sorted,
-        box: boxCalc.box,
-        pts: plotlyBoxPointRecords(boxCalc, showPoints)
+        box: boxCalc.box
       },
       marker: {
         color,

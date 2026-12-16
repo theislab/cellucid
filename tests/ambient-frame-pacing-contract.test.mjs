@@ -22,6 +22,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createAmbientFramePacer } from '../assets/js/rendering/ambient-frame-pacing.js';
+import { deleteFence, FENCE_POLL_SPACING_DIVISOR, fenceHasPassed, placeFence } from '../assets/js/rendering/gl-utils.js';
 
 const VSYNC_MS = 1000 / 60;
 
@@ -402,7 +403,11 @@ test('the pacer refuses clocks, timers and wakes that are not functions', () => 
 /**
  * A browser on a virtual clock, running the viewer's frame decision
  * (`render()` in `rendering/viewer.js`) for a scene whose only cause is an
- * ambient animation.
+ * ambient animation. The GPU is read as the viewer reads it: a fence after
+ * each drawn frame, through `placeFence`, `fenceHasPassed` and `deleteFence`
+ * on a fake context whose sync passes once the GPU has run every frame
+ * issued before it, so a fence replaced after its polls passes with every
+ * frame queued.
  *
  * @param {object} options
  * @param {number} [options.frameMs] - What a drawn frame holds the main thread
@@ -410,6 +415,8 @@ test('the pacer refuses clocks, timers and wakes that are not functions', () => 
  *   frame takes the GPU (at a time)
  * @param {number} [options.pipeline] - Drawn frames the GPU may still run
  *   while the browser starts the next frame
+ * @param {number} [options.fenceReportMs] - How long after the GPU has run
+ *   a frame the page's fence reads it as passed (a GPU process's report)
  * @param {(at: number) => number} [options.vsyncMs] - The display interval
  * @param {boolean} options.renderFirst - Whether a due animation frame runs
  *   before queued tasks
@@ -426,6 +433,7 @@ function simulate({
   frameMs = 0,
   gpuMs = 0,
   pipeline = 2,
+  fenceReportMs = 0,
   vsyncMs = () => VSYNC_MS,
   renderFirst,
   untilMs,
@@ -451,10 +459,42 @@ function simulate({
   const onGpu = () => gpu.filter(doneAt => doneAt > clock).length;
   const isHidden = at => hidden !== null && at >= hidden.from && at < hidden.until;
 
+  const gl = {
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+    TIMEOUT_EXPIRED: 0x911b,
+    CONDITION_SATISFIED: 0x911c,
+    fenceSync: () => ({ upTo: gpu.length }),
+    flush() {},
+    deleteSync() {},
+    clientWaitSync: sync => (sync.upTo === 0 || gpu[sync.upTo - 1] + fenceReportMs <= clock ? gl.CONDITION_SATISFIED : gl.TIMEOUT_EXPIRED),
+  };
+  // The viewer's drawn-frame fences (`drawnFrameFences`), oldest first,
+  // polled as it polls them: once a task, an eighth of its wait apart.
+  const fences = [];
+  let task = 0;
+  let polledInTask = -1;
+  const dropPassed = () => {
+    if (polledInTask === task) return;
+    polledInTask = task;
+    while (fences.length > 0) {
+      const oldest = fences[0];
+      if (clock - oldest.polledAt < (clock - oldest.waitingSince) / FENCE_POLL_SPACING_DIVISOR) return;
+      oldest.polledAt = clock;
+      if (!fenceHasPassed(gl, oldest.fence)) return;
+      deleteFence(gl, fences.shift().fence);
+      if (fences.length > 0) fences[0].waitingSince = clock;
+    }
+  };
+  const onGpuNow = () => {
+    dropPassed();
+    return fences.length > 0;
+  };
   const pacer = createAmbientFramePacer({
     now: () => clock,
     afterFrame: callback => queue.push({ run: callback }),
-    gpuBusy: () => gpu.length > 0 && gpu.at(-1) > clock,
+    gpuBusy: onGpuNow,
+    gpuBacklogFrom: () => (onGpuNow() ? fences[0].startedAt : null),
+    gpuBacklogReplaced: () => fences.length > 1 && fences[0].fence.replacements > 0,
     // A browser runs a timer no sooner than a millisecond on (nested ones
     // later still), so a poll at 0 ms lets time pass.
     setTimer: (callback, ms) => {
@@ -507,6 +547,7 @@ function simulate({
     hold(frameMs, cause);
     gpuFreeAt = Math.max(gpuFreeAt, clock) + gpuMsAt(clock);
     gpu.push(gpuFreeAt);
+    fences.push({ fence: placeFence(gl, { presented: true }), startedAt: frames.at(-1).start, waitingSince: frames.at(-1).start, polledAt: -Infinity });
   }
   function hold(ms, what) {
     if (ms > 0) busy.push({ start: clock, end: clock + ms, what });
@@ -546,11 +587,13 @@ function simulate({
       const callbacks = rafs;
       rafs = [];
       const timestamp = clock;
+      task += 1;
       for (const callback of callbacks) callback(timestamp);
       nextVsync = vsyncAfter(timestamp);
       continue;
     }
     if (queue.length > 0) {
+      task += 1;
       queue.shift().run();
       continue;
     }
@@ -564,7 +607,7 @@ function simulate({
     );
     clock = Math.max(clock, next);
   }
-  return { frames, pageFrames, busy, done, pacer, armed: () => armed !== null, timers };
+  return { frames, pageFrames, busy, done, gpu, pacer, armed: () => armed !== null, timers };
 }
 
 /** How long the page's frames ran late, against the display interval. */
@@ -663,6 +706,61 @@ for (const renderFirst of [false, true]) {
     const ambient = frames.filter(frame => frame.cause === 'ambient' && frame.start >= 1000);
     // At least one ambient frame for each two of the GPU's frame time.
     assert.ok(ambient.length >= 9000 / (2 * 55) / 2, `ambient frames in 9 s: ${ambient.length}`);
+  });
+
+  test(`a browser that never holds a frame back, ${order}: a GPU that keeps up draws every display frame; one that does not runs ambient frames about half the time, and a change waits for no backlog`, () => {
+    // Firefox runs WebGL in its GPU process and starts animation frames on
+    // time whatever that process has still to run.
+    const expected = Math.floor((5000 - INTERVAL_MEASURED_MS) / VSYNC_MS);
+    // A GPU that keeps up, through a stall of 200 ms (a shader compiled) too,
+    // after which it finishes the frames queued behind it together; and so
+    // when its fences are read as passed later than a display frame after
+    // their frames (a GPU process's report), so every frame starts with the
+    // last still on it.
+    const stall = at => (at >= 2000 && at < 2000 + VSYNC_MS ? 200 : 10);
+    for (const [gpuMs, fenceReportMs] of [[10, 0], [10, 12], [stall, 0], [stall, 12]]) {
+      const keepsUp = simulate({ frameMs: 2, gpuMs, fenceReportMs, pipeline: Infinity, renderFirst, untilMs: 5000 });
+      assert.ok(keepsUp.frames.length >= expected - 1, `ambient frames in 5 s: ${keepsUp.frames.length} of ${expected}`);
+    }
+    // A stall of 400 ms (a large program compiled) on a 120 Hz display:
+    // frames drawn meanwhile could not be shown before it ends, and once the
+    // GPU has caught up it is not held back, then or after.
+    const fast = 1000 / 120;
+    for (const fenceReportMs of [0, 6]) {
+      const stalled = simulate({
+        frameMs: 1,
+        gpuMs: at => (at >= 2000 && at < 2000 + fast ? 400 : 5),
+        fenceReportMs,
+        pipeline: Infinity,
+        vsyncMs: () => fast,
+        renderFirst,
+        untilMs: 5000,
+      });
+      // The frames queued behind the stall, 5 ms each, are done by then.
+      const caughtUpBy = 2000 + 400 + 60 * 5;
+      const after = stalled.frames.filter(frame => frame.start >= caughtUpBy);
+      const expectedAfter = Math.floor((5000 - caughtUpBy) / fast);
+      assert.ok(after.length >= expectedAfter - 1, `ambient frames after a 400 ms stall: ${after.length} of ${expectedAfter}`);
+    }
+    // Its software renderer: 280 ms of GPU work a frame, and slower ones,
+    // whose frames outlast the polls of one fence (replaced, it passes with
+    // every frame queued behind it).
+    for (const frameGpuMs of [280, 1000, 4000]) {
+      const untilMs = 80 * frameGpuMs;
+      const changes = [0.4 * untilMs, 0.75 * untilMs];
+      const { frames, gpu } = simulate({ gpuMs: frameGpuMs, pipeline: Infinity, renderFirst, untilMs, invalidations: changes });
+      for (const at of changes) {
+        const index = frames.findIndex(frame => frame.cause === 'invalidated' && frame.start >= at);
+        assert.ok(index >= 0, `${frameGpuMs} ms a frame: the change at ${at} ms was drawn`);
+        // Its frame waits on the GPU for one ambient frame at most: once the
+        // GPU has shown it cannot keep up, one frame on it is a backlog.
+        assert.ok(gpu[index] - at <= 2 * frameGpuMs, `${frameGpuMs} ms a frame: the change at ${at} ms is on screen after ${gpu[index] - at} ms`);
+      }
+      const busy = (gpu.length * frameGpuMs) / gpu.at(-1);
+      assert.ok(busy <= 0.6, `${frameGpuMs} ms a frame: the GPU ran the page's frames ${(busy * 100).toFixed(0)}% of the time`);
+      const ambient = frames.filter(frame => frame.cause === 'ambient' && frame.start >= 1000);
+      assert.ok(ambient.length >= (untilMs - 1000) / (2 * frameGpuMs) / 2, `${frameGpuMs} ms a frame: ambient frames in ${untilMs - 1000} ms: ${ambient.length}`);
+    }
   });
 
   test(`a GPU that catches up gets every display frame again, ${order}`, () => {

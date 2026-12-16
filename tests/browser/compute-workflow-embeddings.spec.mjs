@@ -380,7 +380,9 @@ test.describe('the embeddings on Pancreas', () => {
 
       // 8. Suo, from the dataset picker, a share of its cells opened from Subsampling.
       const recorded = await trackerSteps(page);
-      const suoOption = await page.locator('#dataset-select option', { hasText: SUO_NAME }).getAttribute('value');
+      const suoChoice = page.locator('#dataset-select option', { hasText: SUO_NAME });
+      await expect(suoChoice, 'the dataset picker offers Suo').toBeAttached({ timeout: 240_000 });
+      const suoOption = await suoChoice.getAttribute('value');
       await page.locator('#dataset-select').selectOption(suoOption);
       await expect(page.locator('#dataset-name')).toHaveText(SUO_NAME, { timeout: 240_000 });
       await waitForHistory(page, { dataset: SUO_NAME });

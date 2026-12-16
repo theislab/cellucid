@@ -15,7 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import { createAnnDataReaderHandler } from '../assets/js/data/anndata-reader-worker.js';
 import { openDatasetStore } from '../assets/js/data/anndata/open.js';
@@ -28,6 +28,13 @@ import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { createZipWriter } from '../assets/js/formats/zip/writer.js';
 import { group, numericDataset, stringDataset, writeHdf5 } from '../assets/js/formats/hdf5/writer.js';
 import { array, categorical, dense, minimalAnnData, nullable, sparse, strings, zarrEntries } from './helpers/anndata-store.mjs';
+import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
+
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
 
 const OPTIONS = { decodedChunkCacheBytes: 0 };
 const encoder = new TextEncoder();

@@ -19,6 +19,7 @@
  * implementations, at every offset, length and alignment that changes which
  * path runs.
  */
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';

@@ -70,15 +70,16 @@ const sharedLoadOwners = new WeakMap();
 const fetchSchedulers = new WeakMap();
 
 /**
- * The download scheduler of the state's current dataset generation. A new
- * generation (a dataset replaced) closes the previous scheduler, which aborts
- * and rejects every download it still held, and starts an empty one: no key,
- * slot or in-flight count of one dataset reaches the next.
+ * The download scheduler of the state's current dataset generation, made on
+ * its first download. The generation's start closes the one before
+ * (`beginDatasetGeneration`), which aborts and rejects every download it
+ * still held: no key, slot or in-flight count of one dataset reaches the next.
  */
 function fetchSchedulerOf(state) {
   const generation = readDatasetGeneration(state);
   let entry = fetchSchedulers.get(state);
   if (entry?.generation !== generation) {
+    // A scheduler still here from an earlier generation is closed before the next starts.
     entry?.scheduler.close(cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.'));
     entry = { generation, scheduler: new FetchScheduler() };
     fetchSchedulers.set(state, entry);
@@ -327,6 +328,24 @@ function adoptTextColumn(state, fieldIndex, descriptor, asText) {
 }
 
 export class FieldLoadingMethods {
+  /**
+   * Begin the next dataset generation: another dataset (or none) is
+   * published, or the open cells change under the loads. Every read of the
+   * generation before stops now, where it is: its download scheduler is
+   * closed, which aborts each download it holds and rejects its waiters, so a
+   * field or gene still loading ends (its notice with it) even when its source
+   * never answers, and the outlier jobs reading its latent space are retired.
+   * Nothing of the replaced generation waits for a later load to close it.
+   * @this {import('../../core/data-state.js').DataState}
+   */
+  beginDatasetGeneration() {
+    this._datasetGeneration = readDatasetGeneration(this) + 1;
+    const replaced = fetchSchedulers.get(this);
+    fetchSchedulers.delete(this);
+    replaced?.scheduler.close(cancelled('superseded', 'Field loading was superseded by a replacement dataset generation.'));
+    this.retireOutlierJobs();
+  }
+
   /** @this {import('../../core/data-state.js').DataState} */
   setFieldLoader(loaderFn) {
     this.fieldLoader = loaderFn;

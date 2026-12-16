@@ -205,7 +205,7 @@ ${POINT_RIM_GLSL}
 void main() {
   float coverage = 1.0;
   if (v_radiusPx > 0.0) {
-    vec2 coord = gl_PointCoord * 2.0 - 1.0;
+    vec2 coord = spriteCoordAtPixelCentre(v_radiusPx);
     coverage = discCoverage(dot(coord, coord), v_radiusPx);
   }
   float w = v_deposit * coverage;

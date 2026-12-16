@@ -58,6 +58,7 @@ import { roundTripBytesOf } from '../formats/io/link.js';
 import { allocateTypedArray, copyTypedArray } from '../utils/large-arrays.js';
 import { formatBytes, formatCountOf } from '../utils/format-units.js';
 import { matchesChecksum } from '../formats/io/page-checks.js';
+import { isRefusedFileRead } from '../formats/io/refused-reads.js';
 import { AnnDataFormatError } from './anndata/elements.js';
 import { readWhole, requireHeld, writeAt } from '../formats/io/sync-access.js';
 import { abortReason, cancelled, onAbort } from '../utils/abort.js';
@@ -1155,7 +1156,14 @@ async function readKeptElements(kept, name, start, count) {
   const { type, read } = kept.arrays[name];
   const Type = KEPT_TYPES[type];
   if (count === 0) return new Type(0);
-  const bytes = await read(start * Type.BYTES_PER_ELEMENT, count * Type.BYTES_PER_ELEMENT);
+  let bytes;
+  try {
+    bytes = await read(start * Type.BYTES_PER_ELEMENT, count * Type.BYTES_PER_ELEMENT);
+  } catch (error) {
+    // Its file removed or written under the read: the copy no longer holds its bytes (`refused-reads.js`).
+    if (!isRefusedFileRead(error)) throw error;
+    throw Object.assign(keptDamage(kept.label, `the browser can no longer read its ${name}`), { cause: error });
+  }
   if (bytes.length !== count * Type.BYTES_PER_ELEMENT) throw keptDamage(kept.label, `${name} is short`);
   if (bytes.byteOffset % Type.BYTES_PER_ELEMENT === 0) return new Type(bytes.buffer, bytes.byteOffset, count);
   const aligned = copyTypedArray(Uint8Array, bytes, `The kept ${name}`);
@@ -1596,7 +1604,10 @@ function isDiskFull(error) {
  * @param {Object} options
  * @param {number} options.memoryBudgetBytes - A residency policy, not a limit
  * @param {((names: string[]) => Promise<Object|null>)|null} [options.openDiskFiles]
- *   Synchronous access handles by name, or null when there is no disk.
+ *   Synchronous access handles by name, or null when there is no disk; its
+ *   `release()`, when it has one, is called once the store closed every
+ *   handle (a file with an open handle cannot be removed), and what it
+ *   answers is not waited for (`column-store-placement.js` `openIndexFiles`).
  * @param {((needed: number, options: {makeRoom: boolean}) => Promise<number|null>)|null} [options.diskFreeBytes] - The
  *   bytes this origin may still store (its quota less its usage) for a
  *   store of `needed` bytes, counting what it may free for it (removed

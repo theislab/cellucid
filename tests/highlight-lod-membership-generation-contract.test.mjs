@@ -473,6 +473,8 @@ function makeStaleZeroHighlightFixture() {
     deleteVertexArray(vertexArray) {
       deletedVertexArrays.push(vertexArray);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },
@@ -716,6 +718,8 @@ function makeHighlightPublicationFixture() {
     deleteBuffer() {},
     deleteVertexArray() {},
     enableVertexAttribArray() {},
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },
@@ -966,9 +970,18 @@ function makeHighlightUploadFailureFixture() {
   let nextBufferId = 1;
   let nextVertexArrayId = 1;
   let uploadAttempts = 0;
+  // Failures found once the GPU ran a publication, as the viewer is told them.
+  const publicationFailures = [];
+  // What each buffer holds, as WebGL answers BUFFER_SIZE: nothing once a
+  // sizing call was refused.
+  const bufferSizes = new Map();
+  let boundArrayBuffer = null;
   const gl = {
     ARRAY_BUFFER: 0x8892,
+    ARRAY_BUFFER_BINDING: 0x8894,
+    BUFFER_SIZE: 0x8764,
     DYNAMIC_DRAW: 0x88e8,
+    INVALID_VALUE: 0x0501,
     FLOAT: 0x1406,
     NO_ERROR: 0,
     OUT_OF_MEMORY: 0x0505,
@@ -995,14 +1008,17 @@ function makeHighlightUploadFailureFixture() {
       createdVertexArrays.push(vertexArray);
       return vertexArray;
     },
-    bindBuffer() {},
+    bindBuffer(target, buffer) {
+      boundArrayBuffer = buffer;
+    },
     bindVertexArray() {},
     bufferData(target, data, usage) {
+      const bytes = typeof data === 'number' ? data : data.byteLength;
+      bufferSizes.set(boundArrayBuffer, failNextUpload ? 0 : bytes);
       uploadAttempts++;
       uploadContracts.push({
         argumentCount: arguments.length,
         data,
-        errorsPendingAtSubData: null,
         target,
         usage,
       });
@@ -1012,8 +1028,13 @@ function makeHighlightUploadFailureFixture() {
       }
     },
     bufferSubData(target, offset, source, sourceOffset, length) {
-      // A chunk may only be written once the sizing call was validated.
-      assert.equal(errors.length, 0);
+      // WebGL refuses a write past what the buffer holds, as it does after
+      // a refused sizing call.
+      const bytes = (length ?? source.length) * (source.BYTES_PER_ELEMENT ?? 1);
+      if (offset + bytes > (bufferSizes.get(boundArrayBuffer) ?? 0)) {
+        errors.push(this.INVALID_VALUE);
+        return;
+      }
       subUploads.push({ length, offset, source, sourceOffset, target });
     },
     deleteBuffer(buffer) {
@@ -1028,8 +1049,21 @@ function makeHighlightUploadFailureFixture() {
         location,
       ]);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
+    getBufferParameter(target, name) {
+      assert.equal(name, this.BUFFER_SIZE);
+      return bufferSizes.get(boundArrayBuffer) ?? 0;
+    },
     getError() {
       return errors.shift() ?? this.NO_ERROR;
+    },
+    getParameter(name) {
+      assert.equal(name, this.ARRAY_BUFFER_BINDING);
+      return boundArrayBuffer;
+    },
+    isContextLost() {
+      return false;
     },
     vertexAttribPointer(...args) {
       attributeConfigurationCalls.push(['pointer', ...args]);
@@ -1057,6 +1091,7 @@ function makeHighlightUploadFailureFixture() {
         position: 0,
       },
       gl,
+      onPublicationFailure: (error, viewId) => publicationFailures.push({ message: error.message, viewId }),
     },
   );
   return {
@@ -1068,6 +1103,7 @@ function makeHighlightUploadFailureFixture() {
     failNextUpload() {
       failNextUpload = true;
     },
+    publicationFailures,
     failNextBufferCreation() {
       failNextBufferCreation = true;
     },
@@ -1112,101 +1148,63 @@ function publishSingleHighlight(renderer, geometryGeneration, cellCount = 1) {
   );
 }
 
-test('highlight upload OOM never certifies a failed new or replacement buffer', () => {
+test('a highlight store the GPU refused is never drawn from, is reported, and the next generation sizes it again', () => {
+  // The refusal is read by the deferred check (here at once: the fake has no
+  // fences), never by the publication waiting for the GPU.
   const newFailure = makeHighlightUploadFailureFixture();
   newFailure.failNextUpload();
-  assert.throws(
-    () => publishSingleHighlight(newFailure.renderer, 1),
-    /0x505/,
-  );
-  const rejectedRecord =
-    newFailure.renderer._viewBuffers.get('live');
-  assert.equal(rejectedRecord.buffer, null);
-  assert.equal(rejectedRecord.vertexArray, null);
-  assert.equal(rejectedRecord.published, false);
-  assert.equal(rejectedRecord.pointCount, 0);
-  assert.equal(newFailure.createdBuffers.length, 1);
-  assert.deepEqual(
-    newFailure.deletedBuffers,
-    newFailure.createdBuffers,
-    'a failed candidate allocation must retire before retry',
-  );
-  assert.deepEqual(
-    newFailure.deletedVertexArrays,
-    newFailure.createdVertexArrays,
-    'a failed candidate VAO must retire with its buffer',
-  );
-  assert.equal(newFailure.renderer._pendingBufferDeletes.size, 0);
+  publishSingleHighlight(newFailure.renderer, 1);
+  const refusedRecord = newFailure.renderer._viewBuffers.get('live');
+  assert.equal(refusedRecord.pointCount, 0);
+  assert.equal(refusedRecord.drawCount, 0);
+  assert.equal(newFailure.renderer.getTotalPointCount(), 0);
+  assert.equal(newFailure.publicationFailures.length, 1);
+  assert.equal(newFailure.publicationFailures[0].viewId, 'live');
+  assert.match(newFailure.publicationFailures[0].message, /highlight store of a view was refused.*0x505/);
   assert.equal(
-    newFailure.renderer._pendingVertexArrayDeletes.size,
-    0,
+    newFailure.renderer.needsRefresh(null, 'live', 1, 3, 0),
+    false,
+    'the refused generation is not sized again on the next frame',
   );
 
-  publishSingleHighlight(newFailure.renderer, 1);
-  const acceptedRecord =
-    newFailure.renderer._viewBuffers.get('live');
-  assert.equal(acceptedRecord.published, true);
-  assert.equal(acceptedRecord.geometryGeneration, 1);
-  assert.equal(acceptedRecord.pointCount, 1);
-  assert.equal(newFailure.createdBuffers.length, 2);
-  assert.equal(newFailure.createdVertexArrays.length, 2);
-  assert.equal(
-    acceptedRecord.vertexArray,
-    newFailure.createdVertexArrays[1],
-  );
+  publishSingleHighlight(newFailure.renderer, 2);
+  assert.equal(refusedRecord.geometryGeneration, 2);
+  assert.equal(refusedRecord.failedPublication, null);
+  assert.equal(refusedRecord.pointCount, 1);
+  assert.equal(newFailure.createdBuffers.length, 1, 'the refused buffer is sized again, not made again');
+  assert.equal(newFailure.uploadAttempts, 2);
+  assert.equal(newFailure.publicationFailures.length, 1);
 
   const replacementFailure = makeHighlightUploadFailureFixture();
   publishSingleHighlight(replacementFailure.renderer, 1);
-  const retainedRecord =
-    replacementFailure.renderer._viewBuffers.get('live');
+  const retainedRecord = replacementFailure.renderer._viewBuffers.get('live');
   const retainedBuffer = retainedRecord.buffer;
   const retainedVertexArray = retainedRecord.vertexArray;
-  const retainedGeneration = retainedRecord.geometryGeneration;
-  const retainedHighlightGeneration =
-    retainedRecord.highlightGeneration;
   replacementFailure.failNextUpload();
-  assert.throws(
-    () => publishSingleHighlight(replacementFailure.renderer, 2, 2),
-    /0x505/,
-  );
+  publishSingleHighlight(replacementFailure.renderer, 2, 2);
+  assert.equal(retainedRecord.pointCount, 0, 'a refused growth never draws the store it emptied');
   assert.equal(retainedRecord.buffer, retainedBuffer);
-  assert.equal(retainedRecord.vertexArray, retainedVertexArray);
-  assert.equal(retainedRecord.published, true);
   assert.equal(
-    retainedRecord.geometryGeneration,
-    retainedGeneration,
-  );
-  assert.equal(
-    retainedRecord.highlightGeneration,
-    retainedHighlightGeneration,
-  );
-  assert.equal(replacementFailure.deletedBuffers.length, 0);
-  assert.equal(replacementFailure.deletedVertexArrays.length, 0);
-  assert.equal(
-    replacementFailure.renderer.needsRefresh(
-      null,
-      'live',
-      2,
-      2,
-      0,
-    ),
-    true,
+    replacementFailure.renderer.needsRefresh(null, 'live', 2, 3, 0),
+    false,
   );
 
-  publishSingleHighlight(replacementFailure.renderer, 2, 2);
+  publishSingleHighlight(replacementFailure.renderer, 3, 2);
   assert.equal(retainedRecord.buffer, retainedBuffer);
   assert.equal(retainedRecord.vertexArray, retainedVertexArray);
-  assert.equal(retainedRecord.geometryGeneration, 2);
+  assert.equal(retainedRecord.geometryGeneration, 3);
   assert.equal(retainedRecord.pointCount, 2);
   assert.equal(replacementFailure.createdBuffers.length, 1);
   assert.equal(replacementFailure.createdVertexArrays.length, 1);
+  assert.equal(replacementFailure.deletedBuffers.length, 0);
 });
 
 test('highlight republication at a verified size never drains the GL error queue', () => {
   // `getError()` waits for every queued GPU command, including the previous
   // frame's point draws. A republication that fits a store WebGL has already
-  // accepted for this buffer cannot be refused for memory, so it must not pay
-  // that round trip; a first allocation and any growth must.
+  // accepted for this buffer cannot be refused for memory, so it is never
+  // checked; a first allocation and any growth are, by the deferred check
+  // (read at once here: the fake has no fences).
   const fixture = makeHighlightUploadFailureFixture();
   const gl = fixture.renderer.gl;
   const drainErrors = gl.getError;
@@ -1233,7 +1231,7 @@ test('highlight republication at a verified size never drains the GL error queue
   assert.equal(fixture.renderer._viewBuffers.get('live').pointCount, 1);
 });
 
-test('highlight upload sizes the store, validates it, then fills it, and configures its VAO once', () => {
+test('highlight upload sizes the store, then fills it, and configures its VAO once', () => {
   const fixture = makeHighlightUploadFailureFixture();
 
   publishSingleHighlight(fixture.renderer, 1);
@@ -1352,7 +1350,7 @@ test('hostile highlight VAO allocation or configuration retires the complete unp
   );
 });
 
-test('highlight upload OOM is fenced per view until one exact semantic generation changes', () => {
+test('a refused highlight store is fenced per view until one exact semantic generation changes', () => {
   const fixture = makeHighlightUploadFailureFixture();
   const geometryGenerations = new Map([
     ['live', 1],
@@ -1408,14 +1406,14 @@ test('highlight upload OOM is fenced per view until one exact semantic generatio
   geometryGenerations.set('snapshot-1', 2);
   transparencyByView.set('live', Uint8Array.from([1, 1]));
   fixture.failNextUpload();
-  assert.throws(() => sync('live'), /0x505/);
+  assert.doesNotThrow(() => sync('live'));
   assert.equal(fixture.uploadAttempts, 3);
+  assert.deepEqual(fixture.publicationFailures.map(failure => failure.viewId), ['live']);
   assert.equal(retainedLiveRecord.buffer, retainedLiveBuffer);
-  assert.equal(retainedLiveRecord.geometryGeneration, 1);
   assert.equal(
     retainedLiveRecord.pointCount,
     0,
-    'a failed newer publication must revoke the stale accepted draw count',
+    'a refused store is never drawn from',
   );
   assert.equal(
     fixture.renderer.getTotalPointCount(),
@@ -1430,7 +1428,6 @@ test('highlight upload OOM is fenced per view until one exact semantic generatio
 
   assert.doesNotThrow(() => sync('live'));
   assert.equal(fixture.uploadAttempts, 3);
-  assert.equal(retainedLiveRecord.geometryGeneration, 1);
   assert.equal(retainedLiveRecord.pointCount, 0);
 
   // One pane's allocation failure must not fence or abort later panes.

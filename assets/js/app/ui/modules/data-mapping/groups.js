@@ -15,7 +15,7 @@ import {
   createDisclosure,
   createStatusLine,
 } from '../../components/controls.js';
-import { setText } from './dom.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 
 /** The value a menu uses for a group's null choice ("None"). */
@@ -186,7 +186,7 @@ export function buildGroupSection(ownerDocument, section) {
  */
 export function renderGroupSection(node, { summary, fields, hint, hintDetail = '' }) {
   const ownerDocument = node.root.ownerDocument;
-  setText(node.description, summary);
+  writeText(node.description, summary);
   let shown = 0;
   for (const [group, { block, select, error }] of node.fields) {
     const field = fields.get(group);
@@ -253,7 +253,7 @@ export function buildVectorSection(ownerDocument) {
 export function renderVectorSection(node, { summary, groups, selected, disabled, error, hint }) {
   node.root.hidden = groups === null;
   if (groups === null) return;
-  setText(node.description, summary);
+  writeText(node.description, summary);
   node.error.set(error, 'danger');
   node.hint.set(hint, 'muted');
   node.hint.root.hidden = hint === '';

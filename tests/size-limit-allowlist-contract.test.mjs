@@ -61,7 +61,7 @@ const ALLOWLIST = {
   'numerics/special.js:GAMMA_MAX_ITERATIONS': ['FORMAT', 'Terms of the incomplete gamma\'s series or continued fraction; it converges in about 16 square roots of its shape, and past the cap the chi-square tail takes the Wilson-Hilferty approximation.'],
   'numerics/special.js:BETA_MAX_ITERATIONS': ['FORMAT', 'Steps of the incomplete beta\'s continued fraction (R pbeta\'s cap); it converges in about the square root of its larger shape.'],
   'app/analysis/operations/math-utils.js:MAX_TABULATED_DISTINCT_VALUES': ['PERF', 'Above this many distinct values a density sends raw values instead of a table.'],
-  'app/worker-pool/worker-pool.js:DISPATCH_CLONE_BYTES_PER_TASK': ['PERF', 'Bytes copied to analysis workers per main-thread task; larger dispatches are split.'],
+  'app/worker-pool/worker-pool.js:DISPATCH_CLONE_BUDGET_MS': ['PERF', 'Time this thread spends copying payloads to analysis workers per task, at the rate the pool measures; a dispatch that would pass it is posted in the next task, whole.'],
   'app/worker-pool/frame-watch.js:FRAME_BUDGET_MS': ['UI', 'The longest frame the page may take while a kernel program runs before the next one takes a worker fewer; it bounds no data and changes no result, only how many workers compute it.'],
   'app/history/value-parts.js:MAX_VALUE_TEXT': ['PLAT', 'V8\'s longest string (2^29 - 24 characters): a stored value whose parts expand past it could be neither hashed nor written as text, so it is refused before it is expanded.'],
   'app/session/history-file.js:CHUNK_TEXT_CHARS': ['PERF', 'Where a session file\'s JSON chunks (steps, parts, values) are cut into pieces, far below V8\'s longest string; decides how many chunks a file has, never how much it may hold.'],

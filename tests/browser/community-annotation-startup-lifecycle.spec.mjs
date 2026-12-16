@@ -99,6 +99,15 @@ function deferred() {
   return { promise, resolve };
 }
 
+/**
+ * The requests of `asks`, each once: a request a test holds past the link's
+ * stall timeout is asked again (`formats/io/byte-source.js` `fetchOnce`), and
+ * each ask is the same request.
+ */
+function distinctRequests(asks) {
+  return [...new Map(asks.map(ask => [JSON.stringify(ask), ask])).values()];
+}
+
 function observeProductErrors(page) {
   const errors = [];
   page.on('console', message => {
@@ -1170,7 +1179,7 @@ test(
       delete window.__cellucidDetachedDiscoveryProbe;
       return stable;
     });
-    expect(discoveryRequests).toEqual([
+    expect(distinctRequests(discoveryRequests)).toEqual([
       { method: 'GET', path: '/auth/installations' },
     ]);
     expect(detachedMarkupStable).toBe(true);
@@ -1289,7 +1298,8 @@ test(
           method: request.method(),
           path: new URL(request.url()).pathname,
         });
-        if (repositoryRequests.length === 1) {
+        // The first installation's discovery, every ask of it, is held.
+        if (body?.installation_id === 81) {
           repositoryEntered.resolve();
           await releaseRepository.promise;
         }
@@ -1346,7 +1356,7 @@ test(
     });
     await expect(modal).toBeVisible();
     await repositoryEntered.promise;
-    expect(repositoryRequests).toEqual([
+    expect(distinctRequests(repositoryRequests)).toEqual([
       {
         body: { installation_id: 81 },
         method: 'POST',
@@ -1387,7 +1397,7 @@ test(
       delete window.__cellucidSyntheticDiscoveryControls;
       return stable;
     });
-    expect(repositoryRequests).toEqual([
+    expect(distinctRequests(repositoryRequests)).toEqual([
       {
         body: { installation_id: 81 },
         method: 'POST',
@@ -2298,7 +2308,7 @@ test(
 );
 
 test(
-  'GitHub sync dialog follows a background auto-pull and never reports a sync that did not run',
+  'GitHub sync dialog follows a background auto-pull, opens during one, and never reports a sync that did not run',
   async ({ page }) => {
     const productErrors = observeProductErrors(page);
     await installStoredAuthentication(page);
@@ -2309,7 +2319,7 @@ test(
       },
     });
     let holdRepositoryInfo = null;
-    const backgroundPullEntered = deferred();
+    let backgroundPullEntered = deferred();
     await installGitHubApi(page, async fullName => {
       if (holdRepositoryInfo !== null) {
         backgroundPullEntered.resolve();
@@ -2350,37 +2360,63 @@ test(
       exact: true,
     });
     const status = modal.locator('.community-annotation-wizard-status');
+    // The line that says a Pull or Publish the dialog did not start runs.
+    const running = modal.locator('.community-annotation-sync-running');
     await expect(pull).toBeEnabled();
     await expect(publish).toBeEnabled();
+    await expect(running).toBeHidden();
 
-    holdRepositoryInfo = deferred();
-    await page.evaluate(() => {
-      const probe = window.__cellucidAutoPullTimerProbe;
-      const [tick] = [...probe.callbacks.values()];
-      if (typeof tick !== 'function') {
-        throw new Error('Auto-pull interval callback is unavailable');
-      }
-      tick();
-    });
-    await backgroundPullEntered.promise;
+    const holdBackgroundPull = async () => {
+      backgroundPullEntered = deferred();
+      holdRepositoryInfo = deferred();
+      await page.evaluate(() => {
+        const probe = window.__cellucidAutoPullTimerProbe;
+        const [tick] = [...probe.callbacks.values()];
+        if (typeof tick !== 'function') {
+          throw new Error('Auto-pull interval callback is unavailable');
+        }
+        tick();
+      });
+      await backgroundPullEntered.promise;
+    };
+    const releaseBackgroundPull = () => {
+      const release = holdRepositoryInfo;
+      holdRepositoryInfo = null;
+      release.resolve();
+    };
+
+    await holdBackgroundPull();
     await expect(pull).toBeDisabled();
     await expect(publish).toBeDisabled();
+    await expect(running).toBeVisible();
     await expect(status).toHaveText('');
 
-    const release = holdRepositoryInfo;
-    holdRepositoryInfo = null;
-    release.resolve();
+    releaseBackgroundPull();
     await expect(pull).toBeEnabled();
     await expect(publish).toBeEnabled();
+    await expect(running).toBeHidden();
     await expect(status).toHaveText('');
     await modal.getByRole('button', {
       name: 'Close',
       exact: true,
     }).click();
     await expect(modal).toHaveCount(0);
-    await expect(
-      section.getByRole('button', { name: 'GitHub sync…', exact: true })
-    ).toBeFocused();
+    const openSync = section.getByRole('button', { name: 'GitHub sync…', exact: true });
+    await expect(openSync).toBeFocused();
+
+    // A press on GitHub sync… while an automatic Pull runs opens the
+    // dialog, which says the Pull runs; its Pull and Publish wait for it.
+    await holdBackgroundPull();
+    await openSync.click();
+    await expect(modal).toBeVisible();
+    await expect(running).toBeVisible();
+    await expect(pull).toBeDisabled();
+    await expect(publish).toBeDisabled();
+    releaseBackgroundPull();
+    await expect(running).toBeHidden();
+    await expect(pull).toBeEnabled();
+    await expect(publish).toBeEnabled();
+    await expect(status).toHaveText('');
     await expect(page.locator('.notification-error')).toHaveCount(0);
     expect(productErrors).toEqual([]);
   },
@@ -3851,13 +3887,14 @@ test(
     await installStoredAuthentication(page);
     await installAlternateDataset(page);
     const releaseDefaultBranch = deferred();
-    let firstRepoRequestCount = 0;
+    let defaultBranchAsks = 0;
     await installGitHubApi(page, async fullName => {
       if (fullName === FIRST_REPO) {
-        firstRepoRequestCount++;
-        if (firstRepoRequestCount === 1) {
-          await releaseDefaultBranch.promise;
-        }
+        // Every ask is held, so the resolution stays under way: one held
+        // past the link's stall timeout is asked again
+        // (`formats/io/byte-source.js` `fetchOnce`).
+        defaultBranchAsks++;
+        await releaseDefaultBranch.promise;
         return {
           body: repoInfo(fullName, { author: false }),
         };
@@ -3877,9 +3914,7 @@ test(
     await expect(page.locator('#dataset-name')).toHaveText(
       'Current UI fixture',
     );
-    await expect.poll(
-      () => firstRepoRequestCount
-    ).toBe(1);
+    await expect.poll(() => defaultBranchAsks).toBeGreaterThan(0);
     const staleDefaultBranchRequestFailed =
       waitForRepoRequestFailure(page, FIRST_REPO);
 

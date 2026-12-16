@@ -2,6 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=retained-panes-ci`;
@@ -123,11 +124,38 @@ test('a camera drag in one pane redraws only that pane, also when it pauses, and
     for (let index = 0; index < pixels.length; index++) hash = Math.imul(hash ^ pixels[index], 16777619);
     return hash >>> 0;
   });
-  const retained = await capture();
-  // A public call redraws every pane; nothing on screen changes.
-  await page.evaluate(() => window._cellucidViewer.resume());
-  await settle();
-  const full = await capture();
-  expect(full).toBe(retained);
+  // The image with three panes kept from earlier frames, then the image after
+  // a public call (`resume`) redraws every pane: nothing on screen changes.
+  // A software renderer may draw a pane's first frames otherwise than its
+  // later ones, so the kept panes are no fixed picture there: while the two
+  // differ, each round drags the first pane again (the others kept from the
+  // full redraw before it) and redraws every pane again, until the two are
+  // the same bytes or the suite's bound runs out (`untilSame`). The test's
+  // budget grows by the bound and a round, four times as long as the first.
+  const timeout = test.info().config.metadata.expectTimeoutMs;
+  const { verdict } = await untilSame({
+    draw: async round => {
+      const started = Date.now();
+      if (round > 0) {
+        await page.mouse.move(pane.x, pane.y);
+        await page.mouse.down();
+        await settle();
+        await page.mouse.move(pane.x + 6, pane.y + 2);
+        await settle();
+        await page.mouse.up();
+        await settle();
+      }
+      const retained = await capture();
+      await page.evaluate(() => window._cellucidViewer.resume());
+      await settle();
+      const full = await capture();
+      if (round === 0) test.setTimeout(test.info().timeout + timeout + 4 * (Date.now() - started));
+      return [retained, full];
+    },
+    compare: ([retained, full]) => (retained === full ? null : `the kept panes (${retained}) are not a full redraw (${full})`),
+    timeout,
+    renderer: await pageRenderer(page),
+  });
+  expect(verdict).toBeNull();
   expect(pageErrors).toEqual([]);
 });

@@ -18,9 +18,18 @@ import { expect, test } from './helpers/test.mjs';
 
 const WEBGL_HARNESS = '/tests/browser/fixtures/webgl-harness.html';
 
-async function composite(page, lightFactor) {
-  return page.evaluate(async ({ lightFactor }) => {
+/**
+ * The composite of the input lit by each factor of `lightFactors`, as rows of
+ * alpha, drawn with one program on one context, and whether the composites of
+ * the first two are the same bytes. While those two differ both are drawn
+ * again, until they are the same bytes or the suite's bound runs out
+ * (`untilSame`): a software renderer may run a program's first draws on other code
+ * than its later ones.
+ */
+async function composites(page, lightFactors) {
+  return page.evaluate(async ({ lightFactors, timeout }) => {
     const { SMOKE_COMPOSITE_VS, SMOKE_COMPOSITE_FS } = await import('/assets/js/rendering/shaders/smoke-shaders.js');
+    const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const size = 16;
     const canvas = document.createElement('canvas');
     canvas.width = size;
@@ -38,19 +47,10 @@ async function composite(page, lightFactor) {
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
 
-    const input = new Uint8Array(size * size * 4);
-    for (let y = 0; y < size; y++) {
-      for (let x = size / 2; x < size; x++) {
-        const alpha = (x + y) % 2 === 0 ? 160 : 162;
-        const premultiplied = Math.round(alpha * lightFactor);
-        input.set([premultiplied, premultiplied, premultiplied, alpha], (y * size + x) * 4);
-      }
-    }
     const source = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, source);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, input);
     for (const [name, value] of [
       [gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST],
       [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
@@ -77,26 +77,46 @@ async function composite(page, lightFactor) {
     gl.uniform1i(gl.getUniformLocation(program, 'u_smokeTex'), 0);
     gl.uniform2f(gl.getUniformLocation(program, 'u_inverseResolution'), 1 / size, 1 / size);
     gl.uniform1f(gl.getUniformLocation(program, 'u_intensity'), 1);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    const output = new Uint8Array(size * size * 4);
-    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, output);
-    if (gl.getError() !== gl.NO_ERROR) throw new Error('the composite raised a WebGL error');
-    const rows = [];
-    for (let y = 0; y < size; y++) {
-      rows.push(Array.from({ length: size }, (_, x) => output[(y * size + x) * 4 + 3]));
-    }
+
+    const composite = lightFactor => {
+      const input = new Uint8Array(size * size * 4);
+      for (let y = 0; y < size; y++) {
+        for (let x = size / 2; x < size; x++) {
+          const alpha = (x + y) % 2 === 0 ? 160 : 162;
+          const premultiplied = Math.round(alpha * lightFactor);
+          input.set([premultiplied, premultiplied, premultiplied, alpha], (y * size + x) * 4);
+        }
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, input);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      const output = new Uint8Array(size * size * 4);
+      gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, output);
+      if (gl.getError() !== gl.NO_ERROR) throw new Error('the composite raised a WebGL error');
+      const rows = [];
+      for (let y = 0; y < size; y++) {
+        rows.push(Array.from({ length: size }, (_, x) => output[(y * size + x) * 4 + 3]));
+      }
+      return rows;
+    };
+    const { verdict, captures } = await untilSame({
+      draw: () => lightFactors.map(composite),
+      compare: ([left, right]) => (JSON.stringify(left) === JSON.stringify(right)
+        ? null
+        : `the composite lit by ${lightFactors[0]} and by ${lightFactors[1]}: ${JSON.stringify(left)} vs ${JSON.stringify(right)}`),
+      timeout,
+      renderer: rendererOf(gl),
+    });
     gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return rows;
-  }, { lightFactor });
+    return { verdict, rows: captures };
+  }, { lightFactors, timeout: test.info().config.metadata.expectTimeoutMs });
 }
 
 test('the smoke composite smooths the dither, keeps the silhouette where the data puts it, whatever the light', async ({ page }) => {
   await page.goto(WEBGL_HARNESS);
-  const dim = await composite(page, 0.005);
-  const bright = await composite(page, 1);
+  const { verdict, rows: [dim] } = await composites(page, [0.005, 1]);
 
   // The light changes nothing the filter does to the geometry.
-  expect(dim).toEqual(bright);
+  expect(verdict).toBeNull();
   dim.forEach((row, y) => {
     // Nothing bleeds out of the smoke into the empty half.
     expect(row.slice(0, 8)).toEqual(Array(8).fill(0));

@@ -7,9 +7,9 @@
  * frame looks like is a browser spec's question. `drawUniforms`
  * (`fake-webgl2.mjs`) reads what each draw was given.
  *
- * The rasterizer keeps one context for each antialiasing choice for its
- * thread's life, so the canvas class is installed once, for the whole file,
- * and each context it made stays in `rasterContexts`.
+ * The rasterizer keeps one context for its thread's life, so the canvas
+ * class is installed once, for the whole file, and each context it made
+ * stays in `rasterContexts`.
  */
 import { createFakeWebGl2 } from './fake-webgl2.mjs';
 

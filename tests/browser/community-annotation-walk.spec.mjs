@@ -5,6 +5,8 @@
  * content). The walks:
  *
  * - a vote in the dialog shows as not published, and Publish writes it;
+ * - a press opens GitHub sync, and counts a vote, though the panel or the
+ *   dialog redraws under it;
  * - without write access and without a fork, Publish links to forking on
  *   GitHub (Cellucid never creates a fork); forked, it opens the pull request;
  * - an agent's votes and suggestions publish only themselves (never the
@@ -30,6 +32,7 @@ import { closePageWithApplicationRetirement, expect, test } from './helpers/test
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
+import { nextFrames, pressAcross, spaceAcross } from './helpers/press-across.mjs';
 import {
   installScriptedModel, observeProductErrors, openChat, queueReplies, resultJson, waitForTurnEnd,
 } from './helpers/agent-chat.mjs';
@@ -122,12 +125,12 @@ async function dispatchAsAgent(page, type, params, turn) {
 }
 
 /** The person's profile filled in, so their own Publish does not ask for it ("Your identity"). */
-async function fillProfile(page) {
-  await page.evaluate(async () => {
+async function fillProfile(page, displayName = 'Tess Tester') {
+  await page.evaluate(async name => {
     const { getCommunityAnnotationSession } = await import('/assets/js/app/community-annotations/session.js');
     const session = getCommunityAnnotationSession();
-    session.setProfile({ ...session.getProfile(), displayName: 'Tess Tester' });
-  });
+    session.setProfile({ ...session.getProfile(), displayName: name });
+  }, displayName);
 }
 
 /** Product errors, without the 404 a browser logs for a file the repository does not hold yet (the person's own, before their first Publish). */
@@ -166,6 +169,63 @@ test.describe('community annotation walk', () => {
     expect(writes.map(write => write.contentPath)).toEqual([OWN_FILE]);
     expect(remoteUserFile(repository).datasets[DATASET].votes).toEqual({ 'ghid_51_alpha-1': 'up' });
     expect(productErrors(errors)).toEqual([]);
+  });
+
+  test('a press opens GitHub sync and counts a vote though the panel or the dialog redraws under it', async ({ page }) => {
+    await signedIn(page);
+    await installAnnotationRepository(page, { config: config(), users: communityUsers() });
+    const root = await openConnected(page);
+    const sync = root.getByRole('button', { name: 'GitHub sync…', exact: true });
+    const modal = page.locator('.community-annotation-dialog:not(.community-annotation-details-dialog)').last();
+    // Each is asked to redraw while the button is held, as when a background
+    // check of the repository or an automatic Pull lands.
+    await pressAcross(page, sync, () => fillProfile(page));
+    await modal.getByRole('button', { name: /Pull/ }).first().click();
+    await expect(modal).toContainText('Pulled latest annotations.');
+    await modal.getByRole('button', { name: 'Close' }).first().click();
+    // The redraw asked for during the press is drawn once it has ended.
+    await expect(root).toContainText('Tess Tester');
+
+    // Space held on the button is a press too: it acts on Space's release.
+    await spaceAcross(page, sync, () => fillProfile(page, 'Tess Key'));
+    await expect(modal.getByRole('button', { name: /Pull/ }).first()).toBeVisible();
+    await modal.getByRole('button', { name: 'Close' }).first().click();
+    await expect(root).toContainText('Tess Key');
+
+    // A secondary press opens a context menu, which may take its release:
+    // the panel is not held by it, so a redraw lands at once.
+    await sync.hover();
+    await page.mouse.down({ button: 'right' });
+    await fillProfile(page, 'Tess Menu');
+    await expect(root).toContainText('Tess Menu');
+    await page.mouse.up({ button: 'right' });
+    await page.keyboard.press('Escape');
+
+    // Two fingers down: the second one's release leaves the first's press
+    // under way, and the panel's redraw waits for the first.
+    const touch = { isPrimary: true, button: 0, buttons: 1, pointerType: 'touch', bubbles: true, cancelable: true, composed: true };
+    const elsewhere = page.locator('#dataset-name');
+    await sync.dispatchEvent('pointerdown', { ...touch, pointerId: 31 });
+    await elsewhere.dispatchEvent('pointerdown', { ...touch, pointerId: 32, isPrimary: false });
+    await elsewhere.dispatchEvent('pointerup', { ...touch, pointerId: 32, isPrimary: false, buttons: 0 });
+    await fillProfile(page, 'Tess Two');
+    await nextFrames(page);
+    await nextFrames(page);
+    await expect(root).not.toContainText('Tess Two');
+    await sync.dispatchEvent('pointerup', { ...touch, pointerId: 31, buttons: 0 });
+    await expect(root).toContainText('Tess Two');
+
+    // The legend's rows are built again when the annotation changes: a press
+    // on a row's checkbox still acts.
+    await colorBy(page, 'cell_type');
+    const alphaBox = page.locator('.legend-item', { has: page.locator('.legend-label-main', { hasText: /^alpha$/ }) }).locator('.legend-checkbox');
+    await pressAcross(page, alphaBox, () => fillProfile(page, 'Tess Legend'));
+    await expect(alphaBox).not.toBeChecked();
+    await alphaBox.check();
+
+    await page.locator('[aria-label="Vote on category alpha"]').click();
+    await pressAcross(page, voteButton(page, 'Alpha cell', 'up'), () => fillProfile(page, 'Tess T.'));
+    await expect(voteButton(page, 'Alpha cell', 'up')).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('without write access and without a fork, Publish links to forking on GitHub; once forked, it opens the pull request', async ({ page }) => {

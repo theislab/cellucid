@@ -329,12 +329,14 @@ export async function expectSettledOn(page, target) {
   await expect(
     page.locator(`#dataset-select option[value="${PENDING_OPTION}"]`),
   ).toHaveCount(0);
-  await expect(
-    page.locator(
-      '#notification-center .notification[data-type="loading"], '
-        + '#notification-center .notification[data-type="progress"]',
-    ),
-  ).toHaveCount(0);
+  // No work is still said to be under way. Read as the words of each such
+  // notice, so a notice that stays up is named by what it says.
+  await expect.poll(() => page.locator(
+    '#notification-center .notification[data-type="loading"], '
+      + '#notification-center .notification[data-type="progress"]',
+  ).evaluateAll(notices => notices.map(notice => `${notice.dataset.type}: ${
+    notice.querySelector('.notification-content')?.textContent.replace(/\s+/g, ' ').trim() ?? ''}`)),
+  { message: 'the notices of work still under way' }).toEqual([]);
 }
 
 /** The superseded dataset never reached the panel after `since` names. */

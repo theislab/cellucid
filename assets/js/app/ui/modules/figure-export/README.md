@@ -62,8 +62,9 @@ discs: the PNG and Hybrid draw it through the screen's own passes (`rendering/in
 
 `utils/figure-export-worker.js` and `utils/figure-export-worker-client.js`. Each rendered file
 opens a session: a typed array is copied to the worker once however many passes read it, and
-closing the session releases it. The worker holds its WebGL2 contexts while it lives (one per
-antialiasing setting); with no session open it and the page's drawing host end after the idle
+closing the session releases it. The worker holds its WebGL2 context while it lives; a pass the
+viewer draws multisampled draws into the viewer's own multisampled target
+(`rendering/scene-msaa-target.js`), released after the pass; with no session open it and the page's drawing host end after the idle
 lifetime of `workers/idle-retirement.js`. Before the first point pass the client asks once whether
 the worker can create a WebGL2 context (`webgl2`); where it cannot (WebKitGTK and WPE, WebKit bug
 209809; Safari 16.4 to 16.6, and 17.0 to 17.1 on macOS Ventura, WebKit bug 183720) the same handler

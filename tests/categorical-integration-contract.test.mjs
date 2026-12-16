@@ -6,6 +6,7 @@ import { DataLayer } from '../assets/js/app/analysis/data/data-layer.js';
 import { GenesPanelController } from '../assets/js/app/analysis/genes-panel/genes-panel-controller.js';
 import { DataState } from '../assets/js/app/state/core/data-state.js';
 import { FieldOverlayInternalMethods } from '../assets/js/app/state/managers/field/overlay-internals.js';
+import { FieldLoadingMethods } from '../assets/js/app/state/managers/field/loading.js';
 import { viewContextViewerSyncMethods } from '../assets/js/app/state/managers/view-context-viewer-sync.js';
 import { getFieldRegistry } from '../assets/js/app/utils/field-registry.js';
 import { BaseAnnDataAdapter } from '../assets/js/data/base-anndata-adapter.js';
@@ -598,7 +599,8 @@ test('mutable state owns a writable copy of immutable loader categories', () => 
       pageChangeCount += 1;
     },
     _resetViewContexts() {},
-    // DataState's (`outlier-quantiles.js`): the replaced dataset's jobs stop.
+    // DataState's (`field/loading.js`): the replaced dataset's reads stop.
+    beginDatasetGeneration: FieldLoadingMethods.prototype.beginDatasetGeneration,
     retireOutlierJobs() {},
     _syncCentroidCategoryLabels() {},
     _userDefinedFields: {
@@ -680,7 +682,8 @@ test('dataset publication retires stale field and batch owners before notifying 
       });
     },
     _resetViewContexts() {},
-    // DataState's (`outlier-quantiles.js`): the replaced dataset's jobs stop.
+    // DataState's (`field/loading.js`): the replaced dataset's reads stop.
+    beginDatasetGeneration: FieldLoadingMethods.prototype.beginDatasetGeneration,
     retireOutlierJobs() {},
     viewer: {
       resetVectorFieldOverlay() {},

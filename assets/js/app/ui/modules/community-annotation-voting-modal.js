@@ -30,7 +30,9 @@ import { toCleanString } from '../../../utils/clean-string.js';
 import { createDomId } from '../../utils/dom-id.js';
 import { buttonClassName, createInfoTip } from '../components/controls.js';
 import { cancel, cancelled, onAbort } from '../../../utils/abort.js';
+import { createPressHold } from '../core/press-hold.js';
 import { failureDetails, failureSentence, sayFailure } from '../../../utils/errors.js';
+import { focusField } from '../core/focus-field.js';
 
 /**
  * A text box's length while it holds text, nothing while it is empty: no
@@ -1183,7 +1185,7 @@ function renderComment({
         noun: 'comment',
         values: { text }
       });
-      openEditor(text).focus();
+      focusField(openEditor(text));
     });
 
     deleteBtn.addEventListener('click', () => {
@@ -1519,7 +1521,7 @@ function renderMergeRow({
             noun: 'merge note',
             values: { note: currentNote }
           });
-          enterNoteEdit(currentNote).focus();
+          focusField(enterNoteEdit(currentNote));
         });
         const deleteBtn = el('button', { type: 'button', className: buttonClassName('quiet'), text: 'Delete' });
         ownModalFocusKey(deleteBtn, `${noteFocusPrefix}:delete`);
@@ -1863,7 +1865,9 @@ function showSecondaryModal({
     activeSecondaryModal = { close, overlay: dialog, lifecycle: modalLifecycle };
 
     if (session && typeof session.on === 'function') {
-      unsubscribe = session.on('changed', () => render());
+      // A change waits for a press in the dialog to end (`press-hold.js`).
+      const holdForPress = createPressHold(content, lifecycleController.signal);
+      unsubscribe = session.on('changed', () => holdForPress(render));
       if (typeof unsubscribe !== 'function') {
         throw new TypeError('Secondary modal session subscription must return an unsubscribe function');
       }
@@ -2938,7 +2942,7 @@ function renderSuggestionCard({
             noun: 'comment',
             values: { text: currentText }
           });
-          renderEdit(currentText).focus();
+          focusField(renderEdit(currentText));
         });
 
         deleteBtn.addEventListener('click', () => {
@@ -3528,7 +3532,7 @@ function buildVotingDetail({
         category: 'annotation',
         duration: 2000
       });
-      labelInput.focus();
+      focusField(labelInput);
       return;
     }
     void runCapSearch({
@@ -3549,7 +3553,7 @@ function buildVotingDetail({
         category: 'annotation',
         duration: 2000
       });
-      ontInput.focus();
+      focusField(ontInput);
       return;
     }
     void runCapSearch({
@@ -3577,7 +3581,7 @@ function buildVotingDetail({
         category: 'annotation',
         duration: 2000
       });
-      markerGenesInput.focus();
+      focusField(markerGenesInput);
       return;
     }
     const markerSignature = markers
@@ -3974,8 +3978,10 @@ export function openCommunityAnnotationVotingModal({
       if (typeof session.on !== 'function') {
         throw new TypeError('Community voting requires session.on()');
       }
+      // A change waits for a press in the dialog to end (`press-hold.js`).
+      const holdForPress = createPressHold(content, contextLease.signal);
       unsubscribeChanged = session.on('changed', () => {
-        if (retainsModalContext()) requestFocusedRender();
+        if (retainsModalContext()) holdForPress(requestFocusedRender);
       });
       if (typeof unsubscribeChanged !== 'function') {
         throw new TypeError('Community voting subscription must return an unsubscribe function');

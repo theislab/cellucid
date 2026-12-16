@@ -150,20 +150,18 @@ function publish(gl, texture, values) {
     data: Float32Array.from(values),
     itemCount: values.length,
     texture,
-    allocationCheck: 'now',
   });
 }
 
 test('a packed texture of the same shape is rewritten in place without reading the error queue', () => {
   const gl = createFakeGl();
   const first = publish(gl, null, [1, 2, 3, 4, 5]);
-  assert.equal(gl._state.getErrorCalls, 1);
   const allocations = gl._state.uploads.filter(entry => entry.kind === 'allocate').length;
 
   const second = publish(gl, first, [6, 7, 8, 9, 10]);
 
   assert.equal(second, first);
-  assert.equal(gl._state.getErrorCalls, 1, 'an in-place rewrite reads no error');
+  assert.equal(gl._state.getErrorCalls, 0, 'nothing reads the error queue');
   assert.equal(
     gl._state.uploads.filter(entry => entry.kind === 'allocate').length,
     allocations,
@@ -176,7 +174,7 @@ test('a packed texture of the same shape is rewritten in place without reading t
   );
 });
 
-test('a new shape allocates once, reads the error queue once, and leaves the replaced texture to its owner', () => {
+test('a new shape allocates once, reads nothing back, and leaves the replaced texture to its owner', () => {
   const gl = createFakeGl();
   const priorPixelUnpackBuffer = { id: 'prior-pixel-unpack-buffer' };
   const first = publish(gl, null, [1, 2, 3]);
@@ -188,7 +186,7 @@ test('a new shape allocates once, reads the error queue once, and leaves the rep
   assert.notEqual(second.texture, first.texture);
   assert.equal(gl.isTexture(first.texture), true);
   assert.equal(gl.isTexture(second.texture), true);
-  assert.equal(gl._state.getErrorCalls, 2);
+  assert.equal(gl._state.getErrorCalls, 0, 'its caller checks it once the GPU has run it');
   assert.equal(gl._state.binding, first.texture);
   assert.equal(gl._state.unpackAlignment, 4);
   assert.equal(gl._state.pixelUnpackBuffer, priorPixelUnpackBuffer);
@@ -196,26 +194,6 @@ test('a new shape allocates once, reads the error queue once, and leaves the rep
     gl._state.uploads.every(entry => entry.pixelUnpackBuffer === null),
     true
   );
-});
-
-test('a refused allocation is deleted and the replaced texture stays published', () => {
-  const gl = createFakeGl();
-  const first = publish(gl, null, [1, 2, 3]);
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, first.texture);
-  const texStorage3D = gl.texStorage3D;
-  gl.texStorage3D = (...args) => {
-    texStorage3D(...args);
-    gl.raise(0x0505);
-  };
-
-  assert.throws(() => publish(gl, first, [1, 2, 3, 4, 5]), /0x505/);
-
-  assert.equal(gl.isTexture(first.texture), true);
-  assert.equal(gl._state.textures.size, 1);
-  assert.equal(gl._state.deleted.length, 1);
-  assert.notEqual(gl._state.deleted[0], first.texture);
-  assert.equal(gl._state.binding, first.texture);
-  assert.equal(gl._state.unpackAlignment, 4);
 });
 
 test('an upload failure deletes the candidate and restores the unpack state', () => {
@@ -232,7 +210,6 @@ test('an upload failure deletes the candidate and restores the unpack state', ()
       data: new Float32Array(15),
       itemCount: 5,
       texture: existing,
-      allocationCheck: 'now',
     }),
     /synthetic packed-texture upload failure/,
   );
@@ -250,7 +227,6 @@ test('a lost context refuses an in-place rewrite by name', () => {
     data: Uint8Array.from([1, 0, 1]),
     itemCount: 3,
     texture: null,
-    allocationCheck: 'now',
   });
   gl.contextLost = true;
   assert.throws(
@@ -258,7 +234,6 @@ test('a lost context refuses an in-place rewrite by name', () => {
       data: Uint8Array.from([0, 1, 1]),
       itemCount: 3,
       texture: visibility,
-      allocationCheck: 'now',
     }),
     error => error.name === 'WebGLContextLostError',
   );
@@ -271,7 +246,6 @@ test('a packed uint table is shaped for its capacity and keeps its storage when 
     data: Uint32Array.from([3, 1, 4, 1, 5, 9]),
     itemCount: 6,
     texture: null,
-    allocationCheck: 'now',
   });
   assert.deepEqual([full.plan.width, full.plan.rows, full.plan.layers], [4, 2, 1]);
 
@@ -280,11 +254,10 @@ test('a packed uint table is shaped for its capacity and keeps its storage when 
     data: Uint32Array.from([2, 7, 1]),
     itemCount: 3,
     texture: full,
-    allocationCheck: 'now',
   });
 
   assert.equal(partial, full);
-  assert.equal(gl._state.getErrorCalls, 1);
+  assert.equal(gl._state.getErrorCalls, 0);
   assert.deepEqual(
     gl._state.uploads
       .filter(entry => entry.kind === 'row')
@@ -297,7 +270,6 @@ test('a packed uint table is shaped for its capacity and keeps its storage when 
       data: Uint32Array.from([2, 7, 1]),
       itemCount: 3,
       texture: null,
-      allocationCheck: 'now',
     }),
     /capacity must be a safe integer of at least 3/,
   );
@@ -311,41 +283,11 @@ test('packed texture validation rejects before allocating GPU state', () => {
       data: new Float32Array(3),
       itemCount: 2,
       texture: null,
-      allocationCheck: 'now',
     }),
     /exactly 6 values/,
   );
   assert.equal(gl._state.textures.size, 0);
   assert.equal(gl._state.uploads.length, 0);
-});
-
-test('an allocation checked by its caller reads nothing, so several share one read', () => {
-  const gl = createFakeGl();
-  const visibility = createOrUpdatePackedVisibilityTexture(gl, {
-    allocationCheck: 'caller',
-    data: Uint8Array.from([1, 0, 1]),
-    itemCount: 3,
-    texture: null,
-  });
-  const table = createOrUpdatePackedUintTexture(gl, {
-    allocationCheck: 'caller',
-    capacity: 4,
-    data: Uint32Array.from([0, 2]),
-    itemCount: 2,
-    texture: null,
-  });
-  assert.equal(gl._state.getErrorCalls, 0);
-  assert.equal(gl.isTexture(visibility.texture), true);
-  assert.equal(gl.isTexture(table.texture), true);
-  assert.throws(
-    () => createOrUpdatePackedVisibilityTexture(gl, {
-      allocationCheck: 'later',
-      data: Uint8Array.from([1]),
-      itemCount: 1,
-      texture: null,
-    }),
-    /allocationCheck must be exactly 'now' or 'caller'/,
-  );
 });
 
 test('a packed texture holds more items than MAX_TEXTURE_SIZE squared, in layers', () => {

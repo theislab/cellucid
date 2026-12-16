@@ -4,9 +4,14 @@
  * as a card below it leaves would have the button move from under the pointer
  * before the release, and the click would land on the plot behind. While the
  * pointer is
- * over the stack a card that leaves keeps its place, and the earlier-messages
- * control under the stack waits; once the pointer leaves, the stack closes up
- * (`notification-center.js` `_holdStackUnderPointer`).
+ * over the stack a card that leaves keeps its place, the earlier-messages
+ * control under the stack waits, and the stack keeps its width (it is as wide
+ * as its widest card, so a wider card arriving would move every card's
+ * buttons sideways); once the pointer leaves, the stack closes up
+ * (`notification-center.js` `_holdStackUnderPointer`). A card sliding in
+ * reaches past the stack's edge, and the stack is clipped, never scrolled, so
+ * bringing a control into view does not move the cards sideways either
+ * (`components/_notifications.css`).
  */
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
@@ -63,7 +68,7 @@ async function centreOf(locator) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2, box };
 }
 
-test('cards under the pointer stay where they are: one pressed while another leaves, the gaps of the stack, and the earlier-messages control', async ({ page }) => {
+test('cards under the pointer stay where they are: one pressed while another leaves or a wider one arrives, one brought into view while another slides in, the gaps of the stack, and the earlier-messages control', async ({ page }) => {
   await openQuietApp(page);
 
   await test.step('a card leaving below the pointer does not move the card being pressed', async () => {
@@ -83,6 +88,65 @@ test('cards under the pointer stay where they are: one pressed while another lea
     // The press and the release met on the same button, so it was a click.
     await expect(card(page, 'Upper card')).toHaveCount(0);
     await expect(card(page, 'Middle card')).toHaveCount(1);
+  });
+
+  await test.step('a wider card arriving does not move the button being pressed sideways', async () => {
+    // A run's progress card and a read's "Retrying a read" beside it: a card's
+    // buttons stand on its left, and the stack is as wide as its widest card.
+    await clearStack(page);
+    await page.evaluate(async () => {
+      const { getNotificationCenter } = await import('/assets/js/app/notification-center.js');
+      window.__narrowCardActions = 0;
+      getNotificationCenter().info('Narrow card', {
+        duration: 0,
+        action: { label: 'Act', run: () => { window.__narrowCardActions += 1; } },
+      });
+    });
+    const narrow = card(page, 'Narrow card');
+    await settled(narrow);
+    const act = narrow.locator('.notification-action');
+    const narrowWidth = (await centreOf(narrow)).box.width;
+    const before = await centreOf(act);
+    await page.mouse.move(before.x, before.y);
+    await page.mouse.down();
+    await showCards(page, ['A wider card, its message long enough to fill the widest card the stack draws']);
+    const wider = card(page, 'A wider card');
+    await settled(wider);
+    expect((await centreOf(act)).box, 'the pressed button stayed under the pointer').toEqual(before.box);
+    await page.mouse.up();
+    // The press and the release met on the same button, so it was a click.
+    expect(await page.evaluate(() => window.__narrowCardActions)).toBe(1);
+
+    // Off the stack, it takes the widest card's width again.
+    await page.mouse.move(5, 5, { steps: 4 });
+    await expect.poll(async () => (await centreOf(wider)).box.width).toBeGreaterThan(narrowWidth);
+  });
+
+  await test.step('a control brought into view while a card slides in does not move the cards at rest', async () => {
+    // A card sliding in reaches past the stack's edge. Bringing one of its controls into view (a focus, as Tab
+    // gives) must not scroll the stack there: the cards at rest would stand aside, and move back under the
+    // pointer as the slide ends.
+    await clearStack(page);
+    await showCards(page, ['Resting card']);
+    const resting = card(page, 'Resting card');
+    await settled(resting);
+    const before = (await centreOf(resting)).box;
+
+    await showCards(page, ['Arriving card']);
+    const arriving = card(page, 'Arriving card');
+    await expect(arriving).toHaveClass(/notification-enter/);
+    // Held halfway through its slide: the order is forced, not left to the speed of the machine.
+    await arriving.evaluate(element => {
+      for (const animation of element.getAnimations()) {
+        animation.pause();
+        animation.currentTime = Number(animation.effect.getTiming().duration) / 2;
+      }
+    });
+    await arriving.locator('.notification-dismiss').focus();
+    expect((await centreOf(resting)).box, 'the card at rest stays put as the arriving card is brought into view').toEqual(before);
+    await arriving.evaluate(element => { for (const animation of element.getAnimations()) animation.finish(); });
+    expect((await centreOf(resting)).box, 'the card at rest stays put as the slide ends').toEqual(before);
+    expect((await centreOf(arriving)).box.x, 'the arriving card rests in line with it').toBe(before.x);
   });
 
   await test.step('the stack closes up once the pointer leaves it, gaps between cards included', async () => {

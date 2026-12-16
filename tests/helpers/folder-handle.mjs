@@ -11,7 +11,10 @@
  * - a file moves (`move(name)`, over a file of that name); a folder has no
  *   `move()`;
  * - `removeEntry(name, {recursive})` removes a file, or a folder with what it
- *   holds, entry by entry, innermost first, as a disk does.
+ *   holds, entry by entry, innermost first, as a disk does; a file a writable
+ *   stream of the page has open, or a folder holding one, is not removed
+ *   (`NoModificationAllowedError`: the stream locks its file, as Chromium's
+ *   does);
  *
  * **A failure, or a crash, at any operation.** `diskOperations({crashAt})`
  * makes the `n`-th operation that changes the disk (an entry made, a stream
@@ -51,6 +54,8 @@ export function diskOperations({ crashAt = null, fail = null } = {}) {
   let dead = false;
   return {
     fail,
+    /** The page's open writable streams, by the path of the file each writes. */
+    streams: new Map(),
     /** Before an operation that changes the disk: its kind and the entry's name. */
     change(kind, name) {
       const what = `${kind} ${name}`;
@@ -116,6 +121,11 @@ export function folderHandle(directory, disk = diskOperations()) {
       let stats;
       try { stats = statSync(target); } catch { throw domError('NotFoundError', `${name} is not there.`); }
       if (stats.isDirectory() && !recursive && readdirSync(target).length > 0) throw domError('InvalidModificationError', `${name} is not empty.`);
+      for (const [file, open] of disk.streams) {
+        if (open > 0 && (file === target || file.startsWith(`${target}${path.sep}`))) {
+          throw domError('NoModificationAllowedError', `${name} is locked by an open writable stream (${path.relative(directory, file)}).`);
+        }
+      }
       removeTree(target, disk);
     },
     async *entries() {
@@ -157,6 +167,8 @@ function fileHandle(directory, initialName, disk) {
       const parts = [];
       let open = true;
       writeFileSync(swap, new Uint8Array(0));
+      disk.streams.set(target, (disk.streams.get(target) ?? 0) + 1);
+      const release = () => disk.streams.set(target, disk.streams.get(target) - 1);
       return {
         async write(data) {
           disk.change('write', name);
@@ -168,10 +180,12 @@ function fileHandle(directory, initialName, disk) {
           if (!open) throw new TypeError('The stream is closed.');
           disk.change('close', name);
           open = false;
+          release();
           renameSync(swap, target);
         },
         async abort() {
           disk.change('abort', name);
+          if (open) release();
           open = false;
           rmSync(swap, { force: true });
         },

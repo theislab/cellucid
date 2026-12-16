@@ -42,6 +42,13 @@ const SPRITE_PX = 4;
  * is found off its centre by up to its radius.
  */
 const FOUND_PX = SPRITE_PX / 2 + 1;
+/**
+ * Each test's fence: its steps wait on the page's frames (each click, each
+ * mouse move, each wait for rest), and a hosted macOS Firefox runner draws a
+ * frame every one to two seconds (developer doc 38, "Browser specs: waiting
+ * for state").
+ */
+const TEST_TIMEOUT_MS = 240_000;
 
 async function openDataset(page) {
   await installMultiDimensionFixture(page, {
@@ -147,11 +154,19 @@ function lineThrough(cells) {
   return { y, from: Math.min(...near) - 10, to: Math.max(...near) + 10 };
 }
 
+/**
+ * Moves a straight edge of a stroke is drawn in: each a vertex on the edge,
+ * so a few draw the same line as many. Firefox delivers each move in a frame
+ * of its own, and a hosted macOS Firefox runner draws a frame every one to
+ * two seconds.
+ */
+const EDGE_STEPS = 4;
+
 /** Draw a line with the mouse, in steps, holding the button at its end until `whileHeld` is done. */
 async function drawLine(page, { y, from, to }, whileHeld = async () => {}) {
   await page.mouse.move(from, y);
   await page.mouse.down();
-  await page.mouse.move(to, y, { steps: 40 });
+  await page.mouse.move(to, y, { steps: EDGE_STEPS });
   await whileHeld();
   await page.mouse.up();
 }
@@ -214,6 +229,7 @@ function overlayInkAt(page, x, y) {
 }
 
 test('a stroke across the plot is drawn on the overlay, handed over with its pane, and its band holds the cells drawn beside it; Escape cancels it, then ends the strokes; a highlight tool and a cell pick end them', async ({ page }) => {
+  test.setTimeout(TEST_TIMEOUT_MS);
   await openDataset(page);
   await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
   await page.locator('#highlight-select-mode').click();
@@ -274,7 +290,7 @@ test('a stroke across the plot is drawn on the overlay, handed over with its pan
     ];
     await page.mouse.move(...corners[0]);
     await page.mouse.down();
-    for (const corner of [...corners.slice(1), corners[0]]) await page.mouse.move(...corner, { steps: 10 });
+    for (const corner of [...corners.slice(1), corners[0]]) await page.mouse.move(...corner, { steps: EDGE_STEPS });
     await page.mouse.up();
     const after = await heard(page);
     expect(after.strokes.at(-1).mode).toBe('region');
@@ -360,6 +376,7 @@ test('a stroke across the plot is drawn on the overlay, handed over with its pan
 });
 
 test('in a grid, a stroke in the 3-D pane is read in that pane\'s own projection', async ({ page }) => {
+  test.setTimeout(TEST_TIMEOUT_MS);
   await openDataset(page);
   const kept = await page.evaluate(async () => {
     const { getActions } = await import('/assets/js/app/actions/index.js');

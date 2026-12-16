@@ -6,6 +6,9 @@
  * each copy end to end (`transcode-cache-contract`, `kept-column-index-contract`).
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, openAsBlob, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import {
@@ -13,6 +16,8 @@ import {
   checksumsFit, checksumsFromBytes, matchesChecksum, pageChecksumsOf,
 } from '../assets/js/formats/io/page-checks.js';
 import { crc32 } from '../assets/js/formats/zip/crc32.js';
+import { isRefusedFileRead } from '../assets/js/formats/io/refused-reads.js';
+import { blobReader } from '../assets/js/formats/zarr/stores/mapped.js';
 
 const bytesOf = length => Uint8Array.from({ length }, (_, i) => (i * 131 + (i >>> 8)) & 0xff);
 
@@ -85,7 +90,7 @@ test('a checked read reads the whole pages it touches, returns exactly what was 
   assert.throws(() => checkedRead(read, { size: bytes.length + CHECK_PAGE_BYTES, sums, label: 'x' }), /do not cover/);
 });
 
-test('a checked read of a copy that came back short is damage, even when it ends on a page boundary', async () => {
+test('a checked read of a copy that came back short, or that the browser can no longer read, is damage, even when it ends on a page boundary', async t => {
   const bytes = bytesOf(4 * CHECK_PAGE_BYTES + 999);
   const sums = pageChecksumsOf(bytes);
   for (const kept of [2 * CHECK_PAGE_BYTES, 3 * CHECK_PAGE_BYTES + 10]) {
@@ -99,4 +104,15 @@ test('a checked read of a copy that came back short is damage, even when it ends
     await assert.rejects(checked(0, bytes.length), KeptCopyDamage);
     assert.equal(damages.length, 2);
   }
+  // The copy's file removed under the read: its snapshot refuses, and the copy is damaged, the refusal its cause.
+  const directory = mkdtempSync(path.join(tmpdir(), 'cellucid-kept-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, 'copy'), bytes);
+  const reader = blobReader(await openAsBlob(path.join(directory, 'copy')));
+  const damages = [];
+  const checked = checkedRead(reader.read, { size: bytes.length, sums, label: 'The copy of a.h5ad', onDamage: error => damages.push(error) });
+  assert.deepEqual(await checked(0, 100), bytes.subarray(0, 100));
+  rmSync(path.join(directory, 'copy'));
+  await assert.rejects(checked(CHECK_PAGE_BYTES + 3, 10), error => error instanceof KeptCopyDamage && error.page === 1 && isRefusedFileRead(error.cause));
+  assert.equal(damages.length, 1, 'forgotten, to be made again');
 });

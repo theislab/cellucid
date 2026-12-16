@@ -40,6 +40,8 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
   const observers = new Set();
   /** The message ports open, and the messages posted to each not yet answered. */
   const ports = new Set();
+  /** The watch's sentinel threads, each with the holds of the machine it says when asked. */
+  const sentinels = [];
 
   /** Run every timer due by `time`, in order, then set the clock to it. */
   const advanceTo = time => {
@@ -89,6 +91,11 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
       }
     },
     openPorts: () => ports.size,
+    /** The machine held every thread from `from` to `to`: the sentinel says so when asked. */
+    machineHeld(from, to) {
+      sentinels.at(-1).holds.push([from, to]);
+    },
+    runningSentinels: () => sentinels.filter(sentinel => !sentinel.terminated).length,
     setComputeBytes(bytes) {
       computeBytes = bytes;
       for (const listener of memoryListeners) listener('working set');
@@ -137,9 +144,28 @@ function standInPage(script, { readMs = 0, longFrames = false, reference = false
     cells: 1_000, compute: computeBytes, 'worker-2: compute read matrix 3': computeBytes / 4, 'worker-2: computed maps 1': 9, 'worker-1: reads': 7,
     ...(reference ? { 'reference-5: compute read matrix 1': computeBytes / 8, 'reference-5: computed maps 1': 11 } : {}),
   });
+  /** A worker started from a script's URL: the watch's sentinel, which answers each message with its holds. */
+  class Worker {
+    constructor(url) {
+      assert.equal(url, 'blob:sentinel');
+      this.holds = [];
+      this.terminated = false;
+      this.onmessage = null;
+      sentinels.push(this);
+    }
+    postMessage() {
+      queueMicrotask(() => this.onmessage?.({ data: this.holds.splice(0) }));
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
   const scope = {
     PerformanceObserver,
     MessageChannel,
+    Worker,
+    Blob: class { constructor(parts, options) { Object.assign(this, { parts, options }); } },
+    URL: { createObjectURL: () => 'blob:sentinel', revokeObjectURL() {} },
     performance: { timeOrigin: 0, now: () => now },
     requestAnimationFrame(callback) {
       frameCallbacks.push(callback);
@@ -239,7 +265,7 @@ test('the memory model is read only outside the frames the measurement times, wh
   // What the landing draws after the run has left the queue is the run's too: a frame of 40 ms then.
   page.frameAt(8 * FRAME_MS + 40);
   page.frameAt(9 * FRAME_MS + 40);
-  const frames = endFrames(null, scope);
+  const frames = await endFrames(null, scope);
   assert.ok(reads.parts > 0, 'the working set is sampled');
   assert.equal(reads.inFrame, 0, 'no frame callback reads the memory model');
   // The whole report, which sums every holder of every thread, is read once: for the room the run is planned in.
@@ -251,12 +277,12 @@ test('the memory model is read only outside the frames the measurement times, wh
     // A gap over 50 ms is kept with the clock's time it began at.
     longGaps: [{ at: new Date(7 * FRAME_MS).toISOString(), doing: 'after the run', ms: Math.round(FRAME_MS + 40) }],
     // This engine does not say its main-thread frames, and the thread's holds were not asked for.
-    longFrames: null, held: null,
+    longFrames: null, held: null, machineHeld: null,
   });
   // Ended, the frames are no longer watched, and another run's may be.
   page.frameAt(10 * FRAME_MS + 40);
   assert.equal(page.frameCallbacks(), 0);
-  assert.throws(() => endFrames(null, scope), /No run's frames are watched/);
+  await assert.rejects(endFrames(null, scope), /No run's frames are watched/);
 });
 
 test('a run\'s computations are counted at each change of the memory model, and nothing is left listened to', async () => {
@@ -275,7 +301,7 @@ test('a run\'s computations are counted at each change of the memory model, and 
   assert.equal(listeners.size, 0, 'the queue is no longer listened to');
   assert.equal(memoryListeners.size, 0, 'the memory model is no longer listened to');
   await assert.rejects(measureRun({ type: 'compute.qc-flags', params: {} }, scope), /still watched/);
-  endFrames(null, scope);
+  await endFrames(null, scope);
 });
 
 test('a run that reads a reference is priced with it held open, as its form holds it, and its reader\'s parts are counted under its own name; the hold is let go with the run', async () => {
@@ -287,7 +313,7 @@ test('a run that reads a reference is priced with it held open, as its form hold
   assert.equal(typeof measured.referenceOpenMs, 'number');
   assert.deepEqual(measured.countedParts, { compute: 4_096, 'compute read matrix': 1_024, 'reference: compute read matrix': 512 });
   assert.equal(measured.countedBytes, 4_096 + 1_024 + 512);
-  endFrames(null, scope);
+  await endFrames(null, scope);
 });
 
 test('a run opens a reference only for a method that reads another dataset, whatever its options are named', async () => {
@@ -296,7 +322,7 @@ test('a run opens a reference only for a method that reads another dataset, what
   const { scope, references } = standInPage(shortRun);
   await measureRun({ type: 'compute.label-agreement', params: { reference: 'LVL2', labels: 'leiden' }, opensReference: opensReference('compute.label-agreement') }, scope);
   assert.deepEqual(references.asked, [], 'no dataset is opened for a labeling');
-  endFrames(null, scope);
+  await endFrames(null, scope);
 });
 
 test('a part held for an instant between two of the queue\'s events is counted, and what a read cost is said', async () => {
@@ -335,7 +361,7 @@ test('each main-thread frame the engine says is counted under what the run was d
   // One the engine has not delivered when the watch ends, of the landing's drawing.
   page.longFrame(110, 70, 'draw');
   page.frameAt(120);
-  const { longFrames } = endFrames(null, scope);
+  const { longFrames } = await endFrames(null, scope);
   assert.deepEqual(longFrames, [
     { doing: 'qc-flags', ms: 120, blockingMs: 70, script: '115 ms step app.js' },
     { doing: 'after the run', ms: 70, blockingMs: 20, script: '65 ms draw app.js' },
@@ -343,20 +369,26 @@ test('each main-thread frame the engine says is counted under what the run was d
   assert.equal(observers.size, 0, 'the engine\'s frames are no longer observed');
 });
 
-test('asked, the longest the page\'s thread went without answering is timed under what was being done, to the watch\'s end', () => {
+test('asked, the longest the page\'s thread went without answering is timed under what was being done, to the watch\'s end, with the machine\'s part of it', async () => {
   const { scope, page } = standInPage([]);
   scope.__cellucidFrameWatch.start('a picture', { held: true });
   page.answerAt(4);
   page.answerAt(8);
-  // Held from 8 to 70 ms: a task of 62 ms.
+  // Held from 8 to 70 ms: a task of 62 ms, in which the machine held every thread from 30 to 50 ms.
   page.answerAt(70);
+  page.machineHeld(30, 50);
   scope.__cellucidFrameWatch.set('after it');
   page.answerAt(80);
-  // The watch ends at 100 ms, 20 ms after the last answer: a hold too.
+  // Held by the machine from 85 to 95 and from 98 on: the sentinel's holds outside a longest hold are not its part.
+  page.machineHeld(85, 95);
+  page.machineHeld(98, 130);
+  // The watch ends at 100 ms, 20 ms after the last answer: a hold too, the machine's from 85 to 95 and from 98.
   page.advanceTo(100);
-  const { held } = endFrames(null, scope);
+  const { held, machineHeld } = await endFrames(null, scope);
   assert.deepEqual(held, { 'a picture': 62, 'after it': 20 });
+  assert.deepEqual(machineHeld, { 'a picture': 20, 'after it': 12 });
   assert.equal(page.openPorts(), 0, 'the thread is no longer asked');
+  assert.equal(page.runningSentinels(), 0, 'the sentinel is ended with the watch');
 });
 
 test('a gesture\'s search is priced and computed as the gesture asks for it, its answer the outcome', async () => {
@@ -364,7 +396,7 @@ test('a gesture\'s search is priced and computed as the gesture asks for it, its
   let dispatched = false;
   scope._cellucidActions.dispatch = async () => { dispatched = true; return { outcome: {} }; };
   const measured = await measureRun({ type: 'compute.leiden', params: {}, search: { ladder: [0.1, 0.2], refine: 0, share: 0.6, sides: { left: [0], right: [1] } } }, scope);
-  endFrames(null, scope);
+  await endFrames(null, scope);
   assert.equal(dispatched, false, 'a search records no step');
   assert.deepEqual(measured.outcome, { found: 0.2, rungs: [] });
   assert.deepEqual([measured.price.ms, measured.price.words], [40, 'searched 2']);

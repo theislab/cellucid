@@ -601,7 +601,7 @@ export function initUI({
     state,
     // A figure card of a computed result follows the values the page makes (agent/chat/figure-card.js).
     computed,
-    notify: sentence => notices.info(sentence, { category: 'session' }),
+    notify: (sentence, options = {}) => notices.info(sentence, { ...options, category: 'session' }),
   });
 
   const sessionControls = initSessionControls({

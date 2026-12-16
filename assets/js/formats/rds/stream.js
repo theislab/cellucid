@@ -28,6 +28,7 @@ import { gunzipWorkerScript } from '../../../workers/scripts.js';
 import { startWorker } from '../../workers/worker-script.js';
 import { allocateTypedArray } from '../../utils/large-arrays.js';
 import { abortReason, cancel, onAbort, throwIfAborted } from '../../utils/abort.js';
+import { fromWire } from '../../utils/error-wire.js';
 
 /** Input bytes handed to the native decompressor per write (see `formats/io/inflate.js`). */
 const INFLATE_SLICE_BYTES = 64 * 1024;
@@ -177,6 +178,8 @@ async function startGunzipWorker() {
       event.preventDefault?.();
       resolve(false);
     };
+    // A first message that cannot be read here is no `ready`.
+    worker.onmessageerror = () => resolve(false);
   });
   if (started) return worker;
   worker.terminate();
@@ -195,6 +198,8 @@ async function* gunzipOnWorker(worker, pieces, signal) {
   let finished = false;
   let failure = null;
   let feedError = null;
+  /** A message of the worker that could not be read (`messageerror`). */
+  let unreadable = null;
   let stopped = false;
   let sent = 0;
   let consumed = 0;
@@ -209,12 +214,18 @@ async function* gunzipOnWorker(worker, pieces, signal) {
     if (data.output !== undefined) outputs.push(data.output);
     else if (data.consumed !== undefined) consumed += data.consumed;
     else if (data.done === true) finished = true;
-    else if (data.error !== undefined) failure ??= data.error;
+    else if (data.error !== undefined) failure ??= fromWire(data.error);
     notify();
   };
   worker.onerror = event => {
     event.preventDefault?.();
-    failure ??= event.message || 'its worker stopped';
+    failure ??= new Error(event.message || 'its worker stopped');
+    notify();
+  };
+  // A piece that cannot be read here is lost from the stream: it fails
+  // rather than waits for it, and the file is not said to be damaged.
+  worker.onmessageerror = () => {
+    unreadable ??= new Error('A piece the gzip worker decompressed could not be read here; open the file again.');
     notify();
   };
   const stopWaking = onAbort(signal, notify);
@@ -239,11 +250,12 @@ async function* gunzipOnWorker(worker, pieces, signal) {
   })();
   try {
     for (;;) {
-      while (outputs.length === 0 && !finished && failure === null && feedError === null && !signal?.aborted) await changed();
+      while (outputs.length === 0 && !finished && failure === null && feedError === null && unreadable === null && !signal?.aborted) await changed();
       if (feedError !== null) throw feedError;
+      if (unreadable !== null) throw unreadable;
       if (signal?.aborted) throw abortReason(signal);
       if (failure !== null) {
-        throw new RdsFormatError(gzipFailureText(failure));
+        throw new RdsFormatError(gzipFailureText(failure.message), { cause: failure });
       }
       if (outputs.length === 0) break;
       const batch = outputs.shift();

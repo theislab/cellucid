@@ -50,6 +50,7 @@ import {
 } from '../assets/js/numerics/program.js';
 import { planChain } from '../assets/js/numerics/engine/chain.js';
 import { GRAPH_ORDER } from '../assets/js/numerics/programs/graph-order.js';
+import { fromWire } from '../assets/js/utils/error-wire.js';
 import { MATRIX_TOTALS } from '../assets/js/numerics/programs/matrix-totals.js';
 import { SharesMade } from '../assets/js/numerics/engine/share.js';
 import { below, draw, fmix32, key3, makeStream, unit } from '../assets/js/numerics/rng.js';
@@ -57,7 +58,7 @@ import { cancellationKind, cancelled, isCancellation } from '../assets/js/utils/
 import { promiseWithResolvers } from '../assets/js/utils/promise-resolvers.js';
 import { assertSameRun, compareProgram } from './helpers/compare-program.mjs';
 import { promiseJobsRun, stallingFill } from './helpers/engine-events.mjs';
-import { runChainOnGang, runOnGang, startNodeGang } from './helpers/node-gang.mjs';
+import { MEMBER, runChainOnGang, runOnGang, startNodeGang } from './helpers/node-gang.mjs';
 import {
   TOY_CHUNKS, TOY_DOUBLING, TOY_FLOAT_COUNTER, TOY_FOLD, TOY_KEEPS_ANSWER, TOY_KERNELS, TOY_KERNELS_WASM, TOY_OWNED_LATE, TOY_PAIR, TOY_PAIR_LATE, TOY_PASS, TOY_RANKS, TOY_READS,
   TOY_ROUNDS, TOY_ROWS_IN, TOY_ROWS_OUT, TOY_SHORT_SENDS, TOY_TRAVERSALS, TOY_TWO_CALLS, TOY_WIDTHS, TOY_GRAPH, TOY_GRAPH_SUM, TOY_GRAPH_SUM_WHOLE,
@@ -782,7 +783,8 @@ test('a handoff is filled and read whole over its port, each piece given back on
   creditPort.onmessage({ data: { credit: HANDOFF_WINDOW } });
   dropped.fail(new Error('held no longer'));
   await assert.rejects(cut, /held no longer/);
-  assert.deepEqual(posted, [{ gone: 'held no longer', kind: null }]);
+  assert.equal(posted.length, 1);
+  assert.equal(fromWire(posted[0].gone).message, 'held no longer', 'the receiver is told why, on the one wire');
   // A receiver that fails on a piece rejects.
   const failing = new MessageChannel();
   const failed = receiveArray(failing.port2, () => {
@@ -1730,17 +1732,28 @@ test('a graph held by rows: each member holds its own rows\' entries, fed, from 
   }
 });
 
-test('an input member 0 sends down the gang has no more pieces under way at once than the plan counts, whatever its size', async () => {
+test('an input member 0 sends down the gang has no more pieces under way at once than the plan counts, whatever its size, and however late a member says it took one', async () => {
   // A graph of 16 MB of entries made by one step and read anywhere by the next, which every member holds whole.
   const steps = [
     { program: TOY_GRAPH, params: { n: 40_000, degree: 100, spare: 0 }, inputLengths: {}, links: {} },
     { program: GRAPH_ORDER, params: {}, inputLengths: { selfWeight: 0 }, links: { indptr: { step: 0, output: 'indptr' }, indices: { step: 0, output: 'indices' } } },
   ];
-  for (const workers of [2, 3]) {
-    let most = 0;
-    const run = await runChainOnGang(gang, steps, { transport: 'handed', workers, before: () => gang.fromNowInFlight(), after: at => { if (at === 1) most = gang.fedInFlight().most; } });
-    const linked = run.plan.steps[1].specs.indices.bytes;
-    assert.ok(most > 0 && most <= run.plan.steps[1].feedBytes, `${workers} workers: ${most} bytes of the linked input under way at once, ${run.plan.steps[1].feedBytes} counted (the input: ${linked})`);
-    assert.ok(run.plan.steps[1].feedBytes < linked, `${workers} workers: the plan counts a window of pieces, not the input`);
+  // Members whose threads stall after each piece they take, as a loaded machine runs them: the piece they took is still
+  // counted under way until they say so, and the next its sender sends must not be counted beside it.
+  const stalling = new URL(MEMBER);
+  stalling.searchParams.set('stall', '20');
+  const late = startNodeGang(3, { member: stalling });
+  try {
+    for (const [name, on] of [['', gang], [', stalling', late]]) {
+      for (const workers of [2, 3]) {
+        let most = 0;
+        const run = await runChainOnGang(on, steps, { transport: 'handed', workers, before: () => on.fromNowInFlight(), after: at => { if (at === 1) most = on.fedInFlight().most; } });
+        const linked = run.plan.steps[1].specs.indices.bytes;
+        assert.ok(most > 0 && most <= run.plan.steps[1].feedBytes, `${workers} workers${name}: ${most} bytes of the linked input under way at once, ${run.plan.steps[1].feedBytes} counted (the input: ${linked})`);
+        assert.ok(run.plan.steps[1].feedBytes < linked, `${workers} workers${name}: the plan counts a window of pieces, not the input`);
+      }
+    }
+  } finally {
+    await late.close();
   }
 });

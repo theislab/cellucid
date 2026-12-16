@@ -52,3 +52,27 @@ export function shapedText(name, text, { at = 'start', doc = document } = {}) {
   const words = doc.createTextNode(at === 'start' ? ` ${text}` : `${text} `);
   return at === 'start' ? [shape, words] : [words, shape];
 }
+
+/**
+ * Show `shapedText(name, text)` in `element`: when it already holds that
+ * shape and its words, only the words' text node changes, so a press on the
+ * element keeps its click (`ui/core/press-hold.js`); otherwise its content
+ * is replaced.
+ *
+ * @param {Element} element
+ * @param {string} name - a shape of `_shapes.css`
+ * @param {string} text
+ * @param {{at?: 'start'|'end', doc?: Document}} [options]
+ */
+export function writeShapedText(element, name, text, { at = 'start', doc = element.ownerDocument } = {}) {
+  const nodes = element.childNodes;
+  if (nodes.length === 2) {
+    const [shape, words] = at === 'start' ? [nodes[0], nodes[1]] : [nodes[1], nodes[0]];
+    if (shape.nodeType === 1 && shape.dataset.shape === name && words.nodeType === 3) {
+      const wanted = at === 'start' ? ` ${text}` : `${text} `;
+      if (words.data !== wanted) words.data = wanted;
+      return;
+    }
+  }
+  element.replaceChildren(...shapedText(name, text, { at, doc }));
+}

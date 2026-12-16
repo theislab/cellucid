@@ -154,9 +154,9 @@ const passedOn = new WeakSet();
 
 /** An `error` event like `event`, to be dispatched again: what an `ErrorEvent` says, or a plain one. */
 function againOf(event) {
-  if (typeof globalThis.ErrorEvent === 'function' && event instanceof globalThis.ErrorEvent) {
+  if (event instanceof ErrorEvent) {
     const { message, filename, lineno, colno, error } = event;
-    return new globalThis.ErrorEvent('error', { message, filename, lineno, colno, error, cancelable: true });
+    return new ErrorEvent('error', { message, filename, lineno, colno, error, cancelable: true });
   }
   return new Event('error', { cancelable: true });
 }

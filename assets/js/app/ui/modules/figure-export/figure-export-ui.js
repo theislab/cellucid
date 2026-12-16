@@ -3640,7 +3640,9 @@ export function initFigureExportUI({ state, viewer, container, engine }) {
   container.appendChild(subAccordion);
   container.appendChild(actionsRow);
 
-  previewRebuildGate = createVisibilityGatedRender(previewCanvas, startPreviewRebuild);
+  // The preview is a canvas drawn again: nothing a press holds is replaced,
+  // and a drag across it shows each move.
+  previewRebuildGate = createVisibilityGatedRender(previewCanvas, startPreviewRebuild, { keepsElements: true });
   cleanupFns.push(() => previewRebuildGate.destroy());
 
   syncFormatDependentUi();

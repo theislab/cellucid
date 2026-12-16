@@ -34,6 +34,7 @@
 
 import { DataSourceErrorCode, explainedFailure } from './data-source.js';
 import { abortReason, onAbort } from '../utils/abort.js';
+import { refusedReadReason } from '../formats/io/refused-reads.js';
 
 /**
  * How many calls to have in flight, measured: from one, doubled while the
@@ -132,15 +133,15 @@ function unreadable(path, cause) {
     : name === 'SecurityError' || name === 'NotAllowedError' || name === 'NotReadableError'
       ? DataSourceErrorCode.PERMISSION_DENIED
       : DataSourceErrorCode.FILE_NOT_FOUND;
-  const reason = name === 'NotFoundError'
-    ? 'it was moved or deleted since the folder was chosen'
-    : (typeof cause?.message === 'string' && cause.message !== '' ? cause.message : String(cause));
+  // One sentence for a file the browser refuses, listed or read (`formats/io/byte-source.js` `unreadableFile`).
   const error = explainedFailure(
-    `"${path}" could not be read (${reason}). Open the folder again.`,
+    `"${path}" could not be read (${refusedReadReason(cause)}). Open the folder again.`,
     code,
-    'local-user'
+    'local-user',
+    { path }
   );
   error.cause = cause;
+  error.path = path;
   return error;
 }
 

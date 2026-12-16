@@ -234,6 +234,8 @@ function createTrackingGl(maxTextureSize = 4) {
     enableVertexAttribArray() {
       assert.ok(vertexArrayBinding);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       const error = pendingError;
       pendingError = this.NO_ERROR;

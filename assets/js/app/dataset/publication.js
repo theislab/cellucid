@@ -29,6 +29,7 @@ import {
   varLoaderMappingOf
 } from '../../data/data-loaders.js';
 import { anndataCellIdentity, anndataCellPriority } from '../../data/anndata-provider.js';
+import { readersStarting } from '../../data/anndata-reader-client.js';
 import { opensOnBestGuess } from '../../data/data-mapping.js';
 import { MAPPING_CANDIDATES_ROUTE, resolveAnnDataMapping } from '../../data/dataset-mapping.js';
 import { createDimensionManager } from '../../data/dimension-manager.js';
@@ -279,12 +280,16 @@ export function createDatasetPublication({
   /**
    * The reads still open, as the read activity log names them, and the
    * request being made again after a failure, naming its URL; null when
-   * nothing is open.
+   * nothing is open. A reader whose worker has not started is waiting on
+   * the reader's code (`readersStarting`), which no read reports.
    */
   function openDatasetReads() {
-    const open = getReadActivityLog().entries()
-      .filter(activity => activity.status === 'running')
-      .map(activity => activity.label);
+    const open = [
+      ...readersStarting(),
+      ...getReadActivityLog().entries()
+        .filter(activity => activity.status === 'running')
+        .map(activity => activity.label),
+    ];
     const failing = getTransferLog().entries()
       .filter(entry => entry.status === 'active' && entry.retrying !== null)
       .map(entry => entry.retrying);

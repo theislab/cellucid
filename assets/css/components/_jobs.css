@@ -57,7 +57,7 @@
   height: var(--control-slider-track-height);
   border-radius: var(--radius-full);
   background: var(--color-border-light);
-  overflow: hidden;
+  overflow: clip;
 }
 
 .job-progress-bar {

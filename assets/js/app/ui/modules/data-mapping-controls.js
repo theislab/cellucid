@@ -44,7 +44,6 @@ import { expandSessionSection } from './session-sections.js';
 import {
   buildDataMappingPanel,
   createRepresentationRow,
-  setText,
   syncChildren,
 } from './data-mapping/dom.js';
 import {
@@ -67,6 +66,7 @@ import { PLACES, placePath } from '../../../words/place-names.js';
 import { getActions } from '../../actions/index.js';
 import { mappingParamsOf } from '../../actions/definitions/mapping.js';
 import { lowerFirst } from '../../../utils/text-case.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 /** Why genes are read from `raw` (`defaultExpression`'s reason), as the genes line says it. */
 const RAW_REASON_TEXT = Object.freeze({
@@ -767,7 +767,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       staged = null;
       previousRows = [];
       rowNodes.clear();
-      setText(panel.description, '—');
+      writeText(panel.description, '—');
       onSummary('');
       panel.rows.replaceChildren();
       panel.more.content.replaceChildren();
@@ -775,7 +775,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
       return;
     }
     stagedRows(mapping);
-    setText(panel.description, describeCurrent(mapping));
+    writeText(panel.description, describeCurrent(mapping));
     onSummary(describeSection(mapping));
     const guessed = new Set(state.getGuessedMappingGroups());
     const bound = boundRefs(mapping);
@@ -840,7 +840,7 @@ export function initDataMappingControls({ state, root, onSummary = () => {} }) {
     const mainNodes = nodes.filter((_, index) => !wide[index]);
     syncChildren(panel.more.content, moreNodes);
     panel.more.root.hidden = moreNodes.length === 0;
-    setText(panel.more.title, `Other arrays (${moreNodes.length})`);
+    writeText(panel.more.title, `Other arrays (${moreNodes.length})`);
     syncChildren(panel.rows, moreNodes.length === 0 ? mainNodes : [...mainNodes, panel.more.root]);
     renderGroupSections(mapping);
 

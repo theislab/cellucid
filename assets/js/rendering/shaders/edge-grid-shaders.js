@@ -66,7 +66,7 @@ precision highp float;
 
 // Shared quad geometry (4 vertices of one triangle strip)
 // x: -1 = source endpoint, +1 = destination endpoint
-// y: -1 = left side of line, +1 = right side of line
+// y: -1 = right of the line, +1 = left of it (seen from source to destination)
 // Location 0 explicitly: a draw whose attribute 0 is not an enabled array
 // makes Firefox on desktop OpenGL emulate one per vertex, at real cost.
 layout(location = 0) in vec2 a_quadPos;
@@ -98,24 +98,27 @@ void main() {
     v_alpha = 0.0;
     return;
   }
-  // Determine which endpoint this vertex belongs to
-  // a_quadPos.x: -1 = source, +1 = destination
-  vec3 myPos = a_quadPos.x < 0.0 ? a_source : a_destination;
-  vec3 otherPos = a_quadPos.x < 0.0 ? a_destination : a_source;
+  // Both endpoints in clip space and on the screen, for a width in pixels at
+  // any depth.
+  vec4 clipSource = u_mvpMatrix * vec4(a_source, 1.0);
+  vec4 clipDestination = u_mvpMatrix * vec4(a_destination, 1.0);
+  // The normal of the source-to-destination segment at both ends, so that
+  // a_quadPos.y names the same side of the line at each: the strip's corners
+  // are then (source, -), (source, +), (destination, -), (destination, +),
+  // two triangles that tile the rectangle once (a normal that flips at the
+  // destination folds the strip; developer doc 28, rendering layers).
+  vec2 normal = lineScreenNormal(
+    lineScreenPoint(clipSource, u_viewportSize),
+    lineScreenPoint(clipDestination, u_viewportSize)
+  );
 
-  // Project both endpoints to clip space
-  vec4 clipMy = u_mvpMatrix * vec4(myPos, 1.0);
-  vec4 clipOther = u_mvpMatrix * vec4(otherPos, 1.0);
-
-  // Screen space, for a width in pixels at any depth
-  vec2 screenMy = lineScreenPoint(clipMy, u_viewportSize);
-  vec2 screenOther = lineScreenPoint(clipOther, u_viewportSize);
-  vec2 normal = lineScreenNormal(screenMy, screenOther);
-
-  // Offset perpendicular to line direction
-  // a_quadPos.y: -1 = left side, +1 = right side
+  // This vertex's endpoint (a_quadPos.x: -1 = source, +1 = destination),
+  // moved perpendicular to the line (a_quadPos.y: -1 = right of it, +1 =
+  // left of it, seen from the source toward the destination).
+  bool atSource = a_quadPos.x < 0.0;
+  vec3 myPos = atSource ? a_source : a_destination;
   float halfWidth = max(u_lineWidth * 0.5, 0.5);
-  gl_Position = lineQuadCorner(clipMy, normal * a_quadPos.y * halfWidth, u_viewportSize);
+  gl_Position = lineQuadCorner(atSource ? clipSource : clipDestination, normal * a_quadPos.y * halfWidth, u_viewportSize);
 
   // Fog from this endpoint's distance to the eye
   vec4 eyePos = u_modelViewMatrix * vec4(myPos, 1.0);

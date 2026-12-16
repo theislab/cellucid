@@ -352,7 +352,7 @@ test('failure artifacts are per-run and inside an ignored path', async () => {
   );
 });
 
-test('a run clears what the earlier runs of its slot left but their failures, which stay whole', async t => {
+test('a run clears what the earlier runs of its slot left but their failures, which stay whole, and nothing that is not a run\'s', async t => {
   const { clearEarlierRuns } = await import('./browser/helpers/run-results.mjs');
   const slot = await mkdtemp(path.join(tmpdir(), 'cellucid-run-results-'));
   t.after(() => rm(slot, { recursive: true, force: true }));
@@ -369,18 +369,20 @@ test('a run clears what the earlier runs of its slot left but their failures, wh
   for (const name of ['test-failed-1.png', 'error-context.md', 'trace.zip', 'session.cellucid-session']) await put(`${failed}/${name}`);
   await put('2026-11-20T11-00-00-000Z-12/spec-c-passing-chromium/picture.png');
   await put('2026-11-20T11-00-00-000Z-12/webkit-storage/test-2-0-0/Cookies');
-  // What a run of the earlier layout left in the slot itself, and the run now starting.
-  await put('.last-run.json');
-  await put('spec-d-passing-chromium/picture.png');
+  // Files of the config's own beside its output folder: not a run's, so left alone.
+  await put('notes.md');
+  await put('perf-config/perf.config.mjs');
   const current = '2026-11-20T12-00-00-000Z-13';
   await put(`${current}/spec-e-chromium/picture.png`);
 
   const kept = await clearEarlierRuns(slot, current);
   assert.deepEqual(kept, [path.join(slot, failed)]);
-  const left = async folder => (await readdir(path.join(slot, folder), { recursive: true })).sort();
+  // Each name left under the slot, '/'-separated on every system.
+  const left = async folder => (await readdir(path.join(slot, folder), { recursive: true })).map(name => name.split(path.sep).join('/')).sort();
   assert.deepEqual(await left(''), [
     '2026-11-20T11-00-00-000Z-12', failed, ...['error-context.md', 'session.cellucid-session', 'test-failed-1.png', 'trace.zip'].map(name => `${failed}/${name}`),
     current, `${current}/spec-e-chromium`, `${current}/spec-e-chromium/picture.png`,
+    'notes.md', 'perf-config', 'perf-config/perf.config.mjs',
   ].sort());
   // A slot no run has used yet.
   assert.deepEqual(await clearEarlierRuns(path.join(slot, 'unused'), current), []);

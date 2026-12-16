@@ -78,31 +78,43 @@ function nestedInteractive(page) {
   });
 }
 
-function toggleCounter(page, panelId) {
-  return page.evaluate((id) => {
-    const details = document.getElementById(id);
-    const counter = { count: 0 };
-    details.addEventListener('toggle', () => { counter.count += 1; });
-    window.__panelToggleCounts ??= {};
-    window.__panelToggleCounts[id] = counter;
-  }, panelId);
-}
-
 /**
+ * Counts the panel's `toggle` events from now on.
+ *
  * `toggle` is dispatched from a task queued on the DOM manipulation task
  * source, so every pending one has arrived once a sentinel `<details>`
  * opened after them has had its own `toggle` (same task source, in order).
+ * The count begins in the task that heard the sentinel's: a toggle the spec
+ * made before (the keyboard step's Enter and Space on the summary) can still
+ * be queued when the counter is set, since an engine may run that task after
+ * later key presses and script calls, and is never counted as one the
+ * docking caused (developer docs 38).
  */
+function toggleCounter(page, panelId) {
+  return page.evaluate(async (id) => {
+    const dispatched = async () => {
+      const sentinel = document.createElement('details');
+      sentinel.hidden = true;
+      document.body.append(sentinel);
+      const toggled = new Promise(resolve => sentinel.addEventListener('toggle', resolve, { once: true }));
+      sentinel.open = true;
+      await toggled;
+      sentinel.remove();
+    };
+    await dispatched();
+    const details = document.getElementById(id);
+    const counter = { count: 0 };
+    details.addEventListener('toggle', () => { counter.count += 1; });
+    window.__panelToggles ??= { dispatched, counts: {} };
+    window.__panelToggles.counts[id] = counter;
+  }, panelId);
+}
+
+/** The panel's `toggle` events since its counter was set, every pending one arrived. */
 function toggles(page, panelId) {
   return page.evaluate(async (id) => {
-    const sentinel = document.createElement('details');
-    sentinel.hidden = true;
-    document.body.append(sentinel);
-    const toggled = new Promise(resolve => sentinel.addEventListener('toggle', resolve, { once: true }));
-    sentinel.open = true;
-    await toggled;
-    sentinel.remove();
-    return window.__panelToggleCounts[id].count;
+    await window.__panelToggles.dispatched();
+    return window.__panelToggles.counts[id].count;
   }, panelId);
 }
 

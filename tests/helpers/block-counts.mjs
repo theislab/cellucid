@@ -6,10 +6,17 @@
  * longer than any budget short enough to mean something (the same work
  * measures many times longer on one job than on the next; measured:
  * 38_decisions_testing_and_hosted_runners.md). V8 counts every block of JavaScript it runs
- * (precise block coverage), and that count is the same on every machine and
- * every run: a loop over each character adds a count per character whatever
- * the machine's speed. The contract then says how the count grows with the
+ * (precise block coverage), and that count does not follow the machine's
+ * speed: a loop over each character adds a count per character on a fast
+ * machine and a slow one. The contract then says how the count grows with the
  * size of the input.
+ *
+ * Code V8 has optimized (Maglev, TurboFan) may count fewer blocks than it
+ * ran, never more, and when it is optimized follows the compiler threads'
+ * timing: the same work counts from run to run up to about
+ * a fifth less once warm than cold (measured:
+ * 38_decisions_testing_and_hosted_runners.md). So a contract bounds a count
+ * from above, with room, and a ratio of two counts takes its divisor first.
  *
  * Import this module before the code it counts: V8 keeps block counters only
  * for functions it compiles after they are switched on, which this module does

@@ -139,6 +139,9 @@ function placeRaster(pixels, placement) {
   return canvas;
 }
 
+/** This thread, as a failure it raises names it on the page (`utils/error-wire.js`). */
+const FIGURE_EXPORT_THREAD = 'the figure-export worker';
+
 const operations = {
   webgl2: () => ({ result: webgl2RasterAvailable() }),
 
@@ -226,7 +229,7 @@ export function createFigureExportWorkerHandler() {
       return null;
     }
     if (cancelledSessions.has(session)) {
-      return { reply: { id, error: toWire(cancelled('user', 'The figure export was canceled.')) }, transfer: [] };
+      return { reply: { id, error: toWire(cancelled('user', 'The figure export was canceled.'), { thread: FIGURE_EXPORT_THREAD, request: op }) }, transfer: [] };
     }
     try {
       let arrays = sessions.get(session);
@@ -245,7 +248,7 @@ export function createFigureExportWorkerHandler() {
       const { result, transfer = [] } = await operation(resolveArrays(message.args, arrays));
       return { reply: { id, result }, transfer };
     } catch (error) {
-      return { reply: { id, error: toWire(error) }, transfer: [] };
+      return { reply: { id, error: toWire(error, { thread: FIGURE_EXPORT_THREAD, request: op }) }, transfer: [] };
     }
   };
 }

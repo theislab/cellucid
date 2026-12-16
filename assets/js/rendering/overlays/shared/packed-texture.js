@@ -19,10 +19,9 @@
  * every queued command, the previous frames' draws included: rebuilding the
  * tables of several restored views of a velocity overlay spends over a
  * hundred milliseconds there (measured: 28_decisions_rendering_layers.md).
- * Only a new allocation reads the error queue, once, so a refused allocation is
- * deleted instead of published: at once (`allocationCheck: 'now'`), or by the
- * caller before it publishes (`'caller'`), which lets it read once for several
- * textures, a task later, when the GPU process has caught up.
+ * A new allocation reads nothing back either: its caller checks it once the
+ * GPU has run it (`deferWebGLErrorCheck`), for several textures at once, and
+ * lets a refused one go.
  *
  * A record is `{texture, plan, components}`: `plan` is the linear layout
  * (`planLinearTexture`), whose `texels` count the texture's storage.
@@ -30,7 +29,7 @@
  * @module rendering/overlays/shared/packed-texture
  */
 
-import { requireCleanWebGLState, requireLiveContext } from '../../gl-errors.js';
+import { requireLiveContext } from '../../gl-errors.js';
 import { deleteTextureTracked, restorableTexture } from '../../gl-utils.js';
 import { allocateLinearTexture, planLinearTextureFor, writeLinearTextureRows } from '../../linear-texture.js';
 import { formatCountOf } from '../../../utils/format-units.js';
@@ -103,12 +102,8 @@ function uploadPacked(gl, existing, spec) {
     format,
     type,
     data,
-    itemCount,
-    allocationCheck
+    itemCount
   } = spec;
-  if (allocationCheck !== 'now' && allocationCheck !== 'caller') {
-    throw new TypeError(`${label} allocationCheck must be exactly 'now' or 'caller'.`);
-  }
   const inPlace = fitsExisting(existing, plan, components, label);
   if (!inPlace) requireLiveContext(gl, `${label} preflight`);
   const previousBinding = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY);
@@ -129,12 +124,7 @@ function uploadPacked(gl, existing, spec) {
     if (itemCount > 0) {
       writeLinearTextureRows(gl, { ...plan, itemCount }, format, type, data, components);
     }
-    if (inPlace || allocationCheck === 'caller') {
-      requireLiveContext(gl, `${label} upload`);
-    } else {
-      // The one read: a refused allocation must not stay resident.
-      requireCleanWebGLState(gl, `${label} allocation`);
-    }
+    requireLiveContext(gl, `${label} upload`);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, previousAlignment);
     gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, previousPixelUnpackBuffer);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, restorableTexture(previousBinding));
@@ -197,22 +187,19 @@ function requireItemCount(count, label) {
  * @param {Float32Array} options.data
  * @param {number} options.itemCount
  * @param {1|2|3|4} options.components
- * @param {'now'|'caller'} options.allocationCheck - Who reads the error queue
- *   after a new allocation (an in-place write reads none).
  * @returns {{ texture: WebGLTexture, plan: object, components: number }}
  */
 export function createOrUpdatePackedFloatTexture(gl, options) {
   requireExactOptions(
     options,
-    'allocationCheck,components,data,itemCount,texture',
+    'components,data,itemCount,texture',
     'Packed float texture'
   );
   const {
     texture: existing,
     data,
     itemCount: count,
-    components: comps,
-    allocationCheck
+    components: comps
   } = options;
   if (![1, 2, 3, 4].includes(comps)) {
     throw new RangeError('Packed float texture components must be exactly 1, 2, 3, or 4.');
@@ -243,8 +230,7 @@ export function createOrUpdatePackedFloatTexture(gl, options) {
       gl.RGBA,
     type: gl.FLOAT,
     data,
-    itemCount: count,
-    allocationCheck
+    itemCount: count
   });
 }
 
@@ -259,16 +245,15 @@ export function createOrUpdatePackedFloatTexture(gl, options) {
  * @param {{texture: WebGLTexture, plan: object, components: number}|null} options.texture
  * @param {Uint8Array} options.data
  * @param {number} options.itemCount
- * @param {'now'|'caller'} options.allocationCheck
  * @returns {{ texture: WebGLTexture, plan: object, components: number }}
  */
 export function createOrUpdatePackedVisibilityTexture(gl, options) {
   requireExactOptions(
     options,
-    'allocationCheck,data,itemCount,texture',
+    'data,itemCount,texture',
     'Packed visibility texture'
   );
-  const { texture: existing, data, itemCount: count, allocationCheck } = options;
+  const { texture: existing, data, itemCount: count } = options;
   requireItemCount(count, 'Packed visibility texture');
   if (!(data instanceof Uint8Array)) {
     throw new TypeError('Packed visibility texture data must be a Uint8Array.');
@@ -289,8 +274,7 @@ export function createOrUpdatePackedVisibilityTexture(gl, options) {
     format: gl.RED_INTEGER,
     type: gl.UNSIGNED_BYTE,
     data,
-    itemCount: count,
-    allocationCheck
+    itemCount: count
   });
 }
 
@@ -306,21 +290,19 @@ export function createOrUpdatePackedVisibilityTexture(gl, options) {
  * @param {Uint32Array} options.data
  * @param {number} options.itemCount
  * @param {number} options.capacity - Items the shape holds; at least `itemCount`.
- * @param {'now'|'caller'} options.allocationCheck
  * @returns {{ texture: WebGLTexture, plan: object, components: number }}
  */
 export function createOrUpdatePackedUintTexture(gl, options) {
   requireExactOptions(
     options,
-    'allocationCheck,capacity,data,itemCount,texture',
+    'capacity,data,itemCount,texture',
     'Packed uint texture'
   );
   const {
     texture: existing,
     data,
     itemCount: count,
-    capacity,
-    allocationCheck
+    capacity
   } = options;
   requireItemCount(count, 'Packed uint texture');
   if (!Number.isSafeInteger(capacity) || capacity < count) {
@@ -345,7 +327,6 @@ export function createOrUpdatePackedUintTexture(gl, options) {
     format: gl.RED_INTEGER,
     type: gl.UNSIGNED_INT,
     data,
-    itemCount: count,
-    allocationCheck
+    itemCount: count
   });
 }

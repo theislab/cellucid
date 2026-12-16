@@ -3,6 +3,7 @@
  * category and a saved state in place. Leaving the box names it, as Enter
  * does, like a view's and a highlight page's names; a name refused is said on
  * the box as the browser says a refused entry, and goes as the name is changed.
+ * The box takes focus and comes into view at once, in every engine.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -27,7 +28,10 @@ function fakeInput() {
     removeAttribute(name) { attributes.delete(name); },
     setCustomValidity(message) { this.validity = message; },
     reportValidity() { this.reported += 1; return this.validity === ''; },
-    focus() { this.focused += 1; },
+    focusOptions: [],
+    scrolled: [],
+    focus(options) { this.focused += 1; this.focusOptions.push(options); },
+    scrollIntoView(options) { this.scrolled.push(options); },
     select() {},
     remove() { this.removed = true; },
   };
@@ -55,6 +59,10 @@ async function editor(options) {
 test('leaving the box names it, as Enter does; Escape leaves it as it was', async () => {
   const saved = [];
   const left = await editor({ onSave: value => saved.push(value) });
+  // The box comes into view at once, not at Firefox's next refresh tick, where
+  // a late scroll could undo one the page makes meanwhile (`focus-field.js`).
+  assert.deepEqual(left.input.focusOptions, [{ preventScroll: true }]);
+  assert.deepEqual(left.input.scrolled, [{ block: 'nearest', inline: 'nearest' }]);
   left.input.value = ' after ';
   await left.blur();
   assert.deepEqual(saved, ['after']);

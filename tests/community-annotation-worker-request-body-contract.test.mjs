@@ -9,6 +9,7 @@ import worker from '../assets/js/app/community-annotations/_worker-code.js';
 import { getGitHubWorkerOrigin } from '../assets/js/app/community-annotations/github-auth.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { runChild } from './helpers/sync-child.mjs';
+import { cellsRunning, readWorkflow } from './helpers/workflow.mjs';
 import { withMockedFetch } from './helpers/worker-fetch.mjs';
 
 const ENV = Object.freeze({
@@ -328,7 +329,7 @@ test('local Wrangler builds and Miniflare state are never committed', () => {
   assert.equal(tracked.stdout, '');
 });
 
-test('Worker bundle validation pins Wrangler and runs only on Node 24 in CI', () => {
+test('Worker bundle validation pins Wrangler and runs once a CI run, on Linux', () => {
   const packageDocument = parseExactJson(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
     { path: 'Web package manifest' }
@@ -339,14 +340,10 @@ test('Worker bundle validation pins Wrangler and runs only on Node 24 in CI', ()
       '--config wrangler.community-annotations.jsonc'
   );
 
-  const workflow = readFileSync(
-    new URL('../.github/workflows/test.yml', import.meta.url),
-    'utf8'
-  );
-  assert.match(
-    workflow,
-    /if: matrix\.os == 'ubuntu-latest' && matrix\.node == '24'\n\s+run: npm run test:worker-bundle/
-  );
+  // Once a run, on Linux, in the contract job.
+  const workflow = readWorkflow('test.yml');
+  const once = Object.fromEntries(Object.keys(workflow.on).map(event => [event, ['Linux']]));
+  assert.deepEqual(cellsRunning(workflow, 'node', 'npm run test:worker-bundle'), once);
 
   const guide = readFileSync(
     new URL('../docs/github-oauth-cloudflare-setup.md', import.meta.url),

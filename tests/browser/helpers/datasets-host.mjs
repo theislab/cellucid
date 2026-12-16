@@ -17,7 +17,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { absentSibling } from '../../../scripts/shared-files.mjs';
+import { absentSibling, siblingsRequired } from '../../../scripts/shared-files.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DATASETS = path.join(process.env.CELLUCID_DATASETS_ROOT ?? path.resolve(HERE, '../../../../cellucid-datasets'), 'anndata');
@@ -40,16 +40,39 @@ export const SAMPLES = Object.freeze({
  * has no sample `id` (one of `SAMPLES`); a failure where siblings are
  * required. The browser twin of the Node tests' `skipAbsentDataset`.
  *
- * @param {{skip: (condition: boolean, reason: string) => void}} test - Playwright's `test`
+ * Called for a file or a group, a sample that is absent where siblings are
+ * required fails each of its tests as it starts (Playwright's `test.skip`
+ * with a function), never as the file is loaded: listing the tests
+ * (`playwright --list`, the contracts that read the suites) loads every spec
+ * file and runs none of them, and needs no sample checked out. Otherwise the
+ * skip is decided as the file loads, so a test skipped for an absent sample
+ * weighs nothing in Playwright's sharding.
+ *
+ * @param {{skip: (condition: boolean | (() => boolean), reason: string) => void, info: () => unknown}} test - Playwright's `test`
  * @param {keyof typeof SAMPLES} id
  */
 export function skipWithoutSample(test, id) {
   const sample = SAMPLES[id];
   if (sample === undefined) throw new RangeError(`${id} is not a sample the specs open (SAMPLES), which CI checks out`);
   const at = path.join(DATASETS, sample);
+  const reason = `the datasets checkout has no ${id} at ${at}`;
   const present = existsSync(at);
-  absentSibling(present, `the datasets checkout has no ${id} at ${at}`);
-  test.skip(!present, `the datasets checkout has no ${id} at ${at}`);
+  if (present || !siblingsRequired() || runningTest(test)) {
+    absentSibling(present, reason);
+    test.skip(!present, reason);
+    return;
+  }
+  test.skip(() => !absentSibling(existsSync(at), reason), reason);
+}
+
+/** Whether a test of `test` is running: `test.info()` answers only inside one. */
+function runningTest(test) {
+  try {
+    test.info();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Files read into memory at once, a host's way (a measured choice of the test: dozens at a time keep the disk busy). */

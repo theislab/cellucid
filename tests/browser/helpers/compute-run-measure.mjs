@@ -82,8 +82,21 @@ import { waitForPageAtRest } from './dataset-ready.mjs';
  * and paint, or the engine's own work for the page (`held`, by what was being
  * done when the answer came; null unless asked). The messages keep the thread
  * turning whenever it is free, so it is asked only around something short
- * whose holds are the measure (a picture drawn), never around a run whose
- * workers share the machine with it.
+ * whose holds are the measure (a picture drawn) or a run whose own part on
+ * the page is the measure (a clustering's dispatch), never around a run whose
+ * frames are judged.
+ *
+ * A thread the machine does not run looks held as well: a hosted runner's
+ * virtual machine is at times given a fraction of its cores, and every
+ * thread then waits, the page's among them, for hundreds of milliseconds
+ * with no task of the page's under way (measured: the analysis decision
+ * record, the dot plot's group clustering). So the watch keeps a sentinel
+ * beside the page: a worker that does nothing but wake on a short timer,
+ * which only the machine can hold back. `machineHeld` answers, by what was
+ * being done, how much of the page's longest hold the sentinel was held
+ * too, the machine's part of it, which no work of the page's can make
+ * shorter (null unless asked). `end()` answers once the sentinel has said
+ * its holds.
  *
  * @param {unknown} [_] - Nothing (what `page.evaluate` hands)
  * @param {any} [scope] - The page's global object (a stand-in in tests)
@@ -101,11 +114,34 @@ export function installFrameWatch(_, scope = globalThis) {
       const mine = watch;
       if (held) {
         const channel = new scope.MessageChannel();
-        mine.held = { by: {}, last: now, channel };
+        // The sentinel wakes every `BEAT_MS`; a wake later than two beats is a hold of the machine's, from the beat it
+        // missed to the wake, in the clock both threads share (the origin's time plus the thread's own `now`).
+        const BEAT_MS = 4;
+        const source = `const BEAT_MS = ${BEAT_MS};
+          const clock = () => performance.timeOrigin + performance.now();
+          let last = clock();
+          let held = [];
+          const beat = () => { const at = clock(); if (at - last > 2 * BEAT_MS) held.push([last + BEAT_MS, at]); last = at; setTimeout(beat, BEAT_MS); };
+          setTimeout(beat, BEAT_MS);
+          onmessage = () => { const at = clock(); if (at - last > 2 * BEAT_MS) held.push([last + BEAT_MS, at]); postMessage(held); held = []; };`;
+        const url = scope.URL.createObjectURL(new scope.Blob([source], { type: 'text/javascript' }));
+        const sentinel = new scope.Worker(url);
+        scope.URL.revokeObjectURL(url);
+        // An error event is not replayed: one the sentinel raises before `end()` asks it is kept here, from its start.
+        const answer = { failure: null, settle: null };
+        sentinel.onerror = event => {
+          answer.failure = new Error(`The watch's sentinel failed: ${event.message ?? 'no reason given'}`);
+          answer.settle?.reject(answer.failure);
+        };
+        sentinel.onmessage = ({ data }) => answer.settle?.resolve(data);
+        mine.held = { by: {}, longest: {}, last: now, channel, sentinel, answer, origin: scope.performance.timeOrigin };
         channel.port1.onmessage = () => {
           if (watch !== mine) return;
           const at = scope.performance.now();
-          mine.held.by[mine.doing] = Math.max(mine.held.by[mine.doing] ?? 0, at - mine.held.last);
+          if (at - mine.held.last > (mine.held.by[mine.doing] ?? 0)) {
+            mine.held.by[mine.doing] = at - mine.held.last;
+            mine.held.longest[mine.doing] = [mine.held.last, at];
+          }
           mine.held.last = at;
           channel.port2.postMessage(null);
         };
@@ -142,17 +178,31 @@ export function installFrameWatch(_, scope = globalThis) {
       watch.changes.push([scope.performance.now(), doing]);
     },
     doing: () => watch?.doing ?? null,
-    end() {
+    async end() {
       if (watch === null) throw new Error('No run\'s frames are watched.');
       const ended = watch;
       watch = null;
       let held = null;
+      let machineHeld = null;
       if (ended.held !== null) {
         // The time since the last answer is a hold too, until this task, which is a turn of the thread.
         const at = scope.performance.now();
-        held = { ...ended.held.by, [ended.doing]: Math.max(ended.held.by[ended.doing] ?? 0, at - ended.held.last) };
+        if (at - ended.held.last > (ended.held.by[ended.doing] ?? 0)) {
+          ended.held.by[ended.doing] = at - ended.held.last;
+          ended.held.longest[ended.doing] = [ended.held.last, at];
+        }
+        held = { ...ended.held.by };
         ended.held.channel.port1.close();
         ended.held.channel.port2.close();
+        const { sentinel, answer, origin } = ended.held;
+        const machine = await new Promise((resolve, reject) => {
+          if (answer.failure !== null) { reject(answer.failure); return; }
+          answer.settle = { resolve, reject };
+          sentinel.postMessage(null);
+        }).finally(() => sentinel.terminate());
+        // Of each longest hold, the time the sentinel was held as well.
+        machineHeld = Object.fromEntries(Object.entries(ended.held.longest).map(([doing, [from, to]]) => [doing, machine
+          .reduce((sum, [heldFrom, heldTo]) => sum + Math.max(0, Math.min(origin + to, heldTo) - Math.max(origin + from, heldFrom)), 0)]));
       }
       if (ended.observer !== null) {
         ended.keep(ended.observer.takeRecords());
@@ -167,7 +217,7 @@ export function installFrameWatch(_, scope = globalThis) {
       const [longestFrameWhile, longestFrameMs] = Object.entries(ended.frames).sort((a, b) => b[1] - a[1])[0] ?? ['no frame', 0];
       const longFrames = ended.observer === null ? null : ended.longFrames
         .map(({ at, ms, blockingMs, script }) => ({ doing: doingAt(at), ms: Math.round(ms), blockingMs: Math.round(blockingMs), script }));
-      return { longestFrameMs, longestFrameWhile, frames: ended.frames, longGaps: ended.longGaps, longFrames, held };
+      return { longestFrameMs, longestFrameWhile, frames: ended.frames, longGaps: ended.longGaps, longFrames, held, machineHeld };
     },
   });
 }
@@ -268,7 +318,7 @@ export async function measureRun({ type, params, search = null, opensReference =
       steps: [...steps.values()].map(step => ({ method: step.method, reused: step.reused, ms: step.startedAt === null || step.endedAt === null ? null : step.endedAt - step.startedAt })),
     };
   } catch (error) {
-    watch.end();
+    await watch.end();
     throw error;
   } finally {
     offMemory();
@@ -280,8 +330,9 @@ export async function measureRun({ type, params, search = null, opensReference =
 /**
  * Stop watching the frames `measureRun` (or `watchFrames`) started: the
  * longest gap between animation frames and the longest by what was being
- * done, and the main-thread frames over 50 ms by what was being done (null
- * where the engine does not say them).
+ * done, the main-thread frames over 50 ms by what was being done (null
+ * where the engine does not say them), and the thread's holds with the
+ * machine's part of each when they were asked for (`installFrameWatch`).
  *
  * @param {unknown} [_] - Nothing (what `page.evaluate` hands)
  * @param {any} [scope] - The page's global object (a stand-in in tests)
@@ -372,7 +423,7 @@ export async function runMeasured(page, type, params, { search = null } = {}) {
  * @param {{held?: boolean}} [options]
  * @returns {Promise<{answer: T, ms: number, longestFrameMs: number, longestFrameWhile: string,
  *   frames: Record<string, number>, longGaps: Array<{at: string, doing: string, ms: number}>, longFrames: Array<{doing: string, ms: number, blockingMs: number, script: string|null}>|null,
- *   held: Record<string, number>|null}>}
+ *   held: Record<string, number>|null, machineHeld: Record<string, number>|null}>}
  */
 export async function watchFrames(page, doing, act, { held = false } = {}) {
   await waitForPageAtRest(page, { timeout: 240_000 });

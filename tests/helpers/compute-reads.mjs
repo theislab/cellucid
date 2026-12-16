@@ -7,6 +7,7 @@
  * mudata and scipy read from them (`tests/fixtures/graph-csr/`, made by its
  * `generate.py`).
  */
+import './readers-at-rest.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

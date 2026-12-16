@@ -51,6 +51,7 @@ function createRenderTargetGl({ nullTextureAt = -1 } = {}) {
     RGBA8: 0x8058,
     SCISSOR_BOX: 0x0c10,
     SCISSOR_TEST: 0x0c11,
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
     TEXTURE0: 0x84c0,
     TEXTURE_2D: 0x0de1,
     TEXTURE_BINDING_2D: 0x8069,
@@ -121,6 +122,11 @@ function createRenderTargetGl({ nullTextureAt = -1 } = {}) {
     enable(capability) {
       assert.equal(capability, this.SCISSOR_TEST);
       scissorEnabled = true;
+    },
+    // No fences: a target's deferred check is made at once
+    // (`deferWebGLErrorCheck`).
+    fenceSync() {
+      return null;
     },
     framebufferTexture2D(
       target,
@@ -212,6 +218,7 @@ function createOverlay(gl) {
     _fboByView: new Map(),
     _particleByView: new Map(),
     _pendingFBORetirements: new Set(),
+    _refusedRenderTargetTiers: new Set(),
     _renderTargetLimits: Object.freeze({
       maxTextureSize: 4096,
       maxViewportHeight: 4096,

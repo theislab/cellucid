@@ -336,6 +336,52 @@ function requireDistanceInputs(values, nItems, nFeatures, metric) {
 }
 
 /**
+ * The items of a matrix as `pairwiseDistanceRows` reads them (row-major
+ * items × features), from the matrix a plot holds: its rows or its columns
+ * the items, its entries the values or, with `counts`, their means (each
+ * value over its count, 0 where the count is 0). A worker makes them, so
+ * the page's thread neither transposes nor divides a matrix it clusters.
+ * Every value is checked finite here, the one pass over all of them; the
+ * rows themselves, finite and without counts, are answered as they are.
+ *
+ * @param {Float32Array|Float64Array} values - Row-major `nRows × nCols`
+ * @param {ArrayLike<number>|null} counts - Each value's count, or null
+ * @param {number} nRows
+ * @param {number} nCols
+ * @param {'rows'|'columns'} itemsAre - Which of the matrix's axes are the items
+ * @returns {Float32Array|Float64Array} Items × features, all finite
+ */
+export function clusteringItems(values, counts, nRows, nCols, itemsAre) {
+  if (!ArrayBuffer.isView(values) || values instanceof DataView) {
+    throw new TypeError('Clustering values must be a typed array');
+  }
+  if (values.length !== nRows * nCols) {
+    throw new RangeError('Clustering value count must equal rows × columns');
+  }
+  if (counts !== null && (!ArrayBuffer.isView(counts) || counts instanceof DataView || counts.length !== values.length)) {
+    throw new TypeError('Clustering counts must be a typed array of one count per value');
+  }
+  if (itemsAre !== 'rows' && itemsAre !== 'columns') {
+    throw new RangeError(`Clustering items are rows or columns, not ${String(itemsAre)}`);
+  }
+  const notFinite = at => new TypeError(`Clustering value ${at} (row ${Math.floor(at / nCols)}, column ${at % nCols}) must be finite`);
+  if (itemsAre === 'rows' && counts === null) {
+    for (let at = 0; at < values.length; at++) if (!Number.isFinite(values[at])) throw notFinite(at);
+    return values;
+  }
+  const items = new Float64Array(values.length);
+  const byRow = itemsAre === 'rows';
+  for (let row = 0, at = 0; row < nRows; row++) {
+    for (let col = 0; col < nCols; col++, at++) {
+      const value = counts === null ? values[at] : (counts[at] > 0 ? values[at] / counts[at] : 0);
+      if (!Number.isFinite(value)) throw notFinite(at);
+      items[byRow ? at : col * nRows + row] = value;
+    }
+  }
+  return items;
+}
+
+/**
  * The condensed distances of items `[rowFrom, rowTo)` to every later item:
  * `(i, j)` for i in the range and j > i, row by row.
  *

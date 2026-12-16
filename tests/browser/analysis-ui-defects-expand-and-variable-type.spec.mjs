@@ -15,6 +15,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=analysis-ui-defects-ci`;
@@ -145,6 +146,30 @@ test("Detailed's Variable type select keeps the first choice in every direction;
     await expand.focus();
     await page.keyboard.press(' ');
     await expect(page.locator('.analysis-modal').first()).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.analysis-modal')).toHaveCount(0);
+
+    // An agent runs it again while Expand is pressed: the run redraws the
+    // panel under the press (its Run button turns to Running…), and the press
+    // still opens it. A result that lands during the press waits for the
+    // release, so the run is awaited only after it.
+    const runButton = await page.locator(correlation).getByRole('button', { name: 'Run correlation' }).elementHandle();
+    await pressAcross(page, expand, () => page.evaluate(button => new Promise(resolve => {
+      // A record says the attribute was set even when it was cleared again
+      // within the same task: set now, or its old value was 'true'.
+      const observer = new MutationObserver(records => {
+        if (button.dataset.running !== 'true' && !records.some(record => record.oldValue === 'true')) return;
+        observer.disconnect();
+        resolve('running');
+      });
+      observer.observe(button, { attributes: true, attributeFilter: ['data-running'], attributeOldValue: true });
+      globalThis.__agentRun = window._cellucidActions.dispatch('analysis.run', { analysis: 'correlation' })
+        .then(() => 'done', error => String(error));
+      globalThis.__agentRun.then(outcome => { observer.disconnect(); resolve(outcome); });
+    }), runButton));
+    await expect(page.locator('.analysis-modal').first()).toBeVisible();
+    expect(await page.evaluate(() => globalThis.__agentRun)).toBe('done');
+    await runButton.dispose();
     await page.keyboard.press('Escape');
 
     // The preview is no longer a mouse-only pseudo control.

@@ -28,6 +28,9 @@
  * must be listed in `ALLOWED_SHORT`.
  */
 
+// The suite's bound is read from its configuration, which names the run in the
+// environment as it loads.
+import './helpers/process-of-its-own.mjs';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -83,7 +86,10 @@ const ALLOWED_SHORT = Object.freeze([
     reason: 'A lasso drawn again until it arms, inside JupyterLab\'s output frame, where the app\'s own readiness (`helpers/selection-gesture.mjs`) is not reachable from the page. A known guess, run only where JupyterLab is installed.',
   },
 ]);
-const SUITE_EXPECT_TIMEOUT_MS = 60_000;
+// The suite's own bound, read from its configuration, which hands the same
+// bound to the waits no `expect` bounds (`metadata.expectTimeoutMs`).
+const SUITE_CONFIG = (await import('../playwright.config.mjs')).default;
+const SUITE_EXPECT_TIMEOUT_MS = SUITE_CONFIG.expect.timeout;
 // A number alone: `5 * 60_000` is a product, read by a person.
 const SHORT_TIMEOUT = /\btimeout:\s*([0-9][0-9_]*)\b(?!\s*\*)|TIMEOUT_MS\s*=\s*([0-9][0-9_]*)\s*;/;
 
@@ -193,6 +199,8 @@ test('no browser spec bounds a wait for a state by a count of frames or a clock 
 });
 
 test('no browser spec gives an assertion or a wait less time than the suite does', async () => {
+  // A wait of a helper's own (`waitForPageAtRest`) takes the suite's bound from the run's metadata.
+  assert.equal(SUITE_CONFIG.metadata.expectTimeoutMs, SUITE_EXPECT_TIMEOUT_MS);
   assert.deepEqual(findShortTimeouts('await expect(row).toBeVisible({ timeout: 10_000 });').map(([line]) => line), [1]);
   assert.deepEqual(findShortTimeouts('const GESTURE_LANDING_TIMEOUT_MS = 3_000;').map(([line]) => line), [1]);
   assert.deepEqual(findShortTimeouts('await page.waitForFunction(ready, null, { timeout: 0 });\nawait expect(x).toBeVisible({ timeout: 120_000 });'), []);

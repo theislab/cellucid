@@ -122,9 +122,14 @@ float pointSpriteSize(float eyeDepth) {
  * `discCoverage(r2, radiusPx)` is the share of the pixel at squared sprite
  * radius `r2` (0 at the centre, 1 at the rim) the disc covers: 1 inside,
  * falling across one pixel centred on the edge, 0 beyond. MSAA cannot smooth
- * this edge itself, because a fragment shader runs once per pixel and a
- * discard (or a zero alpha) removes every sample of it, so a hard-edged disc
+ * this edge itself, because a fragment shader usually runs once per pixel and
+ * a discard (or a zero alpha) removes every sample of it, so a hard-edged disc
  * is a jagged staircase on a DPR-1 screen, antialiasing on or off.
+ * `spriteCoordAtPixelCentre(radiusPx)` is the sprite coordinate (-1 to 1) at
+ * the pixel's centre, which `r2` is taken from: a GPU that shades each sample
+ * of a multisampled pixel at its own place (the macOS runners' Firefox)
+ * would otherwise ramp the edge at every sample and the resolve would smooth
+ * it a second time (28_decisions_rendering_layers.md).
  * `(1 - r^2) / 2` is the distance from the edge in sprite units to first
  * order, exact at the rim where it matters. The ramp is one pixel wide from a
  * radius of four pixels up and narrows below that (`rimSharpness`): a disc of
@@ -144,5 +149,13 @@ float rimSharpness(float radiusPx) {
 // The share of the pixel at squared sprite radius r2 the disc covers.
 float discCoverage(float r2, float radiusPx) {
   return clamp((1.0 - r2) * rimSharpness(radiusPx) + 0.5, 0.0, 1.0);
+}
+
+// The sprite coordinate (-1 to 1, y down as gl_PointCoord's) at the centre of
+// the pixel, wherever in it the GPU shades: gl_PointCoord and gl_FragCoord are
+// read at the same place, and the sprite spans 2 * radiusPx pixels.
+vec2 spriteCoordAtPixelCentre(float radiusPx) {
+  vec2 toCentre = floor(gl_FragCoord.xy) + 0.5 - gl_FragCoord.xy;
+  return gl_PointCoord * 2.0 - 1.0 + vec2(toCentre.x, -toCentre.y) / radiusPx;
 }
 `;

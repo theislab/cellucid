@@ -10,6 +10,7 @@
 import { DEFAULT_CELL_PRIORITY } from '../assets/js/data/cell-priority.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { toWire } from '../assets/js/utils/error-wire.js';
 
 import { HighPerfRenderer } from '../assets/js/rendering/high-perf-renderer.js';
 import { createCpuPermuter } from './helpers/cpu-permuter.mjs';
@@ -130,11 +131,11 @@ test('one build at a time: a second geometry\'s positions are sent only once the
   assert.deepEqual(worker.posted, ['positions', 'build']);
   assert.equal(renderer._spatialTreeQueue.length, 1);
   // The worker answers the first (here, with a failure: nothing to decode).
-  worker.onmessage({ data: { id: 1, error: 'stub' } });
+  worker.onmessage({ data: { id: 1, error: toWire(new Error('stub')) } });
   assert.deepEqual(firstOutcome, { done: 0, failed: 1, cancelled: 0 });
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(worker.posted, ['positions', 'build', 'positions', 'build']);
-  worker.onmessage({ data: { id: 2, error: 'stub' } });
+  worker.onmessage({ data: { id: 2, error: toWire(new Error('stub')) } });
   assert.deepEqual(secondOutcome, { done: 0, failed: 1, cancelled: 0 });
   assert.equal(renderer._spatialTreeActive, null);
 });
@@ -171,6 +172,21 @@ test('a worker whose code does not load fails its builds once, saying so, and th
   assert.equal(renderer._spatialTreeWorker, next);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(next.posted, ['positions', 'build']);
+
+  // An answer that cannot be read here: which build it was for cannot be
+  // told, so the worker is retired and its builds fail, never wait forever.
+  const unreadable = [];
+  renderer._buildSpatialTreeJob(
+    positions, 3, true, DEFAULT_CELL_PRIORITY,
+    () => assert.fail('nothing was built'),
+    error => unreadable.push(error.message),
+    () => assert.fail('nothing was dropped'),
+  );
+  next.onmessageerror(new Event('messageerror'));
+  assert.equal(next.terminated, true);
+  assert.equal(renderer._spatialTreeWorker, null);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(unreadable, ['Background spatial index worker failed: an answer of it could not be read here']);
 });
 
 test('a worker failure is said as what it is: the worker\'s own error, or code that could not be loaded (offline when it is)', async () => {

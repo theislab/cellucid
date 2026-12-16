@@ -15,7 +15,7 @@ import { bytesByteSource } from '../assets/js/formats/io/byte-source.js';
 import { clockTickMs } from '../assets/js/formats/io/link.js';
 
 import { until } from './helpers/until.mjs';
-import { settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 
 const FIXTURE = new URL('./browser/fixtures/current-ui-smoke.h5ad', import.meta.url);
 const bytes = new Uint8Array(readFileSync(FIXTURE));
@@ -579,21 +579,27 @@ test('a reader in a new worker fetches nothing another reader of the same file f
     port1.close();
   });
   const file = { url: 'https://example.org/x.h5ad', size: bytes.length, name: 'x.h5ad', identity: { kind: 'remote', key: 'x', version: '"v1"' } };
-  const first = handlerWith();
-  await first('open', { source: { file } });
-  const codes = (await first('getObsField', 'cell_type')).codes;
-  const fetchedByFirst = requests.length;
-  // What a worker hands the page arrives as messages do, after no fixed time.
-  await until(() => cache.stats().bytes > 0, 'the first reader handed its ranges to the page');
-  // Another worker (a new handler: its own reader, its own store).
-  const second = handlerWith();
-  await second('open', { source: { file } });
-  assert.deepEqual(Array.from((await second('getObsField', 'cell_type')).codes), Array.from(codes));
-  assert.equal(requests.length, fetchedByFirst, 'the second reader fetched nothing the first one had');
-  // Another version of the file shares nothing.
-  const third = handlerWith();
-  await third('open', { source: { file: { ...file, identity: { ...file.identity, version: '"v2"' } } } });
-  assert.ok(requests.length > fetchedByFirst);
+  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
+  const clock = virtualTime();
+  await onTimers(clock, async () => {
+    const first = handlerWith();
+    await first('open', { source: { file } });
+    const codes = (await first('getObsField', 'cell_type')).codes;
+    const fetchedByFirst = requests.length;
+    // What a worker hands the page arrives as messages do, after no fixed time.
+    await settle();
+    assert.ok(cache.stats().bytes > 0, 'the first reader handed its ranges to the page');
+    // Another worker (a new handler: its own reader, its own store).
+    const second = handlerWith();
+    await second('open', { source: { file } });
+    assert.deepEqual(Array.from((await second('getObsField', 'cell_type')).codes), Array.from(codes));
+    assert.equal(requests.length, fetchedByFirst, 'the second reader fetched nothing the first one had');
+    // Another version of the file shares nothing.
+    const third = handlerWith();
+    await third('open', { source: { file: { ...file, identity: { ...file.identity, version: '"v2"' } } } });
+    assert.ok(requests.length > fetchedByFirst);
+  });
 });
 
 test('a reader\'s channel to the page\'s byte range cache ends with it: no channel is left open', async t => {

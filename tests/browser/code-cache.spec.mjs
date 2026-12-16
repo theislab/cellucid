@@ -15,7 +15,10 @@
  * whenever it was kept, and a service worker of other code than the page's
  * build ships is unregistered before the page's code starts (a worker's
  * script reaches the registered service worker whether or not it controls
- * the page, and the network once it is unregistered).
+ * the page, and the network once it is unregistered). The page that found
+ * it registers no code cache: registering at the scope of a registration
+ * still held by the page takes it back, with the other worker active again
+ * until the code cache is; the next visit registers it.
  *
  * Playwright's Firefox cannot run the next visit: under its automation
  * protocol (Juggler) a navigation the worker leaves to the network, as this
@@ -215,7 +218,7 @@ test('code kept from a host that sent no isolation headers starts its workers th
   });
 });
 
-test('a service worker of other code is unregistered before an isolated page starts, and the page starts its workers', async ({ page, context }) => {
+test('a service worker of other code is unregistered before an isolated page starts, the page starts its workers, and the next visit registers the code cache', async ({ page, context }) => {
   await serveIsolated(context, true);
   // A browser that visited when the site registered other code: that worker
   // answers the whole application, and a worker's script without the policy.
@@ -225,14 +228,34 @@ test('a service worker of other code is unregistered before an isolated page sta
     await navigator.serviceWorker.ready;
   }, OTHER_SERVICE_WORKER);
   await expect.poll(() => registeredWorker(page)).toBe(`${DEPLOYED_APP_ORIGIN}${OTHER_SERVICE_WORKER}`);
+  await page.addInitScript(() => {
+    window.__registrations = [];
+    const register = navigator.serviceWorker.register.bind(navigator.serviceWorker);
+    navigator.serviceWorker.register = (...args) => {
+      window.__registrations.push(String(args[0]));
+      return register(...args);
+    };
+  });
 
-  await openDataset(page, DEPLOYED_DATASET_URL);
-  expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
-  expect(await startsItsOwnWorker(await readerWorker(page))).toBe('answers');
-  // The page was loaded once, and registers its own code cache once loaded.
-  expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type)).toBe('navigate');
-  const build = await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content');
-  await expect.poll(() => registeredWorker(page)).toBe(codeCacheAddress(build));
+  await test.step('the visit that finds it: unregistered, the workers start, and no code cache is registered', async () => {
+    await openDataset(page, DEPLOYED_DATASET_URL);
+    expect(await page.evaluate(() => globalThis.crossOriginIsolated)).toBe(true);
+    expect(await startsItsOwnWorker(await readerWorker(page))).toBe('answers');
+    // The page was loaded once.
+    expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type)).toBe('navigate');
+    // The boot script decides in a load listener, which has run by now; a
+    // task later, nothing was asked for, and nothing is registered.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(await page.evaluate(() => window.__registrations)).toEqual([]);
+    expect(await registeredWorker(page)).toBe(null);
+  });
+
+  await test.step('the next visit registers the code cache, and starts its workers', async () => {
+    await openDataset(page, DEPLOYED_DATASET_URL);
+    expect(await startsItsOwnWorker(await readerWorker(page))).toBe('answers');
+    const build = await page.locator('meta[name="cellucid-web-build-id"]').getAttribute('content');
+    await expect.poll(() => registeredWorker(page)).toBe(codeCacheAddress(build));
+  });
 });
 
 test('a page on this machine registers no code cache', async ({ page }) => {

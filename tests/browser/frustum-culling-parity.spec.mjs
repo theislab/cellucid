@@ -12,7 +12,6 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
-import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
 
 const FIXTURE_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -28,7 +27,8 @@ test('a culled frame draws exactly the pixels of an unculled one', async ({
   await dismissWelcome(page);
   await loadSyntheticDataset(page, { pointCount: POINT_COUNT, pattern: 'atlas' });
 
-  const result = await page.evaluate(async pointCount => {
+  const result = await page.evaluate(async ([pointCount, timeout]) => {
+    const { untilSamePixels, readViewerPixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     const frames = count => new Promise(resolve => {
@@ -53,12 +53,7 @@ test('a culled frame draws exactly the pixels of an unculled one', async ({
       // Each change asks for its frame: the scene is not settled until the
       // frames showing them are drawn.
       await settled();
-      const width = gl.drawingBufferWidth;
-      const height = gl.drawingBufferHeight;
-      const pixels = new Uint8Array(width * height * 4);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      return pixels;
+      return readViewerPixels(viewer);
     };
     // A scattered hidden/shown pattern makes any culling path that reads the
     // wrong point's transparency visible in the pixels.
@@ -78,33 +73,23 @@ test('a culled frame draws exactly the pixels of an unculled one', async ({
       && viewer.isPresentedGeometrySettled();
     while (!adopted()) await frames(1);
     await settled();
-    const unculled = await capture(false);
-    const culled = await capture(true);
-    let mismatched = 0;
-    let lit = 0;
-    let maxDelta = 0;
-    const first = [];
-    const width = gl.drawingBufferWidth;
-    for (let index = 0; index < unculled.length; index += 4) {
-      if (unculled[index + 3] !== 0) lit += 1;
-      let delta = 0;
-      for (let channel = 0; channel < 4; channel++) {
-        delta = Math.max(delta, Math.abs(unculled[index + channel] - culled[index + channel]));
-      }
-      if (delta === 0) continue;
-      mismatched += 1;
-      maxDelta = Math.max(maxDelta, delta);
-      if (first.length < 8) {
-        const pixel = index / 4;
-        first.push([pixel % width, Math.floor(pixel / width), [...unculled.subarray(index, index + 4)], [...culled.subarray(index, index + 4)]]);
-      }
-    }
+    // Unculled, then culled. While the two differ both are drawn again,
+    // until they are the same bytes or the suite's bound runs out
+    // (`untilSamePixels`): a software renderer may run a program's first draws on
+    // other code than its later ones.
+    const { verdict, report } = await untilSamePixels({
+      draw: async () => [await capture(false), await capture(true)],
+      width: gl.drawingBufferWidth,
+      timeout,
+      renderer: rendererOf(gl),
+      label: 'culled vs unculled',
+    });
     const stats = viewer.getHPRenderer().getStats('live');
-    return { lit, mismatched, maxDelta, first, culled: stats.frustumCulled === true };
-  }, POINT_COUNT);
+    return { lit: report.lit, verdict, culled: stats.frustumCulled === true };
+  }, [POINT_COUNT, test.info().config.metadata.expectTimeoutMs]);
 
   expect(result.culled).toBe(true);
   expect(result.lit).toBeGreaterThan(1_000);
   // Same points, same camera, culled or not: the same pixels.
-  expect(pixelParityVerdict(result, 'culled vs unculled')).toBeNull();
+  expect(result.verdict).toBeNull();
 });

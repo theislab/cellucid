@@ -39,7 +39,7 @@
 import { glStateOf } from '../gl-state-shadow.js';
 import { BACKDROP_LOOK_PROGRAMS } from './backdrop-look-shaders.js';
 import { onReducedMotionChange } from '../../utils/reduced-motion.js';
-import { deleteProgramReleasingUse, deleteTextureTracked, fenceHasPassed } from '../gl-utils.js';
+import { deleteFence, deleteProgramReleasingUse, deleteTextureTracked, fenceHasPassed, placeFence } from '../gl-utils.js';
 import {
   ATELIER_KEY_LIGHT,
   ATELIER_PAPER_GAP,
@@ -358,8 +358,9 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   }
 
   function enqueue(name, generatorFactory, priority = false) {
-    // `stage` names the part of the job running, for the diagnostics.
-    const job = { name, iterator: null, cpuMs: 0, units: 0, maxUnitMs: 0, maxUnitStage: null, stage: 'start', startedAt: now(), doneAt: null, cancelled: false };
+    // `stage` names the part of the job running, for the diagnostics;
+    // `fence`, the fence it waits on, deleted when the job is cancelled.
+    const job = { name, iterator: null, cpuMs: 0, units: 0, maxUnitMs: 0, maxUnitStage: null, stage: 'start', startedAt: now(), doneAt: null, cancelled: false, fence: null };
     job.iterator = generatorFactory(job);
     if (priority) jobs.unshift(job);
     else jobs.push(job);
@@ -370,6 +371,8 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
   function cancelJob(job) {
     if (job === null || job === undefined) return;
     job.cancelled = true;
+    deleteFence(gl, job.fence);
+    job.fence = null;
     const index = jobs.indexOf(job);
     if (index >= 0) jobs.splice(index, 1);
   }
@@ -553,16 +556,20 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
    * between the previous poll and this one, so the midpoint of that interval
    * (from the issue for the first poll). A band that signals at its first
    * poll on fast hardware is thereby counted as half the poll's wait, not as
-   * the timer latency the wait was.
+   * the timer latency the wait was. A fence put in the band's place
+   * (`fenceHasPassed`) passes no earlier, so the estimate only grows, and the
+   * next band is cut smaller.
    */
   function* awaitFence(fence, issuedAt, job) {
     let previous = issuedAt;
     job.stage = 'band-wait';
+    job.fence = fence;
     for (;;) {
       const passed = fenceHasPassed(gl, fence);
       const polled = now();
       if (passed) {
-        gl.deleteSync(fence);
+        deleteFence(gl, fence);
+        job.fence = null;
         job.stage = 'bands';
         return (previous - issuedAt) + (polled - previous) / 2;
       }
@@ -609,17 +616,32 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.generateMipmap(gl.TEXTURE_2D);
       }
-      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
+      const fence = placeFence(gl);
       restoreState(saved);
       level.issueMs += now() - issuedAt;
       const gpuMs = yield* awaitFence(fence, issuedAt, job);
       level.gpuMs += gpuMs;
       level.maxBandMs = Math.max(level.maxBandMs, gpuMs);
+      bandRatesOf.get(level).push(gpuMs / (size * rows));
       level.texels += size * rows;
       level.bands += 1;
     }
     return true;
+  }
+
+  /**
+   * A level's GPU time per texel: the median of its bands'. A band's fence
+   * also waits for the work queued on the GPU before it (a frame the page
+   * drew as the bake began, a software renderer's first draw with a new
+   * program), which is not the band's cost; the median leaves such a band
+   * out, and with bands that each pass alone it is their rate. Each band's
+   * rate is kept beside the level's record (`bandRatesOf`), not in it.
+   */
+  const bandRatesOf = new WeakMap();
+  function texelRateOf(level) {
+    const rates = bandRatesOf.get(level).slice().sort((a, b) => a - b);
+    const middle = rates.length >> 1;
+    return rates.length % 2 === 1 ? rates[middle] : (rates[middle - 1] + rates[middle]) / 2;
   }
 
   /** Rows per band so a band costs about the GPU budget at `rate` ms/texel. */
@@ -672,7 +694,11 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     if (spec.bake) {
       const bake = programs.get(spec.bake);
       const tileBytes = Math.round(TILE_SIZE * TILE_SIZE * 4 * 4 / 3);
-      const newLevel = (size) => ({ size, bands: 0, gpuMs: 0, maxBandMs: 0, issueMs: 0, texels: 0, wallMs: 0 });
+      const newLevel = (size) => {
+        const level = { size, bands: 0, gpuMs: 0, maxBandMs: 0, issueMs: 0, texels: 0, wallMs: 0 };
+        bandRatesOf.set(level, []);
+        return level;
+      };
       let rate = null;
       state.framebuffer ??= gl.createFramebuffer();
 
@@ -692,7 +718,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
       }
       level.wallMs = now() - levelStart;
       stats.levels.push(level);
-      rate = level.gpuMs / level.texels;
+      rate = texelRateOf(level);
       stats.texelRateMs = rate;
       state.cube = candidate;
       state.cubeSize = size;
@@ -748,7 +774,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
         }
         level.wallMs = now() - start;
         stats.levels.push(level);
-        rate = level.gpuMs / level.texels;
+        rate = texelRateOf(level);
         stats.texelRateMs = rate;
         // Swap between frames: the next frame samples the sharper sky.
         deleteTextureTracked(gl, state.cube);
@@ -1223,7 +1249,11 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     return state !== undefined && state.ready;
   }
 
-  /** Advance the fade-in by `dt` seconds (at once under reduced motion). */
+  /**
+   * Advance the fade-in by `dt` seconds of wall time, uncapped (the frame's
+   * transition time, `rendering/frame-clock.js`), so it lasts
+   * BACKDROP_LOOK_FADE_SECONDS on any renderer; at once under reduced motion.
+   */
   function advance(dt) {
     // The frame being drawn shows the motion's latest step.
     motionOwed = false;
@@ -1480,7 +1510,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     if (disposed) return;
     disposed = true;
     cancelSlice();
-    jobs.length = 0;
+    const outstanding = jobs.splice(0);
     if (ambientTimer !== null) clearTimeout(ambientTimer);
     ambientTimer = null;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
@@ -1488,6 +1518,7 @@ export function createBackdropLookRenderer(gl, { invalidate, requestFrame, prefe
     for (const waiter of readyWaiters) waiter.reject(new Error('Backdrop look renderer disposed.'));
     readyWaiters.clear();
     if (!deleteObjects) return;
+    for (const job of outstanding) deleteFence(gl, job.fence);
     for (const record of programs.values()) {
       deleteProgramReleasingUse(gl, record.program);
       gl.deleteShader(record.vs);

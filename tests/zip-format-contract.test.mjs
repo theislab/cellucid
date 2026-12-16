@@ -3,6 +3,7 @@
  * entries through a byte reader, and every safety check of an archive that
  * may be damaged or hostile.
  */
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';

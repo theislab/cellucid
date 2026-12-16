@@ -63,26 +63,24 @@ if (realm !== undefined) {
   globalThis.BroadcastChannel = BroadcastChannel;
   threads.BroadcastChannel = BroadcastChannel;
 
-  const manager = globalThis.navigator?.locks;
-  if (manager !== undefined) {
-    const ownOf = held => held.filter(lock => lock.name.startsWith(prefix)).map(lock => ({ ...lock, name: lock.name.slice(prefix.length) }));
-    Object.defineProperty(globalThis.navigator, 'locks', {
-      configurable: true,
-      enumerable: true,
-      value: Object.freeze({
-        /** `navigator.locks.request(name, [options], callback)`, among this realm's locks; the lock is named as asked. */
-        request(name, ...rest) {
-          const callback = rest.pop();
-          return manager.request(`${prefix}${String(name)}`, ...rest,
-            lock => callback(lock === null ? null : Object.freeze({ name: String(name), mode: lock.mode })));
-        },
-        async query() {
-          const { held, pending } = await manager.query();
-          return { held: ownOf(held), pending: ownOf(pending) };
-        },
-      }),
-    });
-  }
+  const manager = globalThis.navigator.locks;
+  const ownOf = held => held.filter(lock => lock.name.startsWith(prefix)).map(lock => ({ ...lock, name: lock.name.slice(prefix.length) }));
+  Object.defineProperty(globalThis.navigator, 'locks', {
+    configurable: true,
+    enumerable: true,
+    value: Object.freeze({
+      /** `navigator.locks.request(name, [options], callback)`, among this realm's locks; the lock is named as asked. */
+      request(name, ...rest) {
+        const callback = rest.pop();
+        return manager.request(`${prefix}${String(name)}`, ...rest,
+          lock => callback(lock === null ? null : Object.freeze({ name: String(name), mode: lock.mode })));
+      },
+      async query() {
+        const { held, pending } = await manager.query();
+        return { held: ownOf(held), pending: ownOf(pending) };
+      },
+    }),
+  });
   syncBuiltinESMExports();
 }
 

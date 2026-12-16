@@ -573,6 +573,12 @@ test(`a ${fraction} share's gene pass holds no more than it needs: no open-order
 });
 }
 
+/** The thread's `setTimeout` as timers a reader runs on: a test of the idle hold gives them, since the realm's readers otherwise hold their surplus at rest (`helpers/readers-at-rest.mjs`, through `compute-reads.mjs`). */
+function threadTimers(ms, callback) {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+}
+
 test('the byte reader lets the gap bytes it fetched go once nothing is fetched or waits for a while', async t => {
   // The hold is the subject: the reader's timers run on the test's virtual clock.
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -582,7 +588,7 @@ test('the byte reader lets the gap bytes it fetched go once nothing is fetched o
   const base = bytesByteSource(bytes, { name: 'gaps', policy: { blockBytes: 1024, mergeGapBytes: 20_000, maxRequestBytes: 1 << 20, concurrency: 4, cacheBytes: 1 << 20 } });
   const log = [];
   const source = { ...base, async read(offset, length, options = {}) { log.push([offset, length]); return base.read(offset, length, options); } };
-  const reader = createByteReader(source);
+  const reader = createByteReader(source, { after: threadTimers });
   // Two reads planned together across a gap: one request, the gap kept.
   await Promise.all([reader.read(1000, 100), reader.read(9000, 100)]);
   assert.equal(log.length, 1);
@@ -622,7 +628,7 @@ test('no byte is fetched twice within one read: the gap bytes a running read fet
   const base = bytesByteSource(bytes, { name: 'heap', policy: { blockBytes: 1024, mergeGapBytes: 60_000, maxRequestBytes: 1 << 20, concurrency: 4, cacheBytes: 30_000 } });
   const log = [];
   const source = { ...base, async read(offset, length, options = {}) { log.push([offset, length]); return base.read(offset, length, options); } };
-  const reader = createByteReader(source);
+  const reader = createByteReader(source, { after: threadTimers });
   const names = new ReadActivity({ label: 'names', kind: 'obs' });
   // References read across a gap holding the heap bytes they name (one request of 50 KB).
   await Promise.all([reader.read(1_000, 100, { activity: names }), reader.read(50_000, 100, { activity: names })]);
@@ -654,8 +660,9 @@ test('what running reads hold of their requests stays within the memory model\'s
     const base = bytesByteSource(bytes, { name: `long-read-${made++}`, policy: { blockBytes: 1024, mergeGapBytes: 60_000, maxRequestBytes: 1 << 20, concurrency: 4, cacheBytes: 30_000 } });
     const log = [];
     // Each request a round trip of 5 ms on a virtual clock the link is measured with, as a remote host's: the gaps stay worth fetching once measured.
+    // The reader's idle hold runs on the same clock, so it never ends between two reads however slow the machine is.
     const time = virtualTime();
-    return { log, reader: createByteReader({ ...base, async read(offset, length, options = {}) { log.push([offset, length]); await time.sleep(5); return base.read(offset, length, options); } }, { clock: time.now }) };
+    return { log, reader: createByteReader({ ...base, async read(offset, length, options = {}) { log.push([offset, length]); await time.sleep(5); return base.read(offset, length, options); } }, { clock: time.now, after: time.after }) };
   };
   // An export's read, front to back: pairs of rows across a gap, each pair one merged request of ~50 KB.
   const longRead = async ({ reader }) => {

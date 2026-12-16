@@ -9,7 +9,8 @@
  * A disc's coverage of a pixel is measured on an 8 × 8 grid of samples, with
  * the disc's center taken at the middle of its 1/8-pixel cell.
  *
- * Requests (point-layer.js), each answered `{id, …}` or `{id, error}`:
+ * Requests (point-layer.js), each answered `{id, …}` or `{id, error}` (`error` on the one wire,
+ * `utils/error-wire.js`):
  * - a box or violin: `{id, vals, layout, xAxis, yAxis, horizontal, width,
  *   height, scale, radius, rgb: [r, g, b], alpha}`, answered `{blob,
  *   positions}`;
@@ -33,6 +34,7 @@
 /* eslint-env worker */
 
 import { axisToPixels, hoverIndex, layoutPoints, plotlyBubbleRadius, plotlyScaleColor } from './point-layout.js';
+import { toWire } from '../../../utils/error-wire.js';
 
 const SUBPIXEL = 8;
 const SAMPLES = 8;
@@ -352,7 +354,7 @@ if (typeof self !== 'undefined' && typeof self.postMessage === 'function' && typ
       const moved = [...(positions === null ? [] : [positions.buffer]), ...(index === null ? [] : [index.starts.buffer, index.markers.buffer])];
       self.postMessage({ id, blob, positions, index }, moved);
     } catch (error) {
-      self.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+      self.postMessage({ id, error: toWire(error, { thread: 'a point raster worker', request: 'drawing a plot\'s points' }) });
     }
   };
 }

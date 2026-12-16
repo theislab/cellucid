@@ -18,6 +18,7 @@ import { wireAppDialog } from '../../components/app-dialog.js';
 import { createButton } from '../../components/controls.js';
 import { formatBytes } from '../../../../utils/format-units.js';
 import { idNumber } from '../../../history/model.js';
+import { createPressHold } from '../../core/press-hold.js';
 
 /**
  * Whether the history passes what the memory budget leaves for it: what is
@@ -72,6 +73,9 @@ export function memoryWords(memory, context) {
 export function createMemoryDialog({ dialog, shown, domainName, reveal, openDeleted }) {
   const doc = dialog.ownerDocument;
   const app = wireAppDialog(dialog);
+  const lifecycle = new AbortController();
+  // Kept current while open, never under a press in the dialog (`press-hold.js`).
+  const holdForPress = createPressHold(dialog, lifecycle.signal);
   const status = doc.getElementById('history-memory-status');
   const list = doc.getElementById('history-memory-list');
   const deletedButton = doc.getElementById('history-memory-deleted');
@@ -136,9 +140,12 @@ export function createMemoryDialog({ dialog, shown, domainName, reveal, openDele
     },
     /** Kept current while open (the history changed). */
     refresh() {
-      if (dialog.open) fill();
+      if (dialog.open) holdForPress(fill);
     },
     close: () => app.close(),
-    destroy: () => app.destroy(),
+    destroy: () => {
+      lifecycle.abort();
+      app.destroy();
+    },
   };
 }

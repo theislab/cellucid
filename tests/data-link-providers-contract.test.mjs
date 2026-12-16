@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import { HEAD_BYTES } from '../assets/js/formats/io/byte-source.js';
 
@@ -25,7 +25,13 @@ import { DataSourceErrorCode, describeHostFault, fetchCatalogFile, fetchJson, fe
 import { realmHosts } from '../assets/js/formats/io/hosts.js';
 import { isUnanswered, RETRY_AT_LEAST, RETRY_FOR_MS } from '../assets/js/formats/io/byte-source.js';
 import { ResponseClock } from '../assets/js/formats/io/link.js';
-import { virtualTime } from './helpers/virtual-time.mjs';
+import { onVirtualTimeEach, virtualTime } from './helpers/virtual-time.mjs';
+
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
 
 const ID = '0819e386-e7fd-4212-b732-60e468689f89';
 

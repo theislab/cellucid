@@ -56,6 +56,8 @@ import { formatCountOf, countNoun } from '../../../utils/format-units.js';
 import { NO_DATASET_LABEL, noDatasetOpenTo } from '../../../words/no-dataset.js';
 import { positionsRefusal, positionsUnavailableReason, requirePositions } from '../../dataset/positions-availability.js';
 import { createShape } from '../components/shape.js';
+import { createPressHold } from '../core/press-hold.js';
+import { focusField } from '../core/focus-field.js';
 
 const LIVE_VIEW_ID = 'live';
 const VIEW_LAYOUT_MODES = new Set(['grid', 'single']);
@@ -782,7 +784,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
           if (!(error instanceof ActionRefused)) throw error;
           input.setCustomValidity(error.message);
           input.reportValidity();
-          input.focus();
+          focusField(input);
           return;
         }
       }
@@ -825,8 +827,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
         finish(false);
       }
     });
-    input.focus();
-    input.select();
+    focusField(input, { select: true });
   }
 
   /** A double-click on a view's row names it (not on its remove or navigation button). */
@@ -1009,7 +1010,19 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     frame(again);
   }
 
+  // The rows are drawn on visibility frames and by changes made elsewhere
+  // (an agent, an undo, a field read landing), and a changed row is built
+  // again: never under a press on them (`press-hold.js`).
+  const badgesLifecycle = new AbortController();
+  const holdBadgesForPress = createPressHold(splitViewBadges, badgesLifecycle.signal);
+  /** False when nothing was drawn now: destroyed, a visit under way, or held for a press. */
   function renderSplitViewBadges() {
+    let drawn = false;
+    holdBadgesForPress(() => { drawn = drawSplitViewBadges(); });
+    return drawn;
+  }
+
+  function drawSplitViewBadges() {
     if (destroyed) return false;
     if (visitingViews()) {
       renderSplitViewBadgesAfterVisit();
@@ -1099,6 +1112,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
     }
 
     syncActiveViewSelectOptions();
+    return true;
   }
 
   /**
@@ -1646,6 +1660,7 @@ export function initViewControls({ state, viewer, dom, renderDom, callbacks }) {
         );
       });
       for (const withdraw of withdrawals) cleanup(withdraw);
+      cleanup(() => badgesLifecycle.abort());
       cleanup(() => splitViewBadges.replaceChildren());
       if (viewerNeedsUiRetirement(viewer)) {
         cleanup(() => viewer.setViewFocusHandler(() => {}));

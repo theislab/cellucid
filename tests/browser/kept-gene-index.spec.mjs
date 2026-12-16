@@ -151,35 +151,23 @@ function serveVersioned(route, bytes, counter) {
 }
 
 /**
- * The files whose gene index this browser keeps (the distinct identities of
- * the kept runs' manifests), or null where the page has no origin-private
- * file system.
+ * The files whose gene index this browser keeps for a later visit (the
+ * distinct files of the catalog's gene-index records kept across visits,
+ * `data/kept/catalog.js`), or null where the page has no origin-private file
+ * system. A run is kept once its record is written, after its manifest: a
+ * page left between the two leaves a run the next visit's sweep removes, so
+ * the manifest alone says nothing of a later visit.
  */
 async function keptIndexFiles(page) {
   return page.evaluate(async () => {
-    let root;
     try {
-      root = await navigator.storage.getDirectory();
+      await navigator.storage.getDirectory();
     } catch {
       return null;
     }
-    let parent;
-    try {
-      parent = await root.getDirectoryHandle('cellucid-transcoded');
-    } catch {
-      return 0;
-    }
-    const files = new Set();
-    for await (const [, folder] of parent.entries()) {
-      if (folder.kind !== 'directory') continue;
-      try {
-        const manifest = JSON.parse(await (await (await folder.getFileHandle('manifest.json')).getFile()).text());
-        if (manifest.kind === 'column-index') files.add(manifest.source);
-      } catch {
-        // A run still being written has no manifest yet.
-      }
-    }
-    return files.size;
+    const { keptCatalog } = await import('/assets/js/data/kept/catalog.js');
+    const records = await keptCatalog().list();
+    return new Set(records.filter(record => record.kind === 'gene-index' && record.persist === true).map(record => record.fileKey)).size;
   });
 }
 

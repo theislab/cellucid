@@ -12,7 +12,9 @@
  * in the order they ran.
  *
  * When a run starts (`globalSetup`, this module's default export), what the
- * earlier runs of its slot left is cleared but their evidence: a folder that
+ * earlier runs of its slot left is cleared but their evidence (only folders
+ * named as runs are: a config may put its output beside files of its own,
+ * and those are never a run's to remove): a folder that
  * holds what Playwright writes of a failure (its screenshot, error context or
  * trace, `FAILURE_EVIDENCE`) is kept whole, and everything else goes (the
  * passing tests' outputs, WebKit's persistent profiles, a run left empty), so
@@ -146,10 +148,14 @@ async function keepFailures(folder) {
   return kept;
 }
 
+/** A run's folder name, as `browserTestRun` makes it: its start time, then its runner's process id. */
+const RUN_FOLDER = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-\d+$/;
+
 /**
  * What the earlier runs of a slot left (`slot`: `test-results/<port>`), all
- * but `current`, cleared but their failures (`keepFailures`). Returns the
- * failures' folders kept.
+ * but `current`, cleared but their failures (`keepFailures`). Only the
+ * slot's run folders (`RUN_FOLDER`) are looked in; anything else there is
+ * left as it is. Returns the failures' folders kept.
  *
  * @param {string} slot
  * @param {string} current - This run's folder name in the slot
@@ -165,10 +171,8 @@ export async function clearEarlierRuns(slot, current) {
   }
   const kept = [];
   for (const entry of entries) {
-    if (entry.name === current) continue;
-    const inside = path.join(slot, entry.name);
-    if (entry.isDirectory()) kept.push(...await keepFailures(inside));
-    else await rm(inside, { force: true });
+    if (entry.name === current || !entry.isDirectory() || !RUN_FOLDER.test(entry.name)) continue;
+    kept.push(...await keepFailures(path.join(slot, entry.name)));
   }
   return kept;
 }

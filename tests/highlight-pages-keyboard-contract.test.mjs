@@ -256,6 +256,8 @@ class FakeElement {
     this.dispatch('blur');
   }
 
+  scrollIntoView() {}
+
   select() {}
 
   setCustomValidity(message) {

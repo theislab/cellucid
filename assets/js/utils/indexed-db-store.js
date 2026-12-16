@@ -9,6 +9,8 @@
  * @module utils/indexed-db-store
  */
 
+import { openIndexedDb } from './indexed-db-open.js';
+
 /**
  * @typedef {{get: (key: string) => Promise<unknown>, put: (key: string, value: unknown) => Promise<void>,
  *   delete: (key: string) => Promise<void>, entries: () => Promise<Array<{key: string, value: unknown}>>}} KeyValueStore
@@ -26,13 +28,15 @@
 export function indexedDbKeyValueStore(databaseName, storeName, factory = globalThis.indexedDB) {
   if (factory === undefined || factory === null || typeof factory.open !== 'function') return null;
   let opening = null;
+  // Opened once and again after its connection closes (`indexed-db-open.js`); a failed open is tried again on next use.
   const database = () => {
-    opening ??= new Promise((resolve, reject) => {
-      const request = factory.open(databaseName, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore(storeName);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
+    if (opening === null) {
+      const made = openIndexedDb(factory, databaseName, 1, db => db.createObjectStore(storeName), {
+        onClose: () => { if (opening === made) opening = null; },
+      });
+      opening = made;
+      made.catch(() => { if (opening === made) opening = null; });
+    }
     return opening;
   };
   const run = async (mode, act) => {

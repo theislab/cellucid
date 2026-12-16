@@ -25,6 +25,7 @@ import { MAX_QUIET_MS, budgetOf, HostNotAnswering, realmHosts, retryAfterMillise
 import { formatDuration, formatCountOf } from '../../utils/format-units.js';
 import { createMirrorSet } from './mirrors.js';
 import { KeptCopyDamage, checkedRead } from './page-checks.js';
+import { isRefusedFileRead, refusedReadReason } from './refused-reads.js';
 import { publicLink } from './link-credentials.js';
 import { textWithPublicLinks } from './link-text.js';
 import { fnv1a32 } from '../../utils/fnv1a.js';
@@ -104,6 +105,46 @@ export class ByteSourceError extends Error {
     this.details = typeof details.url === 'string' ? { ...details, url: publicLink(details.url) } : details;
     /** The host's HTTP status, when it answered one. */
     if (details.status !== undefined) this.status = details.status;
+  }
+}
+
+/**
+ * The one failure of a read the browser refused (`isRefusedFileRead`): an
+ * explained `UNREADABLE` failure naming the file by its path (`path`, also
+ * on the error, which crosses a thread with it), why, and what the person
+ * does next (`again`); the browser's refusal is its cause.
+ *
+ * @param {string} path - The file, as the person knows it (`suo.zarr/obs/sample_ID/codes/0`)
+ * @param {unknown} cause
+ * @param {{again?: string}} [options]
+ * @returns {ByteSourceError}
+ */
+export function unreadableFile(path, cause, { again = 'Open it again.' } = {}) {
+  const error = new ByteSourceError(
+    BYTE_SOURCE_FAILURES.UNREADABLE,
+    `"${path}" could not be read (${refusedReadReason(cause)}). ${again}`,
+    { cause, path, explained: true }
+  );
+  /** @type {any} */ (error).path = path;
+  return error;
+}
+
+/**
+ * Bytes `[start, end)` of the snapshot `blob`, one read: a read the browser
+ * refuses fails as `unreadableFile(path)`.
+ *
+ * @param {Blob} blob
+ * @param {number} start
+ * @param {number} end
+ * @param {{path: string, again?: string}} file
+ * @returns {Promise<Uint8Array>}
+ */
+export async function readFileRange(blob, start, end, { path, again }) {
+  try {
+    return new Uint8Array(await (start === 0 && end === blob.size ? blob : blob.slice(start, end)).arrayBuffer());
+  } catch (cause) {
+    if (!isRefusedFileRead(cause)) throw cause;
+    throw unreadableFile(path, cause, { again });
   }
 }
 
@@ -189,15 +230,17 @@ function withPolicy(policy, overrides) {
  *
  * @param {Blob} blob
  * @param {{name?: string, identity?: Object|null, policy?: Partial<ReadPolicy>,
- *   checks?: {sums: Uint32Array, pageBytes?: number, onDamage?: Function}|null}} [options]
+ *   checks?: {sums: Uint32Array, pageBytes?: number, onDamage?: Function}|null, again?: string}} [options]
  *   `identity`: what the file is when it is a copy of another (a remote
  *   file downloaded whole is the remote file); else the file's own;
  *   `checks`: the page checksums of a copy kept in this browser
  *   (`page-checks.js`): every read is checked against them, and damaged
- *   bytes fail it (`BYTE_SOURCE_FAILURES.DAMAGED`), never reach a reader
+ *   bytes fail it (`BYTE_SOURCE_FAILURES.DAMAGED`), never reach a reader;
+ *   `again`: what the person does when the browser refuses a read
+ *   (`unreadableFile`)
  * @returns {ByteSource}
  */
-export function blobByteSource(blob, { name, identity = null, policy, checks = null } = {}) {
+export function blobByteSource(blob, { name, identity = null, policy, checks = null, again = 'Open it again.' } = {}) {
   if (typeof Blob === 'undefined' || !(blob instanceof Blob)) {
     throw new TypeError('blobByteSource reads a File or Blob.');
   }
@@ -216,23 +259,14 @@ export function blobByteSource(blob, { name, identity = null, policy, checks = n
       requireRange(source, offset, length);
       if (signal?.aborted) throw abortReason(signal);
       if (length === 0) return new Uint8Array(0);
-      let buffer;
-      try {
-        buffer = await blob.slice(offset, offset + length).arrayBuffer();
-      } catch (cause) {
-        throw new ByteSourceError(
-          BYTE_SOURCE_FAILURES.UNREADABLE,
-          `${fileName} can no longer be read; it may have been moved, changed or deleted since it was opened.`,
-          { cause }
-        );
-      }
-      if (buffer.byteLength !== length) {
+      const bytes = await readFileRange(blob, offset, offset + length, { path: fileName, again });
+      if (bytes.byteLength !== length) {
         throw new ByteSourceError(
           BYTE_SOURCE_FAILURES.CHANGED,
-          `${fileName} changed while it was open: asked for ${formatCountOf(length, 'byte')} at ${offset}, read ${buffer.byteLength}.`
+          `${fileName} changed while it was open: asked for ${formatCountOf(length, 'byte')} at ${offset}, read ${bytes.byteLength}.`
         );
       }
-      return new Uint8Array(buffer);
+      return bytes;
     },
   };
   if (checks !== null) {
@@ -927,6 +961,11 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
   // while a cell runs: a request to it is never asked again (that would
   // only queue a copy behind it), and its silence is said, not ended.
   const serial = isHostUrl(url);
+  // A silence is judged a turn after the tick that found it: what reached
+  // this realm while it could not run (a long task on its thread, a tab whose
+  // timers are held back) waits behind that tick, and is taken in first, so
+  // an answer that came in time is never aborted and asked again.
+  let silenceFound = false;
   const watch = () => {
     const deliveries = hosts.deliveries(url);
     if (deliveries !== hostDeliveries) {
@@ -936,9 +975,16 @@ export async function fetchOnce(url, init, { fetchImpl, signal = null, clock = n
     const quietSince = Math.max(lastAt, clock.lastActivityAt, hostAt);
     const left = quietSince + clock.patienceMs(expectedBytes) - clock.now();
     if (left > 0) {
+      silenceFound = false;
       cancelWatch = clock.after(left, watch);
       return;
     }
+    if (!silenceFound) {
+      silenceFound = true;
+      cancelWatch = clock.after(0, watch);
+      return;
+    }
+    silenceFound = false;
     if (serial) {
       clock.onRetry?.(new ByteSourceError(
         BYTE_SOURCE_FAILURES.STALLED,

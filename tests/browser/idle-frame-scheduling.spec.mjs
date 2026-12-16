@@ -12,6 +12,8 @@
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
+import { readyForGesture } from './helpers/selection-gesture.mjs';
+import { waitForPageAtRest, whenActionsDone } from './helpers/dataset-ready.mjs';
 import {
   QUIET_WINDOW_MS,
   countDrawsDuring,
@@ -172,6 +174,51 @@ test('a scene that cannot change is not drawn: it goes quiet, stays quiet under 
       window._cellucidState.clearPreviewHighlight();
       return window._cellucidViewer.getFrameScheduleState().invalidated;
     })).toBe(false);
+
+    // A lasso drawn where no cell is: its path is on the selection overlay
+    // and its preview is the nothing already shown, so its moves draw no
+    // frame. The press draws (it focuses the pane); the moves after it do not.
+    await page.locator('.highlight-mode-btn[data-mode="lasso"]').click();
+    await readyForGesture(page);
+    const emptyBox = await page.evaluate(() => {
+      const viewer = window._cellucidViewer;
+      const canvas = document.getElementById('glcanvas');
+      const rect = canvas.getBoundingClientRect();
+      for (let top = Math.ceil(rect.top) + 20; top + 120 < rect.bottom; top += 20) {
+        for (let left = Math.ceil(rect.left) + 20; left + 120 < rect.right; left += 20) {
+          let clean = true;
+          for (let y = top; y <= top + 100 && clean; y += 4) {
+            for (let x = left; x <= left + 100 && clean; x += 4) {
+              if (viewer.pickCellAtScreen(x, y) >= 0 || document.elementFromPoint(x, y) !== canvas) clean = false;
+            }
+          }
+          if (clean) return { left, top };
+        }
+      }
+      return null;
+    });
+    expect(emptyBox).not.toBeNull();
+    const corners = [[0, 0], [100, 0], [100, 100], [0, 100]]
+      .map(([x, y]) => [emptyBox.left + x, emptyBox.top + y]);
+    await page.mouse.move(...corners[0]);
+    await page.keyboard.down('Alt');
+    await page.mouse.down();
+    await expect.poll(() => sceneQuietness(page)).toBe('quiet');
+    const lassoDraws = await watchDraws(page);
+    try {
+      for (const corner of corners.slice(1)) await page.mouse.move(...corner, { steps: 2 });
+      expect(await page.evaluate(() => window._cellucidViewer.isSelectionGestureActive())).toBe(true);
+      // Whatever the moves asked for has been drawn once the scene is quiet.
+      await expect.poll(() => sceneQuietness(page)).toBe('quiet');
+      expect(await lassoDraws.count()).toBe(0);
+    } finally {
+      await lassoDraws.stop();
+    }
+    // Let go: a first lasso around no cell selects nothing and leaves no step.
+    await page.mouse.up();
+    await page.keyboard.up('Alt');
+    expect(await page.evaluate(() => window._cellucidViewer.isSelectionGestureActive())).toBe(false);
+    await expect(page.locator('#lasso-step-controls')).toHaveCount(0);
     await selectQuality(openedQuality);
   });
 
@@ -454,6 +501,9 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
   await page.goto(DATASET_URL, { waitUntil: 'domcontentloaded' });
   await dismissWelcome(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
+  // The opening's own late work (the gene list read, which publishes the
+  // active view again) draws; what is counted below starts after it.
+  await waitForPageAtRest(page);
 
   await test.step('pointer movement and typing that change nothing do not redraw the scene', async () => {
     await page.evaluate(() => window._cellucidViewer.setFrameInvalidationTracing(true));
@@ -542,9 +592,11 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
 
   await test.step('cell lookups under the pointer, and the Cell info card, do not redraw the scene', async () => {
     // The field activation is asynchronous and redraws the scene when it lands
-    // (new colors, labels and centroids). Its legend is the sign it has landed;
-    // until then its redraw can fall into any window measured below.
+    // (new colors, labels and centroids); until then its redraw can fall into
+    // any window measured below. The fixture opens colored by cell_type, so its
+    // legend is there before the choice: the choice is waited for as itself.
     await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    await whenActionsDone(page);
     await expect(page.locator('.legend-item')).toHaveCount(3);
     await page.evaluate(() => window._cellucidViewer.setFrameInvalidationTracing(true));
     await expect.poll(() => sceneQuietness(page)).toBe('quiet');
@@ -599,11 +651,14 @@ test('input and calls that change nothing drawn do not redraw the scene: the poi
     // preferences the next gesture reads; replacing the neighbor graph releases
     // the edges and the KNN tool's graph whether or not either shows anything;
     // the view controls push the layout and the active view on every refresh of
-    // the interface (a gene list published again), almost always as shown.
+    // the interface (a gene list published again), almost always as shown; the
+    // sidebar publishes the part of the plot it covers on every toggle, slide
+    // end and resize, almost always the part already presented.
     const neutralDraws = await countDrawsDuringInput(page, async () => {
       await page.evaluate(async () => {
         const viewer = window._cellucidViewer;
         for (let index = 0; index < 10; index++) {
+          viewer.setViewportLeftOcclusionRatio(viewer.getPresentedLayout().leftOcclusionRatio);
           viewer.withBorrowedViewData('live', () => null);
           viewer.onLodChanged(() => {})();
           viewer.onPresentedLayoutChange(() => {})();

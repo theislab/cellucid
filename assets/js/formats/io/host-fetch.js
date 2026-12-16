@@ -27,6 +27,7 @@
 
 import { onAbort, abortReason, cancelled, isCancellation } from '../../utils/abort.js';
 import { publicLink } from './link-credentials.js';
+import { fromWire, toWire } from '../../utils/error-wire.js';
 
 /** The origin every URL of an embedded viewer's host is spelled with. */
 export const EMBEDDED_HOST_ORIGIN = 'https://host.cellucid.invalid';
@@ -124,7 +125,7 @@ export function hostRequesterPort() {
       const answer = await own(request, { signal: controller.signal });
       channel.port1.postMessage({ id, answer }, answer.bytes === null ? [] : [answer.bytes]);
     } catch (error) {
-      if (!controller.signal.aborted) channel.port1.postMessage({ id, error: String(error?.message ?? error) });
+      if (!controller.signal.aborted) channel.port1.postMessage({ id, error: toWire(error, { thread: 'the page', request: 'a request to the host' }) });
     } finally {
       running.delete(id);
     }
@@ -151,7 +152,7 @@ export function adoptHostRequesterPort(port) {
     if (entry === undefined) return;
     waiting.delete(id);
     if (error === undefined) entry.resolve(answer);
-    else entry.reject(new Error(error));
+    else entry.reject(fromWire(error));
   };
   setHostRequester((request, { signal }) => new Promise((resolve, reject) => {
     if (signal?.aborted) {

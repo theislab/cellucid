@@ -289,10 +289,10 @@ Record 24, "Measurements that justify it", gains the row: 20M edges, 65,536-cell
 
 ## Testing & validation
 
-Node.js 22.15 or newer is required (`package.json` sets `engines.node`): the
-Zstandard contracts compress their inputs with `node:zlib`'s Zstandard encoder,
-which earlier releases do not have. CI runs Node.js 22, 24 and 26. Install the exact dependencies once, then run
-the suites:
+Node.js 26 or newer is required (`package.json` sets `engines.node`), and CI
+runs Node.js 26: the contract tests use `ErrorEvent`, `navigator.locks` and
+`v8.getHeapStatistics().total_allocated_bytes`, which earlier releases do not
+all have. Install the exact dependencies once, then run the suites:
 
 ```bash
 npm ci
@@ -519,7 +519,7 @@ These are
 the same commands `.github/workflows/test.yml` runs, so a green local run is the
 same check CI applies:
 
-- `npm test` runs on Ubuntu, macOS, and Windows across Node 22/24/26, with
+- `npm test` runs on Ubuntu, macOS, and Windows on Node 26, with
   `cellucid-datasets` (its catalog, its session presets and the dataset
   folders the validation tests read, `DATASET_FOLDERS`) checked out beside the
   repository so the cross-repository session-preset contracts run, and

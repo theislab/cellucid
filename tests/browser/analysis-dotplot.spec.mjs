@@ -9,7 +9,9 @@
  * of its categories are merged, the merged field is ordered as without one,
  * and its line says why. Without one, thousands of groups are clustered off
  * the page's thread: it is held no longer than a frame, in every engine, and
- * the order is the one the clustering's arithmetic gives on the thread.
+ * the order is the one the clustering's arithmetic gives on the thread. A
+ * call during which the machine held every thread past the frame (the
+ * watch's sentinel, `helpers/compute-run-measure.mjs`) is measured again.
  */
 import { expect, test } from './helpers/test.mjs';
 import { expectDownloadNamed } from './helpers/downloads.mjs';
@@ -17,6 +19,7 @@ import { anndataZarrZip, fulfillFile } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 import { emptyAreas } from './helpers/expanded-view.mjs';
 import { shownPlot } from './helpers/shown-plot.mjs';
 import { openPlotHarness } from './helpers/plot-harness.mjs';
@@ -178,7 +181,7 @@ test('dot plot: gene sets with brackets and a gene not found said on its line, d
     expect(Math.max(...scaled.color)).toBeCloseTo(1, 12);
     expect(Math.min(...scaled.color)).toBeCloseTo(0, 12);
     expect([...scaled.groups].sort()).toEqual([...GROUPS].sort());
-    await expect(resultLine(panel)).not.toHaveText('Out of date');
+    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
 
     // The long CSV.
     await panel.getByRole('button', { name: /Expand/ }).click();
@@ -212,7 +215,7 @@ test('dot plot: gene sets with brackets and a gene not found said on its line, d
     await page.evaluate(() => window._comparisonModule.openAnalysis('dotplot', {
       options: { groupBy: 'cluster', plot: 'matrix', geneSets: [{ name: 'All', genes: ['CD3E', 'MS4A1', 'LYZ'] }] },
     }));
-    await panel.getByRole('button', { name: 'Run dot plot' }).click();
+    await runForItsResult(panel, 'Run dot plot');
     await expect(panel.locator('.dotplot-result-container .js-plotly-plot')).toBeVisible();
     // The plot of the step above is replaced by this run's: read once the one shown is the new one.
     await expect.poll(() => shownPlot(panel).evaluate(element => element.data?.[0]?.type ?? null)).toBe('heatmap');
@@ -226,7 +229,7 @@ test('dot plot: gene sets with brackets and a gene not found said on its line, d
     await expect.poll(() => shownPlot(panel).evaluate(element => element.data?.length ?? 0)).toBe(3 * 3 + 1);
     const fills = await shownPlot(panel).evaluate(element => element.data.slice(0, 9).every(trace => trace.fill === 'toself'));
     expect(fills).toBe(true);
-    await expect(resultLine(panel)).not.toHaveText('Out of date');
+    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'false');
     expect(errors).toEqual([]);
   });
 });
@@ -327,14 +330,12 @@ const act = (page, type, params) => page.evaluate(async ([actionType, actionPara
  */
 async function runWith(page, panel, analysis, options, runName) {
   await page.evaluate(({ id, chosen }) => window._comparisonModule.openAnalysis(id, { options: chosen }), { id: analysis, chosen: options });
-  await page.evaluate(id => { window.__shownBefore = window._comparisonModule.getUI(id)?._lastResult ?? null; }, analysis);
-  await panel.getByRole('button', { name: runName }).click();
-  await expect.poll(() => page.evaluate(({ id, groupBy }) => {
+  await runForItsResult(panel, runName);
+  await expect.poll(() => page.evaluate(id => {
     const ui = window._comparisonModule.getUI(id);
     const result = ui._lastResult;
-    const by = result?.summary?.groupBy ?? result?.metadata?.groupBy ?? null;
-    return result !== null && result !== window.__shownBefore && by === groupBy && !ui._isLoading;
-  }, { id: analysis, groupBy: options.groupBy })).toBe(true);
+    return { by: result.summary?.groupBy ?? result.metadata?.groupBy ?? null, loading: ui._isLoading === true };
+  }, analysis)).toEqual({ by: options.groupBy, loading: false });
 }
 
 test('ordered by a dendrogram computed of the field, the dot plot and the marker heatmap say so; merged categories are ordered as without one, and the line says why', async ({ page }) => {
@@ -400,11 +401,7 @@ test('without a dendrogram, 3,000 groups by 300 genes are clustered off the page
   test.setTimeout(120_000);
   await openPlotHarness(page);
   await page.evaluate(installFrameWatch, null);
-  const measured = await page.evaluate(async () => {
-    const [{ dotplotGroupOrder }, hierarchy] = await Promise.all([
-      import('/assets/js/app/analysis/ui/analysis-types/dotplot-ui.js'),
-      import('/assets/js/numerics/hierarchy.js'),
-    ]);
+  await page.evaluate(() => {
     const groups = 3000;
     const genes = 300;
     // Each group's mean of each gene (gene-major, as a run sums them), every group's cells measured; one gene of one
@@ -413,18 +410,39 @@ test('without a dendrogram, 3,000 groups by 300 genes are clustered off the page
     const sum = Float64Array.from({ length: genes * groups }, (_, at) => cells * (Math.sin(at * 0.37 + Math.floor(at / groups)) + 1.5 + (at % groups) % 7));
     const measuredCells = new Uint32Array(genes * groups).fill(cells);
     measuredCells[5 * groups + 17] = 0;
-    const summary = {
-      sizes: new Array(groups).fill(cells), genes: Array.from({ length: genes }, (_, gene) => `G${gene}`),
-      sum, expressing: measuredCells, sumExpressing: sum, measured: measuredCells,
+    window.__dotplotCase = {
+      groups, genes, sum, measuredCells,
+      summary: {
+        sizes: new Array(groups).fill(cells), genes: Array.from({ length: genes }, (_, gene) => `G${gene}`),
+        sum, expressing: measuredCells, sumExpressing: sum, measured: measuredCells,
+      },
     };
+  });
+  const cluster = () => page.evaluate(async () => {
+    const { dotplotGroupOrder } = await import('/assets/js/app/analysis/ui/analysis-types/dotplot-ui.js');
     const watch = window.__cellucidFrameWatch;
     watch.start('clustering', { held: true });
     const from = performance.now();
-    const order = await dotplotGroupOrder(summary, { groupOrder: 'dendrogram' }, null);
+    const order = await dotplotGroupOrder(window.__dotplotCase.summary, { groupOrder: 'dendrogram' }, null);
     const ms = performance.now() - from;
-    const { held } = watch.end();
-    // The same arithmetic on this thread, as the dot plot once ordered its groups: correlation between the groups' mean
-    // profiles, average linkage.
+    const { held, machineHeld } = await watch.end();
+    return { order, ms, heldMs: held.clustering, machineMs: machineHeld.clustering };
+  });
+  // A hold over the frame of which the machine's part (the watch's sentinel held as well: a hosted runner given a
+  // fraction of its cores) is the excess says nothing of the page, and the call is measured again; a hold whose
+  // page part alone is over the frame is the answer, as is any hold within it. Five calls are seconds on a hosted
+  // runner, and a measurement over the frame is never passed.
+  const measurements = [];
+  let measured;
+  do {
+    measured = await cluster();
+    measurements.push(measured);
+  } while (measured.heldMs > 50 && measured.heldMs - measured.machineMs <= 50 && measurements.length < 5);
+  const check = await page.evaluate(async order => {
+    const hierarchy = await import('/assets/js/numerics/hierarchy.js');
+    const { groups, genes, sum, measuredCells } = window.__dotplotCase;
+    // The same arithmetic on this thread, as the dot plot once ordered its groups: correlation between the groups'
+    // mean profiles, average linkage.
     const onThread = performance.now();
     const profiles = new Float64Array(groups * genes);
     for (let group = 0; group < groups; group++) {
@@ -436,10 +454,11 @@ test('without a dendrogram, 3,000 groups by 300 genes are clustered off the page
     const distances = hierarchy.pairwiseDistanceRows(profiles, groups, genes, 'correlation', 0, groups - 1);
     const { left, right } = hierarchy.linkage([distances], [[0, groups - 1]], groups, 'average', false);
     const onThreadMs = performance.now() - onThread;
-    return { ms, onThreadMs, heldMs: held.clustering, same: JSON.stringify(order) === JSON.stringify(Array.from(hierarchy.dendrogramLeafOrder(left, right, groups))), groups: new Set(order).size };
-  });
-  console.log(`dot plot of 3,000 groups by 300 genes, clustered: ${measured.ms.toFixed(0)} ms, the page's thread held at most ${measured.heldMs.toFixed(0)} ms; on the thread ${measured.onThreadMs.toFixed(0)} ms`);
-  expect(measured.groups).toBe(3000);
-  expect(measured.same, 'the clustering\'s order').toBe(true);
-  expect(measured.heldMs, 'the longest the page\'s thread was held').toBeLessThanOrEqual(50);
+    return { onThreadMs, same: JSON.stringify(order) === JSON.stringify(Array.from(hierarchy.dendrogramLeafOrder(left, right, groups))), groups: new Set(order).size };
+  }, measured.order);
+  const said = measurements.map(({ ms, heldMs, machineMs }) => `${ms.toFixed(0)} ms, the page's thread held at most ${heldMs.toFixed(0)} ms (the machine's part ${machineMs.toFixed(0)})`);
+  console.log(`dot plot of 3,000 groups by 300 genes, clustered: ${said.join('; again: ')}; on the thread ${check.onThreadMs.toFixed(0)} ms`);
+  expect(check.groups).toBe(3000);
+  expect(check.same, 'the clustering\'s order').toBe(true);
+  expect(measured.heldMs, `the longest the page's thread was held (${said.join('; ')})`).toBeLessThanOrEqual(50);
 });

@@ -2,6 +2,7 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { chooseNavigationMode } from './helpers/dataset-ready.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=free-fly-camera-reset`;
@@ -57,8 +58,7 @@ test('R in free-fly frames the data, and Reset Camera gives one framing from eve
   await openCollapsedPanels(page);
   await expect(page.locator('#dataset-name')).toHaveText('Current UI fixture');
 
-  await page.locator('#navigation-mode').selectOption('free');
-  await expect.poll(async () => (await readPose(page)).mode).toBe('free');
+  await chooseNavigationMode(page, 'free');
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('r');
 

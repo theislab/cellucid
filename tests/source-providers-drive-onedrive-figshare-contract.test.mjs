@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { persistsAcrossVisits } from '../assets/js/formats/io/identity.js';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import { getProviderRegistry } from '../assets/js/data/sources/registry.js';
 import figshare from '../assets/js/data/sources/providers/figshare.js';
@@ -17,6 +17,13 @@ import { createOneDriveProvider, shareIdOf } from '../assets/js/data/sources/pro
 import { confirmSourceUnreadable, onSourceAccessRevoked, resolveSourceAccess, revokeSourceAccess } from '../assets/js/data/sources/access.js';
 import { HEAD_BYTES } from '../assets/js/formats/io/byte-source.js';
 import { openableNamesText } from '../assets/js/data/input-formats.js';
+import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
+
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
 
 const TOKEN = 'TOKEN-MARKER-7f3a';
 const DOWNLOAD = 'https://my.microsoftpersonalcontent.com/personal/x/download.aspx?tempauth=TEMPAUTH-MARKER-1';

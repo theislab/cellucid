@@ -1,6 +1,5 @@
 import { countNoun } from '../utils/format-units.js';
-import { notices } from '../utils/notices.js';
-import { fenceHasPassed } from './gl-utils.js';
+import { deleteFence, fenceHasPassed, placeFence } from './gl-utils.js';
 /**
  * The one WebGL error boundary every renderer uses.
  *
@@ -169,8 +168,9 @@ export function describeWebGLError(gl, code) {
 // highlight words at every highlight change, a draw order adopted band by band
 // in every frame -- is therefore checked later instead: a fence is put after
 // it, and once the GPU has passed the
-// fence (polled each frame, which never waits) the error queue is read; the
-// read then waits for nothing. A failure is never silent: it goes to the
+// fence (polled each frame, which never waits) and has run every frame drawn
+// since (`setFrameOwner`), the error queue is read; the read then waits for
+// nothing. A failure is never silent: it goes to the
 // batch's `onError`, named by the batch's own `diagnose` (the batch run again
 // with every call checked).
 //
@@ -213,15 +213,13 @@ export function deferWebGLErrorCheck(gl, batch) {
   if (typeof batch?.onError !== 'function' || typeof batch.label !== 'string') {
     throw new TypeError('A deferred WebGL error check needs a label and an onError.');
   }
-  const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  const fence = placeFence(gl);
   if (fence === null) {
     // No fence: the check is made now (the context is lost, or refused one).
     const code = gl.getError();
     if (code !== gl.NO_ERROR) reportDeferredFailure(gl, [{ ...batch, fence: null }], code);
     return;
   }
-  // The fence only signals once the commands before it reach the GPU.
-  gl.flush();
   let state = deferredChecks.get(gl);
   if (state === undefined) {
     state = { batches: [], scheduled: false };
@@ -229,6 +227,84 @@ export function deferWebGLErrorCheck(gl, batch) {
   }
   state.batches.push({ ...batch, fence });
   scheduleDeferredPoll(gl, state);
+}
+
+/** Who draws each context's frames (`setFrameOwner`). */
+const frameOwners = new WeakMap();
+
+/**
+ * Say who draws `gl`'s frames, or that nobody does (null): `frameOnGpu()`,
+ * called while a frame is drawn, answers a function telling whether the GPU
+ * has run that frame (polled, it never waits); `idle()` answers whether it
+ * has run every frame drawn; `redraw()` asks for a frame. A deferred check is
+ * read only while the GPU is idle: the read is a round trip that waits for
+ * every command queued before it, and on a software renderer one frame of
+ * them takes seconds (28_decisions_rendering_layers.md). A target made at the
+ * drawing buffer's size is checked once the GPU has run the frame that made
+ * it, and a target refused then is drawn without (`deferFramebufferCheck`).
+ * A context nobody draws frames for (a figure's) reads its checks once the
+ * GPU has passed them.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {{ frameOnGpu: () => (() => boolean), idle: () => boolean, redraw: () => void }|null} owner
+ */
+export function setFrameOwner(gl, owner) {
+  if (owner === null) frameOwners.delete(gl);
+  else frameOwners.set(gl, owner);
+}
+
+/**
+ * Check the framebuffers of a target made just now at the drawing buffer's
+ * size (made again when the canvas changes size) in a later frame, never
+ * now: `checkFramebufferStatus` and `getError` are synchronous round trips
+ * that wait for every command queued before them. On a software renderer a
+ * phone's turn queued seconds of them, and the frame after the turn held the
+ * page that long (28_decisions_rendering_layers.md). An allocation the
+ * context refuses (out of memory) leaves a framebuffer incomplete, and every
+ * draw into it raises an error: the deferred read, once the GPU has run the
+ * frame that made the target (`setFrameOwner`), finds that error, and the
+ * check names the framebuffer by asking its status then, on that failure
+ * path only. `onError` gives the target up, and a frame is asked for, drawn
+ * without it.
+ *
+ * @param {WebGL2RenderingContext} gl
+ * @param {{
+ *   label: string,
+ *   owner: object,
+ *   framebuffers: () => WebGLFramebuffer[],
+ *   onError: (error: Error) => void,
+ * }} check - `framebuffers` answers the framebuffers of the target that the
+ *   owner still draws into (none once it has made another or let it go:
+ *   then nothing of it can fail); `onError` takes the error naming one
+ *   incomplete.
+ */
+export function deferFramebufferCheck(gl, { label, owner, framebuffers, onError }) {
+  const frames = frameOwners.get(gl);
+  deferWebGLErrorCheck(gl, {
+    label,
+    owner,
+    readAfter: frames?.frameOnGpu(),
+    onError(error) {
+      onError(error);
+      frameOwners.get(gl)?.redraw();
+    },
+    diagnose() {
+      const held = framebuffers();
+      if (held.length === 0) return;
+      const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+      let status = gl.FRAMEBUFFER_COMPLETE;
+      for (let index = 0; index < held.length && status === gl.FRAMEBUFFER_COMPLETE; index++) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, held[index]);
+        status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      }
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        throw new Error(`${label} is incomplete (status 0x${status.toString(16)})`);
+      }
+    },
+  });
 }
 
 /**
@@ -284,27 +360,56 @@ function scheduleDeferredPoll(gl, state) {
 
 function pollDeferredChecks(gl, state) {
   state.scheduled = false;
-  if (state.batches.length === 0) return;
+  if (readDeferredChecks(gl, state)) scheduleDeferredPoll(gl, state);
+}
+
+/**
+ * Read the outstanding checks of `gl` now if the GPU has passed them and is
+ * idle, never waiting: the owner of the frames calls it at the start of a
+ * frame, before drawing, when the GPU has run every frame before it
+ * (`setFrameOwner`). A poll of its own may otherwise come only after that
+ * frame was queued, and find the GPU busy at every frame of an animation.
+ *
+ * @param {WebGL2RenderingContext} gl
+ */
+export function readDeferredWebGLErrorChecks(gl) {
+  const state = deferredChecks.get(gl);
+  if (state === undefined || state.batches.length === 0) return;
+  if (readDeferredChecks(gl, state)) scheduleDeferredPoll(gl, state);
+}
+
+/**
+ * Whether `gl` has deferred checks not read yet: until they are, what is
+ * drawn may still change (a refusal found lets a store go and draws again).
+ *
+ * @param {WebGL2RenderingContext} gl
+ */
+export function hasDeferredWebGLErrorChecks(gl) {
+  return (deferredChecks.get(gl)?.batches.length ?? 0) > 0;
+}
+
+/** Read what can be read without waiting; answers whether checks remain. */
+function readDeferredChecks(gl, state) {
+  if (state.batches.length === 0) return false;
   if (typeof gl.isContextLost === 'function' && gl.isContextLost()) {
     // The loss has its own fence and report; nothing on the GPU is checked.
     state.batches = [];
-    return;
+    return false;
   }
-  // A batch whose run is not over yet holds the read (`readAfter`).
-  if (state.batches.some(batch => typeof batch.readAfter === 'function' && batch.readAfter() !== true)) {
-    scheduleDeferredPoll(gl, state);
-    return;
+  // A batch whose run is not over yet holds the read (`readAfter`), and so
+  // does a frame still on the GPU (`setFrameOwner`).
+  if (
+    state.batches.some(batch => typeof batch.readAfter === 'function' && batch.readAfter() !== true)
+    || frameOwners.get(gl)?.idle() === false
+  ) {
+    return true;
   }
   // Answered from the page's copy of the fence's status, which the browser
   // updates between tasks: it never waits (`fenceHasPassed`).
-  if (!fenceHasPassed(gl, state.batches[0].fence)) {
-    scheduleDeferredPoll(gl, state);
-    return;
-  }
+  if (!fenceHasPassed(gl, state.batches[0].fence)) return true;
   let passed = 1;
   while (passed < state.batches.length && fenceHasPassed(gl, state.batches[passed].fence)) passed++;
-  // The GPU has run the batches before the fence. The read is still a round
-  // trip in Chromium, which waits for the commands queued since.
+  // The GPU has run the batches before the fence, and every frame drawn.
   const code = gl.getError();
   if (code === gl.NO_ERROR) {
     for (const batch of state.batches.splice(0, passed)) deleteFence(gl, batch.fence);
@@ -315,7 +420,7 @@ function pollDeferredChecks(gl, state) {
     state.batches = [];
     reportDeferredFailure(gl, batches, code);
   }
-  if (state.batches.length > 0) scheduleDeferredPoll(gl, state);
+  return state.batches.length > 0;
 }
 
 function reportDeferredFailure(gl, batches, code) {
@@ -339,7 +444,9 @@ function reportDeferredFailure(gl, batches, code) {
     }
   }
   if (culprit !== null) {
-    const error = new Error(`${named.message} (found by ${covers}).`, { cause: named });
+    // The read code is named only when the call found again does not already name it.
+    const read = named.webglError === code ? '' : `, which read WebGL error ${describeWebGLError(gl, code)}`;
+    const error = new Error(`${named.message} (found by ${covers}${read}).`, { cause: named });
     if (named.name === CONTEXT_LOST_ERROR_NAME) error.name = CONTEXT_LOST_ERROR_NAME;
     culprit.onError(error);
     return;
@@ -368,20 +475,36 @@ function reportDeferredFailure(gl, batches, code) {
 /** WebGL errors no checked batch raised, said once a page. */
 let unattributedWebGLErrorReported = false;
 
+/**
+ * How the page tells the person of a WebGL error no checked batch raised
+ * again (`sayUnattributedWebGLErrorWith`). A worker draws with no page to
+ * tell, so there it is only logged.
+ *
+ * @type {((text: string) => void) | null}
+ */
+let sayUnattributedWebGLError = null;
+
+/**
+ * Set how the page tells the person of a WebGL error no checked batch raised
+ * again. The viewer sets the page's notices; this module imports none, so a
+ * worker that draws reaches no page code.
+ *
+ * @param {(text: string) => void} say
+ */
+export function sayUnattributedWebGLErrorWith(say) {
+  if (typeof say !== 'function') throw new TypeError('sayUnattributedWebGLErrorWith takes a function');
+  sayUnattributedWebGLError = say;
+}
+
 function reportUnattributedWebGLError(message) {
   console.error(`[gl-errors] ${message}`);
-  if (unattributedWebGLErrorReported) return;
+  if (unattributedWebGLErrorReported || sayUnattributedWebGLError === null) return;
   unattributedWebGLErrorReported = true;
   try {
-    notices.error(
-      `The graphics reported an error that no drawing step it was checked after raised again (${message}). What is drawn may be incomplete; reloading the page clears it.`,
-      { category: 'rendering' }
+    sayUnattributedWebGLError(
+      `The graphics reported an error that no drawing step it was checked after raised again (${message}). What is drawn may be incomplete; reloading the page clears it.`
     );
   } catch (error) {
     console.error('[gl-errors] The WebGL error notice was not delivered:', error);
   }
-}
-
-function deleteFence(gl, fence) {
-  if (fence !== null) gl.deleteSync(fence);
 }

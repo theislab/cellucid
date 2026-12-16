@@ -23,6 +23,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { waitForHistory } from './helpers/state-history.mjs';
+import { pressAcross } from './helpers/press-across.mjs';
 
 const DATASET_URL = `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=history-graph`;
 
@@ -148,6 +149,10 @@ test('the tree of a forked history: names and places, rows that match the tree, 
     await target.locator('.hg-line').dblclick();
     await expect.poll(() => head(page)).toBe('s1');
     await expect(target).toHaveAttribute('aria-current', 'step');
+    // A step landing (an agent, a Compute run) writes the rows again while one is pressed on its label: the press selects it.
+    const other = row(page, 'Opened');
+    await pressAcross(page, other.locator('.hg-label'), () => page.evaluate(() => globalThis.__fakeHistory.append('Landed meanwhile')));
+    await expect(other).toHaveAttribute('aria-selected', 'true');
   });
 
   await test.step('keys: arrows move, Enter shows, Space opens details, → opens a stub, Shift+↓ selects, Ctrl/⌘+G groups', async () => {

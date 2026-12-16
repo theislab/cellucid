@@ -18,7 +18,7 @@ const ROOT = fileURLToPath(new URL('../assets/js/', import.meta.url));
 const OWNERS = new Map([
   ['rendering/viewer.js', [1, 'the viewer\'s own context, one per viewer, lost with its canvas']],
   ['rendering/backdrops/backdrop-look-raster.js', [1, 'one cached context for the backdrop raster, reused']],
-  ['app/ui/modules/figure-export/utils/webgl-point-rasterizer.js', [1, 'figure export: at most one cached context per antialias setting']],
+  ['app/ui/modules/figure-export/utils/webgl-point-rasterizer.js', [1, 'figure export: one cached context, reused by every pass']],
   ['app/startup-failure.js', [1, 'a probe on a failed start, lost at once (`loseContext`)']],
   ['app/ui/modules/benchmark/benchmark-controls.js', [1, 'the viewer canvas: the viewer\'s context, no new one']],
   ['app/ui/modules/benchmark/index.js', [1, 'the viewer canvas: the viewer\'s context, no new one']],

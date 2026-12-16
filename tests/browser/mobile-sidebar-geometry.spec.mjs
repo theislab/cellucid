@@ -145,25 +145,25 @@ function alphaOf(color) {
   return 1;
 }
 
-async function expectBufferFollows(page) {
+/**
+ * Wait until the canvas and its drawing buffer fill a viewport of `size` CSS
+ * pixels at `dpr`. The size is the one the test asked for, not the page's
+ * `innerWidth` read once: a page that has not yet taken the new size reads the
+ * old one, and the wait would then hold the old size as the goal.
+ */
+async function expectBufferFollows(page, size, dpr) {
+  const width = Math.round(size.width * dpr);
+  const height = Math.round(size.height * dpr);
   await expect.poll(async () => {
     const geometry = await measure(page);
     return {
       canvas: geometry.canvas,
       buffer: geometry.buffer,
     };
-  }).toEqual(await page.evaluate(() => ({
-    canvas: {
-      left: 0,
-      top: 0,
-      right: Math.round(innerWidth * devicePixelRatio),
-      bottom: Math.round(innerHeight * devicePixelRatio),
-    },
-    buffer: {
-      width: Math.round(innerWidth * devicePixelRatio),
-      height: Math.round(innerHeight * devicePixelRatio),
-    },
-  })));
+  }).toEqual({
+    canvas: { left: 0, top: 0, right: width, bottom: height },
+    buffer: { width, height },
+  });
 }
 
 for (const phone of [
@@ -228,8 +228,9 @@ for (const phone of [
         // Turned on its side the phone is past the sheet breakpoint: the
         // sidebar floats beside the plot instead, shown as it was chosen (the
         // sheet closed on the phone is page chrome, not that choice).
-        await page.setViewportSize({ width: phone.height, height: phone.width });
-        await expectBufferFollows(page);
+        const turned = { width: phone.height, height: phone.width };
+        await page.setViewportSize(turned);
+        await expectBufferFollows(page, turned, phone.dpr);
         await expect(page.locator('#sidebar')).not.toHaveClass(/\bhidden\b/);
         await sidebarSettled(page);
         let geometry = await measure(page);
@@ -238,8 +239,9 @@ for (const phone of [
         expect(geometry.sidebar.right).toBeLessThan(geometry.viewport.width / 2);
         expect(geometry.toggle.left).toBeGreaterThanOrEqual(geometry.sidebar.right);
 
-        await page.setViewportSize({ width: phone.width, height: phone.height });
-        await expectBufferFollows(page);
+        const upright = { width: phone.width, height: phone.height };
+        await page.setViewportSize(upright);
+        await expectBufferFollows(page, upright, phone.dpr);
         geometry = await measure(page);
         expect(geometry.sidebar).toEqual(geometry.canvas);
         expectToggleOnScreen(geometry);

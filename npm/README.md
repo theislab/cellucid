@@ -41,7 +41,7 @@ Every version holds the same pointers.
 |----------|---------|
 | A browser | Go to [www.cellucid.com](https://www.cellucid.com) |
 | Python / Jupyter | `pip install cellucid` |
-| R | `install.packages("cellucid")` |
+| R | `remotes::install_github("theislab/cellucid-r")`, or `install.packages("cellucid")` once CRAN lists this version |
 
 Installation, data preparation, every loading path, UI controls, examples, and
 troubleshooting are covered in the

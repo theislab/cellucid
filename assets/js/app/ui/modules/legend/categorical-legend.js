@@ -51,6 +51,8 @@ import { watchEdits } from '../../components/edits.js';
 import { undoKeys } from '../state/shared.js';
 import { createShape } from '../../components/shape.js';
 import { voteCountNodes } from '../community-annotation/dom.js';
+import { createPressHold } from '../../core/press-hold.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 const CATEGORY_DRAG_MIME = 'application/x-cellucid-category';
 const INIT_KEYS = new Set(['state', 'legendEl', 'dataSourceManager']);
@@ -276,11 +278,6 @@ export function legendNoteTitle(field = null) {
   return typeof field?.asText === 'string' ? field.asText : '';
 }
 
-/** Write text only when it changed, so an unchanged row is not relaid out. */
-function setTextIfChanged(element, text) {
-  if (element.textContent !== text) element.textContent = text;
-}
-
 const NO_CELLS_TITLE = 'No cells available in this category after other filters';
 /** Why a category's switch and color are off (`setControlAvailability`). */
 const NO_CELLS_REASON = 'no cell of this category is left after the other filters; loosen them to change it';
@@ -455,6 +452,9 @@ export function initCategoricalLegend(options) {
   const lifecycle = new AbortController();
   const transientClosers = new Set();
   let destroyed = false;
+  // A vote, the repository's access or its connection changing elsewhere
+  // builds the legend again: never under a press in it (`press-hold.js`).
+  const holdForPress = createPressHold(legendEl, lifecycle.signal);
 
   // Dragging a native color picker fires `input` many times per frame, and
   // every recolor rebuilds the whole color buffer: the swatch follows each
@@ -678,10 +678,12 @@ export function initCategoricalLegend(options) {
     if (destroyed) {
       throw new Error('Categorical legend received an event after destruction');
     }
-    const field = state.getActiveField();
-    if (field === null || field.kind !== FieldKind.CATEGORY) return;
-    const model = state.getLegendModel(field);
-    renderCategoricalLegend(field, model);
+    holdForPress(() => {
+      const field = state.getActiveField();
+      if (field === null || field.kind !== FieldKind.CATEGORY) return;
+      const model = state.getLegendModel(field);
+      renderCategoricalLegend(field, model);
+    });
   };
 
   let unsubscribeAnnotation = null;
@@ -689,18 +691,7 @@ export function initCategoricalLegend(options) {
   let unsubscribeHighlight = null;
   try {
     // Keep legend UI in sync when voting mode is toggled or votes change.
-    unsubscribeAnnotation = annotationSession.on('changed', () => {
-      if (isRendering) return;
-      if (destroyed) {
-        throw new Error(
-          'Categorical legend received an event after destruction'
-        );
-      }
-      const field = state.getActiveField();
-      if (field === null || field.kind !== FieldKind.CATEGORY) return;
-      const model = state.getLegendModel(field);
-      renderCategoricalLegend(field, model);
-    });
+    unsubscribeAnnotation = annotationSession.on('changed', rerenderIfActiveCategory);
     if (typeof unsubscribeAnnotation !== 'function') {
       throw new TypeError(
         'Annotation subscription must return an unsubscribe function'
@@ -815,13 +806,13 @@ export function initCategoricalLegend(options) {
         setControlAvailability(entry.checkbox, hasCells ? null : NO_CELLS_REASON);
         setControlAvailability(entry.colorInput, hasCells ? null : NO_CELLS_REASON);
       }
-      setTextIfChanged(entry.countSpan, formatCategoryCount(visible, available));
+      writeText(entry.countSpan, formatCategoryCount(visible, available));
       if (entry.highlightBtn !== null) {
         syncCategoryHighlightButton(entry.highlightBtn, idx, visible > 0);
       }
     }
     syncRows(field, model);
-    if (renderedCellsNote !== null) setTextIfChanged(renderedCellsNote, describeCountedCells(state, field));
+    if (renderedCellsNote !== null) writeText(renderedCellsNote, describeCountedCells(state, field));
     renderedMissingRow?.(counts);
     if (annotationAvailabilityChanged) renderCategoricalLegend(field, model);
   }
@@ -1361,7 +1352,7 @@ export function initCategoricalLegend(options) {
     const syncMissingRow = counts => {
       const hidden = counts.missing.total === 0;
       if (missingRow.hidden !== hidden) missingRow.hidden = hidden;
-      setTextIfChanged(missingCount, formatCategoryCount(counts.missing.visible, counts.missing.available));
+      writeText(missingCount, formatCategoryCount(counts.missing.visible, counts.missing.available));
     };
     syncMissingRow(model.counts);
     return { section: catSection, rows, annotating, mount, cellsNote, syncMissingRow, syncMissingToggle };

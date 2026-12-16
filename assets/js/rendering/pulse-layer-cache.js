@@ -25,6 +25,13 @@
  * an exact copy. A drawing buffer whose depth format this cannot match (no
  * depth, or bits other than 16 or 24) is drawn directly.
  *
+ * Both framebuffers are made when a pulse starts and again when the drawing
+ * buffer changes size, inside the frame that draws into them, so making them
+ * asks the context nothing synchronously: their completeness is checked once
+ * the GPU has run that frame (`deferFramebufferCheck`, the reason at
+ * `scene-msaa-target.js`). A pair found incomplete then is released, the
+ * pulse is drawn directly at that size, and the frame is drawn again.
+ *
  * Multisampled frames (antialiasing on, `scene-msaa-target.js`) keep no base
  * here: WebGL2 cannot copy a multisampled buffer into another one (a blit
  * into a multisampled framebuffer is an error, and there are no multisampled
@@ -32,6 +39,8 @@
  * against. They keep the scene target's own samples instead and draw again
  * only under the rings (`pulse-sample-mask.js`).
  */
+
+import { deferFramebufferCheck } from './gl-errors.js';
 
 /** The depth renderbuffer format matching a drawing buffer of `bits` depth bits, or 0. */
 function depthFormatOf(gl, bits) {
@@ -42,8 +51,8 @@ function depthFormatOf(gl, bits) {
 
 /**
  * @param {WebGL2RenderingContext} gl
- * @param {{depthBits: number}} drawingBuffer - The default framebuffer's depth
- *   bits, read once while it is bound
+ * @param {{ depthBits: number }} drawingBuffer - `depthBits`: the default
+ *   framebuffer's depth bits, read once while it is bound
  */
 export function createPulseLayerCache(gl, { depthBits }) {
   const depthFormat = depthFormatOf(gl, depthBits);
@@ -52,11 +61,24 @@ export function createPulseLayerCache(gl, { depthBits }) {
   let base = null;
   let work = null;
   let lost = false;
+  // The size a pair was found incomplete at: the pulse is drawn directly
+  // there, and a pair is made again only at another size.
+  let refusedWidth = 0;
+  let refusedHeight = 0;
+  const checkOwner = Object.freeze({ owner: 'pulse layer cache' });
 
   function createTarget() {
     const framebuffer = gl.createFramebuffer();
     const color = gl.createRenderbuffer();
     const depth = gl.createRenderbuffer();
+    // A context that cannot give out another object answers null, and a null
+    // framebuffer binds the canvas's own.
+    if (framebuffer === null || color === null || depth === null) {
+      if (framebuffer !== null) gl.deleteFramebuffer(framebuffer);
+      if (color !== null) gl.deleteRenderbuffer(color);
+      if (depth !== null) gl.deleteRenderbuffer(depth);
+      throw new Error('The pulse layer framebuffer could not be created.');
+    }
     gl.bindRenderbuffer(gl.RENDERBUFFER, color);
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, height);
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
@@ -65,15 +87,26 @@ export function createPulseLayerCache(gl, { depthBits }) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    if (status !== gl.FRAMEBUFFER_COMPLETE) {
-      gl.deleteFramebuffer(framebuffer);
-      gl.deleteRenderbuffer(color);
-      gl.deleteRenderbuffer(depth);
-      throw new Error(`The pulse layer framebuffer is incomplete (status 0x${status.toString(16)}).`);
-    }
     return { framebuffer, color, depth };
+  }
+
+  /** Check `target` once the GPU has run the frame that made it. */
+  function checkLater(target, label) {
+    const madeWidth = width;
+    const madeHeight = height;
+    deferFramebufferCheck(gl, {
+      label: `The pulse layer's ${label} framebuffer at ${madeWidth}×${madeHeight}`,
+      owner: checkOwner,
+      framebuffers: () => (!lost && (base === target || work === target) ? [target.framebuffer] : []),
+      onError(error) {
+        if (lost) return;
+        release();
+        refusedWidth = madeWidth;
+        refusedHeight = madeHeight;
+        console.warn('[PulseLayerCache] The pulse is drawn directly:', error);
+      },
+    });
   }
 
   function deleteTarget(target) {
@@ -107,6 +140,7 @@ export function createPulseLayerCache(gl, { depthBits }) {
     ensure(nextWidth, nextHeight) {
       if (depthFormat === 0 || lost || nextWidth <= 0 || nextHeight <= 0) return false;
       if (base !== null && width === nextWidth && height === nextHeight) return true;
+      if (nextWidth === refusedWidth && nextHeight === refusedHeight) return false;
       release();
       width = nextWidth;
       height = nextHeight;
@@ -118,7 +152,11 @@ export function createPulseLayerCache(gl, { depthBits }) {
         console.warn('[PulseLayerCache] The pulse is drawn directly:', error);
         return false;
       }
-      return true;
+      checkLater(base, 'base');
+      checkLater(work, 'work');
+      // A context with no fences reads the checks at once
+      // (`deferWebGLErrorCheck`), and a pair refused there is gone already.
+      return base !== null;
     },
 
     /** The framebuffer the base layer is drawn into. */

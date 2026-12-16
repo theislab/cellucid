@@ -294,14 +294,18 @@ test('while a look fades in, a pulse draws its panes whole every frame, and draw
     await getActions().dispatch('highlight.cells', { cells: Array.from({ length: 300 }, (_, i) => i * 10), label: 'pulse' });
   });
   // Only the pulse is left once its frames draw over what the panes keep: a kept base reused (single-sampled),
-  // or only the samples under the rings drawn again (antialiased; `rendering/pulse-sample-mask.js`).
-  await expect.poll(() => page.evaluate(() => new Promise(resolve => {
-    const kept = stats => stats.basesReused + stats.panesMasked;
-    const start = kept(window._cellucidViewer.getPulseLayerStats());
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => (
-      resolve(kept(window._cellucidViewer.getPulseLayerStats()) > start)
-    ))));
-  })), { timeout: 60_000 }).toBe(true);
+  // or only the samples under the rings drawn again (antialiased; `rendering/pulse-sample-mask.js`). Pulse-only
+  // frames are paced (`rendering/ambient-frame-pacing.js`): on a slow renderer they come many animation frames
+  // apart, so the wait is for the next one, however many animation frames that takes, not for one within a count
+  // of them.
+  const keptAtStart = await page.evaluate(() => {
+    const stats = window._cellucidViewer.getPulseLayerStats();
+    return stats.basesReused + stats.panesMasked;
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const stats = window._cellucidViewer.getPulseLayerStats();
+    return stats.basesReused + stats.panesMasked;
+  })).toBeGreaterThan(keptAtStart);
 
   // The look chosen; then, frame by frame, how far its fade is and how the pulse drew.
   const frames = await page.evaluate(async () => {

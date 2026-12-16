@@ -48,6 +48,7 @@ import { createCellControl } from './cell-control.js';
 import { createGeneSetEditor } from './gene-set-editor.js';
 import { formatCount } from '../../../../utils/format-units.js';
 import { choiceUnusable, choicesOf, describeValue, reconcileChoices, sameOptionValue } from '../../options/option-schema.js';
+import { focusField } from '../../../ui/core/focus-field.js';
 
 /**
  * The context call that lists the choices of each kind whose value names
@@ -407,7 +408,7 @@ export function renderOptionsForm({
           if (parsed !== null && !Number.isFinite(parsed)) markInvalid(`${entry.label} must be a number`);
         }, { signal: abort.signal });
         const block = createField({ label: entry.label, control: input, tip: entry.tip });
-        return { block, set: v => { write(v); markInvalid(null); }, markInvalid, focus: () => input.focus() };
+        return { block, set: v => { write(v); markInvalid(null); }, markInvalid, focus: () => focusField(input) };
       }
       case 'numbers': {
         // A list typed in one box, the numbers apart by commas, semicolons or spaces and each written with a point (the
@@ -452,7 +453,7 @@ export function renderOptionsForm({
           // On the label's row, after its (i): the label names the list, the button one list it can be.
           /** @type {HTMLElement} */ (block.querySelector('.field-label-row')).append(preset);
         }
-        return { block, set: v => { write(v); markInvalid(null); }, markInvalid, focus: () => input.focus() };
+        return { block, set: v => { write(v); markInvalid(null); }, markInvalid, focus: () => focusField(input) };
       }
       case 'boolean': {
         const toggle = createSwitch({ label: entry.label, checked: record[key], onChange: next => commit(key, next) });

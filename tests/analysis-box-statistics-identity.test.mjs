@@ -11,7 +11,6 @@ import test from 'node:test';
 import {
   COINCIDENT_OUTLIER_COPIES,
   plotlyBoxCalc,
-  plotlyBoxPointRecords
 } from '../assets/js/app/analysis/plots/plotly-box-statistics.js';
 import { PlotFactory } from '../assets/js/app/analysis/plots/plot-factory.js';
 
@@ -97,15 +96,10 @@ test('a box calc is bit-identical to Plotly raw-value box calc', () => {
     for (const key of ['min', 'max', 'med', 'q1', 'q3', 'mean', 'sd', 'sampleSd', 'lf', 'uf', 'lo', 'uo', 'ln', 'un']) {
       assert.ok(Object.is(box[key], theirs[key]), `${key}: ${box[key]} vs ${theirs[key]}`);
     }
-    // The outliers' records: positions in the values the trace carries.
-    const records = plotlyBoxPointRecords({ sorted, box }, 'outliers');
+    // The outliers drawn: positions in the values the trace carries.
     const outsideFences = theirs.C.flatMap((v, i) => (v < theirs.lf || v > theirs.uf ? [{ v, i }] : []));
     const kept = cappedRuns(outsideFences.map(({ v }) => v));
-    assert.deepEqual(records.map(({ v }) => v), kept);
-    for (const { v, i } of records) assert.ok(Object.is(sorted[i], v));
-    // Every value, and none: no records (the point layer reads the values).
-    assert.deepEqual(plotlyBoxPointRecords({ sorted, box }, 'all'), []);
-    assert.deepEqual(plotlyBoxPointRecords({ sorted, box }, 'none'), []);
+    assert.deepEqual(Array.from(box.outliers, i => sorted[i]), kept);
   }
   assert.throws(() => plotlyBoxCalc([]), /at least one value/);
 });
@@ -115,17 +109,17 @@ test('signed zeros keep their input order, as a stable comparator sort leaves th
   assert.deepEqual(Array.from(sorted, v => Object.is(v, -0) ? '-0' : String(v)), ['-1', '0', '-0', '0', '-0', '2']);
 });
 
-test('every box and violin carries its entry, the values in Plotly order at the page name, and only the drawn records', () => {
+test('every box and violin carries its entry, the values in Plotly order at the page name, and the points it draws', () => {
   const pd = { pageName: 'P', values: Float32Array.from([0, 0, 1, 2, 3, 40, -30]) };
   const boxCalc = plotlyBoxCalc(pd.values);
   const build = (type, options, kde = null) => PlotFactory.buildDistributionTrace({ type, pd, color: '#123456', options, boxCalc, kde });
   for (const [type, options, drawn] of [
-    ['box', { showPoints: 'outliers' }, [-30, 40]],
-    ['box', { showPoints: 'outliers', notched: true }, [-30, 40]],
-    ['box', { showPoints: 'none' }, []],
-    ['box', { showPoints: 'all' }, []],
-    ['violin', { showPoints: 'outliers' }, [-30, 40]],
-    ['violin', { showPoints: 'none' }, []],
+    ['box', { showPoints: 'outliers' }, 'outliers'],
+    ['box', { showPoints: 'outliers', notched: true }, 'outliers'],
+    ['box', { showPoints: 'none' }, false],
+    ['box', { showPoints: 'all' }, 'all'],
+    ['violin', { showPoints: 'outliers' }, 'outliers'],
+    ['violin', { showPoints: 'none' }, false],
   ]) {
     const label = `${type} ${JSON.stringify(options)}`;
     const trace = build(type, options);
@@ -133,12 +127,10 @@ test('every box and violin carries its entry, the values in Plotly order at the 
     assert.equal(trace.y, boxCalc.sorted, `${label}: the values in Plotly order`);
     assert.equal(trace.x0, 'P', `${label}: placed at its page name once`);
     assert.equal('x' in trace, false, `${label}: no per-value position array`);
-    assert.equal(trace._precomputedBox.sorted, boxCalc.sorted);
-    assert.equal(trace._precomputedBox.box, boxCalc.box);
-    assert.deepEqual(trace._precomputedBox.pts.map(({ v }) => v), drawn, label);
+    // The entry carries no point record: the bundle's calc makes those of the points drawn.
+    assert.deepEqual(trace._precomputedBox, { sorted: boxCalc.sorted, box: boxCalc.box }, label);
+    assert.equal(trace.boxpoints ?? trace.points, drawn, label);
   }
-  // Each trace gets records of its own: Plotly writes drawing state onto them.
-  assert.notEqual(build('box', { showPoints: 'outliers' })._precomputedBox.pts[0], build('box', { showPoints: 'outliers' })._precomputedBox.pts[0]);
   const horizontal = build('box', { showPoints: 'outliers', orientation: 'horizontal' });
   assert.equal(horizontal.x, boxCalc.sorted);
   assert.equal(horizontal.y0, 'P');

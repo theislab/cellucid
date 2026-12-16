@@ -5,13 +5,14 @@
  * every time it is traced (a camera moved away and back, the flow resumed and
  * stilled again); clearing the preference resumes the flow at once.
  */
-import { createHash } from 'node:crypto';
-
 import { closeContextWithApplicationRetirement, expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { sceneQuietness } from './helpers/frame-scheduling.mjs';
+import { comparePixels } from './helpers/pixel-parity.mjs';
+import { decodePng } from './helpers/png-pixels.mjs';
+import { pageRenderer, untilSamePixels } from './helpers/settled-frame.mjs';
 import {
   VECTOR_DATASET,
   expectVelocityBuilt,
@@ -23,9 +24,57 @@ const VIEWPORT = { width: 1440, height: 1000 };
 // The middle of the plot, clear of the sidebar and the notification stack.
 const CANVAS_CLIP = { x: 480, y: 240, width: 520, height: 420 };
 
-async function canvasHash(page) {
-  const buffer = await page.screenshot({ clip: CANVAS_CLIP });
-  return createHash('sha256').update(buffer).digest('hex');
+/** The middle of the plot as it is on screen: RGBA, top row first, and its width. */
+async function canvasPixels(page) {
+  const image = decodePng(await page.screenshot({ clip: CANVAS_CLIP }));
+  if (image.channels === 4) return { width: image.width, rgba: image.pixels };
+  const rgba = Buffer.alloc(image.width * image.height * 4, 255);
+  for (let pixel = 0; pixel < image.width * image.height; pixel++) {
+    image.pixels.copy(rgba, pixel * 4, pixel * 3, pixel * 3 + 3);
+  }
+  return { width: image.width, rgba };
+}
+
+/** Whether two pictures differ in any pixel. */
+function differ(left, right) {
+  return comparePixels(left.rgba, right.rgba, left.width).mismatched > 0;
+}
+
+/**
+ * The picture after `away` and back: the same bytes as `reference`, the
+ * picture before it, is null; otherwise what differs. While the two differ
+ * both are drawn again as the scenes they stand for (`untilSamePixels`): the
+ * picture traced again from its inputs, then the trip taken again. A software
+ * renderer may run a program on other code before the trip than after it, so
+ * a picture from before the trip is not a fixed one there; each round
+ * compares a trip with the picture traced just before it. The test's budget
+ * grows by the bound and a round, as long as the first one took.
+ */
+async function sameAfter(page, reference, away, label) {
+  const timeout = test.info().config.metadata.expectTimeoutMs;
+  const { verdict } = await untilSamePixels({
+    draw: async round => {
+      const started = Date.now();
+      const before = round === 0 ? reference : await redrawnCanvasPixels(page);
+      await away();
+      if (round === 0) test.setTimeout(test.info().timeout + timeout + 2 * (Date.now() - started));
+      return [before.rgba, (await canvasPixels(page)).rgba];
+    },
+    width: reference.width,
+    timeout,
+    renderer: await pageRenderer(page),
+    label,
+  });
+  return verdict;
+}
+
+/** The picture drawn again from its inputs (the still flow traced again). */
+async function redrawnCanvasPixels(page) {
+  await page.evaluate(async () => {
+    const { redrawViewer } = await import('/tests/browser/helpers/settled-frame.mjs');
+    await redrawViewer(window._cellucidViewer);
+  });
+  return canvasPixels(page);
 }
 
 async function frames(page, count) {
@@ -65,48 +114,49 @@ test('under reduced motion the velocity overlay is a still, repeatable picture t
     await expect(page.locator('#dataset-name')).toHaveText(VECTOR_DATASET.name);
     await page.mouse.move(2, VIEWPORT.height - 2);
     await stopped(page, 'the plot before the overlay');
-    const withoutOverlay = await canvasHash(page);
+    const withoutOverlay = await canvasPixels(page);
 
     await watchVelocityBuild(page);
     await page.locator('#velocity-overlay-enabled').check();
     await expectVelocityBuilt(page);
     await page.mouse.move(2, VIEWPORT.height - 2);
     await stopped(page, 'the still picture');
-    const picture = await canvasHash(page);
-    expect(picture, 'the still picture is drawn').not.toBe(withoutOverlay);
+    const picture = await canvasPixels(page);
+    expect(differ(picture, withoutOverlay), 'the still picture is drawn').toBe(true);
     expect(
       await page.evaluate(() => window._cellucidViewer.getFrameScheduleState().animationCause),
     ).toBeNull();
 
     // A camera moved away and back traces the picture again: the same one.
     const camera = await page.evaluate(() => window._cellucidViewer.getCameraState());
-    await page.evaluate(() => {
-      const viewer = window._cellucidViewer;
-      // A zoom: the fixture's 2D view is Planar, where an orbit angle moves
-      // nothing.
-      const state = viewer.getCameraState();
-      state.orbit.radius *= 1.4;
-      state.orbit.targetRadius = state.orbit.radius;
-      viewer.setCameraState(state);
-    });
-    await stopped(page, 'the picture for another camera');
-    const turned = await canvasHash(page);
-    expect(turned, 'another camera, another view of the picture').not.toBe(picture);
-    await page.evaluate(state => window._cellucidViewer.setCameraState(state), camera);
-    await stopped(page, 'the picture back at the first camera');
-    expect(await canvasHash(page), 'the same picture, traced again').toBe(picture);
+    let turned = null;
+    expect(await sameAfter(page, picture, async () => {
+      await page.evaluate(state => {
+        // A zoom: the fixture's 2D view is Planar, where an orbit angle moves
+        // nothing.
+        state.orbit.radius *= 1.4;
+        state.orbit.targetRadius = state.orbit.radius;
+        window._cellucidViewer.setCameraState(state);
+      }, camera);
+      await stopped(page, 'the picture for another camera');
+      turned = await canvasPixels(page);
+      await page.evaluate(state => window._cellucidViewer.setCameraState(state), camera);
+      await stopped(page, 'the picture back at the first camera');
+    }, 'the same picture, traced again')).toBeNull();
+    expect(differ(turned, picture), 'another camera, another view of the picture').toBe(true);
 
     // Clearing the preference resumes the flow at once; asking again stills
     // it into the same picture, whatever the flow did meanwhile.
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-    await expect.poll(
-      () => page.evaluate(() => window._cellucidViewer.getFrameScheduleState().animationCause),
-      { message: 'the flow animates without the preference' },
-    ).toBe('overlay-flow');
-    await frames(page, 30);
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    await stopped(page, 'stilled again');
-    expect(await canvasHash(page), 'the same picture after the flow ran').toBe(picture);
+    expect(await sameAfter(page, await canvasPixels(page), async () => {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await expect.poll(
+        () => page.evaluate(() => window._cellucidViewer.getFrameScheduleState().animationCause),
+        { message: 'the flow animates without the preference' },
+      ).toBe('overlay-flow');
+      await frames(page, 30);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await stopped(page, 'stilled again');
+    }, 'the same picture after the flow ran')).toBeNull();
 
     expect(errors).toEqual([]);
   } finally {

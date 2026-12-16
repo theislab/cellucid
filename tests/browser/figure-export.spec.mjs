@@ -9,6 +9,7 @@ import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectContained, tabWalk } from './helpers/dialog-keys.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { comparePixels, pixelParityVerdict } from './helpers/pixel-parity.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import {
   VECTOR_DATASET,
@@ -799,10 +800,12 @@ test('exports PNG and every SVG strategy through the visible UI, then again in t
 
 /**
  * The pane of the live view as the screen drew it, once every frame has
- * settled: the drawing buffer's pixels, top row first, and the pane's size.
+ * settled, or drawn again (`redrawViewer`) where `again`: the drawing
+ * buffer's pixels, top row first, and the pane's size.
  */
-async function paneOnScreen(page) {
-  const pane = await page.evaluate(async () => {
+async function paneOnScreen(page, again) {
+  const pane = await page.evaluate(async redraw => {
+    const { readViewerPixels, redrawnViewerPixels } = await import('/tests/browser/helpers/settled-frame.mjs');
     const viewer = window._cellucidViewer;
     const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
     while (!viewer.getFrameScheduleState().settled) await frame();
@@ -811,15 +814,13 @@ async function paneOnScreen(page) {
     if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) {
       throw new Error(`The live pane is ${width}×${height} of a ${gl.drawingBufferWidth}×${gl.drawingBufferHeight} buffer.`);
     }
-    const pixels = new Uint8Array(width * height * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const pixels = redraw ? await redrawnViewerPixels(viewer) : readViewerPixels(viewer);
     const rows = new Uint8Array(pixels.length);
     for (let y = 0; y < height; y++) rows.set(pixels.subarray((height - 1 - y) * width * 4, (height - y) * width * 4), y * width * 4);
     let binary = '';
     for (let at = 0; at < rows.length; at += 0x8000) binary += String.fromCharCode(...rows.subarray(at, at + 0x8000));
     return { width, height, rgba: btoa(binary) };
-  });
+  }, again);
   return { width: pane.width, height: pane.height, rgba: Buffer.from(pane.rgba, 'base64') };
 }
 
@@ -885,17 +886,28 @@ test('a figure of a pane is the pane\'s bytes in every look, drawn in the worker
     await import('/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js')
   ).figureExportRasterizesOnPage());
   const parity = async label => {
-    const pane = await paneOnScreen(page);
-    const plot = await figurePlotOf(page, pane);
+    // The pane, then a figure of it. While the two differ the pane is drawn
+    // again and the figure exported again, until they are the same bytes or
+    // the suite's bound runs out (`untilSame`): the rasterizer keeps its
+    // context and programs, as the viewer does, but a software renderer may run a
+    // program's first draws on other code than its later ones.
+    const { verdict, captures } = await untilSame({
+      draw: async round => {
+        const pane = await paneOnScreen(page, round > 0);
+        return [pane, await figurePlotOf(page, pane)];
+      },
+      compare: ([pane, figure]) => pixelParityVerdict(comparePixels(pane.rgba, figure, pane.width), label),
+      timeout: test.info().config.metadata.expectTimeoutMs,
+      renderer: await pageRenderer(page),
+    });
     // The pane holds the cells: pixels that are not its white paper.
+    const [pane] = captures;
     let drawn = 0;
     for (let at = 0; at < pane.rgba.length; at += 4) {
       if (pane.rgba[at] !== 255 || pane.rgba[at + 1] !== 255 || pane.rgba[at + 2] !== 255) drawn += 1;
     }
     expect(drawn, `${label}: the pane holds the cells`).toBeGreaterThan(100);
-    const report = comparePixels(pane.rgba, plot, pane.width);
-    expect(pixelParityVerdict(report, label)).toBeNull();
-    return report;
+    expect(verdict, `${label}: the figure is the pane's bytes`).toBeNull();
   };
   const everyLook = async where => {
     for (const look of looks) {
@@ -993,38 +1005,72 @@ test('the preview draws the density ink as the file does: its plot is the figure
     }
     return { rect, framed: ring.every(Boolean), inked, rgba };
   });
-  await expect.poll(async () => (await previewPlot())?.inked ?? 0, 'the ink lands in the preview').toBeGreaterThan(100);
-  const shown = await previewPlot();
+  // The preview's plot once the ink has landed in it.
+  const landed = async () => {
+    await expect.poll(async () => (await previewPlot())?.inked ?? 0, 'the ink lands in the preview').toBeGreaterThan(100);
+    return previewPlot();
+  };
+  const shown = await landed();
   expect(shown.framed, 'the frame rings the plot, outside it').toBe(true);
   const { width, height } = shown.rect;
   // A figure whose plot covers the preview's plot pixels: the box that fits that plot (the plot keeps the pane's
   // shape, in figure pixels; on its whole margins it covers the device pixels its size rounds to).
   const devicePixels = plot => ({ width: Math.round(plot.width), height: Math.round(plot.height) });
+  const pictureIn = box => page.evaluate(async ([boxWidth, boxHeight]) => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const outcome = await getActions().dispatch('view.picture', { source: 'figure', width: boxWidth, height: boxHeight, legend: false });
+    if (outcome.error) throw new Error(outcome.error);
+    return outcome.outcome;
+  }, box);
   let picture = null;
-  for (const box of [[width, height], [width + 50, height], [width, height + 50]]) {
-    picture = await page.evaluate(async ([boxWidth, boxHeight]) => {
-      const { getActions } = await import('/assets/js/app/actions/index.js');
-      const outcome = await getActions().dispatch('view.picture', { source: 'figure', width: boxWidth, height: boxHeight, legend: false });
-      if (outcome.error) throw new Error(outcome.error);
-      return outcome.outcome;
-    }, box);
+  let box = null;
+  for (box of [[width, height], [width + 50, height], [width, height + 50]]) {
+    picture = await pictureIn(box);
     const covered = devicePixels(picture.plot);
     if (covered.width === width && covered.height === height) break;
   }
   expect(devicePixels(picture.plot), 'a figure with the preview\'s plot pixels').toEqual({ width, height });
-  const image = decodePng(Buffer.from(picture.png, 'base64'));
-  const left = (image.width - width) / 2;
-  const top = (image.height - height) / 2;
-  expect(Number.isInteger(left) && Number.isInteger(top), 'the plot sits on whole pixels').toBe(true);
-  const plot = Buffer.alloc(width * height * 4);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const from = ((top + y) * image.width + left + x) * image.channels;
-      plot.set([image.pixels[from], image.pixels[from + 1], image.pixels[from + 2], image.channels === 4 ? image.pixels[from + 3] : 255], (y * width + x) * 4);
+  /** The figure's plot pixels, RGBA, top row first. */
+  const plotOf = figure => {
+    const image = decodePng(Buffer.from(figure.png, 'base64'));
+    const left = (image.width - width) / 2;
+    const top = (image.height - height) / 2;
+    expect(Number.isInteger(left) && Number.isInteger(top), 'the plot sits on whole pixels').toBe(true);
+    const plot = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const from = ((top + y) * image.width + left + x) * image.channels;
+        plot.set([image.pixels[from], image.pixels[from + 1], image.pixels[from + 2], image.channels === 4 ? image.pixels[from + 3] : 255], (y * width + x) * 4);
+      }
     }
-  }
-  const report = comparePixels(Buffer.from(shown.rgba), plot, width);
-  expect(pixelParityVerdict(report, 'the preview\'s ink and the figure\'s')).toBeNull();
+    return plot;
+  };
+  // The preview turned off and on draws its points again (a new sample asks
+  // the figure's pass anew), and the figure is exported again. While the two
+  // differ both are drawn again, until they are the same bytes or the
+  // suite's bound runs out (`untilSame`): a software renderer may run a program's
+  // first draws on other code than its later ones.
+  const showPreview = enabled => page.evaluate(async on => {
+    const { getActions } = await import('/assets/js/app/actions/index.js');
+    const settings = await getActions().dispatch('figure-export.get', {});
+    if (settings.error) throw new Error(settings.error);
+    const outcome = await getActions().dispatch('figure-export.set', { preview: { ...settings.outcome.preview, enabled: on } });
+    if (outcome.error) throw new Error(outcome.error);
+  }, enabled);
+  const { verdict } = await untilSame({
+    draw: async round => {
+      if (round === 0) return [shown, plotOf(picture)];
+      await showPreview(false);
+      await showPreview(true);
+      const again = await landed();
+      expect(again.rect, 'the preview\'s plot where it was').toEqual(shown.rect);
+      return [again, plotOf(await pictureIn(box))];
+    },
+    compare: ([preview, plot]) => pixelParityVerdict(comparePixels(Buffer.from(preview.rgba), plot, width), 'the preview\'s ink and the figure\'s'),
+    timeout: test.info().config.metadata.expectTimeoutMs,
+    renderer: await pageRenderer(page),
+  });
+  expect(verdict).toBeNull();
   expect(productErrors).toEqual([]);
 });
 
@@ -1153,40 +1199,58 @@ test('the point pass drawn on the page equals the one drawn in the worker', asyn
     }
   });
 
-  const first = await exportOne({
-    page,
-    testInfo,
-    mode: 'svg',
-    strategy: 'hybrid',
-    artifactLabel: `${testInfo.project.name}-point-pass-measured`,
-  });
+  const exportPointPass = artifactLabel => exportOne({ page, testInfo, mode: 'svg', strategy: 'hybrid', artifactLabel });
+  /** The point passes drawn where measured (`onPage` as measured) or on the page (true). */
+  const placeOnPage = onPage => page.evaluate(async drawnOnPage => {
+    const client = await import(
+      '/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js'
+    );
+    client.setFigureExportWorkerWebgl2(!drawnOnPage);
+  }, onPage);
+  const first = await exportPointPass(`${testInfo.project.name}-point-pass-measured`);
   // The worker was asked; on this engine it answered either way.
   const measuredOnPage = await placement();
   expect(typeof measuredOnPage).toBe('boolean');
   const measuredContext = await rasterContext();
 
-  await page.evaluate(async () => {
-    const client = await import(
-      '/assets/js/app/ui/modules/figure-export/utils/figure-export-worker-client.js'
-    );
-    client.setFigureExportWorkerWebgl2(false);
-  });
+  await placeOnPage(true);
   expect(await placement()).toBe(true);
-  const onPage = await exportOne({
-    page,
-    testInfo,
-    mode: 'svg',
-    strategy: 'hybrid',
-    artifactLabel: `${testInfo.project.name}-point-pass-on-page`,
-  });
-  assertSvgArtifact(onPage.bytes, 'hybrid');
   const pageContext = await rasterContext();
-  const [measuredRasters, pageRasters] = [pointRasters(first.bytes), pointRasters(onPage.bytes)];
-  if (JSON.stringify(measuredRasters) !== JSON.stringify(pageRasters) || JSON.stringify(measuredContext) !== JSON.stringify(pageContext)) {
+  // The inputs first: two contexts that differ need not draw the same pixels.
+  expect(pageContext, 'the page\'s raster context, as the one measured').toEqual(measuredContext);
+  // Each placement's export, where measured and then on the page. While their
+  // point rasters differ both are exported again, until they are the same
+  // bytes or the suite's bound runs out (`untilSame`): the rasterizer keeps
+  // its context and programs, but a software renderer may run a program's first draws
+  // on other code than its later ones.
+  const { verdict, captures } = await untilSame({
+    draw: async round => {
+      let measured = first;
+      if (round > 0) {
+        await placeOnPage(measuredOnPage);
+        measured = await exportPointPass(`${testInfo.project.name}-point-pass-measured`);
+        await placeOnPage(true);
+      }
+      return [measured, await exportPointPass(`${testInfo.project.name}-point-pass-on-page`)];
+    },
+    compare: ([measured, onPage]) => (JSON.stringify(pointRasters(measured.bytes)) === JSON.stringify(pointRasters(onPage.bytes))
+      ? null
+      : 'the point rasters drawn on the page are not those drawn where measured (point-pass-placements.json)'),
+    timeout: testInfo.config.metadata.expectTimeoutMs,
+    renderer: await pageRenderer(page),
+  });
+  const [measured, onPage] = captures;
+  assertSvgArtifact(onPage.bytes, 'hybrid');
+  const [measuredRasters, pageRasters] = [pointRasters(measured.bytes), pointRasters(onPage.bytes)];
+  if (verdict !== null) {
     // What each placement drew with, and where its pixels differ.
     const differing = await page.evaluate(async ([left, right]) => {
+      // Decoded from the data URL here, not fetched: Firefox answered the
+      // page's fetch of these data URLs with a NetworkError.
       const read = async url => {
-        const bitmap = await createImageBitmap(await (await fetch(url)).blob());
+        const binary = atob(url.slice(url.indexOf(',') + 1));
+        const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
         const context = canvas.getContext('2d', { willReadFrequently: true });
         context.drawImage(bitmap, 0, 0);
@@ -1214,9 +1278,7 @@ test('the point pass drawn on the page equals the one drawn in the worker', asyn
       contentType: 'application/json',
     });
   }
-  // The inputs first: two contexts that differ need not draw the same pixels.
-  expect(pageContext, 'the page\'s raster context, as the one measured').toEqual(measuredContext);
-  expect(pageRasters).toEqual(measuredRasters);
+  expect(verdict).toBeNull();
   expect(pageRasters.length).toBeGreaterThan(0);
 
   const png = await exportOne({

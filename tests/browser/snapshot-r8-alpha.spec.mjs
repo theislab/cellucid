@@ -8,7 +8,8 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
   test.setTimeout(120_000);
   await page.goto(WEBGL_HARNESS);
 
-  const proof = await page.evaluate(async () => {
+  const proof = await page.evaluate(async timeout => {
+    const { untilSame, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const canvas = document.createElement('canvas');
     canvas.width = 256;
     canvas.height = 128;
@@ -656,6 +657,16 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
           },
         };
       };
+      // A pair whose two panes must be the same bytes. While they differ
+      // both are drawn again, until they are the same bytes or the suite's
+      // bound runs out (`untilSame`): a software renderer may run a program's first
+      // draws on other code than its later ones.
+      const sameBytesPair = async options => (await untilSame({
+        draw: () => renderPair(options),
+        compare: pair => (pair.pixels.mismatches === 0 ? null : `${options.name}: ${pair.pixels.mismatches} bytes differ`),
+        timeout,
+        renderer: rendererOf(gl),
+      })).captures;
       // The tree with its levels is built off the main thread: ask for it
       // with one forced-level frame, then await that build (its request is
       // joined), and fail naming it if it landed without levels.
@@ -666,22 +677,22 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
         throw new Error('The forced-level frame built no tree with levels.');
       }
       const drawBranches = [
-        renderPair({
+        await sameBytesPair({
           forceLOD: -1,
           frustum: false,
           name: 'direct',
         }),
-        renderPair({
+        await sameBytesPair({
           forceLOD: 0,
           frustum: false,
           name: 'reduced-lod',
         }),
-        renderPair({
+        await sameBytesPair({
           forceLOD: -1,
           frustum: true,
           name: 'full-frustum',
         }),
-        renderPair({
+        await sameBytesPair({
           forceLOD: 0,
           frustum: true,
           name: 'reduced-lod-frustum',
@@ -736,28 +747,32 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-      renderer.setAdaptiveLOD(false);
-      renderer.setFrustumCulling(false);
-      gl.viewport(0, 0, 128, 128);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      renderer.renderWithSnapshot('snapshot-r8', {
-        ...baseParams,
-        viewId: 'snapshot-r8',
-      });
-      gl.finish();
-      const productionPixels = new Uint8Array(128 * 128 * 4);
-      gl.readPixels(
-        0,
-        0,
-        128,
-        128,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        productionPixels,
-      );
       const uniforms =
         renderer.uniformLocations.get('ultralight');
-      const program = renderer.activeProgram;
+      const drawProduction = () => {
+        renderer.setAdaptiveLOD(false);
+        renderer.setFrustumCulling(false);
+        gl.viewport(0, 0, 128, 128);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        renderer.renderWithSnapshot('snapshot-r8', {
+          ...baseParams,
+          viewId: 'snapshot-r8',
+        });
+        gl.finish();
+        const productionPixels = new Uint8Array(128 * 128 * 4);
+        gl.readPixels(
+          0,
+          0,
+          128,
+          128,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          productionPixels,
+        );
+        return productionPixels;
+      };
+      // The program the production draw left active.
+      let program = null;
       const configureLegacy = () => {
         gl.useProgram(program);
         if (uniforms.u_useAlphaTex !== null) {
@@ -777,22 +792,25 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
           gl.uniform1i(uniforms.u_orderedSlots, 0);
         }
       };
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      configureLegacy();
-      gl.bindVertexArray(legacyVao);
-      gl.drawArrays(gl.POINTS, 0, pointCount);
-      gl.bindVertexArray(null);
-      gl.finish();
-      const legacyPixels = new Uint8Array(128 * 128 * 4);
-      gl.readPixels(
-        0,
-        0,
-        128,
-        128,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        legacyPixels,
-      );
+      const drawLegacy = () => {
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        configureLegacy();
+        gl.bindVertexArray(legacyVao);
+        gl.drawArrays(gl.POINTS, 0, pointCount);
+        gl.bindVertexArray(null);
+        gl.finish();
+        const legacyPixels = new Uint8Array(128 * 128 * 4);
+        gl.readPixels(
+          0,
+          0,
+          128,
+          128,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          legacyPixels,
+        );
+        return legacyPixels;
+      };
       const compareLinearPixels = (left, right) => {
         let mismatches = 0;
         let leftHash = 2166136261;
@@ -814,10 +832,21 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
           rightHash: rightHash >>> 0,
         };
       };
-      const legacyPixelsComparison = compareLinearPixels(
-        productionPixels,
-        legacyPixels,
-      );
+      // The production draw, then the baked reference. While the two differ
+      // both are drawn again (`untilSame`, as `sameBytesPair`).
+      const legacyPixelsComparison = compareLinearPixels(...(await untilSame({
+        draw: () => {
+          const productionPixels = drawProduction();
+          program = renderer.activeProgram;
+          return [productionPixels, drawLegacy()];
+        },
+        compare: ([left, right]) => {
+          const { mismatches } = compareLinearPixels(left, right);
+          return mismatches === 0 ? null : `production vs baked reference: ${mismatches} bytes differ`;
+        },
+        timeout,
+        renderer: rendererOf(gl),
+      })).captures);
 
       // Time a sample of 32 draws, keeping each
       // synchronous submission batch below browser/driver watchdog windows.
@@ -992,7 +1021,7 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
         frustum: false,
         name: 'changed-snapshot-alpha',
       });
-      const changedLiveOverrideDraw = renderPair({
+      const changedLiveOverrideDraw = await sameBytesPair({
         forceLOD: -1,
         frustum: false,
         name: 'changed-live-alpha-override',
@@ -1283,7 +1312,7 @@ test('snapshot R8 alpha stays exact through every draw and resource lifecycle', 
         prototype.texSubImage3D = originals.texSubImage3D;
       }
     }
-  });
+  }, test.info().config.metadata.expectTimeoutMs);
 
   expect(proof.supported).toBe(true);
   expect(proof.ownership).toEqual({

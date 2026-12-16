@@ -56,6 +56,7 @@ import { registerIdleWorkers } from '../../../workers/idle-retirement.js';
 import { bytesOfHex } from '../../../utils/hex-color.js';
 import { isCancellation } from '../../../utils/abort.js';
 import { settleQuietly } from '../../../utils/errors.js';
+import { fromWire } from '../../../utils/error-wire.js';
 import { HOVER_CELL, axisToPixels, plotlyBubbleRadius, plotlyScaleColor, scatterHoverDistance } from './point-layout.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -113,12 +114,17 @@ function rasterWorker() {
       pendingRasters.delete(data.id);
       created.pending--;
       if (pendingRasters.size === 0) idleRasters.idle();
-      if (typeof data.error === 'string') pending.reject(new Error(`Point raster failed: ${data.error}`));
+      if (data.error !== undefined) pending.reject(fromWire(data.error));
       else pending.resolve(data);
     };
     worker.onerror = event => {
       event.preventDefault?.();
       retireWorker(created, explainWorkerFailure(worker, event).then(reason => new Error(`The point raster worker failed: ${reason}`)));
+    };
+    // An answer that cannot be read here lost one raster, and which cannot
+    // be told: every raster waiting on the worker fails rather than waits forever.
+    worker.onmessageerror = () => {
+      retireWorker(created, Promise.resolve(new Error('An answer of the point raster worker could not be read; draw the plot again.')));
     };
     rasterWorkers.push(created);
     slot = created;

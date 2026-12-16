@@ -3,7 +3,8 @@
 // Encapsulates all smoke/cloud rendering logic extracted from viewer.js
 // Provides a clean API for volumetric cloud visualization
 
-import { requireCleanWebGLState } from '../gl-errors.js';
+import { deferFramebufferCheck, requireCleanWebGLState } from '../gl-errors.js';
+import { glStateOf } from '../gl-state-shadow.js';
 import { prefersReducedMotion } from '../../utils/reduced-motion.js';
 import { deleteGlObject, deleteProgramReleasingUse, deleteTextureTracked, restorableTexture } from '../gl-utils.js';
 import {
@@ -32,6 +33,7 @@ import {
 } from './noise-textures.js';
 import { notices } from '../../utils/notices.js';
 import { InternalError } from '../../utils/errors.js';
+import { formatCountOf } from '../../utils/format-units.js';
 
 const TRANSPARENT_BLACK = new Float32Array([0, 0, 0, 0]);
 const NO_RESOURCE_FAILURES = Object.freeze([]);
@@ -267,6 +269,9 @@ export class SmokeRenderer {
     this.colorTex = null;
     this.targetWidth = 0;
     this.targetHeight = 0;
+    // The target size the GPU refused memory for (found once the GPU ran the
+    // frame that made it), and the words of the refusal; null while none.
+    this._refusedTarget = null;
 
     // Noise textures
     this.noiseTextures = null;
@@ -1166,6 +1171,17 @@ export class SmokeRenderer {
 
   // === FRAMEBUFFER MANAGEMENT ===
 
+  /**
+   * Make the offscreen target for a canvas of `w` × `h` (at the resolution
+   * scale), at every change of its size. Making it asks the context nothing:
+   * a side past MAX_TEXTURE_SIZE is refused from the limit read once, RGBA8
+   * is drawn into everywhere, so only memory can refuse it, and that is read
+   * once the GPU has run the frame that made it
+   * (`deferFramebufferCheck`); a synchronous check here waited for every
+   * frame queued before it (28_decisions_rendering_layers.md). A size refused
+   * then fails the frames drawn at it in the words of the refusal, and the
+   * viewer draws points instead.
+   */
   ensureRenderTarget(w, h) {
     this._assertMutableLifecycle('publish a render target');
     this._convergePendingDirectResources(
@@ -1180,8 +1196,19 @@ export class SmokeRenderer {
     if (this.framebuffer && targetW === this.targetWidth && targetH === this.targetHeight) {
       return;
     }
+    const refused = this._refusedTarget;
+    if (refused !== null && refused.width === targetW && refused.height === targetH) {
+      throw new InternalError(refused.words);
+    }
+    // Read once a context (`glStateOf(gl).limit`).
+    const maxTargetSide = glStateOf(gl).limit(gl.MAX_TEXTURE_SIZE);
+    if (targetW > maxTargetSide || targetH > maxTargetSide) {
+      throw new RangeError(
+        `The smoke's ${targetW}×${targetH} target is past this GPU's largest `
+          + `texture side (${formatCountOf(maxTargetSide, 'pixel')}).`
+      );
+    }
 
-    requireCleanWebGLState(gl, 'SmokeRenderer render-target publication');
     const previousDrawFramebufferBinding =
       gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
     const previousReadFramebufferBinding =
@@ -1250,29 +1277,6 @@ export class SmokeRenderer {
         candidateTexture,
         0
       );
-
-      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-      requireCleanWebGLState(
-        gl,
-        'SmokeRenderer candidate render-target publication'
-      );
-      if (status !== gl.FRAMEBUFFER_COMPLETE) {
-        const statusNames = {
-          [gl.FRAMEBUFFER_INCOMPLETE_ATTACHMENT]:
-            'INCOMPLETE_ATTACHMENT',
-          [gl.FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT]:
-            'INCOMPLETE_MISSING_ATTACHMENT',
-          [gl.FRAMEBUFFER_INCOMPLETE_DIMENSIONS]:
-            'INCOMPLETE_DIMENSIONS',
-          [gl.FRAMEBUFFER_UNSUPPORTED]: 'UNSUPPORTED',
-        };
-        const statusName = Object.hasOwn(statusNames, status)
-          ? statusNames[status]
-          : `0x${status.toString(16)}`;
-        throw new InternalError(
-          `SmokeRenderer framebuffer is incomplete: ${statusName} (${targetW}x${targetH}).`
-        );
-      }
     } catch (error) {
       failures.push(asError(
         error,
@@ -1324,14 +1328,6 @@ export class SmokeRenderer {
       failures,
       () => gl.bindTexture(gl.TEXTURE_2D, restorableTexture(targetTextureBinding)),
       'Smoke target-texture restoration failed with a non-Error value.'
-    );
-    attempt(
-      failures,
-      () => requireCleanWebGLState(
-        gl,
-        'Smoke render-target restoration'
-      ),
-      'Smoke render-target restoration inspection failed with a non-Error value.'
     );
 
     if (failures.length > 0) {
@@ -1403,6 +1399,25 @@ export class SmokeRenderer {
         'Smoke render target published but previous target disposal failed.'
       );
     }
+    const held = () => !this.contextLost && !this.disposed && this.framebuffer === candidateFramebuffer;
+    const label = `The smoke's ${targetW}×${targetH} target`;
+    deferFramebufferCheck(gl, {
+      label,
+      owner: this,
+      framebuffers: () => (held() ? [candidateFramebuffer] : []),
+      onError: error => {
+        if (!held()) return;
+        this._releaseRenderTarget();
+        this._refusedTarget = {
+          width: targetW,
+          height: targetH,
+          words: `${label} could not be allocated on the GPU (${error.message}).`,
+        };
+      },
+    });
+    // A context with no fences reads the check at once (`deferWebGLErrorCheck`),
+    // and a target refused there is gone already.
+    if (this.framebuffer !== candidateFramebuffer) throw new InternalError(this._refusedTarget.words);
   }
 
   // === MAIN RENDER METHOD ===

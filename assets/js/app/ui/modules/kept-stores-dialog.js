@@ -69,6 +69,7 @@ import { createButton, createDisclosure, createSelectItem, renderFactList } from
 import { wireAppDialog } from '../components/app-dialog.js';
 import { ActionRefused } from '../../actions/dispatcher.js';
 import { listNames, quoteName } from '../../actions/targets/names.js';
+import { pressEnded } from '../core/press-hold.js';
 
 /** The order a dataset's rows are listed in, by kind; a kind not named here comes last. */
 const KIND_ORDER = ['parts', 'gene-index', 'converted', 'download', 'computed'];
@@ -701,6 +702,8 @@ export function initKeptStoresDialog(dom, {
   async function refresh() {
     const mine = ++generation;
     const read = await readStored();
+    // The rows are built again: never under a press in the dialog (`press-hold.js`).
+    await pressEnded(dom.dialog);
     if (mine !== generation) return;
     items = read.kept;
     decoderCount = read.decoders;

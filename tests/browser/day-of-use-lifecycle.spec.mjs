@@ -26,7 +26,8 @@
  *   pools' idle workers have ended;
  * - the live WebGL objects (buffers, textures, framebuffers, renderbuffers,
  *   programs, shaders, vertex arrays, contexts), canvases and Resize/Mutation
- *   observers (`Runtime.queryObjects`);
+ *   observers (`Runtime.queryObjects`), and the WebGL objects again by the
+ *   line of `assets/js` that made them;
  * - the listeners on `window` and `document`, by event (DevTools' own view).
  *
  * A difference names what grew and where it was made: the first thing to
@@ -132,6 +133,21 @@ function installLifecycleCensus() {
       }
     };
   }
+  // WebGL objects by the line that made them: a difference in the live
+  // objects (`Runtime.queryObjects`, below) names its source too.
+  const glObjects = new Set();
+  for (const [create, kind] of [
+    ['createBuffer', 'WebGLBuffer'], ['createTexture', 'WebGLTexture'], ['createFramebuffer', 'WebGLFramebuffer'],
+    ['createRenderbuffer', 'WebGLRenderbuffer'], ['createProgram', 'WebGLProgram'], ['createShader', 'WebGLShader'],
+    ['createVertexArray', 'WebGLVertexArrayObject'],
+  ]) {
+    const native = WebGL2RenderingContext.prototype[create];
+    WebGL2RenderingContext.prototype[create] = function createCounted(...args) {
+      const object = native.apply(this, args);
+      if (object !== null) glObjects.add({ ref: new WeakRef(object), line: appLine(), kind });
+      return object;
+    };
+  }
   const intervals = new Set();
   const setInterval = window.setInterval;
   const clearInterval = window.clearInterval;
@@ -184,7 +200,16 @@ function installLifecycleCensus() {
       const name = `${entry.kind} ${entry.watching ? 'watching' : 'idle'} ${entry.line}`;
       watching[name] = (watching[name] ?? 0) + 1;
     }
-    return { listeners: held, controllers: made, observers: watching, intervals: intervals.size };
+    const gl = {};
+    for (const entry of glObjects) {
+      if (entry.ref.deref() === undefined) {
+        glObjects.delete(entry);
+        continue;
+      }
+      const name = `${entry.kind} ${entry.line}`;
+      gl[name] = (gl[name] ?? 0) + 1;
+    }
+    return { listeners: held, controllers: made, observers: watching, gl, intervals: intervals.size };
   };
 }
 
@@ -199,6 +224,20 @@ async function dispatch(page, type, params) {
   }, [type, params]);
   expect(result.error, `${type} ${JSON.stringify(params)}`).toBeUndefined();
   return result.outcome;
+}
+
+/**
+ * A change the person looks at: dispatched and drawn before the round goes
+ * on. Without the wait, whether a frame falls between it and the next change
+ * depends on the runner's speed, and what a first drawing makes once and
+ * keeps with its renderer (the highlight's slot-word pass: its vertex array,
+ * anchor buffer and order texture, `rendering/high-perf/gpu-permute.js`) is
+ * made in whichever round first draws it: after the warm-up, on a slow one.
+ */
+async function look(page, type, params) {
+  const outcome = await dispatch(page, type, params);
+  await waitForPageAtRest(page);
+  return outcome;
 }
 
 /** The fields one round colors by: the first category, a continuous field and the first gene. */
@@ -221,9 +260,9 @@ async function playRound(page, round) {
   await waitForPageAtRest(page);
   const fields = await roundFields(page);
 
-  await dispatch(page, 'color.by', { field: { source: 'var', key: fields.gene } });
-  await dispatch(page, 'color.by', { field: { source: 'obs', key: fields.continuous } });
-  await dispatch(page, 'filter.continuous.range', { field: { source: 'obs', key: fields.continuous }, min: 0, max: 0.5 });
+  await look(page, 'color.by', { field: { source: 'var', key: fields.gene } });
+  await look(page, 'color.by', { field: { source: 'obs', key: fields.continuous } });
+  await look(page, 'filter.continuous.range', { field: { source: 'obs', key: fields.continuous }, min: 0, max: 0.5 });
   await dispatch(page, 'filter.continuous.reset', { field: { source: 'obs', key: fields.continuous } });
   await dispatch(page, 'color.by', { field: { source: 'obs', key: fields.category } });
 
@@ -238,10 +277,10 @@ async function playRound(page, round) {
   await dispatch(page, 'analysis.run', { analysis: 'composition' });
   for (let open = ANALYSES.length; open > 0; open -= 1) await dispatch(page, 'analysis.window.close', { window: 1 });
 
-  await dispatch(page, 'layout.panel.float', { panel: 'Navigation', left: 400, top: 120, width: 320, height: 300 });
+  await look(page, 'layout.panel.float', { panel: 'Navigation', left: 400, top: 120, width: 320, height: 300 });
   await dispatch(page, 'layout.panel.dock', { panel: 'Navigation' });
 
-  await dispatch(page, 'highlight.category', { field: { source: 'obs', key: fields.category }, categories: [fields.firstCategory], page: 'Page 1' });
+  await look(page, 'highlight.category', { field: { source: 'obs', key: fields.category }, categories: [fields.firstCategory], page: 'Page 1' });
   await dispatch(page, 'highlight.clear-all', {});
 
   await dispatch(page, 'figure.export', {});
@@ -337,7 +376,7 @@ async function census(page, cdp) {
 /** What differs between two censuses, one line each: `what: before -> after`. */
 function differences(before, after) {
   const lines = [];
-  for (const part of ['listeners', 'controllers', 'observers', 'objects', 'globalListeners']) {
+  for (const part of ['listeners', 'controllers', 'observers', 'objects', 'gl', 'globalListeners']) {
     for (const name of new Set([...Object.keys(before[part]), ...Object.keys(after[part])])) {
       const a = before[part][name] ?? 0;
       const b = after[part][name] ?? 0;

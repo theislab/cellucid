@@ -11,9 +11,13 @@
  * The work runs in the analysis workers (numerics/hierarchy.js):
  * the condensed distance matrix is computed in disjoint blocks of rows, one
  * per worker, and the merges are found in one worker from those blocks, which
- * are moved between threads, never copied. This thread only validates the
- * matrix, routes the arrays and builds the dendrogram nodes from the merge
- * table. Rows and columns are clustered at the same time.
+ * are moved between threads, never copied. Each worker reads the matrix as
+ * given and makes its items itself (`clusteringItems`: the columns as rows,
+ * means of sums and counts, every value checked finite), so this thread
+ * makes no pass over the matrix: it checks its shape, hands each worker a
+ * copy (the matrix stays its owner's), routes the blocks and builds the
+ * dendrogram nodes from the merge table. Rows and columns are clustered at
+ * the same time.
  *
  * The clustering is scipy's linkage, its leaves in scipy's order, in double
  * precision (numerics/hierarchy.js: the tree scipy makes, ties included, and
@@ -29,10 +33,8 @@
 import { formatBytes, formatCountOf } from '../../../utils/format-units.js';
 import {
   reorderRows,
-  reorderCols,
-  transposeMatrix
+  reorderCols
 } from '../shared/matrix-utils.js';
-import { isFiniteNumber } from '../shared/number-utils.js';
 import { getComputeManager } from '../operations/compute-manager.js';
 import { OperationType } from '../operations/operations.js';
 import { clusteringWorkingSetBytes, condensedRowRanges, dendrogramNodes } from '../../../numerics/hierarchy.js';
@@ -127,7 +129,9 @@ export class ClusteringEngine {
    * Cluster an expression matrix
    *
    * @param {Object} options
-   * @param {ExpressionMatrix} options.matrix - Expression matrix to cluster
+   * @param {ExpressionMatrix} options.matrix - Expression matrix to cluster; with
+   *   `matrix.counts` (a typed array, one count per value) its entries are the means
+   *   `values / counts`, 0 where the count is 0, which the workers compute
    * @param {boolean} [options.clusterRows=true] - Whether to cluster rows (genes)
    * @param {boolean} [options.clusterCols=true] - Whether to cluster columns (groups)
    * @param {'correlation'|'euclidean'|'cosine'} [options.distance='correlation'] - Distance metric
@@ -160,17 +164,15 @@ export class ClusteringEngine {
       throw new TypeError('[ClusteringEngine] matrix with numeric values is required');
     }
 
-    const { values, nRows, nCols } = matrix;
+    const { values, nRows, nCols, counts = null } = matrix;
     if (!Number.isSafeInteger(nRows) || nRows < 1 || !Number.isSafeInteger(nCols) || nCols < 1) {
       throw new RangeError('[ClusteringEngine] matrix dimensions must be positive integers');
     }
     if (values.length !== nRows * nCols) {
       throw new RangeError('[ClusteringEngine] matrix value count must equal nRows × nCols');
     }
-    for (let index = 0; index < values.length; index++) {
-      if (!isFiniteNumber(values[index])) {
-        throw new TypeError(`[ClusteringEngine] matrix value ${index} must be finite`);
-      }
+    if (counts !== null && (!ArrayBuffer.isView(counts) || counts instanceof DataView || counts.length !== values.length)) {
+      throw new TypeError('[ClusteringEngine] matrix counts must be a typed array of one count per value');
     }
     if (typeof clusterRows !== 'boolean' || typeof clusterCols !== 'boolean') {
       throw new TypeError('[ClusteringEngine] clusterRows and clusterCols must be booleans');
@@ -221,22 +223,10 @@ export class ClusteringEngine {
     }
     const computeManager = getComputeManager();
     await computeManager.init();
-    const items = ArrayBuffer.isView(values) ? values : Float64Array.from(values);
+    const given = { values: ArrayBuffer.isView(values) ? values : Float64Array.from(values), counts, nRows, nCols };
     const [rows, cols] = await Promise.all([
-      doClusterRows
-        ? this._clusterAxis(computeManager, items, nRows, nCols, distance, linkage, signal)
-        : null,
-      doClusterCols
-        ? this._clusterAxis(
-          computeManager,
-          transposeMatrix(items, nRows, nCols),
-          nCols,
-          nRows,
-          distance,
-          linkage,
-          signal
-        )
-        : null
+      doClusterRows ? this._clusterAxis(computeManager, given, 'rows', distance, linkage, signal) : null,
+      doClusterCols ? this._clusterAxis(computeManager, given, 'columns', distance, linkage, signal) : null
     ]);
     throwIfAborted(signal);
 
@@ -260,26 +250,26 @@ export class ClusteringEngine {
   }
 
   /**
-   * Cluster the items (rows) of a row-major matrix in the analysis workers:
-   * distance blocks on every worker, then the merges in one.
+   * Cluster the rows or the columns of a row-major matrix in the analysis
+   * workers: distance blocks on every worker, then the merges in one.
    *
    * @param {import('../operations/compute-manager.js').ComputeManager} computeManager
-   * @param {Float32Array|Float64Array} values - Items × features, finite
-   * @param {number} nItems - At least 2
-   * @param {number} nFeatures
+   * @param {{values: Float32Array|Float64Array, counts: ArrayLike<number>|null, nRows: number, nCols: number}} matrix
+   * @param {'rows'|'columns'} itemsAre - The axis clustered, of at least 2 items
    * @param {string} metric
    * @param {string} linkage
    * @param {AbortSignal|undefined} signal
    * @returns {Promise<{order: number[], dendrogram: Object}>}
    * @private
    */
-  async _clusterAxis(computeManager, values, nItems, nFeatures, metric, linkage, signal) {
+  async _clusterAxis(computeManager, { values, counts, nRows, nCols }, itemsAre, metric, linkage, signal) {
+    const nItems = itemsAre === 'rows' ? nRows : nCols;
     const ranges = condensedRowRanges(nItems, analysisWorkerCount());
     const execution = { signal: signal ?? null };
     const blocks = await Promise.all(ranges.map(([rowFrom, rowTo]) => computeManager.execute(
       OperationType.COMPUTE_PAIRWISE_DISTANCES,
-      { values, nItems, nFeatures, metric, rowFrom, rowTo },
-      // Every block reads the same items: each worker gets a copy.
+      { values, counts, nRows, nCols, itemsAre, metric, rowFrom, rowTo },
+      // Every block reads the same matrix, its owner's: each worker gets a copy.
       { ...execution, transfer: false }
     )));
     const merges = await computeManager.execute(

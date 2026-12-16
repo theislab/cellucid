@@ -119,3 +119,23 @@ export function holdPlace(element) {
     return true;
   };
 }
+
+/**
+ * Show `text` in `element`, changing as little as it can: nothing when it
+ * already shows it, the data of its one text node when it holds one, its
+ * whole content otherwise. A text node replaced under a press makes WebKit
+ * send no click (`ui/core/press-hold.js`); a browser may take a replaced
+ * text child for a change of the content the sidebar's scroll is anchored
+ * on; and an unchanged text is not laid out again.
+ *
+ * @param {Element} element
+ * @param {string} text
+ */
+export function writeText(element, text) {
+  const only = element.firstChild;
+  if (only != null && only === element.lastChild && only.nodeType === 3) {
+    if (only.data !== text) only.data = text;
+    return;
+  }
+  if (element.textContent !== text) element.textContent = text;
+}

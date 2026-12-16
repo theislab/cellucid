@@ -417,16 +417,20 @@ const followed = new WeakMap();
 function followRowWindow(figure, definition, data, options, layoutEngine) {
   const known = followed.get(figure);
   if (known !== undefined) {
-    Object.assign(known, { data, options, layoutEngine, drawn: null, wanted: null });
+    Object.assign(known, { data, options, layoutEngine, drawn: null, drawingWindow: null, wanted: null });
     known.describe();
     return;
   }
-  /** What it draws; the window drawn (null: the first rows) and the one asked next. */
-  const state = { data, options, layoutEngine, drawn: null, wanted: null, drawing: false, describe: () => {} };
+  /**
+   * What it draws; the window drawn (null: the first rows), the one being drawn (shown before its draw ends: Plotly
+   * gives the page back between its steps) and the one asked next.
+   */
+  const state = { data, options, layoutEngine, drawn: null, drawingWindow: null, wanted: null, drawing: false, describe: () => {} };
   followed.set(figure, state);
   const count = () => drawnCount(state.data.matrix);
   const frame = () => scrolledFrame(state.data, { width: figure.clientWidth, height: figure.clientHeight });
-  const now = () => state.wanted ?? state.drawn ?? defaultRowWindow(count(), frame().height);
+  // A key while a window is drawn moves from that window: its rows may already show.
+  const now = () => state.wanted ?? state.drawingWindow ?? state.drawn ?? defaultRowWindow(count(), frame().height);
   state.describe = () => {
     const { height, bands } = frame();
     const words = windowWords(state.drawn ?? defaultRowWindow(count(), height), count(), bands);
@@ -441,12 +445,18 @@ function followRowWindow(figure, definition, data, options, layoutEngine) {
         if (!figure.isConnected || state.wanted === null) return;
         const next = state.wanted;
         state.wanted = null;
-        const { data: page, options: drawnWith, layoutEngine: engine } = state;
-        if (needsLevels(next, count(), frame().bands)) await ensureLevels(page.matrix, scaleOf(drawnWith));
-        if (!figure.isConnected || state.data !== page) continue;
-        await PlotFactory.update({ definition, figure, pageData: page, options: { ...drawnWith, rowWindow: next }, layoutEngine: engine });
-        state.drawn = next;
-        state.describe();
+        // From here until it is drawn, the window keys move from (`now`), its levels built first.
+        state.drawingWindow = next;
+        try {
+          const { data: page, options: drawnWith, layoutEngine: engine } = state;
+          if (needsLevels(next, count(), frame().bands)) await ensureLevels(page.matrix, scaleOf(drawnWith));
+          if (!figure.isConnected || state.data !== page) continue;
+          await PlotFactory.update({ definition, figure, pageData: page, options: { ...drawnWith, rowWindow: next }, layoutEngine: engine });
+          state.drawn = next;
+          state.describe();
+        } finally {
+          if (state.drawingWindow === next) state.drawingWindow = null;
+        }
       }
     } catch (error) {
       // No call of the page waits for a window's draw: a failure is said where a plot's own redraw says one.

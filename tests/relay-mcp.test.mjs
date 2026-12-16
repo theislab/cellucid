@@ -191,10 +191,11 @@ test('tools/call without a tab says how to connect one; an unknown tool is a pro
   tab.socket.close(1000, 'gone');
   await tab.socket.settle();
   const offline = await pastReconnectWait(t, rpc(env, token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'history_get', arguments: {} } }));
-  t.mock.timers.reset();
   assert.equal(offline.body.result.isError, true);
   assert.match(offline.body.result.content[0].text, /No Cellucid tab is connected/);
+  // Still past the wait on the same clock: an unknown tool asked while no tab is connected is answered at once.
   const unknownOffline = await rpc(env, token, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'nope', arguments: {} } });
+  t.mock.timers.reset();
   assert.deepEqual(unknownOffline.body.error, { code: -32602, message: 'Unknown tool: nope' });
 
   const live = await connectTab(worker, env);

@@ -24,7 +24,7 @@
  * - At Suo (the alone set, every engine): a picture of each plot type, drawn
  *   of Suo's own fields at a picture's default size, holds the page's thread
  *   no longer than the frame rule's 50 ms at a time, but the composition bars
- *   (`NOT_HELD_AT_SUO`) and, in WebKit, the bar plot and the heatmap
+ *   outside Chromium and, in WebKit, the bar plot and the heatmap
  *   (`NOT_HELD_AT_SUO_IN`). The thread's holds are timed by a message the page
  *   answers at each turn of its event loop, the same in every engine
  *   (`watchFrames`' `held`); Chromium's main-thread frames are said beside
@@ -396,16 +396,15 @@ const FRAME_BUDGET_MS = 50;
 /** A picture's default size (an agent's read asks for none). */
 const PICTURE = Object.freeze({ width: 800, height: 600 });
 /**
- * The one plot type not held to the budget at Suo: its 69 × 25 bars and 69-entry legend are one Plotly draw that
- * lays each legend entry out on its own (a measured row, developer doc 40, a plot's picture: the plots at Suo's scale).
+ * The plot types not held to the budget at Suo, by engine (measured rows, developer doc 40, a plot's picture: the
+ * plots at Suo's scale). The composition bars, outside Chromium: Plotly draws and styles their 69 × 25 bars in one
+ * step of its draw. In WebKit, the bar plot, the page's first Plotly draw, whose first axes take one step, and the
+ * heatmap, whose margins are settled by a redraw whose start lays the page out.
  */
-const NOT_HELD_AT_SUO = Object.freeze(['composition-bars']);
-/**
- * Not held in WebKit only: the bar plot, the page's first Plotly draw, which pays Plotly's one-time setup in one task,
- * and the heatmap, whose margins are settled by a Plotly pass that draws it twice in one task (measured rows,
- * developer doc 40, a plot's picture: the plots at Suo's scale).
- */
-const NOT_HELD_AT_SUO_IN = Object.freeze({ webkit: Object.freeze(['barplot', 'heatmap']) });
+const NOT_HELD_AT_SUO_IN = Object.freeze({
+  firefox: Object.freeze(['composition-bars']),
+  webkit: Object.freeze(['barplot', 'composition-bars', 'heatmap']),
+});
 
 test.describe('at Suo', () => {
   skipWithoutSample(test, 'suo');
@@ -490,7 +489,7 @@ test.describe('at Suo', () => {
       }
       testInfo.annotations.push({ type: 'picture frames at Suo', description: JSON.stringify(measured) });
       console.log(`Pictures at Suo, ${browserName}, ${PICTURE.width} × ${PICTURE.height}:\n${measured.map(row => `  ${row.type}: ${row.ms} ms, ${row.bytes} bytes; the thread held at most ${row.heldMs} ms; main-thread frames over ${FRAME_BUDGET_MS} ms: ${row.longFrames === null ? 'not said by this engine' : JSON.stringify(row.longFrames)}`).join('\n')}`);
-      const notHeld = [...NOT_HELD_AT_SUO, ...(NOT_HELD_AT_SUO_IN[browserName] ?? [])];
+      const notHeld = NOT_HELD_AT_SUO_IN[browserName] ?? [];
       expect(measured.filter(row => row.heldMs > FRAME_BUDGET_MS && !notHeld.includes(row.type)).map(({ type, heldMs }) => ({ type, heldMs })), 'no picture holds the page\'s thread over the budget').toEqual([]);
     } finally {
       await stopServing(server);

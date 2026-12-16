@@ -13,7 +13,7 @@ import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openPhoneSheet } from './helpers/panels.mjs';
 import { readyForGesture } from './helpers/selection-gesture.mjs';
-import { whenActionsShown } from './helpers/dataset-ready.mjs';
+import { whenActionsDone, whenActionsShown } from './helpers/dataset-ready.mjs';
 
 const DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}`
@@ -39,9 +39,11 @@ async function openDataset(page) {
     'Current UI fixture',
   );
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The fixture opens colored by cell_type, so its legend and the state's
+  // field are there before the choice: the choice's action is waited for as
+  // itself, and an Alt press after it reads the field it applied.
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
-  // An annotation press reads the pressed pane's field from the state, so
-  // the field is live for Alt+click once the state holds it.
   await expect.poll(
     () => page.evaluate(() => window._cellucidState.getActiveField()?.kind),
   ).toBe('category');

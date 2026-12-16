@@ -20,7 +20,8 @@ there is nothing to run here.
   Documentation      ${docs}
 
   Python             pip install cellucid
-  R                  install.packages("cellucid")
+  R                  remotes::install_github("theislab/cellucid-r")
+                     (install.packages("cellucid") once CRAN lists this version)
 
   PyPI               ${python}
   R source           ${r}

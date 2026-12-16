@@ -241,6 +241,9 @@
  *   rate); the client keeps the latest (`linkMeasurement()`) and keeps a
  *   remote host's for its next visits (`host-link-memory.js`
  *   `rememberHostLink`).
+ * - `{event: 'started'}` once, as its code has run: until then the page's
+ *   opening says it waits for the reader to start (`anndata-reader-client.js`),
+ *   and an `error` before it is a reader that could not start.
  * - Events: `{event: 'transfer', url, bytes, reads, ms}` with a remote file's running
  *   totals, `{event: 'transfer', url, arriving: true}` while bytes of a
  *   request still under way arrive (at most every 250 ms), and
@@ -345,7 +348,7 @@ import { sparseFormOf } from './column-forms.js';
 import { PieceSender, canTransfer, isMemoryBacked, placeArrays } from '../utils/large-arrays.js';
 import { requireRunDelivery, subsetRun } from './gene-delivery.js';
 import { abortReason, awaitWithSignal, cancel, cancelled, isCancellation } from '../utils/abort.js';
-import { toWire, withFolderChanges } from '../utils/error-wire.js';
+import { fromWire, toWire, withFolderChanges } from '../utils/error-wire.js';
 
 /** The input formats a save into the folder writes into (`data/input-formats.js`), each as a folder. */
 const IN_PLACE_FORMATS = Object.freeze(['zarr', 'mudata-zarr']);
@@ -353,15 +356,8 @@ const IN_PLACE_FORMATS = Object.freeze(['zarr', 'mudata-zarr']);
 /** How often a running activity is reported, at most. */
 const ACTIVITY_INTERVAL_MS = 250;
 
-/** The error the page answered a source access request with, as a plain record. */
-function accessError(record) {
-  const error = new Error(typeof record?.message === 'string' ? record.message : 'The file could not be accessed.');
-  if (typeof record?.name === 'string') error.name = record.name;
-  if (record?.code !== undefined) error.code = record.code;
-  if (typeof record?.sourceType === 'string') error.source = record.sourceType;
-  if (record?.details !== undefined) error.details = record.details;
-  return error;
-}
+/** This thread, as a failure it raises names it on the page (`utils/error-wire.js`). */
+const READER_THREAD = 'the AnnData reader worker';
 
 /** A gene column as the page is handed it: with its sparse form when that is smaller (`column-forms.js`). */
 function withForm(column) {
@@ -1481,7 +1477,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
         }
         letGoReplacedShares();
         ensureMatrixShare(null).catch(error => {
-          if (!isCancellation(error)) post({ event: 'genes-arrived', error: toWire(error) });
+          if (!isCancellation(error)) post({ event: 'genes-arrived', error: toWire(error, { thread: READER_THREAD, request: 'the shared gene stream' }) });
         });
       }
       // What the store was read as (the Dataset box names it): its format,
@@ -1892,12 +1888,12 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       choices.delete(message.choice);
       if (waiting !== undefined) {
         if (message.error === undefined) waiting.resolve(message.index);
-        else waiting.reject(accessError(message.error));
+        else waiting.reject(fromWire(message.error));
       }
       return null;
     }
     if (message?.copyWritten !== undefined) {
-      copies.get(message.copyWritten)?.acknowledge(message.error === undefined ? null : accessError(message.error));
+      copies.get(message.copyWritten)?.acknowledge(message.error === undefined ? null : fromWire(message.error));
       return null;
     }
     if (message?.sourceAccess !== undefined) {
@@ -1905,7 +1901,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       accessRequests.delete(message.sourceAccess);
       if (waiting !== undefined) {
         if (message.error === undefined) waiting.resolve(message.target);
-        else waiting.reject(accessError(message.error));
+        else waiting.reject(fromWire(message.error));
       }
       return null;
     }
@@ -2016,7 +2012,7 @@ export function createAnnDataReaderHandler({ post = () => {} } = {}) {
       const shown = message?.method === 'open' || message?.method === 'describe'
         ? error
         : explainFormatError(error, format);
-      return { reply: { id, error: toWire(shown) }, transfer: [] };
+      return { reply: { id, error: toWire(shown, { thread: READER_THREAD, request: typeof message?.method === 'string' ? message.method : undefined }) }, transfer: [] };
     } finally {
       if (running.get(id) === controller) running.delete(id);
       // What the caches keep may have changed: the page hears of it soon.
@@ -2057,4 +2053,7 @@ if (
     const answer = await handle(event.data);
     if (answer !== null) self.postMessage(answer.reply, answer.transfer);
   };
+  // Its code runs: the page tells a reader that started from one whose
+  // script never arrived, which no event of the browser says.
+  self.postMessage({ event: 'started' });
 }

@@ -11,6 +11,14 @@
  * a lost context. The renderer counts it in its GPU total
  * (`reportAllocations`).
  *
+ * Entering the look reads the context's answer at once, so a refusal is said
+ * to the person who asked for it. Targets made again inside a frame (the
+ * canvas changed size) ask the context nothing there: they are checked once
+ * the GPU has run that frame (`deferFramebufferCheck`). Refused then, the
+ * memory the renderer keeps by choice is let go and they are made once more;
+ * refused again, a frame at that size fails in the words of the refusal, as
+ * one refused at once does.
+ *
  * One pane is one `beginPane` / `endPane`: the renderer draws the pane's
  * points with the ink's program between them, each pass at the weight
  * `rendering/ink/ink-weights.js` gives it.
@@ -18,6 +26,7 @@
  * @module rendering/high-perf/ink-look
  */
 
+import { cancelDeferredWebGLErrorChecks, deferFramebufferCheck } from '../gl-errors.js';
 import { deleteTextureTracked } from '../gl-utils.js';
 import { glStateOf } from '../gl-state-shadow.js';
 import { missingFloatAccumulation } from '../density/float-accumulation.js';
@@ -78,12 +87,22 @@ export class InkLook {
    *   the GPU changed while a frame draws or a coloring changes, so the
    *   renderer's inventory counts it (`reportAllocations`); entering and
    *   leaving the look are counted by their caller.
+   * @param {() => boolean} host.releaseKeptMemory - Lets go of the GPU memory
+   *   the renderer keeps by choice; answers whether it held any.
    */
-  constructor(gl, { allocateGpu, withUnpackState, allocationsChanged }) {
+  constructor(gl, { allocateGpu, withUnpackState, allocationsChanged, releaseKeptMemory }) {
     this.gl = gl;
     this._allocateGpu = allocateGpu;
     this._withUnpackState = withUnpackState;
     this._allocationsChanged = allocationsChanged;
+    this._releaseKeptMemory = releaseKeptMemory;
+    /** The owner of its targets' checks (`deferFramebufferCheck`). */
+    this._checkOwner = Object.freeze({ owner: 'density ink targets' });
+    /** The size whose targets the GPU refused twice, and its words (null: none). */
+    this._refused = null;
+    /** The size made once more after kept memory was let go (0 while none). */
+    this._retriedWidth = 0;
+    this._retriedHeight = 0;
     /** The pass's bytes when last counted (its colour map grows them as it draws). */
     this._passBytes = 0;
     /** @type {InkPass|null} */
@@ -120,8 +139,11 @@ export class InkLook {
       );
     }
     const pass = new InkPass(this.gl);
+    this._refused = null;
+    this._retriedWidth = 0;
+    this._retriedHeight = 0;
     try {
-      this._resize(pass, width, height);
+      this._allocate(pass, width, height);
     } catch (error) {
       pass.delete();
       throw error;
@@ -137,14 +159,33 @@ export class InkLook {
     this.pass = null;
     this._width = 0;
     this._height = 0;
+    cancelDeferredWebGLErrorChecks(this.gl, this._checkOwner);
     pass.delete();
     for (const view of this._views.values()) this._deleteValues(view);
   }
 
+  /** The words of a refusal of the targets for `width` × `height`. */
+  _refusal(width, height) {
+    return `The density ink's targets for ${width}×${height} pixels (${formatBytes(inkTargetBytes(width, height))}) could not be allocated on the GPU`;
+  }
+
   /**
-   * Size the targets for `pass` through the renderer's accounting, which
-   * reads the context's answer: only when the size changes, since that read
-   * waits for every command before it.
+   * Make the targets for `pass` through the renderer's accounting, which
+   * reads the context's answer now (entering the look).
+   *
+   * @param {InkPass} pass
+   * @param {number} width
+   * @param {number} height
+   */
+  _allocate(pass, width, height) {
+    this._allocateGpu(this._refusal(width, height), () => pass.resize(width, height));
+    this._width = width;
+    this._height = height;
+  }
+
+  /**
+   * Size the targets for `pass` inside a frame: made again only when the
+   * size changes, and checked once the GPU has run the frame.
    *
    * @param {InkPass} pass
    * @param {number} width
@@ -153,14 +194,50 @@ export class InkLook {
    */
   _resize(pass, width, height) {
     if (width === this._width && height === this._height) return false;
-    const bytes = inkTargetBytes(width, height);
-    this._allocateGpu(
-      `The density ink's targets for ${width}×${height} pixels (${formatBytes(bytes)}) could not be allocated on the GPU`,
-      () => pass.resize(width, height)
-    );
+    const refused = this._refused;
+    if (refused !== null && refused.width === width && refused.height === height) throw new RangeError(refused.words);
+    pass.resize(width, height);
     this._width = width;
     this._height = height;
+    const made = pass.framebuffers();
+    deferFramebufferCheck(this.gl, {
+      label: this._refusal(width, height),
+      owner: this._checkOwner,
+      framebuffers: () => (this.pass === pass && pass.framebuffers()[0] === made[0] ? made : []),
+      onError: error => this._targetsRefused(pass, made, width, height, error),
+    });
+    // A context with no fences reads the check at once (`deferWebGLErrorCheck`),
+    // and targets refused there are gone already.
+    if (this._width === 0) throw new RangeError(this._refused?.words ?? this._refusal(width, height));
     return true;
+  }
+
+  /**
+   * The targets made at `width` × `height` were refused (found in a later
+   * frame): they go, and are made once more after the renderer's kept memory
+   * is let go, or the size is refused.
+   *
+   * @param {InkPass} pass
+   * @param {WebGLFramebuffer[]} made
+   * @param {number} width
+   * @param {number} height
+   * @param {Error} error
+   */
+  _targetsRefused(pass, made, width, height, error) {
+    // Left, lost, or made again at another size since: nothing of these is held.
+    if (this.pass !== pass || pass.framebuffers()[0] !== made[0]) return;
+    pass.releaseTargets();
+    this._width = 0;
+    this._height = 0;
+    this._passBytes = pass.bytes;
+    this._allocationsChanged();
+    const retried = this._retriedWidth === width && this._retriedHeight === height;
+    if (!retried && this._releaseKeptMemory()) {
+      this._retriedWidth = width;
+      this._retriedHeight = height;
+      return;
+    }
+    this._refused = { width, height, words: `${this._refusal(width, height)} (${error.message}).` };
   }
 
   /** @param {unknown} strength */
@@ -350,6 +427,7 @@ export class InkLook {
     this.pass = null;
     this._width = 0;
     this._height = 0;
+    this._refused = null;
     for (const view of this._views.values()) {
       view.texture = null;
       view.plan = null;

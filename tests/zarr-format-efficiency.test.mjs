@@ -7,6 +7,7 @@
  * on a virtual clock the readers also measure with (`helpers/virtual-time.mjs`):
  * elapsed times count round trips in a row, whatever the load on the machine.
  */
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { deflateSync } from 'node:zlib';
@@ -17,7 +18,7 @@ import { crc32 } from '../assets/js/formats/zip/crc32.js';
 import { openZipArchive } from '../assets/js/formats/zip/index.js';
 import { httpStore, memoryStore, openZarr, zipStore } from '../assets/js/formats/zarr/index.js';
 
-import { settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
 import { corpusEntries } from './helpers/zarr-corpus.mjs';
 const encoder = new TextEncoder();
 const json = value => encoder.encode(JSON.stringify(value));
@@ -302,36 +303,41 @@ test('a web host store\'s objects are kept in the page for the tab under its met
     const sharded = await root.get('sharding/end_index').read([[0, 8], [0, 10]]);
     return [plain, sharded];
   };
-  const first = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  const [plain, sharded] = await readBoth(first);
-  const fetched = chunkRequests();
-  assert.ok(fetched > 0);
-  await settle();
-  // Read again (whole chunks a read used whole are not kept decoded): from the page.
-  log.length = 0;
-  assert.deepEqual(await readBoth(first), [plain, sharded]);
-  assert.equal(chunkRequests(), 0, `nothing fetched twice in a session: ${JSON.stringify(log)}`);
-  // Another opening of the same store version (a new share in a new reader): from the page too.
-  log.length = 0;
-  const second = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  assert.deepEqual(await readBoth(second), [plain, sharded]);
-  assert.ok(log.some(entry => entry.key === 'zarr.json'), 'the metadata is read from the host, whose validator names the version');
-  assert.equal(chunkRequests(), 0, `another opening: ${JSON.stringify(log)}`);
-  // The store rewritten (its metadata's validator changed): nothing of the old version is used.
-  etag = '"v2"';
-  log.length = 0;
-  const rewritten = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  await readBoth(rewritten);
-  assert.equal(chunkRequests(), fetched);
-  // A host naming no version: nothing kept.
-  etag = null;
-  await settle();
-  const unversioned = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  await readBoth(unversioned);
-  await settle();
-  log.length = 0;
-  await readBoth(await openZarr(httpStore('https://example.test/host/', { fetch })));
-  assert.equal(chunkRequests(), fetched);
+  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
+  const clock = virtualTime();
+  await onTimers(clock, async () => {
+    const first = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    const [plain, sharded] = await readBoth(first);
+    const fetched = chunkRequests();
+    assert.ok(fetched > 0);
+    await settle();
+    // Read again (whole chunks a read used whole are not kept decoded): from the page.
+    log.length = 0;
+    assert.deepEqual(await readBoth(first), [plain, sharded]);
+    assert.equal(chunkRequests(), 0, `nothing fetched twice in a session: ${JSON.stringify(log)}`);
+    // Another opening of the same store version (a new share in a new reader): from the page too.
+    log.length = 0;
+    const second = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    assert.deepEqual(await readBoth(second), [plain, sharded]);
+    assert.ok(log.some(entry => entry.key === 'zarr.json'), 'the metadata is read from the host, whose validator names the version');
+    assert.equal(chunkRequests(), 0, `another opening: ${JSON.stringify(log)}`);
+    // The store rewritten (its metadata's validator changed): nothing of the old version is used.
+    etag = '"v2"';
+    log.length = 0;
+    const rewritten = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    await readBoth(rewritten);
+    assert.equal(chunkRequests(), fetched);
+    // A host naming no version: nothing kept.
+    etag = null;
+    await settle();
+    const unversioned = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    await readBoth(unversioned);
+    await settle();
+    log.length = 0;
+    await readBoth(await openZarr(httpStore('https://example.test/host/', { fetch })));
+    assert.equal(chunkRequests(), fetched);
+  });
 });
 
 test('a web host store asks for an absent object once: a re-read, another opening of the same version and a reader with no page cache take its absence as known', async t => {
@@ -380,31 +386,36 @@ test('a web host store asks for an absent object once: a re-read, another openin
     adoptRangeCachePort(null);
     port1.close();
   });
-  log.length = 0;
-  const first = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  assert.deepEqual(await readBoth(first), expected);
-  assert.equal(asked('s/0') + asked('a/1'), 2);
-  await settle();
-  // Another opening of the same version (a catalog's listing, then the opening;
-  // a progressive opening's next step): its absence is the page's, not asked again.
-  log.length = 0;
-  const second = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  assert.deepEqual(await readBoth(second), expected);
-  assert.equal(asked('s/0') + asked('a/1'), 0, `another opening: ${JSON.stringify(log)}`);
-  // Rewritten (another validator): what was absent may be written now, so it is asked again.
-  etag = '"v2"';
-  log.length = 0;
-  const rewritten = await openZarr(httpStore('https://example.test/host/', { fetch }));
-  assert.deepEqual(await readBoth(rewritten), expected);
-  assert.equal(asked('s/0') + asked('a/1'), 2);
-  // A host naming no version: nothing kept beyond the one store.
-  etag = null;
-  await settle();
-  await readBoth(await openZarr(httpStore('https://example.test/host/', { fetch })));
-  await settle();
-  log.length = 0;
-  await readBoth(await openZarr(httpStore('https://example.test/host/', { fetch })));
-  assert.equal(asked('s/0') + asked('a/1'), 2);
+  // The page is asked for no longer than the link's round trip, on a timer: on the virtual clock, which moves only once
+  // every message under way between the ports is delivered (`settle`), its answer comes first however busy the machine is.
+  const clock = virtualTime();
+  await onTimers(clock, async () => {
+    log.length = 0;
+    const first = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    assert.deepEqual(await readBoth(first), expected);
+    assert.equal(asked('s/0') + asked('a/1'), 2);
+    await settle();
+    // Another opening of the same version (a catalog's listing, then the opening;
+    // a progressive opening's next step): its absence is the page's, not asked again.
+    log.length = 0;
+    const second = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    assert.deepEqual(await readBoth(second), expected);
+    assert.equal(asked('s/0') + asked('a/1'), 0, `another opening: ${JSON.stringify(log)}`);
+    // Rewritten (another validator): what was absent may be written now, so it is asked again.
+    etag = '"v2"';
+    log.length = 0;
+    const rewritten = await openZarr(httpStore('https://example.test/host/', { fetch }));
+    assert.deepEqual(await readBoth(rewritten), expected);
+    assert.equal(asked('s/0') + asked('a/1'), 2);
+    // A host naming no version: nothing kept beyond the one store.
+    etag = null;
+    await settle();
+    await readBoth(await openZarr(httpStore('https://example.test/host/', { fetch })));
+    await settle();
+    log.length = 0;
+    await readBoth(await openZarr(httpStore('https://example.test/host/', { fetch })));
+    assert.equal(asked('s/0') + asked('a/1'), 2);
+  });
 });
 
 test('a read across shards asks for every shard index before any inner chunk, each index once', async () => {

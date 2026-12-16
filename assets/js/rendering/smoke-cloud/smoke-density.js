@@ -16,6 +16,7 @@ import {
 import { POINT_VISIBILITY_THRESHOLD } from '../alpha-visibility.js';
 import { cellLayerColors } from '../read-cell-layer.js';
 import { requireCleanWebGLState, requireLiveContext } from '../gl-errors.js';
+import { glStateOf } from '../gl-state-shadow.js';
 import {
   createProgram,
   deleteGlObject,
@@ -724,8 +725,8 @@ export function buildDensityTextureGPU(gl, positions, options = {}) {
   const numRows = Math.ceil(gridSize / slicesPerRow);
   const atlasWidth = gridSize * slicesPerRow;
   const atlasHeight = gridSize * numRows;
-  const maximumTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-  const maximumTexture3DSize = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+  const maximumTextureSize = glStateOf(gl).limit(gl.MAX_TEXTURE_SIZE);
+  const maximumTexture3DSize = glStateOf(gl).limit(gl.MAX_3D_TEXTURE_SIZE);
   if (
     !Number.isInteger(maximumTextureSize)
     || maximumTextureSize < 1

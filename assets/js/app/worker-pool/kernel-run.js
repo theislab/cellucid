@@ -110,6 +110,7 @@ import { wideMemoryAvailable } from '../../utils/large-arrays.js';
 import { measureOf, reportedCores } from '../../utils/machine.js';
 import { webStorage } from '../../utils/web-storage.js';
 import { numericsWasm, numericsWasm64 } from '../../../workers/scripts.js';
+import { compileWasmModule } from '../../formats/io/wasm-module.js';
 import { finishStepsInSlices } from '../analysis/shared/concurrency-utils.js';
 import { learnFromFrames, taughtGangWorkers, watchFrames } from './frame-watch.js';
 import { forgetWorkerStart, getWorkerPool, poolStartWaitMs, poolWorkerCount } from './worker-pool.js';
@@ -1278,18 +1279,8 @@ const compiled = new Map();
 function kernelsModule(wide) {
   let module = compiled.get(wide);
   if (module === undefined) {
-    module = (async () => {
-      const url = wide ? numericsWasm64() : numericsWasm();
-      if (url.protocol === 'file:') {
-        // Node (tests, measuring scripts): the module beside the sources.
-        const { readFileSync } = globalThis.process.getBuiltinModule('node:fs');
-        const { fileURLToPath } = globalThis.process.getBuiltinModule('node:url');
-        return WebAssembly.compile(readFileSync(fileURLToPath(url)));
-      }
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`The numeric kernels (${url.pathname}) could not be loaded: the server answered ${response.status}.`);
-      return WebAssembly.compileStreaming(response);
-    })();
+    // Fetched as a dataset's bytes are: a silent request is made again, then fails naming the file (`wasm-module.js`).
+    module = compileWasmModule(wide ? numericsWasm64() : numericsWasm());
     module.catch(() => compiled.delete(wide));
     compiled.set(wide, module);
   }

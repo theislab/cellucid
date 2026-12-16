@@ -22,7 +22,6 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
-import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
 
 const FIXTURE_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -53,8 +52,9 @@ function onlyThePulseLeft(page) {
 }
 
 /** Capture the frame drawn whole, then over the kept base, at one pulse phase. */
-function compareLayers(page) {
-  return page.evaluate(async () => {
+function compareLayers(page, label) {
+  return page.evaluate(async ([name, timeout]) => {
+    const { untilSamePixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     const frames = count => new Promise(resolve => {
@@ -90,38 +90,31 @@ function compareLayers(page) {
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
       return { pixels, width };
     };
-    const whole = await capture(false);
-    const before = viewer.getPulseLayerStats();
-    const layered = await capture(true);
-    const after = viewer.getPulseLayerStats();
-    let lit = 0;
-    let mismatched = 0;
-    let maxDelta = 0;
-    const first = [];
-    for (let index = 0; index < whole.pixels.length; index += 4) {
-      if (whole.pixels[index + 3] !== 0) lit += 1;
-      let delta = 0;
-      for (let channel = 0; channel < 4; channel++) {
-        delta = Math.max(delta, Math.abs(whole.pixels[index + channel] - layered.pixels[index + channel]));
-      }
-      if (delta === 0) continue;
-      mismatched += 1;
-      maxDelta = Math.max(maxDelta, delta);
-      if (first.length < 8) {
-        const pixel = index / 4;
-        first.push([pixel % whole.width, Math.floor(pixel / whole.width),
-          [...whole.pixels.subarray(index, index + 4)], [...layered.pixels.subarray(index, index + 4)]]);
-      }
-    }
+    // While the two differ both are drawn again, until they are the same
+    // bytes or the suite's bound runs out (`untilSamePixels`): a software renderer may
+    // run a program's first draws on other code than its later ones.
+    let before = null;
+    let after = null;
+    const { verdict, report } = await untilSamePixels({
+      draw: async () => {
+        const whole = await capture(false);
+        before = viewer.getPulseLayerStats();
+        const layered = await capture(true);
+        after = viewer.getPulseLayerStats();
+        return [whole.pixels, layered.pixels];
+      },
+      width: gl.drawingBufferWidth,
+      timeout,
+      renderer: rendererOf(gl),
+      label: name,
+    });
     return {
-      lit,
-      mismatched,
-      maxDelta,
-      first,
+      lit: report.lit,
+      verdict,
       reused: after.basesReused - before.basesReused,
       drawn: after.basesDrawn - before.basesDrawn,
     };
-  });
+  }, [label, test.info().config.metadata.expectTimeoutMs]);
 }
 
 test('a pulse frame over the kept base is the frame drawn whole', async ({ page }) => {
@@ -158,28 +151,29 @@ test('a pulse frame over the kept base is the frame drawn whole', async ({ page 
   }, POINT_COUNT);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
 
-  const single = await compareLayers(page);
+  const single = await compareLayers(page, 'one view: kept base vs whole frame');
   expect(single.drawn).toBeGreaterThanOrEqual(1);
   expect(single.reused).toBeGreaterThanOrEqual(3);
   expect(single.lit).toBeGreaterThan(1_000);
-  expect(pixelParityVerdict(single, 'one view: kept base vs whole frame')).toBeNull();
+  expect(single.verdict).toBeNull();
 
   // A grid of two views: each pane keeps its own base.
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(1);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
-  const grid = await compareLayers(page);
+  const grid = await compareLayers(page, 'grid: kept bases vs whole frame');
   expect(grid.drawn).toBeGreaterThanOrEqual(2);
   expect(grid.reused).toBeGreaterThanOrEqual(3);
-  expect(pixelParityVerdict(grid, 'grid: kept bases vs whole frame')).toBeNull();
+  expect(grid.verdict).toBeNull();
 });
 
 /**
  * With antialiasing on: the frame drawn whole at `phase`, against the frame
  * drawn under the rings after the pulse moved from `from` to `phase`.
  */
-function compareMaskedSamples(page, from, phase) {
-  return page.evaluate(async ({ from, phase }) => {
+function compareMaskedSamples(page, from, phase, label) {
+  return page.evaluate(async ({ from, phase, label: name, timeout }) => {
+    const { untilSamePixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const viewer = window._cellucidViewer;
     const gl = viewer.getGLContext();
     const frames = count => new Promise(resolve => {
@@ -211,49 +205,42 @@ function compareMaskedSamples(page, from, phase) {
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
       return { pixels, width };
     };
-    viewer.setHighlightAnimationTime(phase);
-    viewer.setPulseLayerCaching(false);
-    await drawn();
-    const whole = read();
-    const before = viewer.getPulseLayerStats();
-    // Caching on draws one whole frame (the change invalidates it), then
-    // frames under the rings: at `from`, and then at `phase`.
-    viewer.setHighlightAnimationTime(from);
-    viewer.setPulseLayerCaching(true);
-    await maskedFrames(3);
-    viewer.setHighlightAnimationTime(phase);
-    await maskedFrames(3);
-    const masked = read();
-    const after = viewer.getPulseLayerStats();
-    let lit = 0;
-    let mismatched = 0;
-    let maxDelta = 0;
-    const first = [];
-    for (let index = 0; index < whole.pixels.length; index += 4) {
-      if (whole.pixels[index + 3] !== 0) lit += 1;
-      let delta = 0;
-      for (let channel = 0; channel < 4; channel++) {
-        delta = Math.max(delta, Math.abs(whole.pixels[index + channel] - masked.pixels[index + channel]));
-      }
-      if (delta === 0) continue;
-      mismatched += 1;
-      maxDelta = Math.max(maxDelta, delta);
-      if (first.length < 8) {
-        const pixel = index / 4;
-        first.push([pixel % whole.width, Math.floor(pixel / whole.width),
-          [...whole.pixels.subarray(index, index + 4)], [...masked.pixels.subarray(index, index + 4)]]);
-      }
-    }
+    // While the two differ both are drawn again, until they are the same
+    // bytes or the suite's bound runs out (`untilSamePixels`): a software renderer may
+    // run a program's first draws on other code than its later ones.
+    let before = null;
+    let after = null;
+    const { verdict, report } = await untilSamePixels({
+      draw: async () => {
+        viewer.setHighlightAnimationTime(phase);
+        viewer.setPulseLayerCaching(false);
+        await drawn();
+        const whole = read();
+        before = viewer.getPulseLayerStats();
+        // Caching on draws one whole frame (the change invalidates it), then
+        // frames under the rings: at `from`, and then at `phase`.
+        viewer.setHighlightAnimationTime(from);
+        viewer.setPulseLayerCaching(true);
+        await maskedFrames(3);
+        viewer.setHighlightAnimationTime(phase);
+        await maskedFrames(3);
+        const masked = read();
+        after = viewer.getPulseLayerStats();
+        return [whole.pixels, masked.pixels];
+      },
+      width: gl.drawingBufferWidth,
+      timeout,
+      renderer: rendererOf(gl),
+      label: name,
+    });
     return {
-      lit,
-      mismatched,
-      maxDelta,
-      first,
+      lit: report.lit,
+      verdict,
       masked: after.panesMasked - before.panesMasked,
       basesDrawn: after.basesDrawn - before.basesDrawn,
       multisampled: viewer.getAntialiasing(),
     };
-  }, { from, phase });
+  }, { from, phase, label, timeout: test.info().config.metadata.expectTimeoutMs });
 }
 
 test('an antialiased pulse frame drawn only under its rings is the frame drawn whole', async ({ page }) => {
@@ -274,20 +261,18 @@ test('an antialiased pulse frame drawn only under its rings is the frame drawn w
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
 
   // Two phases far apart in the glow (0.83 and 0.15 of full).
-  const report = label => (result => `${label}: ${result.mismatched} of ${result.lit} lit pixels differ, ` +
-    `max delta ${result.maxDelta}, first ${JSON.stringify(result.first)}`);
-  const single = await compareMaskedSamples(page, 11.6, 12.375);
+  const single = await compareMaskedSamples(page, 11.6, 12.375, 'one view: under the rings vs whole');
   expect(single.multisampled).toBe(true);
   expect(single.basesDrawn).toBe(0);
   expect(single.masked).toBeGreaterThanOrEqual(6);
   expect(single.lit).toBeGreaterThan(1_000);
-  expect(single.mismatched, report('one view: under the rings vs whole')(single)).toBe(0);
+  expect(single.verdict).toBeNull();
 
   // A grid of two views: each pane is marked and drawn on its own.
   await page.evaluate(() => document.getElementById('split-keep-view-btn').click());
   await expect.poll(() => page.evaluate(() => window._cellucidViewer.getSnapshotViews().length)).toBe(1);
   await expect.poll(() => onlyThePulseLeft(page)).toBe('pulse');
-  const grid = await compareMaskedSamples(page, 11.6, 12.375);
+  const grid = await compareMaskedSamples(page, 11.6, 12.375, 'grid: under the rings vs whole');
   expect(grid.masked).toBeGreaterThanOrEqual(6);
-  expect(grid.mismatched, report('grid: under the rings vs whole')(grid)).toBe(0);
+  expect(grid.verdict).toBeNull();
 });

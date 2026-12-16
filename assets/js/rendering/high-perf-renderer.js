@@ -44,6 +44,7 @@ import {
 } from './high-perf/renderer-contracts.js';
 import { settleCalculationNotification } from './high-perf/calculation-notifications.js';
 import { InternalError, failureDetails, failureText, joinFailure, sayFailure } from '../utils/errors.js';
+import { fromWire } from '../utils/error-wire.js';
 import {
   CONTEXT_LOST_ERROR_NAME,
   cancelDeferredWebGLErrorChecks,
@@ -769,6 +770,11 @@ export class HighPerfRenderer {
       allocateGpu: (refusal, allocate) => this._allocateGpu(refusal, allocate),
       withUnpackState: (alignment, owner, operation) => this._withNeutralTextureUnpackState(alignment, owner, operation),
       allocationsChanged: () => this._refreshGpuMemoryStats(),
+      releaseKeptMemory: () => {
+        const released = this._releaseKeptMemory();
+        if (released) this._refreshGpuMemoryStats();
+        return released;
+      },
     });
     // `WEBGL_multi_draw`, looked up once (undefined until then).
     this._multiDraw = undefined;
@@ -2668,13 +2674,11 @@ export class HighPerfRenderer {
       return geometry.positionBuffer;
     }
 
-    requireCleanWebGLState(
-      this.gl,
-      `${owner} position-buffer publication`
-    );
+    // Read back with the view's other stores once the GPU has run them
+    // (`_checkSnapshotLater`).
     const positionBuffer = this._newPointStore();
     staging.positionBuffer = positionBuffer;
-    staging.positionBufferByteLength = this._allocatePointStore(
+    staging.positionBufferByteLength = this._allocatePointStoreUnchecked(
       positionBuffer,
       positionByteLength(1, geometry.dimension),
       geometry.positions.length / geometry.dimension,
@@ -2683,9 +2687,8 @@ export class HighPerfRenderer {
       positionsForGpu(geometry.positions, geometry.dimension)
     );
 
-    // Publish only after allocation, upload, and the exact GL error fence all
-    // succeed. From this point the geometry pool, rather than the staging
-    // record, is the sole owner of the handle.
+    // From this point the geometry pool, rather than the staging record, is
+    // the sole owner of the handle.
     geometry.positionBuffer = positionBuffer;
     geometry.positionBufferByteLength =
       staging.positionBufferByteLength;
@@ -4050,7 +4053,11 @@ export class HighPerfRenderer {
     }
     const gl = this.gl;
     this._flushPendingPositionUpload();
-    requireCleanWebGLState(gl, 'HighPerfRenderer position publication');
+    // Nothing here reads the error queue: a person waits on this switch, and
+    // the read waits for every frame queued before it (seconds a frame on a
+    // software renderer). What it wrote is checked once the GPU has run it
+    // (`_checkStoresLater`, below).
+    requireLiveContext(gl, 'HighPerfRenderer position publication');
     this._ensureGeometryOwnershipState();
     const previous = this._captureDataPublication();
     const donor = this._findPooledGeometry(positions, newDimLevel);
@@ -4096,7 +4103,7 @@ export class HighPerfRenderer {
       } else {
         uploadedPositionBuffer = this._newPointStore();
         this._liveOrder = null;
-        this._positionGpuByteLength = this._allocatePointStore(
+        this._positionGpuByteLength = this._allocatePointStoreUnchecked(
           uploadedPositionBuffer,
           positionByteLength(1, newDimLevel),
           this.pointCount,
@@ -4115,7 +4122,7 @@ export class HighPerfRenderer {
       this.vao.setStores(this.buffers.positions, this.buffers.colors, newDimLevel);
       this._boundingSphere = donor?.boundingSphere
         ?? this._computeBoundingSphere(positions, newDimLevel);
-      requireCleanWebGLState(gl, 'HighPerfRenderer candidate position publication');
+      requireLiveContext(gl, 'HighPerfRenderer candidate position publication');
       Object.assign(this.stats, {
         lastFrameTime: 0,
         fps: 0,
@@ -4186,6 +4193,12 @@ export class HighPerfRenderer {
       }
     }
     this._refreshGpuMemoryStats();
+    const uploaded = uploadedPositionBuffer;
+    this._checkStoresLater(`The ${newDimLevel}D positions of ${formatCountOf(this.pointCount, 'cell')}`, () => (
+      uploaded !== null && this.buffers.positions === uploaded && this._positions === positions
+        ? [{ store: uploaded, refill: () => this._refillLivePositions(uploaded) }]
+        : []
+    ));
     console.log(
       `[HighPerfRenderer] Live view shows ${newDimLevel}D positions ` +
       `(${donor !== null ? 'cached geometry' : 'uploaded'}) in ${(performance.now() - startTime).toFixed(1)}ms`
@@ -4376,6 +4389,187 @@ export class HighPerfRenderer {
   }
 
   /**
+   * `_allocatePointStore` for a publication a person waits on, reading
+   * nothing back: the store is checked once the GPU has run it
+   * (`_checkStoresLater`), which its caller arranges.
+   * @private
+   */
+  _allocatePointStoreUnchecked(store, bytesPerPoint, pointCount, usage, owner, data = null) {
+    return store.allocate(
+      pointCount,
+      bytesPerPoint,
+      usage,
+      (refusal, run) => run(),
+      `${owner} could not allocate ${formatCountOf(pointCount * bytesPerPoint, 'byte')} of point storage for ${formatCountOf(pointCount, 'point')}`,
+      data
+    );
+  }
+
+  /**
+   * Check, once the GPU has run them and every frame (`deferWebGLErrorCheck`),
+   * the point stores a publication a person waits on allocated without
+   * reading the error queue (`_allocatePointStoreUnchecked`). A dimension
+   * switch, a kept view: reading the queue at once waited for every frame
+   * queued before, seconds a frame on a software renderer
+   * (28_decisions_rendering_layers.md).
+   *
+   * When the read finds an error, each store still drawn from is asked its
+   * size (the failure path only): one the driver refused holds fewer bytes
+   * than its segments. Memory kept only for speed is let go, as for a
+   * refusal read at once (`_allocateGpu`), and the store is made again with
+   * every call checked; one refused again is said in words, and its cells
+   * are not drawn until a publication replaces it.
+   *
+   * @param {string} label - What the stores hold, for the person.
+   * @param {() => Array<{store: PointStore, refill: () => void}>} held - The
+   *   stores still drawn from (none once replaced), each with how to make and
+   *   write it again.
+   * @private
+   */
+  _checkStoresLater(label, held) {
+    const gl = this.gl;
+    deferWebGLErrorCheck(gl, {
+      label,
+      owner: this,
+      diagnose: () => {
+        const stores = held();
+        if (stores.length === 0 || this._disposed === true || this._contextLost === true) return;
+        const bound = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        try {
+          for (const { store } of stores) {
+            for (const segment of store.segments) {
+              gl.bindBuffer(gl.ARRAY_BUFFER, segment.buffer);
+              const size = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE);
+              const wanted = segment.capacity * store.bytesPerPoint;
+              if (size < wanted) {
+                throw new RangeError(`${label} were refused by the graphics card (${formatCountOf(size, 'byte')} of ${formatCount(wanted)} held)`);
+              }
+            }
+          }
+        } finally {
+          gl.bindBuffer(gl.ARRAY_BUFFER, bound);
+        }
+      },
+      onError: error => {
+        const stores = held();
+        if (stores.length === 0 || this._disposed === true || this._contextLost === true) return;
+        // The stores the GPU did not hold (asked again: the failure path).
+        const bound = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        const refused = stores.filter(({ store }) => store.segments.some(segment => {
+          gl.bindBuffer(gl.ARRAY_BUFFER, segment.buffer);
+          return gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE) < segment.capacity * store.bytesPerPoint;
+        }));
+        gl.bindBuffer(gl.ARRAY_BUFFER, bound);
+        this._releaseKeptMemory();
+        try {
+          // A store with no refill cannot be made again here.
+          for (const { refill } of refused) {
+            if (refill === undefined) throw error;
+            refill();
+          }
+          console.warn(`[HighPerfRenderer] ${label} were refused, and made again after memory kept for speed was let go:`, error);
+        } catch (refillError) {
+          notices.error(
+            `${label} could not be held on the graphics card, so they are not drawn. Closing kept views or other tabs frees memory; showing them again tries once more.`,
+            { category: 'render', details: `${failureText(error)} ${failureText(refillError)}` }
+          );
+        }
+        this._refreshGpuMemoryStats();
+        this.onAsyncTreeReady?.();
+      },
+    });
+  }
+
+  /**
+   * Allocate a view's read-cell slot list inside a frame without reading the
+   * GPU's answer (`write` sizes the bound list); it is checked once the GPU
+   * has run the frame (`deferWebGLErrorCheck`). A list refused then is let
+   * go and made again in the next frame, once after the memory kept for speed
+   * is let go; refused again, lists of that many cells are not made, the
+   * level of detail draws its share of the cells read, and the person is
+   * told.
+   *
+   * @param {import('./high-perf/read-cell-index.js').ReadCellIndex} index
+   * @param {number} readCount
+   * @param {number} bytes
+   * @param {() => void} write
+   * @private
+   */
+  _allocateReadCellSlots(index, readCount, bytes, write) {
+    const gl = this.gl;
+    write();
+    const buffer = index.buffer;
+    const label = `The slots of ${formatCountOf(readCount, 'read cell')}`;
+    const held = () => index.buffer === buffer && this._disposed !== true && this._contextLost !== true;
+    deferWebGLErrorCheck(gl, {
+      label: `${label} on the GPU`,
+      owner: this,
+      diagnose: () => {
+        if (!held()) return;
+        // The element binding belongs to the bound vertex array: read it on the default one.
+        const vertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+        gl.bindVertexArray(null);
+        const bound = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+        const size = gl.getBufferParameter(gl.ELEMENT_ARRAY_BUFFER, gl.BUFFER_SIZE);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bound);
+        gl.bindVertexArray(vertexArray);
+        if (size < bytes) {
+          throw new RangeError(`${label} were refused by the graphics card (${formatCountOf(size, 'byte')} of ${formatCount(bytes)} held)`);
+        }
+      },
+      onError: error => {
+        if (!held()) return;
+        index.delete();
+        if (index.retriedCount !== readCount && this._releaseKeptMemory()) {
+          index.retriedCount = readCount;
+          console.warn(`[HighPerfRenderer] ${label} were refused, and are made again after memory kept for speed was let go:`, error);
+        } else {
+          index.refusedCount = Math.min(index.refusedCount, readCount);
+          notices.error(
+            `The cells read could not be listed on the graphics card, so a reduced level of detail draws only its share of them. Closing kept views or other tabs frees memory.`,
+            { category: 'render', details: failureText(error) }
+          );
+        }
+        this._refreshGpuMemoryStats();
+        this.onAsyncTreeReady?.();
+      },
+    });
+  }
+
+  /**
+   * Make the live position store again and write the live positions into it
+   * in source order, with every call checked: the one `updatePositions`
+   * uploaded was refused (`_checkStoresLater`). An order adopted into it
+   * since is let go, as when an adoption fails (`_storeOrderWriteFailed`).
+   * @private
+   */
+  _refillLivePositions(store) {
+    const gl = this.gl;
+    const dimension = this.currentDimensionLevel;
+    this._allocatePointStore(
+      store,
+      positionByteLength(1, dimension),
+      this.pointCount,
+      gl.STATIC_DRAW,
+      'HighPerfRenderer point-position upload',
+      positionsForGpu(this._positions, dimension)
+    );
+    const live = { kind: 'live' };
+    const previous = this._storeOrder(live);
+    if (previous !== null) {
+      this._setStoreOrder(live, null);
+      this._retireStoreOrder(previous, null);
+      this._colorsDirty = true;
+      for (const target of this._colorTargetsOf(live)) {
+        if (target.key !== this) target.follow(STALE_STORE_ORDER);
+      }
+      this._permuter?.releaseRangeSource();
+      this._drainDataRetirements();
+    }
+  }
+
+  /**
    * Use per-point vertex stores of `points` points a segment from the next
    * store allocated on (the next publication), and gather in chunks of at
    * most that many points. For tests: a small segment draws and gathers
@@ -4539,23 +4733,7 @@ export class HighPerfRenderer {
     let released = 0;
     for (const snapshot of this.snapshotBuffers.values()) {
       if (!this._isDormantSnapshot(snapshot)) continue;
-      released += snapshot.colorOwner.byteLength + (snapshot.alphaTextureByteLength ?? 0);
-      if (snapshot.colorCache instanceof Map) this._clearKeptColorStores(snapshot.colorCache);
-      // A vertex array keeps a deleted buffer alive while it references it.
-      snapshot.vao.setColors(null);
-      this._queueSnapshotRetirement(snapshot, {
-        releaseAlpha: true,
-        releaseColor: true,
-        releaseGeometry: false,
-        releaseVao: false,
-      });
-      snapshot.colorOwner = null;
-      snapshot.buffer = null;
-      snapshot.bufferByteLength = 0;
-      snapshot.alphaTexture = null;
-      snapshot.alphaTextureByteLength = 0;
-      snapshot.storesReleased = true;
-      this._drainSnapshotRetirements(snapshot.id);
+      released += this._releaseSnapshotStores(snapshot);
     }
     if (released > 0) {
       console.log(
@@ -4563,6 +4741,34 @@ export class HighPerfRenderer {
       );
       this._refreshGpuMemoryStats();
     }
+    return released;
+  }
+
+  /**
+   * Release one kept view's color store, kept color stores and R8 texture
+   * (its store its own): it is rebuilt from its colors and transparency when
+   * next drawn (`_restoreSnapshotStores`).
+   * @returns {number} Bytes released.
+   * @private
+   */
+  _releaseSnapshotStores(snapshot) {
+    const released = snapshot.colorOwner.byteLength + (snapshot.alphaTextureByteLength ?? 0);
+    if (snapshot.colorCache instanceof Map) this._clearKeptColorStores(snapshot.colorCache);
+    // A vertex array keeps a deleted buffer alive while it references it.
+    snapshot.vao.setColors(null);
+    this._queueSnapshotRetirement(snapshot, {
+      releaseAlpha: true,
+      releaseColor: true,
+      releaseGeometry: false,
+      releaseVao: false,
+    });
+    snapshot.colorOwner = null;
+    snapshot.buffer = null;
+    snapshot.bufferByteLength = 0;
+    snapshot.alphaTexture = null;
+    snapshot.alphaTextureByteLength = 0;
+    snapshot.storesReleased = true;
+    this._drainSnapshotRetirements(snapshot.id);
     return released;
   }
 
@@ -4608,6 +4814,45 @@ export class HighPerfRenderer {
     snapshot.storesReleased = false;
     this._snapshotInOperation = previousOperation;
     this._refreshGpuMemoryStats();
+    // Rebuilt because its store was refused: refused again, it is said.
+    const rebuilt = snapshot.rebuiltAfterRefusal === true;
+    snapshot.rebuiltAfterRefusal = false;
+    this._checkSnapshotLater(snapshot.id, { rebuilt });
+  }
+
+  /**
+   * Check a kept view's stores once the GPU has run what made them
+   * (`_checkStoresLater`): keeping a view, recoloring or filtering it, or
+   * showing it again reads nothing back while the person waits. A color
+   * store refused then is released with the memory kept for speed (the
+   * views not shown) and rebuilt from the view's colors when next drawn
+   * (`_restoreSnapshotStores`); refused again, or a geometry store refused,
+   * is said in words.
+   * @param {string} id
+   * @param {{rebuilt?: boolean}} [options] - `rebuilt`: the stores were rebuilt after a refusal.
+   * @private
+   */
+  _checkSnapshotLater(id, { rebuilt = false } = {}) {
+    const snapshot = this.snapshotBuffers.get(id);
+    if (snapshot === undefined) return;
+    this._checkStoresLater('The cells of a kept view', () => {
+      if (this.snapshotBuffers.get(id) !== snapshot || snapshot.storesReleased === true) return [];
+      const owner = snapshot.colorOwner;
+      const stores = [{
+        store: snapshot.buffer,
+        refill: rebuilt || owner?.buffer !== snapshot.buffer || owner.refCount !== 1
+          ? undefined
+          : () => {
+            this._releaseSnapshotStores(snapshot);
+            snapshot.rebuiltAfterRefusal = true;
+          },
+      }];
+      if (!this._snapshotUsesLiveGeometry(snapshot)) {
+        const geometry = this._snapshotGeometryPools.get(snapshot.geometryGeneration);
+        if (geometry?.positionBuffer) stores.push({ store: geometry.positionBuffer });
+      }
+      return stores;
+    });
   }
 
   /**
@@ -4647,26 +4892,34 @@ export class HighPerfRenderer {
     // Only a refusal for memory is retried. Any other code is a defect (this
     // allocation's, or an earlier unchecked write's: sub-uploads into
     // accepted storage read nothing back) and is reported, not retried.
-    if (
-      code === gl.OUT_OF_MEMORY &&
-      !(typeof gl.isContextLost === 'function' && gl.isContextLost()) &&
-      this.getRetainedGeometryBytes() + this.getKeptColorBytes() +
-        this._dormantSnapshotStoreBytes() > 0
-    ) {
-      const buffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
-      const texture = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY);
-      const vertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
-      this.evictRetainedGeometry(Infinity);
-      this._releaseDormantSnapshotStores();
-      gl.bindVertexArray(vertexArray);
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, restorableTexture(texture));
+    if (code === gl.OUT_OF_MEMORY && this._releaseKeptMemory()) {
       allocate();
       code = gl.getError();
     }
     if (code === gl.NO_ERROR) return;
     if (typeof gl.isContextLost === 'function' && gl.isContextLost()) throw contextLostError(refusal);
     throw new RangeError(`${refusal} (WebGL error 0x${code.toString(16)}).`);
+  }
+
+  /**
+   * Let go of the GPU memory kept by choice (retained geometry, kept colours,
+   * dormant snapshot stores), leaving the bindings as they were; answers
+   * whether any was held.
+   * @private
+   */
+  _releaseKeptMemory() {
+    const gl = this.gl;
+    if (typeof gl.isContextLost === 'function' && gl.isContextLost()) return false;
+    if (this.getRetainedGeometryBytes() + this.getKeptColorBytes() + this._dormantSnapshotStoreBytes() === 0) return false;
+    const buffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+    const texture = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY);
+    const vertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    this.evictRetainedGeometry(Infinity);
+    this._releaseDormantSnapshotStores();
+    gl.bindVertexArray(vertexArray);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, restorableTexture(texture));
+    return true;
   }
 
   /**
@@ -6791,14 +7044,20 @@ export class HighPerfRenderer {
    * a kept store when there is one, else a new store gathered now. The store
    * left is kept under its own order.
    *
+   * A new store reads nothing back while the person waits (a dimension
+   * switch): it is checked once the GPU has run it (`_checkStoresLater`),
+   * and made again from the view's colors then if it was refused.
+   *
    * @param {Map} cache - The view's kept stores.
    * @param {{buffer: WebGLBuffer, byteLength: number, order: object|null, source: Uint8Array}} current
    * @param {object|null} order - Draw-order record of the order wanted.
    * @param {string} label
+   * @param {(buffer: object) => ({source: Uint8Array, order: object|null}|null)} colorsOf - What
+   *   the view draws into `buffer` now, or null once it draws from another store.
    * @returns {WebGLBuffer} The store to draw with.
    * @private
    */
-  _swapColorStore(cache, current, order, label) {
+  _swapColorStore(cache, current, order, label, colorsOf) {
     const gl = this.gl;
     const now = performance.now();
     const wanted = order ?? null;
@@ -6821,8 +7080,9 @@ export class HighPerfRenderer {
       buffer = entry.buffer;
     } else {
       buffer = this._newPointStore();
+      const points = current.byteLength / 4;
       try {
-        this._allocatePointStore(buffer, 4, current.byteLength / 4, gl.DYNAMIC_DRAW, label);
+        this._allocatePointStoreUnchecked(buffer, 4, points, gl.DYNAMIC_DRAW, label);
         this._writeTargetColors({ source: current.source }, buffer, order, label);
       } catch (error) {
         cache.delete(current.order);
@@ -6830,6 +7090,19 @@ export class HighPerfRenderer {
         this._drainDataRetirements();
         throw error;
       }
+      const made = buffer;
+      this._checkStoresLater(`The colors of ${formatCountOf(points, 'cell')}`, () => {
+        if (colorsOf(made) === null) return [];
+        return [{
+          store: made,
+          refill: () => {
+            const colors = colorsOf(made);
+            if (colors === null) return;
+            this._allocatePointStore(made, 4, points, gl.DYNAMIC_DRAW, label);
+            this._writeTargetColors({ source: colors.source }, made, colors.order, label);
+          },
+        }];
+      });
     }
     // Retention never exceeds its budget.
     this.evictRetainedGeometry();
@@ -6856,7 +7129,8 @@ export class HighPerfRenderer {
           source: this._colors,
         },
         this._liveOrder,
-        'HighPerfRenderer live color store'
+        'HighPerfRenderer live color store',
+        buffer => (this.buffers.colors === buffer ? { source: this._colors, order: this._liveColorOrder } : null)
       );
       this.buffers = { ...this.buffers, colors: buffer };
       this.vao.setColors(buffer);
@@ -6915,7 +7189,10 @@ export class HighPerfRenderer {
         source: snapshot.colors,
       },
       order,
-      `HighPerfRenderer view "${snapshot.id}" color store`
+      `HighPerfRenderer view "${snapshot.id}" color store`,
+      buffer => (this.snapshotBuffers.get(snapshot.id) === snapshot && owner.buffer === buffer
+        ? { source: snapshot.colors, order: owner.order }
+        : null)
     );
     owner.buffer = buffer;
     owner.order = order ?? null;
@@ -7188,7 +7465,7 @@ export class HighPerfRenderer {
     const layers = this._layersOf(draw.colors);
     const readCount = draw.pointCount - layers.unread;
     const unreadShown = layers.unread > 0;
-    const readByIndex = unreadShown && readCount > 0 && readCount <= drawn;
+    const readByIndex = unreadShown && readCount > 0 && readCount <= drawn && !draw.readCells.refuses(readCount);
     let readSizeMultiplier = sizeMultiplier;
     if (unreadShown && readCount > 0) {
       readSizeMultiplier = Math.max(sizeMultiplier, readCellSizeMultiplier(this._readProbesOf(draw.colors, layers), {
@@ -7232,7 +7509,7 @@ export class HighPerfRenderer {
           layers,
           order,
           segments: draw.vao.segments,
-          allocate: (bytes, write) => this._allocateGpu(`The slots of ${formatCountOf(readCount, 'read cell')} could not be stored on the GPU`, write),
+          allocate: (bytes, write) => this._allocateReadCellSlots(draw.readCells, readCount, bytes, write),
         })) {
         this._refreshGpuMemoryStats();
       } else if (!readByIndex && draw.readCells.buffer !== null) {
@@ -8008,31 +8285,36 @@ export class HighPerfRenderer {
       const pending = this._spatialTreeRequests.get(data.id);
       if (pending) {
         this._spatialTreeRequests.delete(data.id);
-        if (data.error) pending.onError(new Error(`Background spatial index failed: ${data.error}`));
+        if (data.error !== undefined) pending.onError(fromWire(data.error));
         else pending.onDone(decodeSpatialTreeJobResult(data));
       }
       // The worker is free: the next build's positions go now.
       if (this._spatialTreeWorker !== null) this._startNextSpatialTreeJob();
     };
     const worker = this._spatialTreeWorker;
-    worker.onerror = event => {
-      event.preventDefault?.();
+    // It answers nothing more (its code did not load, or it stopped), or an
+    // answer of it could not be read here and which build it was for cannot
+    // be told: it is retired at once, and the next build starts a new one.
+    // Kept, every later build would be posted to it and never answered. The
+    // builds waiting on it fail saying why, once that is found.
+    const retire = failure => {
       if (this._spatialTreeWorker !== worker) return;
-      // It answers nothing more (its code did not load, or it stopped): it
-      // is retired at once, and the next build starts a new one. Kept,
-      // every later build was posted to it and never answered. The builds
-      // waiting on it fail saying why, once that is found
-      // (`explainWorkerFailure`).
       worker.terminate();
       this._spatialTreeWorker = null;
       const pending = [...this._spatialTreeRequests.values()];
       this._spatialTreeRequests.clear();
       this._spatialTreeQueue = [];
       this._spatialTreeActive = null;
-      void explainWorkerFailure(worker, event).then(reason => {
-        const error = new Error(`Background spatial index worker failed: ${reason}`);
+      void failure.then(error => {
         for (const entry of pending) entry.onError(error);
       });
+    };
+    worker.onerror = event => {
+      event.preventDefault?.();
+      retire(explainWorkerFailure(worker, event).then(reason => new Error(`Background spatial index worker failed: ${reason}`)));
+    };
+    worker.onmessageerror = () => {
+      retire(Promise.resolve(new Error('Background spatial index worker failed: an answer of it could not be read here')));
     };
   }
 
@@ -8668,7 +8950,8 @@ export class HighPerfRenderer {
       colors,
       owner
     );
-    const byteLength = this._allocatePointStore(buffer, 4, this.pointCount, gl.STATIC_DRAW, `${owner} color store`);
+    // Read back once the GPU has run it (`_checkSnapshotLater`).
+    const byteLength = this._allocatePointStoreUnchecked(buffer, 4, this.pointCount, gl.STATIC_DRAW, `${owner} color store`);
     this._writeOrderedColors(
       buffer,
       exactColors,
@@ -8724,7 +9007,6 @@ export class HighPerfRenderer {
       );
     }
     const gl = this.gl;
-    requireCleanWebGLState(gl, `${label} preflight`);
     const texture = gl.createTexture();
     if (!texture) {
       throw new Error(
@@ -8734,12 +9016,11 @@ export class HighPerfRenderer {
     staging.alphaTexture = texture;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
     try {
+      // Read back with the view's stores once the GPU has run it
+      // (`_checkSnapshotLater`).
       this._withNeutralTextureUnpackState(1, label, () => {
-        this._allocateGpu(`${label} could not allocate its R8 texture`, () => {
-          allocateLinearTexture(gl, gl.R8, plan);
-        });
+        allocateLinearTexture(gl, gl.R8, plan);
         writeAlphaRows(gl, plan, alphas, this.pointCount, 0, plan.rows, this._alphaRowScratch());
-        requireCleanWebGLState(gl, `${label} upload`);
       });
       staging.alphaTextureByteLength = plan.texels;
     } finally {
@@ -8850,7 +9131,7 @@ export class HighPerfRenderer {
         ) ?? null;
       }
 
-      requireCleanWebGLState(
+      requireLiveContext(
         gl,
         `HighPerfRenderer snapshot "${exactId}" publication`
       );
@@ -8882,7 +9163,7 @@ export class HighPerfRenderer {
         colorBufferByteLength,
         this._geometryOrderRecord(geometry)
       );
-      requireCleanWebGLState(
+      requireLiveContext(
         gl,
         `HighPerfRenderer candidate snapshot "${exactId}" publication`
       );
@@ -8971,6 +9252,7 @@ export class HighPerfRenderer {
     // publication; retry it opportunistically without making cleanup
     // authoritative over the valid snapshot.
     this._drainSnapshotRetirements(exactId);
+    this._checkSnapshotLater(exactId);
 
     console.log(
       `[HighPerfRenderer] Created snapshot buffer "${exactId}" ` +
@@ -9133,7 +9415,7 @@ export class HighPerfRenderer {
         nextDimensionLevel = exactDimensionLevel;
       }
 
-      requireCleanWebGLState(
+      requireLiveContext(
         gl,
         `HighPerfRenderer snapshot "${exactId}" publication`
       );
@@ -9175,7 +9457,7 @@ export class HighPerfRenderer {
         : this._retainSnapshotColorOwner(
             acceptedColorOwner
           );
-      requireCleanWebGLState(
+      requireLiveContext(
         gl,
         `HighPerfRenderer candidate snapshot "${exactId}" publication`
       );
@@ -9271,6 +9553,7 @@ export class HighPerfRenderer {
         releaseVao: true,
       }
     );
+    this._checkSnapshotLater(exactId);
 
     if (geometryChanged) {
       this.invalidateViewState(exactId);
@@ -9493,6 +9776,7 @@ export class HighPerfRenderer {
       // independent of this accepted recovery. Retry its retirement without
       // making cleanup authoritative over the restored pane.
       this._drainSnapshotRetirements(exactId);
+      this._checkSnapshotLater(exactId);
     }
 
     if (dirtyRowCount === 0) {

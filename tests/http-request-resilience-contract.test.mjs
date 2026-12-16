@@ -13,7 +13,7 @@
  * requests waited for, never how fast the machine running the test is.
  */
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import {
   BYTE_SOURCE_FAILURES,
@@ -33,7 +33,13 @@ import { ReadActivity } from '../assets/js/formats/io/activity.js';
 import { httpStore, openZarr } from '../assets/js/formats/zarr/index.js';
 import { fetchWhenNotBusy } from '../assets/js/data/data-source.js';
 
-import { onTimers, settle, virtualTime } from './helpers/virtual-time.mjs';
+import { onTimers, onVirtualTimeEach, settle, virtualTime } from './helpers/virtual-time.mjs';
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
+
 
 const BASE = 'https://host.test/store.zarr/';
 
@@ -186,6 +192,25 @@ test('a request is not stalled while the link delivers bytes to other requests',
   assert.deepEqual([...waits.bytes], [7]);
   assert.equal(trickles.bytes.length, slow.length);
   assert.ok(time.now() >= 2500, 'the waiting request was silent for longer than the stall timeout');
+});
+
+test('an answer that reached the page by the end of the stall timeout is taken, not aborted and asked again', async () => {
+  // The answer and the stall watch are due at the same instant, the watch
+  // first: as on a page whose thread was busy past the timeout while the
+  // answer arrived, the answer waits behind the watch's tick.
+  const time = virtualTime();
+  const clock = new ResponseClock({ clock: time.now, after: time.after });
+  let asked = 0;
+  const fetch = (url, init) => {
+    asked += 1;
+    return new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+      time.after(clock.timeoutMs, () => resolve(new Response(Uint8Array.of(7), { status: 200 })));
+    });
+  };
+  const answer = await fetchOnce('https://host.test/busy-page', {}, { fetchImpl: fetch, clock, hosts: createHostBook({ now: time.now, after: time.after }) });
+  assert.deepEqual([...answer.bytes], [7]);
+  assert.equal(asked, 1);
 });
 
 test('the stall timeout follows the measured answers (RFC 6298), doubles on a stall and is computed afresh after an answer', () => {

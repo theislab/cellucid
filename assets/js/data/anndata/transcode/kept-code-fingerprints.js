@@ -11,21 +11,21 @@
  */
 export const KEPT_CODE_FINGERPRINTS = Object.freeze({
   /** Converted stores. */
-  store: 'f906a0d2dcd7d710',
+  store: '4650f4bd32c43922',
   /** Gene indexes. */
-  index: '1fa3ab8700619bf7',
+  index: '9488cba0a336c4a0',
   /** Files downloaded whole. */
-  download: '9d2d71d628635067',
+  download: 'ee6005b5cd4c3e2d',
   /** The downloaded parts of files. */
-  parts: '11520c53b4e28609',
+  parts: 'bd7926c6744f0256',
   /** Computed results, as they are laid out. */
-  computed: '7c6735047fdc072a',
+  computed: '6e5cc3b8dc31084c',
   /** What the method batch-mixing computes. */
   'compute:batch-mixing': '710556d01dee0358',
   /** What the method condition-enrichment computes. */
   'compute:condition-enrichment': 'e7e10cfc20235372',
   /** What the method dendrogram computes. */
-  'compute:dendrogram': '2f0e32d2b1abeea8',
+  'compute:dendrogram': '16490525f1c467f9',
   /** What the method diffmap computes. */
   'compute:diffmap': 'f322922a988ce5d7',
   /** What the method dpt computes. */

@@ -337,7 +337,7 @@
   width: min(520px, 96vw);
   min-width: min(360px, 96vw);
   max-height: min(84vh, 900px);
-  overflow: hidden;
+  overflow: clip;
   background: var(--color-surface-elevated);
   border: var(--border-default);
   box-shadow: var(--shadow-lg);

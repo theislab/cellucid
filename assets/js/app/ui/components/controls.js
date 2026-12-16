@@ -22,6 +22,7 @@ import { createDomId } from '../../utils/dom-id.js';
 import { renderInfoTip } from './info-tips.js';
 import { parseDecimalText } from '../../../utils/format-units.js';
 import { shapedText } from './shape.js';
+import { writeText } from '../../utils/dom-utils.js';
 
 function requireText(value, label) {
   if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) {
@@ -983,7 +984,7 @@ export function bindDisclosure({ header, content, expanded = false, onToggle, si
  * @param {HTMLElement} list
  * @param {string} idKey
  */
-export function captureListItemFocus(list, idKey) {
+function captureListItemFocus(list, idKey) {
   const active = document.activeElement ?? null;
   if (active === null || active === document.body || !list.contains?.(active)) return null;
   const row = active.closest?.('.list-item') ?? null;
@@ -1028,41 +1029,147 @@ export function restoreListItemFocus(list, captured, idKey) {
  * @param {{text: string, enabled: boolean, noun: string, count?: string|null, countTitle?: string|null}} options -
  *   `count`: what the row counts, as a number (`36,214`); `countTitle`: what it is, said whole
  */
-export function createListItem({ text, enabled, noun, count = null, countTitle = null }) {
+export function createListItem(options) {
+  requireListItem(options);
+  const root = document.createElement('div');
+  root.className = 'list-item';
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  const text = document.createElement('span');
+  text.className = 'list-item-text';
+  const remove = createIconButton({
+    label: `Remove this ${options.noun}`,
+    icon: ICONS.close,
+    tone: 'danger',
+    className: 'list-item-remove'
+  });
+  root.appendChild(checkbox);
+  root.appendChild(text);
+  /** @type {ListItemParts} */
+  const parts = { checkbox, text, count: null, remove };
+  if (options.count != null) {
+    parts.count = document.createElement('span');
+    parts.count.className = 'list-item-count';
+    root.appendChild(parts.count);
+  }
+  root.appendChild(remove);
+  listItemParts.set(root, parts);
+  writeListItem(root, options);
+  return { root, checkbox, remove };
+}
+
+/**
+ * @typedef {{checkbox: HTMLInputElement, text: HTMLElement, count: HTMLElement|null, remove: HTMLElement}} ListItemParts
+ */
+
+/** The elements of each row `createListItem` made. @type {WeakMap<HTMLElement, ListItemParts>} */
+const listItemParts = new WeakMap();
+
+/** The empty-state line `syncListItems` put in each list. @type {WeakMap<HTMLElement, HTMLElement>} */
+const listEmptyStates = new WeakMap();
+
+function requireListItem({ text, enabled, noun, count = null, countTitle = null }) {
   requireText(text, 'List item text');
   requireText(noun, 'List item noun');
   if (typeof enabled !== 'boolean') throw new TypeError('List item state must be boolean');
   if (count !== null) requireText(count, 'List item count');
   if (countTitle !== null) requireText(countTitle, 'List item count title');
-  const root = document.createElement('div');
-  root.className = 'list-item';
-  if (!enabled) root.dataset.disabled = 'true';
-  const checkbox = document.createElement('input');
-  checkbox.type = 'checkbox';
-  checkbox.checked = enabled;
-  checkbox.setAttribute('aria-label', `Apply ${noun}: ${text}`);
-  checkbox.title = enabled ? `Turn this ${noun} off` : `Turn this ${noun} on`;
-  const textEl = document.createElement('span');
-  textEl.className = 'list-item-text';
-  textEl.textContent = text;
-  textEl.title = text;
-  const remove = createIconButton({
-    label: `Remove this ${noun}`,
-    icon: ICONS.close,
-    tone: 'danger',
-    className: 'list-item-remove'
-  });
+}
+
+/**
+ * Show `options` in a row `createListItem` made, keeping its elements: a
+ * list that follows its items on every frame changes a row's words and
+ * state where they are, so a press on it keeps its click
+ * (`ui/core/press-hold.js`) and its focus.
+ *
+ * @param {HTMLElement} root
+ * @param {{text: string, enabled: boolean, noun: string, count?: string|null, countTitle?: string|null}} options
+ */
+function writeListItem(root, options) {
+  requireListItem(options);
+  const { text, enabled, noun, count = null, countTitle = null } = options;
+  const parts = /** @type {ListItemParts} */ (listItemParts.get(root));
+  if (enabled) delete root.dataset.disabled;
+  else root.dataset.disabled = 'true';
+  if (parts.checkbox.checked !== enabled) parts.checkbox.checked = enabled;
+  parts.checkbox.setAttribute('aria-label', `Apply ${noun}: ${text}`);
+  parts.checkbox.title = enabled ? `Turn this ${noun} off` : `Turn this ${noun} on`;
+  writeText(parts.text, text);
+  parts.text.title = text;
   // Every row has one: each is named for its own item, like its checkbox.
-  remove.setAttribute('aria-label', `Remove ${noun}: ${text}`);
-  root.appendChild(checkbox);
-  root.appendChild(textEl);
-  if (count !== null) {
-    const countEl = document.createElement('span');
-    countEl.className = 'list-item-count';
-    countEl.textContent = count;
-    if (countTitle !== null) countEl.title = countTitle;
-    root.appendChild(countEl);
+  parts.remove.setAttribute('aria-label', `Remove ${noun}: ${text}`);
+  if (count === null) {
+    parts.count?.remove();
+    parts.count = null;
+    return;
   }
-  root.appendChild(remove);
-  return { root, checkbox, remove };
+  if (parts.count === null) {
+    parts.count = document.createElement('span');
+    parts.count.className = 'list-item-count';
+    root.insertBefore(parts.count, parts.remove);
+  }
+  writeText(parts.count, count);
+  if (countTitle !== null) parts.count.title = countTitle;
+  else if (parts.count.title) parts.count.removeAttribute('title');
+}
+
+/**
+ * Show `items` in a list box of `createListItem` rows, each row carrying its
+ * item's id in `dataset[idKey]`: a row whose item stays keeps its elements
+ * and its place, written again in place; an item new to the list gets a row
+ * where it belongs; a row whose item went is removed. A list redrawn on
+ * every frame (its counts) and by a change made elsewhere (an undo, an
+ * agent) so never replaces what a press or the keyboard is on; the focus on
+ * a row that went moves as `restoreListItemFocus` says. With no items the
+ * list says `empty`, or holds nothing when it is null.
+ *
+ * @param {HTMLElement} list
+ * @param {ReadonlyArray<{id: string, text: string, enabled: boolean, noun: string, count?: string|null, countTitle?: string|null}>} items
+ * @param {{idKey: string, empty: string|null}} options
+ */
+export function syncListItems(list, items, { idKey, empty }) {
+  const focused = captureListItemFocus(list, idKey);
+  if (items.length === 0) {
+    if (empty === null) {
+      if (list.children.length > 0) list.replaceChildren();
+    } else {
+      const shown = listEmptyStates.get(list);
+      if (!(shown !== undefined && list.children.length === 1 && list.children[0] === shown && shown.textContent === empty)) {
+        const line = createEmptyState(empty);
+        listEmptyStates.set(list, line);
+        list.replaceChildren(line);
+      }
+    }
+  } else {
+    /** @type {Map<string, HTMLElement>} */
+    const rows = new Map();
+    for (const child of list.children) {
+      const row = /** @type {HTMLElement} */ (child);
+      if (listItemParts.has(row) && row.dataset[idKey] !== undefined) rows.set(row.dataset[idKey], row);
+    }
+    const wanted = items.map((item) => {
+      const { id, ...options } = item;
+      let row = rows.get(id);
+      if (row === undefined) {
+        row = createListItem(options).root;
+        row.dataset[idKey] = id;
+      } else {
+        writeListItem(row, options);
+        rows.delete(id);
+      }
+      return row;
+    });
+    const kept = new Set(wanted);
+    for (const child of [...list.children]) {
+      if (!kept.has(/** @type {HTMLElement} */ (child))) child.remove();
+    }
+    // A row is moved only when it is out of place: a move ends a press on it.
+    wanted.forEach((row, at) => {
+      if (list.children[at] === row) return;
+      const next = list.children[at] ?? null;
+      if (next === null) list.appendChild(row);
+      else list.insertBefore(row, next);
+    });
+  }
+  if (focused !== null && !list.contains(document.activeElement)) restoreListItemFocus(list, focused, idKey);
 }

@@ -23,6 +23,7 @@ import * as relayWorker from '../relay/worker.js';
 import { DEFAULT_RELAY_ORIGIN } from '../assets/js/app/agent/bridge/relay-client.js';
 import { parseExactJson } from '../assets/js/app/community-annotations/wire-contract.js';
 import { parsePage } from './helpers/parsed-page.mjs';
+import { cellsRunning, readWorkflow } from './helpers/workflow.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relative => readFileSync(path.join(ROOT, relative), 'utf8');
@@ -79,7 +80,10 @@ test('the relay bundle check is an npm script pinned to the annotation Worker\'s
   const relay = manifest.scripts['test:relay-bundle'];
   assert.equal(relay, 'npx --yes wrangler@4.115.0 deploy --dry-run --config wrangler.relay.jsonc');
   assert.equal(relay.match(/wrangler@[\d.]+/)[0], worker.match(/wrangler@[\d.]+/)[0]);
-  assert.match(read('.github/workflows/test.yml'), /if: matrix\.os == 'ubuntu-latest' && matrix\.node == '24'\n\s+run: npm run test:relay-bundle/);
+  // Once a run, on Linux, in the contract job.
+  const workflow = readWorkflow('test.yml');
+  const once = Object.fromEntries(Object.keys(workflow.on).map(event => [event, ['Linux']]));
+  assert.deepEqual(cellsRunning(workflow, 'node', 'npm run test:relay-bundle'), once);
   const readme = read('relay/README.md');
   assert.ok(readme.includes('npx --yes wrangler@4.115.0'));
 });

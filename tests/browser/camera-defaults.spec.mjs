@@ -3,6 +3,7 @@ import { serveSyntheticCatalog } from './helpers/anndata-zarr-zip.mjs';
 import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
+import { chooseNavigationMode } from './helpers/dataset-ready.mjs';
 import { drawBands, lodLadder } from '../../assets/js/rendering/high-perf/draw-order.js';
 import { formatCountOf } from '../../assets/js/utils/format-units.js';
 
@@ -618,8 +619,8 @@ test('Orbit and Planar targets follow the sidebar-aware visual center', async ({
 
   await page.locator('#sidebar-toggle').click();
   await expect(page.locator('#sidebar')).not.toHaveClass(/hidden/);
-  await page.selectOption('#navigation-mode', 'planar');
-  await expect(page.locator('#navigation-mode')).toHaveValue('planar');
+  // The target is centred in orbit too: the mode is waited for as applied.
+  await chooseNavigationMode(page, 'planar');
   const planar = await waitForTargetVisualCenter(page);
   expect(planar.navigationMode).toBe('planar');
 

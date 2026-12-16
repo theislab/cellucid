@@ -119,6 +119,8 @@ function createSpawnTextureGl() {
       if (binding === texture) binding = null;
     },
     errorReads: 0,
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       this.errorReads++;
       return this.NO_ERROR;

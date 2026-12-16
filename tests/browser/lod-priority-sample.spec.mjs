@@ -13,7 +13,6 @@ import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { loadSyntheticDataset } from './helpers/synthetic-dataset.mjs';
-import { pixelParityVerdict } from './helpers/pixel-parity.mjs';
 
 const FIXTURE_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}` +
@@ -29,7 +28,8 @@ test('every reduced level is the priority prefix and draws the population; full 
   await dismissWelcome(page);
   await loadSyntheticDataset(page, { pointCount: POINT_COUNT, pattern: 'atlas' });
 
-  const result = await page.evaluate(async ({ pointCount, levels }) => {
+  const result = await page.evaluate(async ({ pointCount, levels, timeout }) => {
+    const { untilSamePixels, readViewerPixels, rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
     const { buildPriorityOrder } = await import('/assets/js/data/cell-priority.js');
     const viewer = window._cellucidViewer;
     const state = window._cellucidState;
@@ -46,10 +46,7 @@ test('every reduced level is the priority prefix and draws the population; full 
     const capture = async () => {
       await frames(4);
       await settled();
-      const pixels = new Uint8Array(gl.drawingBufferWidth * gl.drawingBufferHeight * 4);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.readPixels(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      return pixels;
+      return readViewerPixels(viewer);
     };
     viewer.setFrustumCulling(false);
     viewer.setAdaptiveLOD(true);
@@ -111,21 +108,26 @@ test('every reduced level is the priority prefix and draws the population; full 
       report.push({ level, m, prefix, worst, visible: renderer.getStats('live').visiblePoints });
     }
     // Full detail: forced to the last level, then LOD off. Same stored
-    // order, every cell: the same picture.
-    viewer.setForceLOD(index.lodLevels.length - 1);
-    const fullDetail = await capture();
-    viewer.setForceLOD(-1);
-    viewer.setAdaptiveLOD(false);
-    const lodOff = await capture();
-    let lit = 0; let mismatched = 0; let maxDelta = 0;
-    for (let i = 0; i < fullDetail.length; i += 4) {
-      if (lodOff[i + 3] !== 0) lit += 1;
-      let delta = 0;
-      for (let c = 0; c < 4; c++) delta = Math.max(delta, Math.abs(fullDetail[i + c] - lodOff[i + c]));
-      if (delta !== 0) { mismatched += 1; maxDelta = Math.max(maxDelta, delta); }
-    }
-    return { report, parity: { lit, mismatched, maxDelta, first: [] }, levelCount: index.lodLevels.length };
-  }, { pointCount: POINT_COUNT, levels: LEVELS });
+    // order, every cell: the same picture. While the two differ both are
+    // drawn again, until they are the same bytes or the suite's bound runs
+    // out (`untilSamePixels`): a software renderer may run a program's first draws on
+    // other code than its later ones.
+    const parity = await untilSamePixels({
+      draw: async () => {
+        viewer.setAdaptiveLOD(true);
+        viewer.setForceLOD(index.lodLevels.length - 1);
+        const fullDetail = await capture();
+        viewer.setForceLOD(-1);
+        viewer.setAdaptiveLOD(false);
+        return [fullDetail, await capture()];
+      },
+      width: gl.drawingBufferWidth,
+      timeout,
+      renderer: rendererOf(viewer.getGLContext()),
+      label: 'full detail vs LOD off',
+    });
+    return { report, parity: { lit: parity.report.lit, verdict: parity.verdict }, levelCount: index.lodLevels.length };
+  }, { pointCount: POINT_COUNT, levels: LEVELS, timeout: test.info().config.metadata.expectTimeoutMs });
 
   expect(result.levelCount).toBeGreaterThan(LEVELS.at(-1));
   for (const row of result.report) {
@@ -137,5 +139,5 @@ test('every reduced level is the priority prefix and draws the population; full 
     expect(row.worst, `level ${row.level} (${row.m} cells) draws the population`).toBeLessThan(5);
   }
   expect(result.parity.lit).toBeGreaterThan(1_000);
-  expect(pixelParityVerdict(result.parity, 'full detail vs LOD off')).toBeNull();
+  expect(result.parity.verdict).toBeNull();
 });

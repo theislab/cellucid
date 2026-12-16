@@ -43,6 +43,7 @@ import { isValueEntry } from '../../../../utils/key-ownership.js';
 import { stepName } from '../../../history/model.js';
 import { debounce } from '../../../../utils/debounce.js';
 import { mediaMatches } from '../../../../utils/media-query.js';
+import { writeText } from '../../../utils/dom-utils.js';
 
 /** Rows drawn beyond the view on each side. */
 const OVERSCAN = 8;
@@ -371,10 +372,12 @@ export function createGraph({ container, where, handlers, expandAll = false, now
     parts.flags.dataset.marks = facts.flags.join(' ');
     parts.flags.replaceChildren(...facts.flags.map(flag => createShape(ROW_MARKS[flag], ownerDocument)));
     parts.flags.hidden = facts.flags.length === 0;
-    parts.label.textContent = facts.label;
-    parts.meta.textContent = facts.meta;
+    // Words change in their text node: WebKit sends no click to a row whose
+    // text under the press was replaced (`utils/dom-utils.js` `writeText`).
+    writeText(parts.label, facts.label);
+    writeText(parts.meta, facts.meta);
     parts.meta.hidden = facts.meta === '';
-    parts.badge.textContent = facts.badge ?? '';
+    writeText(parts.badge, facts.badge ?? '');
     parts.badge.hidden = facts.badge === null;
     parts.badge.dataset.origin = facts.origin;
 

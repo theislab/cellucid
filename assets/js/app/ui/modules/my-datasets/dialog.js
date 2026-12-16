@@ -25,6 +25,7 @@
  */
 
 import { wireAppDialog } from '../../components/app-dialog.js';
+import { createPressHold } from '../../core/press-hold.js';
 import { setControlAvailability } from '../../../utils/control-availability.js';
 import { ICONS, createButton, createIconButton, renderFactList } from '../../components/controls.js';
 import { formatBytes, formatCountOf, formatAgo } from '../../../../utils/format-units.js';
@@ -33,6 +34,7 @@ import {
   KIND_LABELS, datasetKind, describeEntryFacts, describeExport, describeExportChoice, describeImport, describeListStatus,
   describeRowMeta, describeSavedStateLine, keptOf, latestSavedState, matchesFilter, savedStatesOf,
 } from './model.js';
+import { focusField } from '../../core/focus-field.js';
 
 /**
  * @typedef {Object} LibraryView
@@ -54,7 +56,8 @@ import {
  *   onImport: (file: File) => Promise<Object>}} handlers -
  *   `onOpen` runs inside the person's click (Open: `state` null; Continue: the saved state); `onExport`
  *   writes and downloads a library file (`exportLibrary`), `onImport` imports one (`importLibrary`'s report)
- * @returns {{open: (opener?: HTMLElement|null) => void, render: (view: LibraryView) => void,
+ * @returns {{open: (opener?: HTMLElement|null) => void,
+ *   render: (view: LibraryView, options?: {read?: boolean}) => void,
  *   importFile: (file: File) => Promise<void>, close: () => void,
  *   readonly isOpen: boolean, destroy: () => void}}
  */
@@ -65,6 +68,9 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
   const doc = dom.dialog.ownerDocument;
   const app = wireAppDialog(dom.dialog);
   const controller = new AbortController();
+  // A read lands at any moment (the opening's, a library change): its rows
+  // are drawn anew, never under a press in the dialog (`press-hold.js`).
+  const holdForPress = createPressHold(dom.dialog, controller.signal);
   const { signal } = controller;
   /** @type {LibraryView|null} */
   let view = null;
@@ -401,7 +407,10 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
           : `Forgot ${entry.name}.${result.savedStates > 0 ? ` Deleted ${formatCountOf(result.savedStates, 'saved state')}.` : ''}`;
         say(said, result === null || result.datasets === 0 ? 'danger' : 'success');
         // Focus stays in the dialog: the next row, else the filter.
-        if (dom.dialog.open && !dom.dialog.contains(doc.activeElement)) (next?.isConnected ? next : dom.filter).focus();
+        if (dom.dialog.open && !dom.dialog.contains(doc.activeElement)) {
+          if (next?.isConnected) next.focus();
+          else focusField(dom.filter);
+        }
         break;
       }
       default:
@@ -495,6 +504,24 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
     if (dom.dialog.open) dom.importButton.focus();
   }
 
+  /** Draw the read `next` (`render`). */
+  function drawRead(next, read) {
+    view = next;
+    if (read) dom.list.removeAttribute('aria-busy');
+    const live = new Set(next.entries.map(entry => entry.id));
+    for (const id of [...expanded]) if (!live.has(id)) expanded.delete(id);
+    if (confirming !== null && !live.has(confirming)) confirming = null;
+    if (exporting !== null) {
+      // What left the list, or is no longer kept, leaves the choice.
+      const kept = new Set(next.saved.map(state => state.id));
+      for (const id of [...exporting.datasets]) if (!live.has(id)) exporting.datasets.delete(id);
+      for (const id of [...exporting.states]) if (!kept.has(id)) exporting.states.delete(id);
+    }
+    draw();
+    // A row Forget removed leaves the focus on nothing: the filter takes it.
+    if (dom.dialog.open && !dom.dialog.contains(doc.activeElement)) focusField(dom.filter);
+  }
+
   return {
     /** @param {HTMLElement|null} [opener] - where focus returns on close */
     open(opener = null) {
@@ -502,24 +529,22 @@ export function createMyDatasetsDialog(dom, { onOpen, onForget, onExport, onImpo
       confirming = null;
       exporting = null;
       dom.filter.value = '';
+      // The rows drawn now are those of the last read, which may be out of
+      // date: the list says it is being updated (`aria-busy`) until the read
+      // this opening starts is drawn (`render`), and is drawn again then.
+      dom.list.setAttribute('aria-busy', 'true');
       app.open(opener);
       draw();
     },
-    /** @param {LibraryView} next */
-    render(next) {
-      view = next;
-      const live = new Set(next.entries.map(entry => entry.id));
-      for (const id of [...expanded]) if (!live.has(id)) expanded.delete(id);
-      if (confirming !== null && !live.has(confirming)) confirming = null;
-      if (exporting !== null) {
-        // What left the list, or is no longer kept, leaves the choice.
-        const kept = new Set(next.saved.map(state => state.id));
-        for (const id of [...exporting.datasets]) if (!live.has(id)) exporting.datasets.delete(id);
-        for (const id of [...exporting.states]) if (!kept.has(id)) exporting.states.delete(id);
-      }
-      draw();
-      // A row Forget removed leaves the focus on nothing: the filter takes it.
-      if (dom.dialog.open && !dom.dialog.contains(doc.activeElement)) dom.filter.focus();
+    /**
+     * Draw `next`: a read just made (`read`, the default), which ends the
+     * opening's update, or the last read drawn again with the dataset open
+     * now marked, which leaves it under way.
+     * @param {LibraryView} next
+     * @param {{read?: boolean}} [options]
+     */
+    render(next, { read = true } = {}) {
+      holdForPress(() => drawRead(next, read));
     },
     /**
      * Import a library file chosen elsewhere (dropped on the page, or in

@@ -13,6 +13,7 @@
  * - and the values are those of the whole column, bit for bit.
  */
 
+import './helpers/readers-at-rest.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

@@ -487,6 +487,8 @@ test('failed partial particle cleanup retains exact buffer bytes for retry', () 
       }
     },
     deleteVertexArray() {},
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },
@@ -1232,6 +1234,8 @@ function createPositionTextureGl() {
     deleteTexture(texture) {
       deletedTextures.push(texture);
     },
+    // No fences: a deferred check is read at once (`deferWebGLErrorCheck`).
+    fenceSync() { return null; },
     getError() {
       return this.NO_ERROR;
     },

@@ -281,7 +281,14 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
   install('setInterval', setTimer(true));
   install('clearTimeout', id => { timers.delete(id); });
   install('clearInterval', id => { timers.delete(id); });
-  install('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  // The observers the page made, so a test lays the canvas out at another size (`resize`).
+  const resizeObservers = new Set();
+  install('ResizeObserver', class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { this.target = target; resizeObservers.add(this); }
+    unobserve() { resizeObservers.delete(this); }
+    disconnect() { resizeObservers.delete(this); }
+  });
   install('reportError', error => { reported.push(error); });
   // No Worker: the renderer builds its spatial trees inline, as it does
   // where no worker can take the job (`HighPerfRenderer._buildSpatialTreeJob`).
@@ -403,6 +410,19 @@ export async function viewerInNode(t, { width = 400, height = 300, extensions = 
     reported,
     notices,
     context,
+    /**
+     * Lay the canvas out at `width`×`height` CSS pixels, as a window resize or
+     * a phone's turn does: every observer of it is told, as a browser tells
+     * them after layout. The drawing buffer follows at the next frame.
+     */
+    resize(width, height) {
+      canvas.clientWidth = width;
+      canvas.clientHeight = height;
+      for (const observer of [...resizeObservers]) {
+        if (observer.target !== canvas) continue;
+        observer.callback([{ target: canvas, contentRect: { width, height } }], observer);
+      }
+    },
     /** The frames the page has asked for and not yet run. */
     frames: pending,
     /** Move the clock, and run the timers it passes. */

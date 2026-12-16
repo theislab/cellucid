@@ -10,7 +10,7 @@
 import { expect, test } from './helpers/test.mjs';
 import { ENCODED_SAMPLE_CATALOG_URL } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
-import { waitForPageAtRest } from './helpers/dataset-ready.mjs';
+import { chooseCategoricalField, waitForPageAtRest } from './helpers/dataset-ready.mjs';
 import { expectFloatingSettled, openPhoneSheet } from './helpers/panels.mjs';
 
 const DATASET_URL =
@@ -246,7 +246,10 @@ test('on a phone the controls are sized for a finger, shown without hover, and a
     // covers.
     expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches))
       .toBe(true);
-    await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+    // The fixture opens colored by cell_type, so its three rows are there
+    // before the choice; the legend the choice builds anew is measured once
+    // the choice is done.
+    await chooseCategoricalField(page, 'Current UI fixture', 'cell_type');
     await expect(page.locator('.legend-item')).toHaveCount(3);
 
     const sizes = await page.evaluate(() => {

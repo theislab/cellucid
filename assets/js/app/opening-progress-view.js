@@ -347,7 +347,7 @@ export function showOpeningProgress({
       if (session !== null && 'open' in session) session.open = true;
       const target = documentOwner.getElementById('dataset-select');
       target?.scrollIntoView?.({ block: 'nearest' });
-      target?.focus?.();
+      target?.focus?.({ preventScroll: true });
     });
   }
 

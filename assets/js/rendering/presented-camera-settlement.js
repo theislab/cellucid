@@ -12,6 +12,11 @@ const MAXIMUM_UNCHANGED_FRAMES = 12;
  * logical motion burst. The maximum unchanged-frame count is a liveness fence
  * for throttled, quantized, or test-controlled clocks that do not advance far
  * enough to reach the time threshold.
+ *
+ * A gesture still held (a drag, a pinch, a camera key down) is one burst
+ * however long it pauses: a frame observed while it is held counts as motion,
+ * so a person who stops mid-drag and then moves on makes one step, and the
+ * settle comes after the release, once the frames are unchanged.
  */
 export class PresentedCameraSettlementTracker {
   constructor() {
@@ -35,9 +40,12 @@ export class PresentedCameraSettlementTracker {
    * @param {boolean} changed whether the presented camera scalars changed
    * @param {number} now the renderer's monotonic frame time
    * @param {boolean} burstEligible false only while establishing a baseline
+   * @param {boolean} held whether a gesture that moves the camera is held;
+   *   a changed frame is motion either way, so only an unchanged frame of a
+   *   pending burst reads it
    * @returns {'camera-changing'|'camera-settled'|null}
    */
-  observeFrame(changed, now, burstEligible) {
+  observeFrame(changed, now, burstEligible, held) {
     if (typeof changed !== 'boolean') {
       throw new TypeError(
         'Presented camera frame change state must be an exact boolean.',
@@ -51,6 +59,11 @@ export class PresentedCameraSettlementTracker {
     if (typeof burstEligible !== 'boolean') {
       throw new TypeError(
         'Presented camera burst eligibility must be an exact boolean.',
+      );
+    }
+    if (typeof held !== 'boolean') {
+      throw new TypeError(
+        'Presented camera held gesture state must be an exact boolean.',
       );
     }
 
@@ -67,6 +80,11 @@ export class PresentedCameraSettlementTracker {
     }
 
     if (!this._pending) return null;
+    if (held) {
+      this._lastChangeTime = now;
+      this._unchangedFrameCount = 0;
+      return null;
+    }
     this._unchangedFrameCount = Math.min(
       MAXIMUM_UNCHANGED_FRAMES,
       this._unchangedFrameCount + 1,

@@ -8,12 +8,24 @@
  *
  * - Every `message` and `close` event of a `MessagePort` or a
  *   `BroadcastChannel` (and so of `worker_threads` ports) reaches its
- *   listeners a random 0..`SLOW_DELIVERY_MS` (default 25) ms late, in the
- *   order it arrived on its port, as the platform keeps it; the messages of
- *   one drain of a port (posted in one task) are handed over in one task,
- *   as the platform does. (Unlike the platform, no microtask checkpoint
- *   runs between them.) Messages still pending when their port is closed
- *   on this side are dropped.
+ *   listeners a random 0..`SLOW_DELIVERY_MS` (default 25) ms late, never
+ *   before an event that reached the thread before it, on any of its ports:
+ *   the platform delivers every message a thread's ports hold in one pass
+ *   of its loop, so a message posted later never overtakes one still
+ *   pending on another port, and a message sent there and back on a port of
+ *   its own comes back after every message posted before it (the virtual
+ *   clock's `settle`, `tests/helpers/virtual-time.mjs`, reads "all
+ *   delivered" from that). The messages of one drain of a port (posted in
+ *   one task) are handed over in one task, as the platform does. (Unlike
+ *   the platform, no microtask checkpoint runs between them.) Messages
+ *   still pending when their port is closed on this side are dropped.
+ * - A worker's end is the platform's: every message its ports still hold
+ *   here (its own and Node's, which carries its stdout and stderr) is
+ *   handed over before its streams end and its `exit` is emitted. Node
+ *   drains both ports synchronously as a worker ends, then ends its streams
+ *   and removes its `message` listeners, so a message handed over late
+ *   after that would be lost: the runner's test files run in worker
+ *   threads, and their reports would be cut short.
  * - Every timer comes due when Node says, in Node's order, and its callback
  *   then waits for the next `SLOW_TIMER_TICK_MS` (default 16) ms boundary,
  *   where every callback that came due since runs in the order it came due:
@@ -28,6 +40,7 @@
 import module from 'node:module';
 import timers from 'node:timers';
 import timersPromises from 'node:timers/promises';
+import workerThreads from 'node:worker_threads';
 
 const DELAY_MS = Number(process.env.SLOW_DELIVERY_MS ?? 25);
 const TICK_MS = Number(process.env.SLOW_TIMER_TICK_MS ?? 16);
@@ -35,6 +48,13 @@ const realSetTimeout = globalThis.setTimeout;
 const realSetInterval = globalThis.setInterval;
 const realClearTimeout = globalThis.clearTimeout;
 const realClearInterval = globalThis.clearInterval;
+/**
+ * The machine's clock, as it is when the preload loads: a test stands the
+ * page's `performance.now` still or moves it (`t.mock.method`, the page
+ * clock), and a delay read from that clock would never end, or would hold
+ * every later event of the thread.
+ */
+const machineNow = performance.now.bind(performance);
 
 /** A callback's error, thrown where Node would have: uncaught, on its own. */
 function rethrow(error) {
@@ -65,7 +85,7 @@ function runTick() {
 function cameDue(entry) {
   due.push(entry);
   if (tick !== null) return;
-  const now = performance.now();
+  const now = machineNow();
   tick = realSetTimeout(runTick, Math.max(1, Math.ceil(now / TICK_MS) * TICK_MS - now));
 }
 
@@ -115,50 +135,76 @@ module.syncBuiltinESMExports();
 
 // ---- slow, ordered delivery ------------------------------------------------
 
-/** A port -> the events it delivers late: `{items, last, timer, drain}`. */
-const queues = new WeakMap();
+/** Every event this thread hands over late, in the order it reached the thread: `{target, release, run, droppable}`. */
+const held = [];
+let heldTimer = null;
+/** The latest hand-over time given: none is given earlier, so none overtakes another. */
+let lastRelease = 0;
+/** A port -> when the events of its drain under way are handed over. */
+const drainOf = new WeakMap();
 /** An event (or, to a Node-style listener, its data) -> when it is handed over. */
 const releaseOf = new WeakMap();
 const closedHere = new WeakSet();
+/** The ports of workers that are ending: what reaches them is handed over at once. */
+const ending = new WeakSet();
 
 function deliverLate(target, event, run, droppable) {
-  let queue = queues.get(target);
-  if (queue === undefined) {
-    queue = { items: [], last: 0, timer: null, drain: null };
-    queues.set(target, queue);
+  if (ending.has(target)) {
+    // The worker's end drains its port now: what it finds is handed over now, after what was held.
+    handOverNow(target);
+    try {
+      run();
+    } catch (error) {
+      rethrow(error);
+    }
+    return;
   }
   const keyed = event !== null && typeof event === 'object';
   let release = keyed ? releaseOf.get(event) : undefined;
   // The events of one drain of the port go together; the next drain is
-  // delayed on its own, never before this one.
-  if (release === undefined && queue.drain !== null) release = queue.drain;
+  // delayed on its own, never before anything held already.
+  if (release === undefined) release = drainOf.get(target);
   if (release === undefined) {
-    release = Math.max(queue.last, performance.now() + Math.random() * DELAY_MS);
-    queue.drain = release;
-    setImmediate(() => { queue.drain = null; });
+    const drain = Math.max(lastRelease, machineNow() + Math.random() * DELAY_MS);
+    release = drain;
+    drainOf.set(target, drain);
+    setImmediate(() => {
+      if (drainOf.get(target) === drain) drainOf.delete(target);
+    });
   }
   if (keyed) releaseOf.set(event, release);
-  queue.last = Math.max(queue.last, release);
-  queue.items.push({ release, run, droppable });
-  handOver(target, queue);
+  lastRelease = Math.max(lastRelease, release);
+  held.push({ target, release, run, droppable });
+  handOver();
 }
 
-function handOver(target, queue) {
-  if (queue.timer !== null || queue.items.length === 0) return;
-  queue.timer = realSetTimeout(() => {
-    queue.timer = null;
-    const now = performance.now();
-    while (queue.items.length > 0 && queue.items[0].release <= now + 0.5) {
-      const item = queue.items.shift();
-      if (item.droppable && closedHere.has(target)) continue;
-      try {
-        item.run();
-      } catch (error) {
-        rethrow(error);
-      }
-    }
-    handOver(target, queue);
-  }, Math.max(0, queue.items[0].release - performance.now()));
+function runHeld(item) {
+  if (item.droppable && closedHere.has(item.target)) return;
+  try {
+    item.run();
+  } catch (error) {
+    rethrow(error);
+  }
+}
+
+function handOver() {
+  if (heldTimer !== null || held.length === 0) return;
+  heldTimer = realSetTimeout(() => {
+    heldTimer = null;
+    const now = machineNow();
+    while (held.length > 0 && held[0].release <= now + 0.5) runHeld(held.shift());
+    handOver();
+  }, Math.max(0, held[0].release - machineNow()));
+}
+
+/** Hand over every event `target` still holds, now and in order. */
+function handOverNow(target) {
+  const own = [];
+  for (let i = 0; i < held.length;) {
+    if (held[i].target === target) own.push(...held.splice(i, 1));
+    else i++;
+  }
+  own.forEach(runHeld);
 }
 
 const isChannel = target => target instanceof MessagePort || target instanceof BroadcastChannel;
@@ -199,3 +245,33 @@ for (const Channel of [MessagePort, BroadcastChannel]) {
     return close.apply(this, args);
   };
 }
+
+// ---- a worker's end ----------------------------------------------------------
+
+/** `object`'s own property keyed by the symbol Node describes as `description`. */
+function internal(object, description) {
+  const key = Object.getOwnPropertySymbols(object).find(symbol => symbol.description === description);
+  return key === undefined ? undefined : object[key];
+}
+
+class WorkerEndingAsThePlatform extends workerThreads.Worker {
+  constructor(...args) {
+    super(...args);
+    // Node's own names for the worker's native handle and its two ports (`lib/internal/worker.js`).
+    const handle = internal(this, 'kHandle');
+    const ports = [internal(this, 'kPublicPort'), internal(this, 'kPort')];
+    if (typeof handle?.onexit !== 'function' || !ports.every(port => port instanceof MessagePort)) {
+      throw new Error('slow-delivery-preload: this Node keeps a worker\'s ports where the preload does not look; a worker\'s last messages would be lost.');
+    }
+    const onexit = handle.onexit;
+    handle.onexit = function (...exit) {
+      for (const port of ports) {
+        ending.add(port);
+        handOverNow(port);
+      }
+      return onexit.apply(this, exit);
+    };
+  }
+}
+workerThreads.Worker = WorkerEndingAsThePlatform;
+module.syncBuiltinESMExports();

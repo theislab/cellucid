@@ -494,7 +494,9 @@ export class GpuPermuter {
       ? `setting up its ${kind} passes`
       : `the ${kind} pass writing slots [${range.firstSlot}, ${range.firstSlot + range.slots}) `
         + `(segment ${range.segment + 1}, bytes ${range.byteOffset}-${range.byteOffset + range.byteLength})`;
-    throw new Error(`${this._callCheck}: ${call} in ${where} raised WebGL error ${describeWebGLError(gl, code)}.`);
+    const error = new Error(`${this._callCheck}: ${call} in ${where} raised WebGL error ${describeWebGLError(gl, code)}.`);
+    error.webglError = code;
+    throw error;
   }
 
   /**

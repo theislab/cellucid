@@ -22,11 +22,23 @@
  * of a still picture's steps are powers of two, so their products are exact.
  */
 import { expect, test } from './helpers/test.mjs';
+import { untilSame } from './helpers/settled-frame.mjs';
 
 const WEBGL_HARNESS = '/tests/browser/fixtures/webgl-harness.html';
 
 /** An odd target, so its middle texel is the center of the view. */
 const SIZE = 33;
+
+/** The identity of the renderer behind the harness page's WebGL2 contexts (`settled-frame.mjs` `rendererOf`). */
+function harnessRenderer(page) {
+  return page.evaluate(async () => {
+    const { rendererOf } = await import('/tests/browser/helpers/settled-frame.mjs');
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const identity = rendererOf(gl);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return identity;
+  });
+}
 
 /**
  * Run `cases` in the page, each a pass drawn over a fresh target from an input
@@ -282,10 +294,20 @@ test('a step of a still picture draws what a frame of the flow draws, times its 
   });
   // Powers of two, so each product is exact.
   const weight = [0.5, 0.25, 0.125, 0.0625];
-  const { drawn } = await drawPasses(page, [particle([1, 1, 1, 1]), particle(weight)]);
-  const [flow, step] = drawn;
+  // The frame and the step, drawn in turn in one context: on a software
+  // renderer a round draws them once more before the pair compared, until
+  // they agree (`helpers/settled-frame.mjs`).
+  const { verdict, captures: [flow, step] } = await untilSame({
+    draw: async round => (await drawPasses(page, Array.from({ length: round + 1 }, () => [particle([1, 1, 1, 1]), particle(weight)]).flat())).drawn.slice(-2),
+    compare: ([frame, still]) => {
+      const differ = still.pixels.filter((value, index) => value !== frame.pixels[index] * weight[index % 4]).length;
+      return differ === 0 ? null : `${differ} channels of the step differ from the frame times its weight`;
+    },
+    timeout: test.info().config.metadata.expectTimeoutMs,
+    renderer: await harnessRenderer(page),
+  });
   expect(flow.error).toBe(0);
   expect(step.error).toBe(0);
   expect(flow.pixels.filter(value => value > 0).length, 'the particle is drawn').toBeGreaterThan(100);
-  expect(step.pixels).toEqual(flow.pixels.map((value, index) => value * weight[index % 4]));
+  expect(verdict).toBeNull();
 });

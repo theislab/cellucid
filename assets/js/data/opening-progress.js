@@ -520,17 +520,27 @@ export class OpeningProgress {
   /**
    * Say the step of the opening under way, from a layer that holds no
    * handle of it (a dataset catalog downloading a file whole); nothing
-   * without one.
+   * without one. Returns what puts back the step it replaced, for a wait
+   * that ends before the opening goes on (Cellucid's file reader starting,
+   * `anndata-reader-client.js`): once called, the step is the one before,
+   * unless another step was said since.
    *
    * @param {string} text
+   * @returns {() => void}
    */
   step(text) {
     const opening = this._current;
-    if (!this.active || typeof text !== 'string' || text === '') return;
+    if (!this.active || typeof text !== 'string' || text === '') return () => {};
     const shown = textWithPublicLinks(text);
-    if (opening.step === shown) return;
+    const before = opening.step;
+    if (before === shown) return () => {};
     opening.step = shown;
     this._publish();
+    return () => {
+      if (opening.state !== 'running' || opening.step !== shown) return;
+      opening.step = before;
+      this._publish();
+    };
   }
 
   _notice(opening, text) {

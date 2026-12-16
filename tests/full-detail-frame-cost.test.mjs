@@ -93,7 +93,7 @@ function fakeGl({ timer = false } = {}) {
       this.flushes += 1;
     },
     clientWaitSync(fence, flags, timeout) {
-      assert.equal(flags, this.SYNC_FLUSH_COMMANDS_BIT, 'every poll flushes (gl-utils.js fenceHasPassed)');
+      assert.equal(flags, 0, 'no poll flushes (gl-utils.js fenceHasPassed)');
       assert.equal(timeout, 0, 'a poll never waits');
       return fence.signaled ? this.ALREADY_SIGNALED : this.TIMEOUT_EXPIRED;
     },
@@ -119,24 +119,26 @@ function harness(options) {
     onVerified: result => verified.push(result),
     requestFrame: () => requested.push(clock),
     now: () => clock,
-    schedule: callback => tasks.push(callback),
+    schedule: (callback, delayMs) => tasks.push({ callback, due: clock + delayMs }),
   });
-  // The tasks queued so far, once each (a poll that finds the fence
-  // unsignaled queues the next, run by the next call).
+  // The tasks queued so far and due by the clock, once each (a poll that
+  // finds the fence unsignaled queues the next, run by a later call).
   const runTasks = () => {
-    for (const task of tasks.splice(0, tasks.length)) task();
+    const due = tasks.filter(task => task.due <= clock);
+    tasks.splice(0, tasks.length, ...tasks.filter(task => task.due > clock));
+    for (const task of due) task.callback();
   };
   /**
    * One frame: begun at the clock, its last command issued `cpuMs` later,
    * the GPU done `gpuMs` after the start; its fence polled every `pollMs`
    * (the tasks the browser runs between), or its timer query read once.
    */
-  const frame = (gpuMs, { eligible = true, pollMs = 1, cpuMs = 0 } = {}) => {
+  const frame = (gpuMs, { eligible = true, pollMs = 1, cpuMs = 0, presented = true } = {}) => {
     const startedAt = clock;
     if (cost.isArmed()) cost.frameStarted(startedAt);
     const query = gl.queries.at(-1);
     clock = startedAt + cpuMs;
-    if (cost.isArmed()) cost.frameEnded(eligible);
+    if (cost.isArmed()) cost.frameEnded(eligible, { presented });
     runTasks();
     while (clock + pollMs < startedAt + gpuMs) {
       clock += pollMs;
@@ -149,6 +151,11 @@ function harness(options) {
       query.nanoseconds = gpuMs * 1e6;
     }
     runTasks();
+    // A poll spaced past the GPU's end runs when it is due.
+    while (tasks.length > 0) {
+      clock = Math.max(clock, Math.min(...tasks.map(task => task.due)));
+      runTasks();
+    }
     clock += 1;
   };
   return { gl, cost, frame, reports, verified, tasks, requested, runTasks };
@@ -220,7 +227,11 @@ test('a slow frame of every cell is reported once, with the cheapest of three fr
   frame(120);
   frame(130);
   assert.equal(reports.length, 1);
-  assert.deepEqual(reports[0].gpu, { lo: 119, hi: 120 }, 'last seen unfinished at 119 ms, done at 120');
+  // Polled a millisecond apart at first, then an eighth of the frame's age
+  // apart: the frame of 120 ms is bounded within an eighth of it.
+  const { lo, hi } = reports[0].gpu;
+  assert.ok(lo < 120 && hi >= 120 && hi - lo <= 120 / 8, `bounded within an eighth: ${lo} to ${hi}`);
+  assert.equal(gl.fences.length, 3, 'one fence a frame: none was replaced');
   assert.equal(requested.length, 2, 'each sample but the last asks for the next frame');
   assert.equal(cost.isArmed(), false, 'answered: not measured again until armed');
   frame(500);
@@ -253,6 +264,12 @@ test('only frames that draw every cell of every pane are sampled, and nothing be
   frame(200);
   frame(200);
   assert.equal(reports.length, 1);
+  assert.equal(gl.flushes, 0, 'a sampled frame is presented, which sends its commands: its fence adds no flush');
+  // A frame that kept the canvas (a retained settle frame) is not presented:
+  // nothing else sends its fence, which is flushed once where it is placed.
+  cost.arm();
+  frame(200, { presented: false });
+  assert.equal(gl.flushes, 1);
 });
 
 test('one sample at a time; a lost context drops it without a GL call', () => {
@@ -265,7 +282,7 @@ test('one sample at a time; a lost context drops it without a GL call', () => {
   assert.equal(gl.fences.length, 1);
   gl.lost = true;
   cost.handleContextLost();
-  for (const task of tasks.splice(0, tasks.length)) task();
+  for (const task of tasks.splice(0, tasks.length)) task.callback();
   assert.equal(gl.deleted, 0);
   assert.deepEqual(reports, []);
   // Re-armed on the restored context, it measures again.
@@ -293,7 +310,8 @@ test('the automatic choice is verified against the frames of every cell', () => 
   const { cost, frame, reports, verified } = harness();
   cost.arm();
   frame(440); frame(438); frame(445);
-  assert.deepEqual(reports[0].frame, { lo: 437, hi: 438 });
+  const within = ({ lo, hi }, ms) => lo < ms && hi >= ms && hi - lo <= ms / 8;
+  assert.ok(within(reports[0].frame, 438), JSON.stringify(reports[0].frame));
   // Turning levels of detail on ends the opening's first measurement…
   cost.disarm();
   // …and the controls ask for its frames to be verified.
@@ -301,11 +319,11 @@ test('the automatic choice is verified against the frames of every cell', () => 
   assert.equal(cost.phase(), 'verify');
   frame(721); frame(730); frame(725);
   assert.equal(verified.at(-1).verdict, 'not-faster');
-  assert.deepEqual(verified.at(-1).answer.frame, { lo: 720, hi: 721 });
-  assert.deepEqual(verified.at(-1).full.frame, { lo: 437, hi: 438 });
+  assert.ok(within(verified.at(-1).answer.frame, 721), JSON.stringify(verified.at(-1).answer.frame));
+  assert.deepEqual(verified.at(-1).full.frame, reports[0].frame);
   assert.equal(cost.isArmed(), false);
-  // A gain of 1 to 3 ms, polled every millisecond, against a proven spread
-  // of 1 ms: closer than the polls can tell apart.
+  // A gain of 1 to 3 ms, polled an eighth of the frame's age apart: closer
+  // than the polls can tell apart.
   cost.verify();
   frame(436); frame(439); frame(437);
   assert.equal(verified.at(-1).verdict, 'unresolved');
@@ -459,10 +477,11 @@ test('the viewer arms a measurement only once what it measures is committed, and
   }
   assert.equal(phase(), null);
 
-  // Another representation of the same cells, once the renderer has it.
+  // Another representation of the same cells, once the renderer has it (its
+  // upload's deferred check asks for a callback of its own).
   viewer.updatePositions(positions.map(value => -value), 3);
   assert.equal(phase(), 'full');
-  assert.equal(harness.frames.size, 1);
+  assert.equal(viewer.getFrameScheduleState().frameArmed, true);
   await measure();
   const updatePositions = HighPerfRenderer.prototype.updatePositions;
   HighPerfRenderer.prototype.updatePositions = () => { throw new Error('the GPU refused the positions'); };

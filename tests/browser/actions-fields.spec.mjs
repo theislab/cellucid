@@ -238,6 +238,8 @@ test('every control of the area dispatches the action it stands for, naming what
   // A color picked: the drag is one action of the last color.
   await legendRow(page, 'alpha').locator('.legend-color-input').fill('#00ff00');
   await expect.poll(async () => (await takeDispatched(page)).map(entry => entry.type)).toContain('color.category');
+  // The log holds an action as it starts: its color is read once it is done.
+  await whenActionsDone(page);
   expect(await page.evaluate(() => {
     const state = window._cellucidState;
     return state.getColorForCategory(state.getActiveField(), 0);

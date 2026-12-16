@@ -6,6 +6,8 @@ import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { decodePng } from './helpers/png-pixels.mjs';
 import { comparePixels, pixelParityVerdict } from './helpers/pixel-parity.mjs';
+import { pageRenderer, untilSame } from './helpers/settled-frame.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const PREPARED_DATASET_URL =
   `/?sampleCatalog=${ENCODED_SAMPLE_CATALOG_URL}&dataset=current-ui&acceptance=per-view-filtering-ci`;
@@ -78,7 +80,10 @@ test('side-by-side filters stay with one view and survive coloring changes', asy
   await alphaRow.locator('.legend-checkbox').uncheck();
   await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
 
+  // The count and the checked option show before the coloring by score has
+  // landed (its values are read first): the choice is waited for as itself.
   await page.locator('#continuous-field').selectOption({ label: 'score' });
+  await whenActionsDone(page);
   await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
   await expect(page.locator('#active-filters')).toContainText('cell_type: hiding alpha');
   await expect(page.locator('#continuous-field option:checked')).toHaveText('score');
@@ -309,10 +314,39 @@ async function exportFigure(page, format) {
   return format === 'png' ? decodePng(bytes) : exportFingerprint(bytes, format);
 }
 
-function expectSamePng(after, before, label) {
-  expect([after.width, after.height]).toEqual([before.width, before.height]);
-  const report = comparePixels(after.pixels, before.pixels, after.width);
-  expect(pixelParityVerdict(report, label)).toBeNull();
+/**
+ * Null when a PNG exported now is `before`'s pixels, otherwise what differs.
+ * `before` is the figure of the live view exported before a trip (a view kept
+ * and diverged, the live view selected again). While the two differ both are
+ * exported again as the figures they stand for (`untilSame`): the figure
+ * exported again now, `tripAgain` taken, and the figure after it. The
+ * rasterizer keeps its programs, but a software renderer may draw its first
+ * figures otherwise than its later ones, so a figure from before the trip is
+ * no fixed side; each round compares a trip with the figure exported just
+ * before it. The test's budget grows by the bound and a round, three exports
+ * as long as the first.
+ */
+async function samePngAs(page, before, label, tripAgain) {
+  const timeout = test.info().config.metadata.expectTimeoutMs;
+  const { verdict } = await untilSame({
+    draw: async round => {
+      const started = Date.now();
+      if (round === 0) {
+        const after = await exportFigure(page, 'png');
+        test.setTimeout(test.info().timeout + timeout + 3 * (Date.now() - started));
+        return [after, before];
+      }
+      const again = await exportFigure(page, 'png');
+      await tripAgain();
+      return [await exportFigure(page, 'png'), again];
+    },
+    compare: ([after, reference]) => (after.width !== reference.width || after.height !== reference.height
+      ? `${label}: ${after.width}x${after.height}, not ${reference.width}x${reference.height}`
+      : pixelParityVerdict(comparePixels(after.pixels, reference.pixels, after.width), label)),
+    timeout,
+    renderer: await pageRenderer(page),
+  });
+  return verdict;
 }
 
 function readViewPublication(page) {
@@ -360,8 +394,31 @@ test('a kept view shares per-cell memory until it writes, and its writes never r
   const svgBefore = await exportFigure(page, 'svg');
   const pngBefore = await exportFigure(page, 'png');
 
-  await page.locator('#split-keep-view-btn').click();
-  await expect(page.locator('.split-badge')).toHaveCount(2);
+  // The trip: a view kept, then diverged, then the live view selected again.
+  const keepView = async () => {
+    const kept = await page.evaluate(() => window._cellucidViewer.getSnapshotViews().length);
+    await page.locator('#split-keep-view-btn').click();
+    await expect(page.locator('.split-badge')).toHaveCount(kept + 2);
+  };
+  // Another hidden category and another coloring.
+  const divergeKeptView = async () => {
+    await legendRow('gamma').locator('.legend-checkbox').uncheck();
+    await expect(page.locator('#filter-count')).toHaveText('Showing 40 of 120 cells');
+    await page.locator('#continuous-field').selectOption({ label: 'score' });
+    await whenActionsDone(page);
+    await expect(page.locator('#filter-count')).toHaveText('Showing 40 of 120 cells');
+  };
+  // Exports frame the selected pane, so the live view is compared in the
+  // same single-pane layout it was exported from before the view was kept.
+  const selectLiveView = async () => {
+    await page.locator('.split-badge').filter({
+      has: page.locator('.split-badge-pill', { hasText: /^1$/ }),
+    }).click();
+    await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
+    await page.locator('#view-layout-mode').selectOption('single');
+  };
+
+  await keepView();
 
   const sharing = await page.evaluate(() => {
     const state = window._cellucidState;
@@ -393,11 +450,7 @@ test('a kept view shares per-cell memory until it writes, and its writes never r
     noOutlierCopy: true,
   });
 
-  // Diverge the kept view: another hidden category and another coloring.
-  await legendRow('gamma').locator('.legend-checkbox').uncheck();
-  await expect(page.locator('#filter-count')).toHaveText('Showing 40 of 120 cells');
-  await page.locator('#continuous-field').selectOption({ label: 'score' });
-  await expect(page.locator('#filter-count')).toHaveText('Showing 40 of 120 cells');
+  await divergeKeptView();
 
   const diverged = await page.evaluate(() => {
     const state = window._cellucidState;
@@ -416,17 +469,15 @@ test('a kept view shares per-cell memory until it writes, and its writes never r
   });
 
   // The live view, selected again, is exactly what it was.
-  await page.locator('.split-badge').filter({
-    has: page.locator('.split-badge-pill', { hasText: /^1$/ }),
-  }).click();
-  await expect(page.locator('#filter-count')).toHaveText('Showing 80 of 120 cells');
-  // Exports frame the selected pane, so compare the live view in the same
-  // single-pane layout it was exported from before the view was kept.
-  await page.locator('#view-layout-mode').selectOption('single');
+  await selectLiveView();
   const liveAfter = await readViewPublication(page);
   expect(liveAfter).toEqual(liveBefore);
   expect(await exportFigure(page, 'svg')).toBe(svgBefore);
-  expectSamePng(await exportFigure(page, 'png'), pngBefore, 'PNG export of the live view');
+  expect(await samePngAs(page, pngBefore, 'PNG export of the live view', async () => {
+    await keepView();
+    await divergeKeptView();
+    await selectLiveView();
+  })).toBeNull();
 
   expect(productErrors).toEqual([]);
 });

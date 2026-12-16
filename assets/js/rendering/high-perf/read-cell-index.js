@@ -66,6 +66,20 @@ export class ReadCellIndex {
     this._layers = null;
     this._order = undefined;
     this._segments = null;
+    // Lists the GPU refused (found once it ran the frame that made them): a
+    // count made again once after the renderer's kept memory was let go, and
+    // the count from which no list is made (the level draws its share).
+    this.retriedCount = 0;
+    this.refusedCount = Infinity;
+  }
+
+  /**
+   * Whether a list of `count` read cells is refused: the GPU refused one as
+   * large after the renderer's kept memory was let go.
+   * @param {number} count
+   */
+  refuses(count) {
+    return count >= this.refusedCount;
   }
 
   /** The number of read cells listed. */
@@ -81,7 +95,7 @@ export class ReadCellIndex {
    * @param {Readonly<{layered: boolean, unread: number}>} store.layers - `colorLayersOf(colors)`, one record per colors generation.
    * @param {import('./store-order.js').StoreOrder|null} store.order
    * @param {ReadonlyArray<{first: number, count: number}>} store.segments
-   * @param {(bytes: number, write: () => void) => void} store.allocate - Runs a GPU allocation (the renderer's `_allocateGpu`).
+   * @param {(bytes: number, write: () => void) => void} store.allocate - Runs a GPU allocation (the renderer's `_allocateReadCellSlots`, checked once the GPU has run it).
    * @returns {boolean} Whether it was made again.
    */
   update({ colors, layers, order, segments, allocate }) {
@@ -97,8 +111,8 @@ export class ReadCellIndex {
     gl.bindVertexArray(null);
     try {
       if (slots.byteLength > this.byteLength) {
-        // Storage for more slots: allocated (and its error read back) only
-        // when the list outgrows it; a list that fits is written in place.
+        // Storage for more slots: allocated (and checked) only when the list
+        // outgrows it; a list that fits is written in place.
         allocate(slots.byteLength, () => {
           gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buffer);
           gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, Math.max(4, slots.byteLength), gl.STATIC_DRAW);

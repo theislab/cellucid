@@ -20,6 +20,10 @@
 import { SyntheticDataGenerator } from '../../../../dev/benchmark.js';
 import { assertGenerationRequest } from './generation-contract.js';
 import { PieceSender, canTransfer, placeArrays } from '../../../../utils/large-arrays.js';
+import { toWire } from '../../../../utils/error-wire.js';
+
+/** This thread, as a failure it raises names it on the page (`utils/error-wire.js`). */
+const GENERATION_THREAD = 'the benchmark generation worker';
 
 const GENERATORS = Object.freeze({
   atlas: (count) => SyntheticDataGenerator.atlasLike(count),
@@ -42,8 +46,7 @@ self.addEventListener('message', async event => {
       requestId:
         Number.isSafeInteger(event.data?.requestId) ? event.data.requestId : -1,
       ok: false,
-      name: error.name,
-      message: error.message
+      error: toWire(error, { thread: GENERATION_THREAD, request: 'a generation request' })
     });
     return;
   }
@@ -77,8 +80,7 @@ self.addEventListener('message', async event => {
     self.postMessage({
       requestId: request.requestId,
       ok: false,
-      name: error.name,
-      message: error.message
+      error: toWire(error, { thread: GENERATION_THREAD, request: `generating ${request.pattern}` })
     });
   }
 });

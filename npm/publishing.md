@@ -118,9 +118,9 @@ first release that should reach npm.
 `npm-publish.yml` runs on `release: published` only, with
 `permissions: id-token: write, contents: read`. Before publishing it:
 
-- installs Node 24 with `registry-url: https://registry.npmjs.org`, and
-  requires Node 22.14 or later and npm 11.5.1 or later (trusted publishing's
-  minimum), installing npm 11 when the bundled one is older;
+- installs Node 26 with `registry-url: https://registry.npmjs.org`, and
+  requires npm 11.5.1 or later (trusted publishing's minimum), installing
+  npm 11 when the bundled one is older;
 - refuses a draft release, and a release whose pre-release mark does not
   match the version (an `X.Y.Z` version is never published from a release
   marked pre-release; an `X.Y.Z-rc.1` version must be marked and is published

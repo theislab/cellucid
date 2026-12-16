@@ -48,6 +48,8 @@ import { getPageColor } from '../../core/plugin-contract.js';
 import { isPlainRecord, requireExactKeys } from '../../../../utils/exact-record.js';
 import { PLACES } from '../../../../words/place-names.js';
 import { isHexColor } from '../../../../utils/hex-color.js';
+import { createPressHold } from '../../../ui/core/press-hold.js';
+import { writeText } from '../../../utils/dom-utils.js';
 import { createShape } from '../../../ui/components/shape.js';
 
 /** What the Dynamic chip does: its hover title and part of its accessible name. */
@@ -998,7 +1000,7 @@ export class PageSelectorComponent {
       }
       const countSpan = chip.querySelector('.chip-count');
       const text = formatCompactCount(cellCount);
-      if (countSpan !== null && countSpan.textContent !== text) countSpan.textContent = text;
+      if (countSpan !== null) writeText(countSpan, text);
       const label = [
         page.name,
         page._derived ? 'derived page' : null,
@@ -1019,6 +1021,21 @@ export class PageSelectorComponent {
    * Also updates the dynamic tab if active page changed
    */
   refresh() {
+    if (!this.container) return;
+    // A page added, removed or emptied elsewhere builds the chips again:
+    // never under a press on them (`ui/core/press-hold.js`). A selector not
+    // in a page (a test's) has no press to wait for.
+    if (this.container.ownerDocument?.defaultView != null) {
+      this._pressLifecycle ??= new AbortController();
+      this._holdForPress ??= createPressHold(this.container, this._pressLifecycle.signal);
+      this._holdForPress(() => this._refreshNow());
+      return;
+    }
+    this._refreshNow();
+  }
+
+  /** `refresh` as it runs once no press holds it. */
+  _refreshNow() {
     if (!this.container) return;
 
     const pages = this._getPages();
@@ -1158,6 +1175,7 @@ export class PageSelectorComponent {
    * Destroy and cleanup
    */
   destroy() {
+    this._pressLifecycle?.abort();
     this._selectedPages.clear();
     this._dynamicTabEl = null;
     this._modeIndicatorEl = null;

@@ -22,14 +22,19 @@ permissions:
 
 jobs:
   node:
-    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    name: ${{ matrix.os }} / Node 26
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # The bound of a whole run of every contract on a hosted runner's two to
+    # four cores, with room for the slowest of them (macOS runs two files at
+    # once): a hang is not what it is for, the runner stops a file that
+    # finishes no test for `TEST_STALL_MS` (`scripts/test-stall.mjs`). Its
+    # measure is in the web developer docs' decision record "Testing and
+    # hosted runners".
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node: ["22", "24", "26"]
     # The repository is checked out beside the sibling repositories its
     # cross-repository contracts read: `../cellucid-datasets` (the published
     # session presets, and the dataset folders the validation tests read as
@@ -175,7 +180,7 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node }}
+          node-version: "26"
           package-manager-cache: false
 
       - name: Install exact dependencies
@@ -185,11 +190,11 @@ jobs:
         run: npm test
 
       - name: Validate the deployable community-annotation Worker bundle
-        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        if: matrix.os == 'ubuntu-latest'
         run: npm run test:worker-bundle
 
       - name: Validate the deployable agent relay Worker bundle
-        if: matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        if: matrix.os == 'ubuntu-latest'
         run: npm run test:relay-bundle
 
   browsers:
@@ -274,7 +279,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "26"
           package-manager-cache: false
 
       - &install-dependencies
@@ -297,6 +302,22 @@ jobs:
           netsh int ipv4 set dynamicport tcp start=1025 num=64510
           netsh int ipv6 set dynamicport tcp start=1025 num=64510
           netsh int ipv4 show dynamicport tcp
+
+      # `apt-get update` fails when any source apt names fails, and the runner
+      # image names third-party sources (packages.microsoft.com, which can
+      # refuse a runner) that nothing here installs from: the engine libraries
+      # (`scripts/install-linux-engine-libraries.mjs`, which fails naming any
+      # other source) and R with its packages' system libraries (r-lib/actions'
+      # setup-r, then pak, whose own `sudo apt-get update` no setting of ours
+      # reaches) come from the distribution's archive. apt keeps the
+      # distribution's own sources: `/etc/apt/sources.list` and
+      # `sources.list.d/ubuntu.sources`.
+      - &keep-apt-to-distribution
+        name: Keep apt to the distribution's own sources
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /etc/apt/sources.list.d.image
+          sudo find /etc/apt/sources.list.d -mindepth 1 -maxdepth 1 ! -name ubuntu.sources -print -exec mv -t /etc/apt/sources.list.d.image {} +
 
       # What the shard runs on is downloaded here, and each download has a
       # bound of its own: the Linux libraries come from the runner's apt
@@ -490,6 +511,7 @@ jobs:
       - *install-node
       - *install-dependencies
       - *widen-windows-ports
+      - *keep-apt-to-distribution
       - *install-linux-libraries
       - *install-engine
 
@@ -527,6 +549,7 @@ jobs:
       - *check-out
       - *install-node
       - *install-dependencies
+      - *keep-apt-to-distribution
       - *install-linux-libraries
       - *install-engine
 
@@ -563,9 +586,11 @@ jobs:
   # asks. Every spec that opens a sample
   # of the datasets' catalog (`helpers/datasets-host.mjs` `skipWithoutSample`:
   # the workflow walks, the first-class embeddings, the long day, the obsm
-  # columns) runs here too, and this job checks every such sample out of
-  # cellucid-datasets with `CELLUCID_REQUIRE_SIBLINGS=1`, so a sample missing is
-  # a failure here; the shards have none, and skip those tests. A spec whose
+  # columns) runs here too, and this job checks the catalog out of
+  # cellucid-datasets whole, every sample in it, with
+  # `CELLUCID_REQUIRE_SIBLINGS=1`, so a sample missing is a failure here (at the
+  # start of a test that opens it, never while the specs are listed); the
+  # shards have none, and skip those tests. A spec whose
   # every test is timed (`compute-scale`, `compute-never-blocking`) runs none of
   # them here. Each one's test of each step
   # against its price is tagged alone (`playwright.config.mjs`,
@@ -609,6 +634,7 @@ jobs:
       - *check-out
       - *install-node
       - *install-dependencies
+      - *keep-apt-to-distribution
       - *install-linux-libraries
       - *install-engine
 
@@ -641,8 +667,12 @@ jobs:
           repository: theislab/cellucid-r
           path: siblings/cellucid-r
 
-      # Every sample the specs open from the catalog (`SAMPLES`), with its preset.
-      - name: Check out the samples of the datasets' catalog
+      # The datasets' catalog whole: every entry of `datasets.json` with its
+      # preset. The specs open their samples (`SAMPLES`) from it as a person
+      # does, through the dataset picker, and the picker lists a catalog only
+      # once it has read every entry it names (`anndata-catalog.js`
+      # `describe`): an entry left out of the checkout empties the picker.
+      - name: Check out the datasets' catalog
         timeout-minutes: 10
         uses: actions/checkout@v7
         with:
@@ -650,17 +680,7 @@ jobs:
           path: siblings/cellucid-datasets
           filter: blob:none
           sparse-checkout: |
-            anndata/datasets.json
-            anndata/pancreas.cellucid-session
-            anndata/pancreas.zarr/
-            anndata/suo.cellucid-session
-            anndata/suo.zarr/
-            anndata/he.cellucid-session
-            anndata/he.zarr/
-            anndata/garcia.cellucid-session
-            anndata/garcia.zarr/
-            anndata/pbmc10k.cellucid-session
-            anndata/pbmc10k_v3_filtered_feature_bc_matrix.h5
+            anndata/
           sparse-checkout-cone-mode: false
 
       - name: Install Python
@@ -676,9 +696,7 @@ jobs:
       # (with its `paga` extra, igraph, for `pl.paga`).
       - name: Install cellucid-python, JupyterLab and scanpy
         timeout-minutes: 15
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "${CELLUCID_PYTHON_ROOT}[mcp,mudata]" "jupyterlab>=4,<5" ipykernel "scanpy[paga]"
+        run: python -m pip install -e "${CELLUCID_PYTHON_ROOT}[mcp,mudata]" "jupyterlab>=4,<5" ipykernel "scanpy[paga]"
 
       - name: Install R
         timeout-minutes: 10
@@ -687,18 +705,19 @@ jobs:
           r-version: release
           use-public-rspm: true
 
-      # cellucid-r's hard dependencies, and SingleCellExperiment (Bioconductor)
-      # and SeuratObject, which the specs' R objects are; anndataR, which reads
-      # the round-trip matrix's files into R, and Seurat, which runs on them; IRkernel (with IRdisplay) is the R
-      # kernel of the notebook widget spec, which registers it for its own
-      # JupyterLab, and pkgload loads the checkout in that kernel.
+      # Every package cellucid-r's DESCRIPTION names, Suggests included, so the
+      # one list is the package's own: the specs' R objects (SingleCellExperiment,
+      # SeuratObject), anndataR with Rarr, which read the round-trip matrix's
+      # files into R, Seurat, which runs on them, and IRkernel (with IRdisplay),
+      # the R kernel of the notebook widget spec. pkgload, which loads the
+      # checkout in that kernel, is the one package the specs add.
       - name: Install cellucid-r's dependencies
         timeout-minutes: 20
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: siblings/cellucid-r
-          dependencies: '"hard"'
-          extra-packages: any::SingleCellExperiment any::SeuratObject any::Seurat any::anndataR any::IRkernel any::pkgload
+          dependencies: '"all"'
+          extra-packages: any::pkgload
 
       # The specs `library(cellucid)`: the package as installed, built from
       # the checkout.

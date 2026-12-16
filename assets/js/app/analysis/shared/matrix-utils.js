@@ -1,14 +1,15 @@
 /**
  * Matrix Utilities
  *
- * Matrix operations of the Genes panel heatmap: transforms, transposition and
- * reordering. Clustering distances are computed in the analysis workers
- * (numerics/hierarchy.js).
+ * Matrix operations of the Genes panel heatmap: transforms and reordering.
+ * Clustering distances are computed in the analysis workers
+ * (numerics/hierarchy.js), which read a matrix's columns as its items
+ * themselves.
  *
  * Features:
  * - Row-wise z-score normalization
  * - Log1p transformation
- * - Matrix transposition and row/column reordering
+ * - Row/column reordering
  *
  * Performance Notes:
  * - All operations work with Float32Array for memory efficiency
@@ -95,32 +96,6 @@ export function log1pTransform(values) {
 // =============================================================================
 // MATRIX OPERATIONS
 // =============================================================================
-
-/**
- * Transpose a matrix from row-major to column-major (or vice versa), in
- * its own element type: a float64 matrix keeps its precision (a dot plot's
- * means, clustered by their columns, as its rows would be).
- *
- * @template {Float32Array|Float64Array} T
- * @param {T} matrix - Row-major flattened matrix
- * @param {number} nRows - Number of rows in input
- * @param {number} nCols - Number of columns in input
- * @returns {T} Transposed matrix (nCols x nRows)
- *
- * @example
- * const matrix = new Float32Array([1, 2, 3, 4, 5, 6]); // 2x3
- * const transposed = transposeMatrix(matrix, 2, 3);
- * // Returns 3x2 matrix: [1, 4, 2, 5, 3, 6]
- */
-export function transposeMatrix(matrix, nRows, nCols) {
-  const result = /** @type {T} */ (new /** @type {any} */ (matrix.constructor)(matrix.length));
-  for (let r = 0; r < nRows; r++) {
-    for (let c = 0; c < nCols; c++) {
-      result[c * nRows + r] = matrix[r * nCols + c];
-    }
-  }
-  return result;
-}
 
 /**
  * Reorder matrix rows according to the given order.

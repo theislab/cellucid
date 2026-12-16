@@ -490,6 +490,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
     const token = { display: ++this._displayRevision };
     const rebuilt = await this._rebuildForDisplay(structuredClone(this._options));
     if (rebuilt === null || rebuilt === undefined || !this._isCurrentAnalysisRequest(token)) return;
+    await this._afterPress();
+    if (!this._isCurrentAnalysisRequest(token)) return;
     await this._showResult(rebuilt, token);
     if (!this._isCurrentAnalysisRequest(token)) return;
     await this._publishAnalysisResult(rebuilt, token);
@@ -1432,23 +1434,40 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
         'Analysis preview requires an initialized result container'
       );
     }
+    // A result that lands while the last one is shown keeps its Expand: the
+    // same button follows the new result, so a press on it as a result
+    // lands keeps its click (`ui/core/press-hold.js`).
+    const kept = this._previewExpand ?? null;
+    if (kept !== null && kept.button.parentElement?.parentElement === this._resultContainer) {
+      kept.result = result;
+      this._syncPreviewExpand();
+      return kept.button;
+    }
     const priorActions = this._resultContainer.querySelector('.analysis-actions');
     if (priorActions !== null) priorActions.remove();
 
     const actions = document.createElement('div');
     actions.className = 'analysis-actions';
     const expandBtn = this._plotPanel.expandButton(opener => this._openExpandedView(opener));
-    expandBtn.title = 'Open in full view with statistics and export options';
-    // The full view shows the published result: its preview is drawn first and the result is
-    // published once its drawing has committed, so Expand waits for that (a click in between
-    // would say "Expanded analysis view requires a completed analysis result").
-    const published = this._lastResult === result;
-    expandBtn.disabled = !published;
-    if (!published) expandBtn.title = 'Opens once the result is drawn';
     this._previewExpand = { button: expandBtn, result };
+    this._syncPreviewExpand();
     actions.appendChild(expandBtn);
     this._resultContainer.appendChild(actions);
     return expandBtn;
+  }
+
+  /**
+   * The full view shows the published result: its preview is drawn first and
+   * the result is published once its drawing has committed, so Expand waits
+   * for that (a click in between would say "Expanded analysis view requires
+   * a completed analysis result").
+   * @private
+   */
+  _syncPreviewExpand() {
+    const { button, result } = this._previewExpand;
+    const published = this._lastResult === result;
+    button.disabled = !published;
+    button.title = published ? 'Open in full view with statistics and export options' : 'Opens once the result is drawn';
   }
 
   _registerFormDestroyTask(task) {
@@ -1652,10 +1671,7 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
    */
   async _publishAnalysisResult(result, requestId = null) {
     this._lastResult = result;
-    if (this._previewExpand?.result === result) {
-      this._previewExpand.button.disabled = false;
-      this._previewExpand.button.title = 'Open in full view with statistics and export options';
-    }
+    if (this._previewExpand?.result === result) this._syncPreviewExpand();
     this._leftOutResult = null;
     this._publishedStale = false;
     // Every result is of the open cells: say how they were chosen, and on
@@ -2419,6 +2435,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
               onFirstPass: async (first, sample) => {
                 this._requireFormResult(first);
                 job.step('Drawing the first pass');
+                await this._afterPress();
+                if (!isCurrent()) return false;
                 await this._showResult(first, requestId);
                 if (!isCurrent()) return false;
                 // The gene sample first: the line says it with the cells used.
@@ -2441,6 +2459,8 @@ export class FormBasedAnalysisUI extends BaseAnalysisUI {
       }
       this._requireFormResult(result);
       job.step('Drawing the result');
+      await this._afterPress();
+      if (!this._isCurrentAnalysisRequest(requestId)) return;
       await this._showResult(result, requestId);
       if (!this._isCurrentAnalysisRequest(requestId)) return;
       progress.shown = null;

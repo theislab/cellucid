@@ -342,12 +342,16 @@ test('an export spool never fails on a full storage: this page\'s earlier export
   const { createSpool } = await import('../assets/js/app/exports/cell-exports.js');
   // A private storage of 100 bytes, as a full one answers (`QuotaExceededError`).
   const files = new Map();
+  // Files with a writable stream open: a browser removes none of them (the stream locks its file).
+  const writing = new Map();
   const used = () => [...files.values()].reduce((sum, bytes) => sum + bytes.length, 0);
   const directory = {
     async getFileHandle(name) {
       return {
         async createWritable() {
           const parts = [];
+          writing.set(name, (writing.get(name) ?? 0) + 1);
+          const done = () => writing.set(name, writing.get(name) - 1);
           return {
             async write(data) {
               // A Blob or bytes, as a file stream takes either.
@@ -355,14 +359,17 @@ test('an export spool never fails on a full storage: this page\'s earlier export
               if (used() + parts.reduce((sum, part) => sum + part.length, 0) + bytes.length > 100) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
               parts.push(bytes);
             },
-            async close() { files.set(name, new Uint8Array(await new Blob(parts).arrayBuffer())); },
-            async abort() {},
+            async close() { done(); files.set(name, new Uint8Array(await new Blob(parts).arrayBuffer())); },
+            async abort() { done(); },
           };
         },
         async getFile() { return new File([files.get(name) ?? new Uint8Array(0)], name); },
       };
     },
-    async removeEntry(name) { files.delete(name); },
+    async removeEntry(name) {
+      if ((writing.get(name) ?? 0) > 0) throw new DOMException(`'${name}' is locked by an open handle.`, 'NoModificationAllowedError');
+      files.delete(name);
+    },
     async *entries() { for (const name of [...files.keys()]) yield [name, null]; },
   };
   const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');

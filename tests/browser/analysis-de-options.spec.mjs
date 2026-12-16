@@ -10,6 +10,7 @@ import { appUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { waitForDatasetReady, whenStartupCodeLoaded } from './helpers/dataset-ready.mjs';
 import { resultFacts, resultLine } from './helpers/result-line.mjs';
+import { runForItsResult } from './helpers/analysis-run.mjs';
 
 const DATASET = 'analysis-de';
 const ROOT = appUrl('/tests/browser/fixtures/generated-analysis-de/');
@@ -118,10 +119,7 @@ function summary(page) {
 }
 
 async function run(panel) {
-  const button = panel.getByRole('button', { name: 'Run differential expression' });
-  await expect(button).toBeEnabled();
-  await button.click();
-  await expect(button).toHaveText('Run');
+  await runForItsResult(panel, 'Run differential expression');
   await expect(panel.locator('.js-plotly-plot')).toBeVisible();
 }
 
@@ -148,7 +146,7 @@ test('differential expression options: categories and swap, overlapping and smal
     expect(result.g0p).toBeLessThan(1e-6);
 
     await panel.getByRole('button', { name: 'Swap A and B' }).click();
-    await expect(resultLine(panel)).toHaveText('Out of date');
+    await expect(resultLine(panel)).toHaveAttribute('data-stale', 'true');
     await run(panel);
     result = await summary(page);
     expect(result.groupASize).toBe(180);

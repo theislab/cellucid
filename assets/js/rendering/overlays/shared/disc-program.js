@@ -14,9 +14,14 @@
  *
  * The halo is what keeps a mark legible on any coloring: a dark stroke in a
  * light halo reads against dark and light cells alike. Each edge is
- * antialiased over one device pixel by the distance from the centre, so a
- * pixel wholly inside a band is exactly that band's color (a screen picture
- * reads it back to the byte). A disc is never clipped by depth and draws with
+ * antialiased over one device pixel by the distance from the centre of the
+ * pixel, so a pixel wholly inside a band is exactly that band's color (a
+ * screen picture reads it back to the byte). The distance is the pixel
+ * centre's wherever the GPU runs the shader: in a multisampled scene a GPU
+ * may shade each sample at its own place in the pixel (the macOS runners'
+ * Firefox does), and an edge measured from there would be antialiased a
+ * second time by the resolve, leaving no pixel of a 2 px stroke exactly its
+ * ink (28_decisions_rendering_layers.md). A disc is never clipped by depth and draws with
  * no depth test and no fog, in instance order: a later disc covers an earlier
  * one. A disc whose centre is behind the camera, or at an unplaced cell's
  * position (`../../unplaced-positions.js`), is not drawn.
@@ -110,7 +115,10 @@ vec4 over(vec4 dst, vec4 src, float coverage) {
 }
 
 void main() {
-  float distance = length(v_offset);
+  // The offset at the pixel's centre: v_offset and gl_FragCoord are read at
+  // the same place, the pixel's centre or, shaded per sample, the sample's.
+  vec2 offset = v_offset + (floor(gl_FragCoord.xy) + 0.5 - gl_FragCoord.xy);
+  float distance = length(offset);
   float radius = v_shape.x;
   float stroke = v_shape.y;
   float halo = v_shape.z;

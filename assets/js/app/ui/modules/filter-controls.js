@@ -17,12 +17,7 @@
  * @module ui/modules/filter-controls
  */
 
-import {
-  captureListItemFocus,
-  createEmptyState,
-  createListItem,
-  restoreListItemFocus
-} from '../components/controls.js';
+import { syncListItems } from '../components/controls.js';
 import { formatCount, formatOpenCells } from '../../../utils/format-units.js';
 import { createVisibilityGatedRender } from '../core/visibility-gate.js';
 import { dispatchFromControl } from '../../actions/control-dispatch.js';
@@ -103,30 +98,22 @@ export function initFilterControls({ state, viewer, dom, callbacks = {} }) {
 
   function renderList() {
     if (destroyed || !activeFiltersEl) return;
-    const focused = captureListItemFocus(activeFiltersEl, 'filterId');
     const filters = state.getActiveFiltersStructured ? state.getActiveFiltersStructured() : [];
-    if (filters.length === 0) {
-      activeFiltersEl.replaceChildren(createEmptyState('No filters active.'));
-      restoreListItemFocus(activeFiltersEl, focused, 'filterId');
-      return;
-    }
-    const rows = filters.map((filter) => {
+    // Drawn on every visibility frame (its counts): each row stays the same
+    // element and is written in place (`syncListItems`).
+    syncListItems(activeFiltersEl, filters.map((filter) => {
       const counts = state.getFilterCellCounts ? state.getFilterCellCounts(filter) : null;
       const counted = counts && Number.isFinite(counts.visible) && Number.isFinite(counts.available);
       // The cells it keeps, as a number; of how many (those the other filters keep), on hover.
-      const { root } = createListItem({
+      return {
+        id: filter.id,
         text: filter.text,
         count: counted ? formatCount(counts.visible) : null,
         countTitle: counted ? `${formatCount(counts.visible)} of ${formatOpenCells(counts.available)} pass this filter` : null,
         enabled: filter.enabled,
         noun: 'filter'
-      });
-      root.dataset.filterId = filter.id;
-      return root;
-    });
-    activeFiltersEl.replaceChildren(...rows);
-    // A toggle or a removal rebuilds the list under the keyboard's focus.
-    restoreListItemFocus(activeFiltersEl, focused, 'filterId');
+      };
+    }), { idKey: 'filterId', empty: 'No filters active.' });
   }
 
   const listGate = activeFiltersEl

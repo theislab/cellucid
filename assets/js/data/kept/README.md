@@ -6,7 +6,9 @@ writes its own bytes and records them through the catalog, the locks and
 the room of this folder: `../anndata/transcode/space.js` the converted
 stores, downloads, parts journals and gene index runs under
 `cellucid-transcoded/`; `../column-store-placement.js` a reader's spilled
-index under `cellucid-column-index/`; and, in this folder, the computed
+index under `cellucid-column-index/` (its `release()` resolves once the
+directory is removed and its intent settled, or the intent is left for the
+sweep); and, in this folder, the computed
 store, which keeps what a computation made under `cellucid-computed/`.
 
 | Module | Owns |

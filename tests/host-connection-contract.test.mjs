@@ -9,12 +9,19 @@
 
 import './helpers/anndata-reader-in-process.mjs';
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import nodeTest from 'node:test';
 
 import { createHostBook } from '../assets/js/formats/io/hosts.js';
 import { describeOpeningFailure } from '../assets/js/app/ui/modules/dataset-connections.js';
 import { getNotificationCenter } from '../assets/js/app/notification-center.js';
 import { LinkDataSource } from '../assets/js/data/link-source.js';
+import { onVirtualTimeEach } from './helpers/virtual-time.mjs';
+
+// A request that gets no answer, or a busy one, is asked again after the
+// link's back-off, and a silent one ends at its stall timeout: every test
+// here runs on virtual time, so those waits take no real time and end in the
+// order their lengths say.
+const test = onVirtualTimeEach(nodeTest);
 
 function silenceNotifications(t) {
   const notifications = getNotificationCenter();

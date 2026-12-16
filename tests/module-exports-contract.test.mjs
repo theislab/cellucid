@@ -42,6 +42,13 @@ import { readModuleExports } from './helpers/module-exports.mjs';
  */
 const NOT_IMPORTED = Object.freeze([
   {
+    module: 'assets/js/formats/io/byte-reader.js',
+    name: 'holdReaderIdle',
+    reason: 'the realm\'s idle timers for readers opened with none of their own (through `data/anndata/open.js`, which '
+      + 'takes no timers); the application keeps the default, and the contract tests hold fixture readers at rest with '
+      + 'it so a slow machine cannot change what they fetch (`tests/helpers/readers-at-rest.mjs`)',
+  },
+  {
     module: 'assets/js/formats/zarr/encode-task.js',
     name: 'encodeChunk',
     reason: 'a decode worker\'s task: the worker imports the module by its URL and calls the function by the name its '

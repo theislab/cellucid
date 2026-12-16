@@ -43,6 +43,7 @@ keys it meets again once, while idle); `inflate.js` (native `DecompressionStream
 | --- | --- |
 | `byte-reader.js` | Planning reads into requests; the only caller of a byte source. |
 | `byte-source.js` | Where a file's bytes come from; `REMOTE_POLICY` / `LOCAL_POLICY` priors; retry and transient-failure rules; `fetchOnce`; a host failing on its side said as that (`isHostSideStatus`, `hostFaultSentence`). |
+| `refused-reads.js` | A browser's refusal to read a file's snapshot (deleted, moved or changed since it was given): `isRefusedFileRead`, `refusedReadReason`. A person's file is then said by its path (`byte-source.js` `unreadableFile`, `readFileRange`); a kept copy is damaged and made again (`page-checks.js` `checkedRead`). |
 | `link.js` | The measured link and everything derived from it (see header). |
 | `identity.js` | **The** identity and version rule every keeper files under (kept stores, kept parts, the page's range cache, Zarr store objects): `fileIdentityOf`, `persistsAcrossVisits`, `strongEtag`. |
 | `link-credentials.js` | A link's two forms: what it is read with, and what it may be shown or kept as (`publicLink`, `linkIdentity`): tokens and signatures never reach logs, sessions or identities. What a kept directory is filed under, so the code fingerprints of kept data cover it: only what says what a link is lives here. |

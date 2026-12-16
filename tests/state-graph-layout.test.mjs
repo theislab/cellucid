@@ -337,14 +337,15 @@ test('the layout of 10k steps and 100 branches grows with the steps, not their s
     while (b.tracker.steps.length < steps) b.step(`Main tail ${b.tracker.steps.length}`, b.tracker.steps.length % 3 === 0 ? camera : {});
     return createTrackerView(b.build());
   };
+  // Blocks run (`helpers/block-counts.mjs`), not milliseconds: four times the steps run about four times the blocks.
+  // The quarter is counted first: a count falls as V8 optimizes the code it counts, never rises, so the ratio errs low.
+  const small = await blocksRun('/graph-layout.js', () => rowsOf(history(2_500)));
   const view = history(10_000);
   assert.equal(view.branches().length, 101);
   let layout;
   const large = await blocksRun('/graph-layout.js', () => { layout = rowsOf(view); });
   assert.ok(layout.rows.length < 10_000, 'camera runs fold');
   assert.equal(layout.rows.filter(row => row.kind === 'fork').length, 100);
-  // Blocks run (`helpers/block-counts.mjs`), not milliseconds: a quarter of the steps runs about a quarter of them.
-  const small = await blocksRun('/graph-layout.js', () => rowsOf(history(2_500)));
   assert.ok(large / small < 6, `four times the steps ran ${(large / small).toFixed(1)} times the blocks (${small}, then ${large})`);
 });
 

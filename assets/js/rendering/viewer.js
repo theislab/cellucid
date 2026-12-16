@@ -18,8 +18,11 @@ import {
   createProgram,
   createProgramBatch,
   createCanvasResizeObserver,
+  deleteFence,
   deleteProgramReleasingUse,
-  fenceHasPassed
+  FENCE_POLL_SPACING_DIVISOR,
+  fenceHasPassed,
+  placeFence
 } from './gl-utils.js';
 import { CENTROID_VS, CENTROID_FS } from './shaders/centroid-shaders.js';
 import { STUDIO_VS_SOURCE, STUDIO_FS_SOURCE } from './shaders/studio-shaders.js';
@@ -41,7 +44,8 @@ import { HighPerfRenderer } from './high-perf-renderer.js';
 import { createFullDetailFrameCost, INTERACTIVE_FRAME_BUDGET_MS } from './full-detail-frame-cost.js';
 import { lodLadder } from './high-perf/draw-order.js';
 import { LOD_FULL_DETAIL_ADMISSION_LEVEL, requireLodMembership } from './high-perf/renderer-contracts.js';
-import { cancelDeferredWebGLErrorChecks, contextRefusedError, isContextLostError, requireCleanWebGLState, requireLiveContext } from './gl-errors.js';
+import { cancelDeferredWebGLErrorChecks, contextRefusedError, deferWebGLErrorCheck, hasDeferredWebGLErrorChecks, isContextLostError, readDeferredWebGLErrorChecks, requireLiveContext, sayUnattributedWebGLErrorWith, setFrameOwner } from './gl-errors.js';
+import { notices } from '../utils/notices.js';
 import { HighlightTools } from './highlight-renderer.js';
 import { OrbitAnchorRenderer } from './orbit-anchor.js';
 import { createProjectileSystem } from './projectiles.js';
@@ -70,6 +74,7 @@ import { createSceneMsaaTarget } from './scene-msaa-target.js';
 import { createPulseLayerCache } from './pulse-layer-cache.js';
 import { createPulseSampleMask } from './pulse-sample-mask.js';
 import { createAmbientFramePacer } from './ambient-frame-pacing.js';
+import { createFrameClock } from './frame-clock.js';
 import {
   MAXIMUM_POINT_SIZE,
   MINIMUM_POINT_SIZE,
@@ -126,6 +131,7 @@ import {
   cloneSnapshotMeta,
   getDefaultNavigationMode
 } from './viewer/viewer-contracts.js';
+import { formatCount, formatCountOf } from '../utils/format-units.js';
 import {
   getPresentedPane,
   getPresentedPaneAtCssPoint,
@@ -248,6 +254,15 @@ function isFrameReaderMethodName(methodName) {
  * (each computed result that lands, a view's embedding, the visibility),
  * almost always none after none or the plans the views already draw, and a
  * form's cell marker is set again with the cell it marks.
+ *
+ * The sidebar publishes the part of the plot it covers on every toggle, at
+ * the end of every slide and whenever its box or the canvas changes size
+ * (`sidebar-controls.js`), almost always the part already presented: a
+ * phone's sheet covers the plot whole, so it covers none of it open or
+ * closed. Under the blanket rule each toggle draws the scene twice, each with
+ * its settle window, for nothing, and on a renderer that takes seconds a
+ * frame the sheet's slide waits behind those frames
+ * (28_decisions_rendering_layers.md).
  */
 const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'clearEdgesV2',
@@ -263,6 +278,7 @@ const SELF_INVALIDATING_VIEWER_METHODS = new Set([
   'setPagaOverlay',
   'setShowConnectivity',
   'setViewLayout',
+  'setViewportLeftOcclusionRatio',
   'updateHighlight',
   'updateSnapshotAttributes'
 ]);
@@ -304,6 +320,8 @@ import { isPageEscape, isPageKey } from '../utils/key-ownership.js';
 import { NAVIGATION_KEYS, NAVIGATION_KEY_CODES, createHeldKeys } from './navigation-keys.js';
 import { createListenerSet } from '../utils/listener-set.js';
 import { debounce } from '../utils/debounce.js';
+
+sayUnattributedWebGLErrorWith(text => notices.error(text, { category: 'rendering' }));
 
 /**
  * Release dataset-sized owners held by a stable per-frame render descriptor.
@@ -462,14 +480,44 @@ export function createViewer({
   // fixed-function state from here instead of asking the GPU.
   primeGlState(gl);
 
+  // Every target made at the drawing buffer's size (the multisample target,
+  // the pulse layers, the density ink's, the trails', the smoke's) asks the
+  // context nothing synchronously when made, which is at every change of the
+  // canvas's size: its completeness is read once the GPU has run the frame
+  // that made it (`deferFramebufferCheck`). One found incomplete then lost
+  // what was drawn into it, and the frame is drawn again without it. Every
+  // deferred check is read only while no frame is on the GPU, at the start of
+  // a frame (`readDeferredWebGLErrorChecks`) or between frames, so the read
+  // waits for nothing (gl-errors.js).
+  setFrameOwner(gl, {
+    frameOnGpu() {
+      const madeIn = frameBeingDrawnStartedAt;
+      return () => {
+        // The making frame's own fence (`fenceDrawnFrame`); none left: passed,
+        // or the frame drew nothing to wait for.
+        const drawn = drawnFrameFences.find(frame => frame.startedAt === madeIn);
+        return drawn === undefined || fenceHasPassed(gl, drawn.fence);
+      };
+    },
+    idle() {
+      // Fences pass in order: the newest frame's passed, every frame has run.
+      const newest = drawnFrameFences.at(-1);
+      return newest === undefined || webglContextLost || fenceHasPassed(gl, newest.fence);
+    },
+    redraw() {
+      if (!disposed && !webglContextLost) invalidateFrame();
+    },
+  });
+  const makeSceneMsaaTarget = () => createSceneMsaaTarget(gl);
+  // While highlights pulse, each pane's base layer is kept and only the upper
+  // layer is drawn again (pulse-layer-cache.js). The drawing buffer's depth
+  // bits are read when the cache is made, while it is the bound framebuffer.
+  const makePulseLayerCache = () => createPulseLayerCache(gl, { depthBits: gl.getParameter(gl.DEPTH_BITS) });
   // Starts off, with nothing allocated. `render-controls.js` is the one owner of
   // the preference and publishes it before `start()` draws the first frame, so
   // there is no value to duplicate here and no frame drawn with the wrong one.
-  let sceneMsaaTarget = createSceneMsaaTarget(gl);
-  // While highlights pulse, each pane's base layer is kept and only the upper
-  // layer is drawn again (pulse-layer-cache.js). The drawing buffer's depth
-  // bits are read once, now, while it is the bound framebuffer.
-  let pulseLayerCache = createPulseLayerCache(gl, { depthBits: gl.getParameter(gl.DEPTH_BITS) });
+  let sceneMsaaTarget = makeSceneMsaaTarget();
+  let pulseLayerCache = makePulseLayerCache();
   let pulseLayerCaching = true;
   // Per pane: what its kept base was drawn for.
   const pulseBaseRecords = new Map();
@@ -1345,8 +1393,6 @@ export function createViewer({
       gl.bindBuffer(gl.ARRAY_BUFFER, candidateColors);
       gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      // The one read: a refused allocation must not stay resident.
-      requireCleanWebGLState(gl, 'Viewer candidate centroid publication');
     } catch (error) {
       const rollbackFailures = [];
       try {
@@ -1389,6 +1435,56 @@ export function createViewer({
       drainCentroidSnapshotRetirements(),
       'Live centroid prior generation could not be fully retired.'
     );
+    checkCentroidBuffersLater(
+      () => (centroidPositionBuffer === candidatePositions
+        ? [[candidatePositions, positions.byteLength], [candidateColors, colors.byteLength]]
+        : []),
+      () => {
+        centroidCount = 0;
+        centroidPositionCapacity = 0;
+        centroidColorCapacity = 0;
+      }
+    );
+  }
+
+  /**
+   * Check centroid buffers made for a publication once the GPU has run it
+   * (`deferWebGLErrorCheck`): a person's change of field reads nothing back,
+   * since the read waits for every frame queued before it. Asked then, a
+   * buffer the driver refused holds fewer bytes than its centroids; they are
+   * not drawn (`drop`), and the person is told.
+   *
+   * @param {() => Array<[WebGLBuffer, number]>} held - The buffers still drawn
+   *   from, each with the bytes it must hold.
+   * @param {() => void} drop
+   */
+  function checkCentroidBuffersLater(held, drop) {
+    deferWebGLErrorCheck(gl, {
+      label: 'Centroid publication',
+      diagnose() {
+        const buffers = held();
+        if (buffers.length === 0 || disposed || webglContextLost) return;
+        const bound = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+        try {
+          for (const [buffer, bytes] of buffers) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+            const size = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE);
+            if (size < bytes) throw new RangeError(`The centroids were refused by the graphics card (${formatCount(size)} of ${formatCountOf(bytes, 'byte')} held)`);
+          }
+        } finally {
+          gl.bindBuffer(gl.ARRAY_BUFFER, bound);
+        }
+      },
+      onError(error) {
+        if (held().length === 0 || disposed || webglContextLost) return;
+        drop();
+        notices.error(
+          'The centroids could not be held on the graphics card, so they are not drawn. Choosing the field again tries once more.',
+          { category: 'render', details: error.message }
+        );
+        invalidateFrame();
+      },
+    });
   }
   // Bytes the live centroid buffers hold: a publication that fits is written
   // in place, with no allocation and so no error read (a GPU round trip).
@@ -1581,18 +1677,22 @@ export function createViewer({
 	      );
 	    }
 	    // Any explicit semantic publication becomes the new frame baseline;
-	    // camera tracking will initialize from it instead of delivering a
-	    // duplicate trailing event for the same change. A camera still
+	    // camera tracking compares the next frames with it instead of delivering
+	    // a duplicate trailing event for the same change. A camera still
 	    // settling then (a glide after a key or a drag, a zoom easing) settles
 	    // here first, on the view it moved: retiring its burst silently would
 	    // leave the motion up to this moment unobserved, so the history would meet
 	    // it as a change made outside an action. Motion that goes on afterwards is a
-	    // burst of its own, from the new baseline.
+	    // burst of its own, from the new baseline. The baseline is the camera as
+	    // it is now, not as the next frame finds it: a key pressed and released
+	    // before that frame (a letter typed right after H) moves the camera in
+	    // it, and a baseline read there would take that motion as its start and
+	    // never report it.
 	    if (resetFrameBaseline) {
 	      const unsettledViewId = presentedCameraSettlement.isPending()
 	        ? presentedBurstViewId
 	        : null;
-	      presentedFrameState.initialized = false;
+	      capturePresentedFrameBaseline();
 	      presentedCameraSettlement.reset();
 	      presentedBurstViewId = null;
 	      if (unsettledViewId !== null && viewExists(unsettledViewId)) {
@@ -1614,6 +1714,39 @@ export function createViewer({
 	      viewId: exactViewId
 	    });
 	    presentedViewStateListeners.notify(event);
+	  }
+
+	  /** The presented camera and canvas, as the frame tracker compares them. */
+	  function recordPresentedFrameState(canvasWidth, canvasHeight) {
+	    const state = presentedFrameState;
+	    state.initialized = true;
+	    state.canvasWidth = canvasWidth;
+	    state.canvasHeight = canvasHeight;
+	    state.navigationMode = navigationMode;
+	    state.radius = radius;
+	    state.theta = theta;
+	    state.phi = phi;
+	    state.targetX = target[0];
+	    state.targetY = target[1];
+	    state.targetZ = target[2];
+	    state.freeflyX = freeflyPosition[0];
+	    state.freeflyY = freeflyPosition[1];
+	    state.freeflyZ = freeflyPosition[2];
+	    state.freeflyYaw = freeflyYaw;
+	    state.freeflyPitch = freeflyPitch;
+	  }
+
+	  /**
+	   * Take the camera and canvas as they are now as the frame baseline. With
+	   * no listener the tracker is idle; it reads a baseline when one comes.
+	   */
+	  function capturePresentedFrameBaseline() {
+	    if (presentedViewStateListeners.size === 0) {
+	      presentedFrameState.initialized = false;
+	      return;
+	    }
+	    const size = canvasResizeObserver.getSize();
+	    recordPresentedFrameState(size.width, size.height);
 	  }
 
 	  function trackPresentedFrameState(now, canvasWidth, canvasHeight) {
@@ -1643,25 +1776,12 @@ export function createViewer({
 	    );
 	    if (changed) {
 	      const wasInitialized = state.initialized;
-	      state.initialized = true;
-	      state.canvasWidth = canvasWidth;
-	      state.canvasHeight = canvasHeight;
-	      state.navigationMode = navigationMode;
-	      state.radius = radius;
-	      state.theta = theta;
-	      state.phi = phi;
-	      state.targetX = target[0];
-	      state.targetY = target[1];
-	      state.targetZ = target[2];
-	      state.freeflyX = freeflyPosition[0];
-	      state.freeflyY = freeflyPosition[1];
-	      state.freeflyZ = freeflyPosition[2];
-	      state.freeflyYaw = freeflyYaw;
-	      state.freeflyPitch = freeflyPitch;
+	      recordPresentedFrameState(canvasWidth, canvasHeight);
 	      const transition = presentedCameraSettlement.observeFrame(
 	        true,
 	        now,
-	        wasInitialized
+	        wasInitialized,
+	        false
 	      );
 	      if (transition === 'camera-changing') {
 	        presentedBurstViewId = focusedViewId;
@@ -1673,10 +1793,14 @@ export function createViewer({
 	      }
 	      return;
 	    }
+	    // A gesture still held is one burst through its pauses: it settles
+	    // after the release (`isCameraGestureHeld`), so a drag paused mid-way
+	    // is one step.
 	    const transition = presentedCameraSettlement.observeFrame(
 	      false,
 	      now,
-	      true
+	      true,
+	      presentedCameraSettlement.isPending() && isCameraGestureHeld()
 	    );
 	    if (transition === 'camera-settled') {
 	      presentedBurstViewId = null;
@@ -2364,6 +2488,7 @@ export function createViewer({
     getNavigationState: () => ({ navigationMode, isDragging }),
     getViewTransparency: getExactViewTransparency,
     getSpatialQueryOwner,
+    reportPublicationFailure: (error, viewId) => reportHighlightRenderFailure(error, viewId),
     startTime,
     shaderQuality: currentShaderQuality
   });
@@ -2501,7 +2626,6 @@ export function createViewer({
   const PROJECTILE_CONTEXT_LOSS_MESSAGE =
     'Projectile preparation was canceled because the WebGL context was lost.';
   let lookActive = false;
-  let lastFrameTime = performance.now();
   let renderFrameId = 0;
   let frameInvalidated = true;
   // The frame loop runs only while something can change what is drawn: it
@@ -2523,26 +2647,63 @@ export function createViewer({
   // What last started a settle window: 'invalidated', 'resize', or the
   // time-driven effect's name (see sceneAnimationCause). Diagnostics only.
   let lastFrameCause = null;
-  // A fence after the last drawn frame's commands, so the ambient pacer can
-  // read whether the GPU still runs them (ambient-frame-pacing.js). Dropped
-  // with the context, whose objects go with it.
-  let lastDrawnFrameFence = null;
-  function fenceDrawnFrame() {
+  // A fence after each drawn frame's commands still on the GPU, oldest
+  // first, with when the frame started, so the ambient pacer can read whether
+  // the GPU still runs them and since which frame (ambient-frame-pacing.js).
+  // Fences pass in order: one not passed holds every later one, so only the
+  // first is polled. It is polled once a task at most: a fence's status
+  // changes only between tasks, and a second poll in one task (the frame's
+  // start reads it twice, its end once more) would only count toward its
+  // replacement (gl-utils.js `fenceHasPassed`). It is polled again only an
+  // eighth of its wait later (`FENCE_POLL_SPACING_DIVISOR`), counted from
+  // when it became the oldest: a frame of seconds keeps its own fence, so
+  // frames the GPU finishes one at a time are seen one at a time, and frames
+  // it finishes together after a stall are seen together. Dropped with the
+  // context, whose objects go with it.
+  const drawnFrameFences = [];
+  let frameFencesPolledThisTask = false;
+  function dropPassedFrameFences() {
+    if (frameFencesPolledThisTask) return;
+    frameFencesPolledThisTask = true;
+    queueMicrotask(() => { frameFencesPolledThisTask = false; });
+    const at = performance.now();
+    while (drawnFrameFences.length > 0) {
+      const oldest = drawnFrameFences[0];
+      if (at - oldest.polledAt < (at - oldest.waitingSince) / FENCE_POLL_SPACING_DIVISOR) return;
+      oldest.polledAt = at;
+      if (!fenceHasPassed(gl, oldest.fence)) return;
+      deleteFence(gl, oldest.fence);
+      drawnFrameFences.shift();
+      if (drawnFrameFences.length > 0) drawnFrameFences[0].waitingSince = at;
+    }
+  }
+  function fenceDrawnFrame(startedAt, presented) {
     if (webglContextLost || gl.isContextLost()) return;
-    if (lastDrawnFrameFence !== null) gl.deleteSync(lastDrawnFrameFence);
-    lastDrawnFrameFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    const fence = placeFence(gl, { presented });
+    if (fence !== null) drawnFrameFences.push({ fence, startedAt, waitingSince: startedAt, polledAt: -Infinity });
   }
   function drawnFrameOnGpu() {
-    if (lastDrawnFrameFence === null || webglContextLost || gl.isContextLost()) return false;
-    if (!fenceHasPassed(gl, lastDrawnFrameFence)) return true;
-    gl.deleteSync(lastDrawnFrameFence);
-    lastDrawnFrameFence = null;
-    return false;
+    if (webglContextLost || gl.isContextLost()) return false;
+    dropPassedFrameFences();
+    return drawnFrameFences.length > 0;
+  }
+  function oldestFrameOnGpuStartedAt() {
+    return drawnFrameOnGpu() ? drawnFrameFences[0].startedAt : null;
+  }
+  // Read after `oldestFrameOnGpuStartedAt`: the oldest frame's fence was
+  // replaced by one after every frame queued behind it (gl-utils.js
+  // `fenceHasPassed`), which passes with all of them.
+  function oldestFrameFenceReplaced() {
+    return drawnFrameFences.length > 1 && drawnFrameFences[0].fence.replacements > 0;
   }
   // Holds back ambient frames (AMBIENT_FRAME_CAUSES) until what the last
   // frames held is measured and the main thread has been free as long, and
   // while the page's frames run late behind the GPU (ambient-frame-pacing.js).
-  const ambientFramePacer = createAmbientFramePacer({ gpuBusy: drawnFrameOnGpu });
+  const ambientFramePacer = createAmbientFramePacer({
+    gpuBusy: drawnFrameOnGpu,
+    gpuBacklogFrom: oldestFrameOnGpuStartedAt,
+    gpuBacklogReplaced: oldestFrameFenceReplaced,
+  });
   // The animation frame the last frame of the loop armed itself (drawn, or
   // run only to be timed), or null: only the frame it armed is timed from it.
   let frameArmedByLastFrame = null;
@@ -2550,6 +2711,9 @@ export function createViewer({
   let frameInvalidationTracing = false;
   let lastFrameInvalidationTrace = null;
   let lastDrawnCanvasWidth = 0;
+  // When the frame being drawn (or the last one) started: its fence carries
+  // the same time (`fenceDrawnFrame`).
+  let frameBeingDrawnStartedAt = -Infinity;
   let lastDrawnCanvasHeight = 0;
 
   let velocityTheta = 0;
@@ -2566,8 +2730,13 @@ export function createViewer({
   // below is exact for any step, so a slow frame (a large dataset at a low
   // frame rate) advances the camera by its real duration instead of in slow
   // motion; only a stall longer than this (a background tab, a debugger
-  // pause) is cut short, so the camera never leaps on resume.
+  // pause) is cut short, so the camera never leaps on resume. A frame after
+  // the loop stopped counts from when it was asked for, and transitions
+  // (fades) advance uncapped (`frame-clock.js`).
   const MAX_FRAME_DT = 0.25;
+  const frameClock = createFrameClock({ maxMotionSeconds: MAX_FRAME_DT });
+  // The seconds the frame being drawn advances transitions by.
+  let frameTransitionSeconds = 0;
   const INERTIA_MIN_VELOCITY = 0.0001;
   const VELOCITY_SMOOTHING = 0.3;
   const PHYSICS_TICK_RATE = 60;          // Reference frame rate for frame-independent physics (Hz)
@@ -2849,7 +3018,8 @@ export function createViewer({
     lodChangeListeners.clear();
     presentedViewStateListeners.clear();
     presentedFrameState.initialized = false;
-    presentedFrameState.pending = false;
+    presentedCameraSettlement.reset();
+    presentedBurstViewId = null;
     presentedLayout = null;
     presentedPaneProjections.length = 0;
     presentedLayoutListeners.clear();
@@ -2924,7 +3094,7 @@ export function createViewer({
     lostGraphicsSettings = captureGraphicsSettings();
     pausedBeforeContextLoss = renderPaused;
     webglContextLost = true;
-    lastDrawnFrameFence = null;
+    drawnFrameFences.length = 0;
     renderPaused = true;
     contextLossTransitioning = true;
     if (disposed && !disposalSettled) {
@@ -3061,11 +3231,11 @@ export function createViewer({
     // reads them afresh, and the viewer's own are set again.
     primeGlState(gl);
     applyViewerGlState();
-    sceneMsaaTarget = createSceneMsaaTarget(gl);
+    sceneMsaaTarget = makeSceneMsaaTarget();
     sceneMsaaTarget.setEnabled(settings.antialiasing);
     pulseBaseRecords.clear();
     maskedPaneRecords.clear();
-    pulseLayerCache = createPulseLayerCache(gl, { depthBits: gl.getParameter(gl.DEPTH_BITS) });
+    pulseLayerCache = makePulseLayerCache();
     pulseSampleMask = createPulseSampleMask(gl);
     pulseSampleMask.prepare();
     rebuildViewerGlResources();
@@ -3567,13 +3737,25 @@ export function createViewer({
       return;
     }
 
-    if (highlightTools && highlightTools.handlePointerMove(e)) {
-      invalidateFrame();
-      return;
-    }
+    // A selection gesture's move asks for no frame: its path, ring or rays
+    // are drawn on the selection overlay (a 2D canvas over the scene), and
+    // its preview reaches the scene through `updateHighlight`, which redraws
+    // only when the highlighted cells changed. A frame per move redrew every
+    // pane for cells already shown, and where a frame takes a second the
+    // pointer's next move waits for it.
+    if (highlightTools && highlightTools.handlePointerMove(e)) return;
 
     if (navigationMode === 'free') {
       if (!lookActive) return;
+      if (!pointerLockActive && e.buttons === 0) {
+        // The release landed where the page could not see it, as for a drag
+        // below: the look ends, and its camera settles.
+        invalidateFrame();
+        lookActive = false;
+        canvas.classList.remove('dragging');
+        canvas.style.cursor = 'crosshair';
+        return;
+      }
       invalidateCameraFrame();
       const dx = pointerLockActive ? e.movementX : (e.clientX - lastX);
       const dy = pointerLockActive ? e.movementY : (e.clientY - lastY);
@@ -3999,6 +4181,23 @@ export function createViewer({
   let selectPointerId = null;
   let twoPointerLast = null;
 
+  /**
+   * Whether a gesture that moves the camera is held now: a mouse or one-finger
+   * drag, a two-finger pinch, a free-fly look with a button down, or a camera
+   * key down. Each one's release asks for a frame, so the camera settles after
+   * it. A look under the pointer lock is not held: the pointer moves the
+   * camera with no button down, and nothing ever releases it.
+   */
+  function isCameraGestureHeld() {
+    return (
+      isDragging ||
+      touchGesture === 'camera' ||
+      touchGesture === 'two-pointer' ||
+      (lookActive && !pointerLockActive) ||
+      isMovementKeyHeld()
+    );
+  }
+
   function measureTwoPointers() {
     const [a, b] = touchPointers.values();
     const dx = a.x - b.x;
@@ -4081,7 +4280,7 @@ export function createViewer({
       return;
     }
     if (touchGesture === 'select') {
-      invalidateFrame();
+      // Asks for no frame, as the mouse's selection move (`handleMouseMove`).
       if (e.pointerId === selectPointerId) highlightTools.handlePointerMove(e);
       return;
     }
@@ -4808,14 +5007,14 @@ export function createViewer({
    * single opaque full-pane pass, drawn first with the pane's current
    * matrices. Panes crossfade between the floor and the dot surface when
    * their dimension or navigation mode changes; while one does, the next
-   * frame is owed (`sceneAnimationCause`).
+   * frame is owed (`sceneAnimationCause`). The crossfade advances by the
+   * frame's transition time (`frame-clock.js`).
    */
   function drawStudioBackdrop(
     viewId,
     pixelRatio,
     glowCenterX,
-    paneNavigationMode,
-    dtSeconds
+    paneNavigationMode
   ) {
     if (studioOpacity <= 0) return;
     const state = getStudioPaneState(viewId);
@@ -4825,7 +5024,7 @@ export function createViewer({
     } else if (state.planarity !== target) {
       const step = prefersReducedMotion()
         ? Infinity
-        : dtSeconds / STUDIO_SURFACE_TRANSITION_SECONDS;
+        : frameTransitionSeconds / STUDIO_SURFACE_TRANSITION_SECONDS;
       state.planarity = target > state.planarity
         ? Math.min(target, state.planarity + step)
         : Math.max(target, state.planarity - step);
@@ -5173,8 +5372,6 @@ export function createViewer({
       );
       gl.bindVertexArray(null);
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      // The one read: a refused allocation must not stay resident.
-      requireCleanWebGLState(gl, 'Candidate centroid snapshot publication');
     } catch (error) {
       const rollbackFailures = [];
       for (const operation of [
@@ -5224,6 +5421,13 @@ export function createViewer({
         );
       }
     }
+    checkCentroidBuffersLater(
+      () => (centroidSnapshotBuffers.get(vid) === candidate ? [[glBuffer, buffer.byteLength]] : []),
+      () => {
+        candidate.count = 0;
+        candidate.byteCapacity = 0;
+      }
+    );
     return true;
   }
 
@@ -6299,6 +6503,7 @@ export function createViewer({
       return;
     }
     animationHandle = requestAnimationFrame(render);
+    frameClock.asked(performance.now());
   }
 
   /**
@@ -6385,7 +6590,9 @@ export function createViewer({
     // published and owed its particles).
     if (overlayManager?.needsOwedFrames() === true) return 'overlay';
     if (projectileSystem.isAnimating()) return 'projectile';
-    if (presentedCameraSettlement.isPending()) return 'camera-settlement';
+    // A burst settles only after its gesture is let go, so a held pause asks
+    // for no frames; the release asks for the frame the settle starts from.
+    if (presentedCameraSettlement.isPending() && !isCameraGestureHeld()) return 'camera-settlement';
     if (lodConvergingInLastFrame) return 'lod';
     // Last, the animations that never end (AMBIENT_FRAME_CAUSES), so each
     // names a frame they alone ask for: the frames the ambient pacer may
@@ -6428,7 +6635,10 @@ export function createViewer({
     const timedFromLastFrame = animationHandle !== null && animationHandle === frameArmedByLastFrame;
     frameArmedByLastFrame = null;
     animationHandle = null;
+    // When this frame was asked for, read before it arms the next one.
+    frameClock.callbackStarted();
     const frameStartedAt = performance.now();
+    frameBeingDrawnStartedAt = frameStartedAt;
     if (disposed || webglContextLost || renderPaused) {
       // Stopped: queued phase work runs from a frame of its own.
       reconcileFramePhases();
@@ -6442,6 +6652,9 @@ export function createViewer({
     // the cleanup, and there is nothing to draw either way.
     if (isWebGLContextLostForAsyncCommit()) return;
     ambientFramePacer.frameStarted(timestamp, timedFromLastFrame);
+    // Before this frame queues anything: the checks of what earlier tasks
+    // wrote are read now if the GPU has run them and every frame.
+    readDeferredWebGLErrorChecks(gl);
     // Coalesced input first, so what it changes is drawn in this frame.
     drainBeforeFramePhase();
     const frameSize = canvasResizeObserver.getSize();
@@ -6475,7 +6688,7 @@ export function createViewer({
       // and the loop stops until something asks for a frame. A pulse that
       // ended while its frame waited is owed nothing.
       ambientFramePacer.cancelWake();
-      lastFrameTime = now;
+      frameClock.stopped(now);
       drainAfterFramePhase();
       return;
     }
@@ -6546,11 +6759,15 @@ export function createViewer({
       // A frame that failed or lost its context is no sample.
       if (!sceneDrawn) fullDetailFrameCost.frameEnded(false);
     }
-    // Its last command issued: whether the GPU still runs it, the ambient
-    // pacer reads once a frame comes late.
-    if (sceneDrawn) fenceDrawnFrame();
+    // A frame that changed the canvas is presented, and so flushed, as the
+    // animation frame ends; one that kept it (a retained settle frame, an
+    // empty canvas) is not, and its fences are flushed where placed.
+    const presented = sceneTargetChangedThisFrame && frameSize.width > 0 && frameSize.height > 0;
+    // Its last command issued: whether the GPU still runs it, and how far
+    // behind, the ambient pacer reads.
+    if (sceneDrawn) fenceDrawnFrame(frameStartedAt, presented);
     if (sceneDrawn && fullDetailFrameCost.isArmed()) {
-      sampleFullDetailFrameCost();
+      sampleFullDetailFrameCost(presented);
     }
     // What only reflects the drawn frame (readouts, observers) runs now.
     drainAfterFramePhase();
@@ -6618,7 +6835,8 @@ export function createViewer({
    * choice, of frames drawn with it in effect (its trees built and adopted:
    * until then a frame still draws every cell).
    */
-  function sampleFullDetailFrameCost() {
+  /** @param {boolean} presented - Whether the frame changed the page's canvas */
+  function sampleFullDetailFrameCost(presented) {
     const measuringFull = fullDetailFrameCost.phase() === 'full';
     if (measuringFull && drawsNoCells()) {
       // No cells: nothing to measure, and nothing left armed (a scene is not
@@ -6641,7 +6859,7 @@ export function createViewer({
       return;
     }
     if (fewer !== null) lastSampledDrawsFewer = fewer;
-    fullDetailFrameCost.frameEnded(eligible);
+    fullDetailFrameCost.frameEnded(eligible, { presented });
   }
 
   /**
@@ -6707,8 +6925,9 @@ export function createViewer({
     hpRenderer.beginFrame();
     const now = performance.now();
     const timeSeconds = now / 1000;
-    const dt = Math.min(MAX_FRAME_DT, Math.max(0.001, (now - lastFrameTime) / 1000));
-    lastFrameTime = now;
+    const frameStep = frameClock.drawn(now);
+    const dt = frameStep.motionSeconds;
+    frameTransitionSeconds = frameStep.transitionSeconds;
     keyFrameFrom = now - dt * 1000;
     keyFrameTo = now;
 
@@ -6731,13 +6950,15 @@ export function createViewer({
     // whose target drops (Grid light 0.85 to Grid dark 0.75) must come down
     // too, or it stays above the target and the scheduler redraws every
     // frame for good. With reduced motion requested they complete at once.
-    const fadeStep = prefersReducedMotion() ? Infinity : gridTransitionSpeed * dt;
+    // They advance by the wall time they have run, so each lasts its duration
+    // however slow a frame is (`frame-clock.js`).
+    const fadeStep = prefersReducedMotion() ? Infinity : gridTransitionSpeed * frameTransitionSeconds;
     gridOpacity = moveToward(gridOpacity, showGrid ? targetGridOpacity : 0, fadeStep);
     // The studio backdrop fades at the grid's rate. Panes still crossing
     // between floor and dot surface report themselves while this frame draws.
     studioOpacity = moveToward(studioOpacity, showStudio ? 1 : 0, fadeStep);
     studioSurfaceInTransition = false;
-    backdropLooks.advance(dt);
+    backdropLooks.advance(frameTransitionSeconds);
 
     const canvasSize = canvasResizeObserver.getSize();
     const width = canvasSize.width;
@@ -6780,8 +7001,7 @@ export function createViewer({
 		          LIVE_VIEW_ID,
 		          width / smokeLayout.cssWidth,
 		          smokeLayout.presentedArea.cssLeft / smokeLayout.cssWidth,
-		          navigationMode,
-		          dt
+		          navigationMode
 		        );
 		        drawBackdropLook(
 		          LIVE_VIEW_ID,
@@ -7358,8 +7578,7 @@ export function createViewer({
 			      vid,
 			      width / pane.cssWidth,
 			      pane.projectionCenterNdcX,
-			      exactPaneNavigationMode,
-			      dtSeconds
+			      exactPaneNavigationMode
 			    );
 			    drawBackdropLook(
 			      vid,
@@ -9219,6 +9438,20 @@ export function createViewer({
     },
 
     /**
+     * Draw the scene again from its inputs, changing nothing it shows: the
+     * next frame draws every pane (like every public method that is not a
+     * reader, this one invalidates the frame) and traces a held still
+     * picture of the velocity flow again. For a reader that compares frames
+     * byte for byte: a software renderer may round a program's first draws
+     * otherwise than its later ones, so there such a reader draws both sides
+     * again while they differ (`tests/browser/helpers/settled-frame.mjs`;
+     * 38_decisions_testing_and_hosted_runners.md).
+     */
+    redrawScene() {
+      vectorFieldOverlay?.forgetStillPictures();
+    },
+
+    /**
      * Why the frame loop would draw the next frame, for diagnostics: whether
      * the scene has settled (the loop draws nothing more until something
      * changes), whether a mutation or input invalidated it, the time-driven
@@ -9243,9 +9476,11 @@ export function createViewer({
         // draws);
         // nor while it is armed at all and the loop can draw: it asks for
         // the frames it samples, and its answer can turn level of detail and
-        // culling on (`frameCostOwesFrames`).
+        // culling on (`frameCostOwesFrames`); nor while a deferred WebGL
+        // check is unread: one that finds a refused store changes what is
+        // drawn (a kept view rebuilt, a target let go) and draws again.
         settled: nextFrameCause(size) === null && settleWindowElapsed()
-          && !frameCostOwesFrames(),
+          && !frameCostOwesFrames() && !hasDeferredWebGLErrorChecks(gl),
         // That measurement, while it samples ('full': frames of every cell;
         // 'verify': frames drawn with levels of detail or culling the page
         // turned on), else null.
@@ -9276,18 +9511,15 @@ export function createViewer({
     },
 
     /**
-     * Whether the camera is moving or being moved right now: a drag or a
-     * touch gesture in progress, held navigation keys, inertia, a zoom still
-     * easing toward its target, or a presented camera still settling. A pick
-     * taken in that window describes a frame that is already gone, so hover
-     * readers wait for it to end.
+     * Whether the camera is moving or being moved right now: a camera gesture
+     * held (`isCameraGestureHeld`: a drag, a pinch, a look, camera keys),
+     * inertia, a zoom still easing toward its target, or a presented camera
+     * still settling. A pick taken in that window describes a frame that is
+     * already gone, so hover readers wait for it to end.
      */
     isCameraInMotion() {
       return (
-        isDragging ||
-        touchGesture === 'camera' ||
-        touchGesture === 'two-pointer' ||
-        isMovementKeyHeld() ||
+        isCameraGestureHeld() ||
         Math.abs(velocityTheta) > INERTIA_MIN_VELOCITY ||
         Math.abs(velocityPhi) > INERTIA_MIN_VELOCITY ||
         Math.hypot(velocityPanX, velocityPanY, velocityPanZ) >
@@ -9775,6 +10007,7 @@ export function createViewer({
       );
       if (exactRatio === viewportLeftOcclusionRatio) return;
       viewportLeftOcclusionRatio = exactRatio;
+      invalidateFrame();
       publishPresentedViewStateChange(
         'viewport',
         focusedViewId
@@ -11158,8 +11391,8 @@ export function createViewer({
 
     /**
      * Resolve once the GPU has finished every command issued so far, without
-     * holding the main thread: a fence polled with a zero timeout, one poll a
-     * task (WebGL updates a fence's status only between tasks). A
+     * holding the main thread: a fence polled one poll a task, each answered
+     * from the page's copy of its status (`fenceHasPassed`). A
      * publication that reads an error back (an allocation's `getError`)
      * waits for all queued GPU work at that call; waited for here first, that
      * time passes between tasks instead of inside the publishing one.
@@ -11168,9 +11401,8 @@ export function createViewer({
      */
     whenGpuIdle() {
       if (gl.isContextLost()) return Promise.resolve();
-      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      const fence = placeFence(gl);
       if (fence === null) return Promise.resolve();
-      gl.flush();
       return new Promise(resolve => {
         const poll = () => {
           if (gl.isContextLost()) {
@@ -11181,7 +11413,7 @@ export function createViewer({
             setTimeout(poll, 0);
             return;
           }
-          gl.deleteSync(fence);
+          deleteFence(gl, fence);
           resolve();
         };
         setTimeout(poll, 0);
@@ -11939,13 +12171,15 @@ export function createViewer({
         'Presented-state change listener'
       );
       const unsubscribe = presentedViewStateListeners.add(exactListener);
-      // The next frame establishes a scalar baseline. No initial event is
-      // emitted because subscribers already build their initial state.
-      presentedFrameState.initialized = false;
-      presentedFrameState.pending = false;
-      // A frame to read that baseline from, not a change of what is drawn:
-      // every pane that did not move keeps its pixels.
-      invalidateCameraFrame();
+      // The first listener starts the tracker from the camera as it is now.
+      // No initial event is emitted because subscribers already build their
+      // initial state. A later listener changes nothing the tracker holds: a
+      // burst under way goes on and settles for every listener.
+      if (presentedViewStateListeners.size === 1) {
+        capturePresentedFrameBaseline();
+        presentedCameraSettlement.reset();
+        presentedBurstViewId = null;
+      }
       let subscribed = true;
       return () => {
         if (!subscribed) return;
@@ -11953,7 +12187,8 @@ export function createViewer({
         unsubscribe();
         if (presentedViewStateListeners.size === 0) {
           presentedFrameState.initialized = false;
-          presentedFrameState.pending = false;
+          presentedCameraSettlement.reset();
+          presentedBurstViewId = null;
         }
       };
     },
@@ -12251,6 +12486,12 @@ export function createViewer({
 	      // (`viewer-terminal-disposal.spec.mjs`).
 	      attempt('deferred WebGL error check retirement', () => {
 	        cancelDeferredWebGLErrorChecks(gl);
+	        setFrameOwner(gl, null);
+	      });
+	      // The drawn frames' fences: nothing reads them once the loop is gone.
+	      attempt('drawn frame fence retirement', () => {
+	        if (!webglContextLost) for (const { fence } of drawnFrameFences) deleteFence(gl, fence);
+	        drawnFrameFences.length = 0;
 	      });
 
 	      if (failures.length > 0) {

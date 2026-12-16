@@ -44,7 +44,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = path.resolve(HERE, '..', '..');
@@ -362,7 +362,7 @@ function layoutOf(metadata) {
  * process, finds as a browser's next page does.
  */
 async function runOne(entry, { share, genes, label, storage }) {
-  const { opfsOnDisk } = await import(path.join(REPOSITORY, 'tests/helpers/opfs-on-disk.mjs'));
+  const { opfsOnDisk } = await import(pathToFileURL(path.join(REPOSITORY, 'tests/helpers/opfs-on-disk.mjs')).href);
   const disk = opfsOnDisk({ root: storage, handles: 'worker' });
   // This process stands for the page and its reader worker: one browser
   // storage (on disk), one set of locks.
@@ -382,12 +382,12 @@ async function runOne(entry, { share, genes, label, storage }) {
     key: index => [...memory.keys()][index] ?? null,
     get length() { return memory.size; },
   };
-  await import(path.join(REPOSITORY, 'tests/helpers/anndata-reader-in-process.mjs'));
-  const { getNotificationCenter } = await import(path.join(REPOSITORY, 'assets/js/app/notification-center.js'));
+  await import(pathToFileURL(path.join(REPOSITORY, 'tests/helpers/anndata-reader-in-process.mjs')).href);
+  const { getNotificationCenter } = await import(pathToFileURL(path.join(REPOSITORY, 'assets/js/app/notification-center.js')).href);
   quietApp(getNotificationCenter);
-  const { LinkDataSource } = await import(path.join(REPOSITORY, 'assets/js/data/link-source.js'));
-  const { setTabCellSubsetRequest } = await import(path.join(REPOSITORY, 'assets/js/data/cell-subset-policy.js'));
-  const { parseSubsampleParameters } = await import(path.join(REPOSITORY, 'assets/js/app/subsample-url.js')).catch(() => ({}));
+  const { LinkDataSource } = await import(pathToFileURL(path.join(REPOSITORY, 'assets/js/data/link-source.js')).href);
+  const { setTabCellSubsetRequest } = await import(pathToFileURL(path.join(REPOSITORY, 'assets/js/data/cell-subset-policy.js')).href);
+  const { parseSubsampleParameters } = await import(pathToFileURL(path.join(REPOSITORY, 'assets/js/app/subsample-url.js')).href).catch(() => ({}));
   if (share !== null) {
     // `1%` the file's default method, `1%u` uniform, `1%b` blocks.
     const [, percent, method] = /^([\d.]+)%([ub]?)$/.exec(share) ?? [null, share.replace('%', ''), ''];

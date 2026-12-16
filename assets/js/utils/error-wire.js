@@ -15,7 +15,13 @@
  *   failed (`folderChanges`: a save into a folder, undone,
  *   `withFolderChanges`) and whether it was already shown
  *   (`utils/errors.js`);
- * - its cause chain and an AggregateError's errors.
+ * - its cause chain and an AggregateError's errors;
+ * - where it was raised: its own stack, the thread that raised it and the
+ *   request it was answering (`toWire`'s `context`), and the read it
+ *   failed in and the file it could not read (`read`, `path`). The rebuilt
+ *   error's stack is the receiver's followed by the raising thread's, under
+ *   a line naming that thread and request, so a failure logged or reported
+ *   on the page shows the frames that raised it.
  *
  * Structured clone alone drops all of this but the name and message.
  *
@@ -26,7 +32,7 @@ import { cancellationKind, cancelled, isCancellation } from './abort.js';
 import { isReported, markReported } from './errors.js';
 
 /** The properties an error keeps across the wire (cloned; text when not clonable). */
-const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url', 'folderChanges'];
+const KEPT = ['code', 'key', 'reason', 'bytes', 'details', 'facts', 'columns', 'feature', 'offset', 'status', 'url', 'folderChanges', 'read', 'path'];
 
 const STANDARD = { RangeError, TypeError, SyntaxError, EvalError, ReferenceError, URIError };
 
@@ -34,13 +40,20 @@ const STANDARD = { RangeError, TypeError, SyntaxError, EvalError, ReferenceError
  * One error as a plain, structured-clonable record.
  *
  * @param {unknown} error
+ * @param {{thread?: string, request?: string}} [context] - The thread that raised it (`'the AnnData reader
+ *   worker'`) and the request it was answering (`'fillObsValues'`)
  * @returns {Object}
  */
-export function toWire(error, seen = new Set()) {
+export function toWire(error, context = {}) {
+  return recordOf(error, context, new Set());
+}
+
+function recordOf(error, context, seen) {
   if (error === null || typeof error !== 'object' || typeof error.message !== 'string') {
-    return { name: 'Error', message: String(error) };
+    return { name: 'Error', message: String(error), ...contextOf(context) };
   }
-  const record = { name: typeof error.name === 'string' ? error.name : 'Error', message: error.message };
+  const record = { name: typeof error.name === 'string' ? error.name : 'Error', message: error.message, ...contextOf(context) };
+  if (typeof error.stack === 'string' && error.stack !== '') record.stack = error.stack;
   // A cause chain crosses whole; an error met again (a cycle) is not followed.
   seen.add(error);
   const kind = cancellationKind(error);
@@ -57,9 +70,36 @@ export function toWire(error, seen = new Set()) {
       record[key] = String(error[key]);
     }
   }
-  if (error.cause !== undefined && !seen.has(error.cause)) record.cause = toWire(error.cause, seen);
-  if (Array.isArray(error.errors)) record.errors = error.errors.filter(item => !seen.has(item)).map(item => toWire(item, seen));
+  if (error.cause !== undefined && !seen.has(error.cause)) record.cause = recordOf(error.cause, context, seen);
+  if (Array.isArray(error.errors)) record.errors = error.errors.filter(item => !seen.has(item)).map(item => recordOf(item, context, seen));
   return record;
+}
+
+/** The thread and request of `context` that are words. */
+function contextOf({ thread, request } = {}) {
+  return {
+    ...(typeof thread === 'string' && thread !== '' ? { thread } : {}),
+    ...(typeof request === 'string' && request !== '' ? { request } : {}),
+  };
+}
+
+/**
+ * The stack of an error rebuilt here from `record`: its own (where the
+ * receiver rebuilt it) followed by the raising thread's frames, under a line
+ * naming the thread, the request and the read. The raising thread's stack
+ * begins with the error's name and message in V8; that line is said once.
+ */
+function joinedStack(local, record) {
+  if (typeof record.stack !== 'string') return local;
+  const header = `${record.name}: ${record.message}`;
+  const frames = record.stack.startsWith(header) ? record.stack.slice(header.length).replace(/^\n/, '') : record.stack;
+  const where = [
+    typeof record.thread === 'string' ? `in ${record.thread}` : 'in the thread that raised it',
+    typeof record.request === 'string' ? `answering ${record.request}` : null,
+    typeof record.read === 'string' ? `reading ${record.read}` : null,
+    typeof record.path === 'string' ? `at ${record.path}` : null,
+  ].filter(part => part !== null).join(', ');
+  return `${typeof local === 'string' ? local : header}\n  raised ${where}:\n${frames}`;
 }
 
 /**
@@ -99,6 +139,16 @@ export function fromWire(record, classes = {}) {
     error[key] = record[key];
   }
   if (record.reported === true) markReported(error);
+  for (const key of ['thread', 'request']) {
+    if (typeof record[key] === 'string' && error[key] === undefined) error[key] = record[key];
+  }
+  if (typeof record.stack === 'string') {
+    try {
+      Object.defineProperty(error, 'stack', { value: joinedStack(error.stack, record), configurable: true, writable: true });
+    } catch {
+      // A class of the receiver's that fixes its own stack keeps it.
+    }
+  }
   return error;
 }
 

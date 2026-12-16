@@ -4,17 +4,23 @@
  * millisecond rise by at least half, then back to the last level that paid;
  * every directory walked at once, one directory's batches in turn; the files
  * returned sorted by path whatever order they arrived in; Cancel stops it;
- * an entry that cannot be read fails it, named. A dropped folder's entries
+ * an entry that cannot be read fails it, named, as a file the store reads
+ * later does once the browser refuses it. A dropped folder's entries
  * and a folder's handle are listed alike. The fake disk answers on a virtual
  * clock the listing is timed with, so what it measures is the disk modelled
  * here, however busy the machine is.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, openAsBlob, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { isExplainedFailure } from '../assets/js/data/data-source.js';
 import { ConcurrencySearch, readFolderEntry, readFolderHandle } from '../assets/js/data/local-folder.js';
 import { virtualTime } from './helpers/virtual-time.mjs';
+import { directoryStore } from '../assets/js/formats/zarr/stores/directory.js';
+import { isRefusedFileRead } from '../assets/js/formats/io/refused-reads.js';
 
 /**
  * A dropped folder's entry over `tree` ({name: tree|bytes}), whose calls
@@ -148,14 +154,24 @@ test('Cancel stops the listing where it is', async () => {
   await assert.rejects(readFolderEntry(root, { signal: stop.signal }), error => error.name === 'AbortError');
 });
 
-test('an entry that cannot be read fails the listing, naming it', async () => {
+test('a file of a folder the browser refuses fails naming it by its path, listed or read later', async t => {
   const root = folderEntry('cells.zarr', { X: { '0.0': bytes(1), '1.0': new Uint8Array(0) } }, { time: virtualTime() });
-  await assert.rejects(readFolderEntry(root), error => {
-    assert.equal(isExplainedFailure(error), true);
-    assert.match(error.message, /^"cells\.zarr\/X\/1\.0" could not be read \(it was moved or deleted since the folder was chosen\)\. Open the folder again\.$/);
-    assert.equal(error.cause.name, 'NotFoundError');
+  const refusedNaming = path => error => {
+    assert.equal(isExplainedFailure(error), true, 'said as what it is, with what to do next');
+    assert.equal(error.path, path);
+    assert.equal(isRefusedFileRead(error.cause), true, 'the browser\'s refusal is its cause');
     return true;
-  });
+  };
+  await assert.rejects(readFolderEntry(root), refusedNaming('cells.zarr/X/1.0'));
+  // Listed whole, then a file deleted on disk: the store reads it through the snapshot it was given, which refuses.
+  const directory = mkdtempSync(path.join(tmpdir(), 'cellucid-folder-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, '.zgroup'), '{"zarr_format": 2}');
+  writeFileSync(path.join(directory, 'gone'), bytes(4));
+  const files = new Map([['cells.zarr/.zgroup', await openAsBlob(path.join(directory, '.zgroup'))], ['cells.zarr/gone', await openAsBlob(path.join(directory, 'gone'))]]);
+  const store = directoryStore(files);
+  rmSync(path.join(directory, 'gone'));
+  await assert.rejects(store.get('gone'), refusedNaming('cells.zarr/gone'));
 });
 
 test('a folder\'s handle is listed as a dropped folder\'s entry is', async () => {

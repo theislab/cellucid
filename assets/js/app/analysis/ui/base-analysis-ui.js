@@ -39,6 +39,7 @@
  */
 
 import { createVisibilityGatedRender, isPanelShown } from '../../ui/core/visibility-gate.js';
+import { pressEnded, pressUnderWay } from '../../ui/core/press-hold.js';
 import { notices } from '../../../utils/notices.js';
 import {
   validatePageRequirements,
@@ -1158,6 +1159,23 @@ export class BaseAnalysisUI {
   }
 
   /**
+   * What to await before a draw that lands at any moment: drawing a result
+   * builds its view and buttons again, which would take the click of a press
+   * under way in the panel or its full view (`ui/core/press-hold.js`). Null
+   * when no press is under way there, so a draw with nothing to wait for
+   * stays synchronous.
+   * @returns {Promise<void>|null}
+   * @protected
+   */
+  _afterPress() {
+    const scopes = [this._container, this._modal?._body].filter(scope => scope != null && pressUnderWay(scope));
+    if (scopes.length === 0) return null;
+    return (async () => {
+      for (const scope of scopes) await pressEnded(scope);
+    })();
+  }
+
+  /**
    * The one status line of the shown result (`components/result-line.js`),
    * created on first use and hidden until a result is shown; the UI places
    * `root` under its Run, above its result. It says the result in a few
@@ -1242,7 +1260,10 @@ export class BaseAnalysisUI {
    * was said last. Its words are the first of: out of date; a first pass
    * under way or stopped; what the analysis says of its result; the cells it
    * used; how the open cells were chosen. Its tone is the most pressing of
-   * them all, and its (i) holds each.
+   * them all, and its (i) holds each. The line carries its state as
+   * attributes beside its words: the cells it used (`data-cells-used`), how
+   * the open cells were chosen (`data-cell-choice`) and whether the result
+   * is out of date (`data-stale`, "true" or "false").
    * @private
    */
   _renderResultLine() {
@@ -1264,6 +1285,7 @@ export class BaseAnalysisUI {
     ].find(text => text !== null && text !== undefined) ?? null;
     line.line.dataset.cellsUsed = !shown ? '' : used.sample !== null ? 'sample' : this._cellsUsedGenes == null ? 'all' : 'genes';
     line.line.dataset.cellChoice = choice?.method ?? '';
+    line.line.dataset.stale = String(stale !== null);
     if (words === null) {
       line.set(null);
       return;

@@ -47,6 +47,7 @@ import { ICONS, createButton, createIconButton, createInfoTip, createSelect, mar
 import { createDomId } from '../../../utils/dom-id.js';
 import { isCancellation } from '../../../../utils/abort.js';
 import { formatCount } from '../../../../utils/format-units.js';
+import { focusField } from '../../../ui/core/focus-field.js';
 
 /** The state word of the control: each of a known length, so the line never wraps. */
 const CELL_STATE_WORDS = Object.freeze({
@@ -415,7 +416,7 @@ export function createCellControl({ entry, getContext, getRecord, commit }) {
     nameRow.hidden = false;
     actions.hidden = true;
     nameButton.setAttribute('aria-expanded', 'true');
-    nameInput.focus();
+    focusField(nameInput);
   }, { signal });
 
   /** Find the cell named as typed: the first open cell of that name by original position. */

@@ -750,20 +750,23 @@ test('a spilled index a closed tab left is removed when a page idles; one whose 
   const { keptCatalog } = await import('../assets/js/data/kept/catalog.js');
   const { reconcileNames, sweepPending } = await import('../assets/js/data/kept/room.js');
   const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
-  const { existsSync, mkdirSync, readdirSync } = await import('node:fs');
+  const { existsSync, mkdirSync, readdirSync, rmSync } = await import('node:fs');
   const path = await import('node:path');
   const disk = opfsOnDisk();
   t.after(disk.cleanup);
   const spills = () => (existsSync(path.join(disk.root, 'cellucid-column-index')) ? readdirSync(path.join(disk.root, 'cellucid-column-index')) : []);
   // Two readers spill an index each; each is named by an intent that goes with its tab.
+  // Which reader spilled which directory is read as each opens, never from a listing's order: that is the file system's
+  // (sorted on APFS and NTFS, so two spills named in one millisecond sort by their random part, either way round).
   const live = await openIndexFiles(['indices.bin'], disk.environment);
+  const [liveDirectory] = spills();
   const crashed = await openIndexFiles(['indices.bin'], disk.environment);
+  const crashedDirectory = spills().find(name => name !== liveDirectory);
   assert.equal(spills().length, 2);
+  assert.ok([liveDirectory, crashedDirectory].every(name => disk.environment.navigator.locks.held.has(`cellucid-column-index/${name}`)), 'each reader holds its spill');
   assert.deepEqual((await keptCatalog(disk.environment).pending()).map(intent => intent.op), ['tab', 'tab']);
-  const [liveDirectory] = spills().filter(name => disk.environment.navigator.locks.held.has(`cellucid-column-index/${name}`)).slice(0, 1);
   // One reader's tab dies: its handles and its lock go with it, its files stay.
   crashed['indices.bin'].close();
-  const crashedDirectory = spills().find(name => name !== liveDirectory);
   disk.environment.navigator.locks.held.delete(`cellucid-column-index/${crashedDirectory}`);
   assert.equal(await sweepPending(disk.environment), 1);
   assert.deepEqual(spills(), [liveDirectory], 'the dead reader\'s spill is removed, the live one kept');
@@ -771,14 +774,51 @@ test('a spilled index a closed tab left is removed when a page idles; one whose 
   mkdirSync(path.join(disk.root, 'cellucid-column-index', 'unknown'));
   await reconcileNames(disk.environment);
   assert.deepEqual(spills(), [liveDirectory]);
-  // A reader that ends removes its own spill and its intent.
+  // A reader that ends removes its own spill and its intent and lets its lock go, all done when its release resolves.
   live['indices.bin'].close();
-  live.release();
-  await until(async () => spills().length === 0 && (await keptCatalog(disk.environment).pending()).length === 0, 'the ended reader\'s spill and its intent gone');
+  assert.equal(await live.release(), true);
+  assert.deepEqual(spills(), []);
+  assert.deepEqual(await keptCatalog(disk.environment).pending(), []);
+  assert.equal(disk.environment.navigator.locks.held.size, 0);
+  // Released with a handle still open, the storage refuses: the spill and its intent stay, the lock goes, and the
+  // sweep removes it once the handle is closed.
+  const open = await openIndexFiles(['indices.bin'], disk.environment);
+  assert.equal(await open.release(), false);
+  assert.equal(spills().length, 1);
+  assert.equal(disk.environment.navigator.locks.held.size, 0);
+  open['indices.bin'].close();
+  assert.equal(await sweepPending(disk.environment), 1);
+  assert.deepEqual(spills(), []);
+  // A directory gone already is the end its release reaches: the intent is settled all the same.
+  const gone = await openIndexFiles(['indices.bin'], disk.environment);
+  gone['indices.bin'].close();
+  rmSync(path.join(disk.root, 'cellucid-column-index'), { recursive: true });
+  assert.equal(await gone.release(), true);
+  assert.deepEqual(await keptCatalog(disk.environment).pending(), []);
   // No storage, or a realm whose catalog does not last: the index stays in memory, and nothing is thrown.
   assert.equal(await openIndexFiles(['indices.bin'], { navigator: {} }), null);
   assert.equal(await openIndexFiles(['indices.bin'], { navigator: disk.environment.navigator }), null);
   assert.equal(await sweepPending({ navigator: {} }), 0);
+});
+
+test('the test disk locks a file only while a handle is open on it: a handle on a file removed under it fails as not found and holds nothing', async t => {
+  const { opfsOnDisk } = await import('./helpers/opfs-on-disk.mjs');
+  for (const handles of ['worker', 'page']) {
+    const disk = opfsOnDisk({ handles });
+    t.after(disk.cleanup);
+    const open = file => (handles === 'worker' ? file.createSyncAccessHandle() : file.createWritable());
+    const root = await disk.environment.navigator.storage.getDirectory();
+    const folder = await root.getDirectoryHandle('spill', { create: true });
+    const taken = await folder.getFileHandle('indices.bin', { create: true });
+    await folder.removeEntry('indices.bin');
+    await assert.rejects(open(taken), { name: 'NotFoundError' }, `${handles}: the removed file opens nothing`);
+    // The same path made again opens, and once closed its folder goes.
+    const again = await open(await folder.getFileHandle('indices.bin', { create: true }));
+    await assert.rejects(root.removeEntry('spill', { recursive: true }), { name: 'NoModificationAllowedError' }, `${handles}: an open file holds its folder`);
+    await again.close();
+    await root.removeEntry('spill', { recursive: true });
+    await assert.rejects(root.getDirectoryHandle('spill'), { name: 'NotFoundError' }, `${handles}: the folder is gone`);
+  }
 });
 
 test('a build that failed on a read is made again for the next gene, never answered by the old failure', async () => {

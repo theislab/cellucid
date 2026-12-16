@@ -19,7 +19,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  categoricalPage, figureJson, figureOf as drawnFigure, heatmapPage, plainFigures, plotTypeOf, scatterFigure as drawnScatter, scatterPage, valuesPage,
+  categoricalPage, figureJson, figureOf as drawnFigure, heatmapPage, plainFigures, plotTypeOf, scatterFigure as drawnScatter, scatterPage, valuesPage, wave,
 } from './helpers/plot-figures.mjs';
 
 const ROOT = new URL('../', import.meta.url);
@@ -41,7 +41,7 @@ test('a plot without the drawing options draws the traces and layout it drew bef
 
 test('a histogram with reference lines draws a dashed line and its hover at each over the bars it drew without', async () => {
   const histogram = await loadPlotType('histogram');
-  const pages = [valuesPage('Cells', Float64Array.from({ length: 200 }, (_, i) => Math.sin(i) * 3 + 5))];
+  const pages = [valuesPage('Cells', Float64Array.from({ length: 200 }, (_, i) => wave(i) * 3 + 5))];
   const plain = figureOf(histogram, pages, {});
   assert.deepEqual(figureJson(figureOf(histogram, pages, { referenceLines: [] })), BEFORE.histogram, 'no lines asked draws as before');
   assert.equal(plain.layout.shapes, undefined);

@@ -20,6 +20,7 @@ import { APP_ORIGIN, appUrl, sampleUrl } from './helpers/origins.mjs';
 import { dismissWelcome } from './helpers/welcome.mjs';
 import { openCollapsedPanels } from './helpers/panels.mjs';
 import { chooseFiles } from './helpers/file-input.mjs';
+import { whenActionsDone } from './helpers/dataset-ready.mjs';
 
 const fixturesDirectory = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -237,6 +238,9 @@ test('a direct .h5ad file chosen in the browser renders', async ({ page }) => {
     ))
     .toBe(120);
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The file opens colored by cell_type, so the legend is there before the
+  // choice: its action is waited for, so an error it raises is counted.
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
   expect(errors).toEqual([]);
 });
@@ -261,6 +265,9 @@ test('a portable Zarr ZIP archive chosen in the browser renders', async ({
     ))
     .toBe(120);
   await page.locator('#categorical-field').selectOption({ label: 'cell_type' });
+  // The file opens colored by cell_type, so the legend is there before the
+  // choice: its action is waited for, so an error it raises is counted.
+  await whenActionsDone(page);
   await expect(page.locator('.legend-item')).toHaveCount(3);
   expect(errors).toEqual([]);
 });
